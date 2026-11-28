@@ -1,4 +1,5 @@
 import {
+  Circle,
   HStack,
   Image,
   LiveActivity,
@@ -57,11 +58,33 @@ function registerParcelActivityOnce(): ParcelActivityBuilder {
       // Lock Screen activities align with the standard 14 pt notification margin.
       const width = Device.isiPhone ? Math.min(Device.screen.width, Device.screen.height) - 2 * 14 : undefined;
       const badgeSize = 27;
+      const badgeFrame = {
+        idealWidth: badgeSize,
+        maxWidth: badgeSize,
+        idealHeight: badgeSize,
+        maxHeight: badgeSize,
+      };
       const glyph = (
-        <ZStack frame={{ width: badgeSize, height: badgeSize }} clipShape="circle"
-          background={brand ? undefined : "rgba(255,255,255,0.16)"}>
-          {brand ? <Image image={brand} renderingMode="original" resizable scaleToFill /> : (
-            <Image systemName={meal ? "fork.knife" : handoff ? "tray.and.arrow.up.fill" : "shippingbox.fill"} font={15} foregroundStyle="white" />
+        <ZStack aspectRatio={{ value: 1, contentMode: "fit" }}>
+          {brand ? (
+            <Image image={brand} renderingMode="original" resizable scaleToFit frame={badgeFrame} />
+          ) : (
+            <Circle
+              fill="rgba(255,255,255,0.16)"
+              frame={badgeFrame}
+              overlay={{
+                alignment: "center",
+                content: (
+                  <Image
+                    systemName={meal ? "fork.knife" : handoff ? "tray.and.arrow.up.fill" : "shippingbox.fill"}
+                    resizable
+                    scaleToFit
+                    foregroundStyle="white"
+                    padding={6}
+                  />
+                ),
+              }}
+            />
           )}
         </ZStack>
       );

@@ -3755,6 +3755,7 @@ function saveStateAndPrune(
     !routesPruneDirty && !productImagesPruneDirty && !stored.state.emptyTimelineRetirements?.length
     ? { serialized: stored.serialized, readAtMs: now }
     : undefined;
+  appSnapshot = verified ? { state: stored.state, verified } : undefined;
   return { state: stored.state, routesPruned, ...(verified ? { verified } : {}) };
 }
 

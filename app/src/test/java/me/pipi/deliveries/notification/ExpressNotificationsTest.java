@@ -83,13 +83,22 @@ public final class ExpressNotificationsTest {
      * 同样已签收的京东订单，事件更新、文案变了，照原规则会通知，这一轮不通知；状态真的变了照常通知；冻结京东件照旧。
      */
     @Test
-    public void theMergeRoundNotifiesOnlyAShownStatusChange() {
+    public void theMergeRoundNotifiesOnlyAShownStatusChangeAndSignedParcelsStayFrozenAcrossCarriers() {
+        ExpressItem deliveringParcel = parcel(StatusSemantic.DELIVERY, "INTERFACE5", "CaiNiao", "",
+                "快递员正在派送", 1_789_560_318_000L);
+        ExpressItem deliveringOrder = parcel(StatusSemantic.DELIVERY, "I5-JD", "JingDong", "YT1234567897051",
+                "快递员正在为您派送，请保持电话畅通", 1_789_819_522_000L);
+        assertTrue("the ordinary rule takes the newer active event", ExpressNotifications.shouldPostUpdate(
+                deliveringParcel, deliveringOrder));
+        assertFalse(ExpressNotifications.shouldPostStatusChange(deliveringParcel, deliveringOrder));
+
         ExpressItem signedParcel = parcel(StatusSemantic.COMPLETED, "INTERFACE5", "CaiNiao", "",
                 "您的快件已签收，签收人：家门口", 1_789_560_318_000L);
         ExpressItem signedOrder = parcel(StatusSemantic.COMPLETED, "I5-JD", "JingDong", "YT1234567897051",
                 "您的包裹已送货上门，放至家门口", 1_789_819_522_000L);
-        assertTrue("the ordinary rule takes the newer event", ExpressNotifications.shouldPostUpdate(
-                signedParcel, signedOrder));
+        assertTrue(ExpressNotifications.isFrozenSigned(signedParcel));
+        assertFalse("Owner 2026-11-29 (A4): signed parcels stay frozen across all carriers",
+                ExpressNotifications.shouldPostUpdate(signedParcel, signedOrder));
         assertFalse(ExpressNotifications.shouldPostStatusChange(signedParcel, signedOrder));
         assertTrue(ExpressNotifications.shouldPostStatusChange(parcel(StatusSemantic.DELIVERY,
                 "INTERFACE5", "CaiNiao", "", "快递员正在派送", 1_789_500_000_000L), signedOrder));

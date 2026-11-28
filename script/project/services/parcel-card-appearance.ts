@@ -1,5 +1,6 @@
 import type { ColorStringHex } from "scripting";
 import { carrierArtworkAccent } from "./carrier-presentation";
+import { clampCapsuleBackgroundHex } from "./meal/pickup-artwork";
 import type { ParcelActivityContent } from "./parcel-pickup";
 import { blendStatusColor, rgbLuminance } from "./status";
 
@@ -38,20 +39,26 @@ export function parcelCardArtwork(card: Pick<ParcelActivityContent,
   const platform = card.artworkChoice ?? card.platform;
   const icon = card.carrierIcon === "jdshopping" ? "jd" : card.carrierIcon;
   if (icon && card.kind !== "handoff" && COURIER_STICKERS.has(icon)) {
+    const markIcon = card.carrierIcon ?? icon;
     return {
       sticker: { path: `parcel-activity/${icon}.png`, name: `${icon}.png` },
-      mark: { path: `couriers/${card.carrierIcon}.png`, name: `carrier-${card.carrierIcon}.png` },
-      accent: carrierArtworkAccent(card.carrierIcon ?? icon),
+      mark: { path: `parcel-activity/island-carrier-${markIcon}.png`, name: `island-carrier-${markIcon}.png` },
+      accent: carrierArtworkAccent(markIcon),
     };
   }
   if (!platform) return {};
-  const mark = { path: `platform-accounts/${platform}.png`, name: `brand-${platform}.png` };
+  const mark = { path: `parcel-activity/island-platform-${platform}.png`, name: `island-platform-${platform}.png` };
   if (card.kind === "handoff" && platform !== "fengchao") {
-    return { mark, sticker: mark, accent: HANDOFF_ACCENT[platform] };
+    return {
+      mark,
+      sticker: { path: `platform-accounts/${platform}.png`, name: `sticker-${platform}.png` },
+      accent: HANDOFF_ACCENT[platform],
+    };
   }
-  if (platform === "jingdong" || platform === "douyin") return {};
+  if (platform === "jingdong" || platform === "douyin") return { mark };
   return {
-    mark, sticker: { path: `parcel-activity/${platform}.png`, name: `${platform}.png` },
+    mark,
+    sticker: { path: `parcel-activity/${platform}.png`, name: `${platform}.png` },
     accent: STATION_ACCENT[platform],
   };
 }
@@ -96,8 +103,8 @@ export function pickupCardPalette(card: ParcelActivityContent) {
   return meal ? {
     gradient: [meal.gradientStartColor as ColorStringHex, meal.gradientEndColor as ColorStringHex] as const,
     code: meal.codeColor as ColorStringHex,
-    capsule: meal.buttonColor as ColorStringHex,
-    capsuleForeground: meal.buttonForegroundColor as ColorStringHex,
+    capsule: clampCapsuleBackgroundHex(meal.buttonColor) as ColorStringHex,
+    capsuleForeground: "#FFFFFF" as ColorStringHex,
   } : { ...parcelCardPalette(parcelCardArtwork(card).accent), capsuleForeground: "white" as const };
 }
 

@@ -196,6 +196,7 @@ export function HomePage(props: {
     (shipment) => shipment.identity.id === props.initialShipmentId,
   ) ? persistedShipmentNavigationTarget(props.initialShipmentId) : null);
   const shipmentNavigationTargetRef = useRef(shipmentNavigationTarget);
+  const scrollSettleUpdatesRef = useRef(0);
   const [, setScrollSettleTick] = useState(0);
   const scrollStateRef = useRef<{ moving: boolean; shown: readonly Shipment[]; latest: readonly Shipment[] }>({
     moving: false,
@@ -207,9 +208,13 @@ export function HomePage(props: {
     scrollStateRef.current.shown = props.shipments;
   }
   const onListScrollSettled = useCallback((moving: boolean) => {
+    if (scrollStateRef.current.moving === moving && (moving || scrollStateRef.current.shown === scrollStateRef.current.latest)) {
+      return;
+    }
     scrollStateRef.current.moving = moving;
     if (!moving && scrollStateRef.current.shown !== scrollStateRef.current.latest) {
       scrollStateRef.current.shown = scrollStateRef.current.latest;
+      scrollSettleUpdatesRef.current += 1;
       setScrollSettleTick((tick) => tick + 1);
     }
   }, []);
@@ -246,8 +251,10 @@ export function HomePage(props: {
     prevBucketsRef.current = buckets;
     return buckets;
   }, [shipments, deletingId, completingId]);
-  const visibleFilters = (Object.keys(shipmentFilters) as ShipmentFilter[])
-    .filter((key) => key === "all" || groups[key].length > 0);
+  const visibleFilters = useMemo(
+    () => (Object.keys(shipmentFilters) as ShipmentFilter[]).filter((key) => key === "all" || groups[key].length > 0),
+    [groups],
+  );
   const [selectedFilter, setSelectedFilter] = useState<ShipmentFilter>("all");
   const selection = useRef({ filter: "all" as ShipmentFilter, items: groups.all });
   const filter = visibleFilters.includes(selectedFilter) ? selectedFilter : "all";
@@ -368,6 +375,11 @@ export function HomePage(props: {
       .catch(() => { /* the account part is already shown; a later failure keeps the cached list */ });
   }
 
+  function publishAccountCheckpoint(checkpointSummary: RefreshSummary) {
+    if (!mountedRef.current || scrollStateRef.current.moving) return;
+    applyInteractiveRefreshSummary(checkpointSummary);
+  }
+
   async function runListPull() {
     setNotice("");
     try {
@@ -375,6 +387,7 @@ export function HomePage(props: {
       // goes on in the same refresh and is published by the app's refresh subscription.
       const { summary, completion } = await refreshAllShipmentsForPull(undefined, {
         accountSourceFollowup: true,
+        ...(typeof publishAccountCheckpoint === "function" ? { onAccountCheckpoint: publishAccountCheckpoint } : {}),
       });
       applyInteractiveRefreshSummary(summary);
       // The international Watch rows are part of the pull: its toast waits for their read and counts it (G-HIGH-10).

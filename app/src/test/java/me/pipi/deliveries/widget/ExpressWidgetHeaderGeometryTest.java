@@ -211,7 +211,7 @@ public final class ExpressWidgetHeaderGeometryTest {
                         int surface = host.getColor(R.color.widget_surface);
                         int tinted = androidx.core.graphics.ColorUtils.compositeColors(
                                 (accent & 0xffffff) | 0x55000000, surface);
-                        int badgeFill = hostMode == Configuration.UI_MODE_NIGHT_YES ? 0x3800ACC1 : 0x1F00BCD4;
+                        int badgeFill = hostMode == Configuration.UI_MODE_NIGHT_YES ? 0x3800A5BA : 0x1F00A7BF;
                         for (int background : new int[]{surface, tinted}) {
                             background = androidx.core.graphics.ColorUtils.compositeColors(badgeFill, background);
                             assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(

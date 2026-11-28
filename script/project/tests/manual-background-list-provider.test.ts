@@ -6,7 +6,8 @@ import { readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
 import { manualProviderSchedule, queryManualForSource } from "../services/manual-query";
 import { recordRefreshProviderResult } from "../services/refresh-runtime-state";
 import { hasTimelineStartBeforeKdniao, selectShipmentTimeline, shipmentDetailCandidateEvidence, shipmentSelectionEvidence } from "../services/shipment-policy";
-import { commitRefreshState, emptyState, loadState, saveState } from "../services/storage";
+import { commitRefreshState, emptyState, loadState, saveState, visibleShipments } from "../services/storage";
+import { buildWidgetSnapshot, shipmentPresentationStatus } from "../services/status";
 import { runShipmentEnrichmentForTesting } from "../services/sync";
 
 // 用户定 2026-09-24（与 Pipi 对齐）：手动件的后台刷新（manual_refresh）回头问的是列表正显示的那一级。
@@ -309,10 +310,185 @@ test("a non-selected KDNiao candidate never opens background paid refresh", asyn
   assert.deepEqual(round.paths, [MOTO_PATH]);
 });
 
-test("explicit Home pull retains Online for a KDNiao-selected manual row", async () => {
-  const round = await backgroundRound(paidRow(), () => ({ code: 502 }), { force: true });
-  const calls = await round.run();
-  assert.equal(calls[0]?.pickerOnly, true);
-  assert.equal(calls[0]?.includeKdniaoFallback, false);
-  assert.ok(round.paths.length > 0 && round.paths.every(path => path === ONLINE_PATH));
+test("explicit Home pull reuses KDNiao for a WAITING_PICKUP J&T manual row and updates detail + pending count from the same commit", async () => {
+  const jtWaybill = "JT5462998120314";
+  const waitingTracks = [
+    { timeMs: NOW - 2 * 3600000, timeText: providerTime(NOW - 2 * 3600000), detail: "快件已到达代收点，请凭取件码及时取件", statusCode: "204", raw: {} },
+    { timeMs: NOW - 6 * 3600000, timeText: providerTime(NOW - 6 * 3600000), detail: "快件运输中", statusCode: "2", raw: {} },
+    { timeMs: NOW - 12 * 3600000, timeText: providerTime(NOW - 12 * 3600000), detail: "快件已揽收", statusCode: "1", raw: {} },
+  ];
+  const jtPack: TimelinePackage = {
+    provider: "kdniao",
+    waybill: jtWaybill,
+    courierCode: "jtexpress",
+    rawCourierCode: "JTSD",
+    companyName: "极兔速递",
+    semantic: "WAITING_PICKUP",
+    structuredStatus: true,
+    statusEventAtMs: waitingTracks[0].timeMs,
+    complete: true,
+    latestTimeText: waitingTracks[0].timeText,
+    latestDetail: waitingTracks[0].detail,
+    tracks: waitingTracks,
+    successAtMs: NOW - 2 * 3600000,
+  };
+  const jtRow: Shipment = {
+    identity: {
+      id: `interface5:manual:${jtWaybill}`,
+      bindingSource: "interface5",
+      sourceOwner: "manual",
+      sourceId: jtWaybill,
+      phoneTail: PHONE.slice(-4),
+      courierCode: "jtexpress",
+      rawCourierCode: "JTSD",
+      companyName: "极兔速递",
+      manuallyAdded: true,
+      createdAtMs: NOW - 86400000,
+    },
+    timeline: jtPack,
+    sourceTimeline: null,
+    manualTimelines: [jtPack],
+    detailSelection: { provider: "kdniao", selectedAtMs: NOW - 2 * 3600000 },
+    updatedAtMs: NOW - 2 * 3600000,
+  };
+  const signedJtPaid = () => ({
+    success: true,
+    shipperCode: "JTSD",
+    logisticCode: jtWaybill,
+    state: "3",
+    stateEx: "304",
+    traces: [
+      { acceptTime: providerTime(NOW - 300000), acceptStation: "您的快件已签收，感谢使用极兔速递" },
+      { acceptTime: waitingTracks[0].timeText, acceptStation: waitingTracks[0].detail },
+      { acceptTime: waitingTracks[1].timeText, acceptStation: waitingTracks[1].detail },
+      { acceptTime: waitingTracks[2].timeText, acceptStation: waitingTracks[2].detail },
+    ],
+  });
+  let committedPendingCount = -1;
+  let committedDetailSemantic = "";
+  memory.clear();
+  setDiagnosticsEnabled(true);
+  let base = saveState({
+    ...emptyState(),
+    shipments: [jtRow],
+    bindings: [{ source: "interface5", phone: PHONE, boundAtMs: NOW - 86400000 }],
+  }, NOW);
+  const countWaitingPickup = (state: ReturnType<typeof loadState>) =>
+    visibleShipments(state, NOW).filter((item) => shipmentPresentationStatus(item).semantic === "WAITING_PICKUP").length;
+  assert.equal(countWaitingPickup(base), 1);
+  assert.equal(buildWidgetSnapshot(visibleShipments(base, NOW), NOW).headline?.semantic, "WAITING_PICKUP");
+  const paths: string[] = [];
+  const checkpoint: Parameters<typeof runShipmentEnrichmentForTesting>[3] = (candidate, _routes, stage, jobBase) => {
+    const result = commitRefreshState(jobBase || base, candidate, "interface5", Date.now());
+    assert.equal(result.applied, true);
+    base = result.state;
+    if (stage === "manual_refresh") {
+      committedPendingCount = countWaitingPickup(base);
+      committedDetailSemantic = selectShipmentTimeline(base.shipments[0]).semantic;
+    }
+    return base;
+  };
+  const calls: Parameters<typeof queryManualForSource>[0][] = [];
+  await runShipmentEnrichmentForTesting(
+    loadState(NOW),
+    "interface5",
+    "pull-jt",
+    checkpoint,
+    NOW + 60000,
+    new Set(),
+    true,
+    true,
+    undefined,
+    {
+      queryManualForSource: async (input) => {
+        calls.push(input);
+        return queryManualForSource({
+          ...input,
+          dependencies: {
+            now: () => NOW,
+            post: async (path) => {
+              paths.push(path);
+              return path === PAID_PATH ? signedJtPaid() : { code: 502 };
+            },
+          },
+        });
+      },
+    },
+    true,
+    new Set(),
+    undefined,
+    false,
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.fallbackOnly, true);
+  assert.equal(calls[0]?.includeKdniaoFallback, true);
+  assert.deepEqual(paths, [PAID_PATH], "explicit foreground list pull reuses trusted selected KDNiao source");
+  assert.equal(committedDetailSemantic, "COMPLETED");
+  assert.equal(committedPendingCount, 0, "pending pickup count drops to 0 in the same commit");
+  const stored = loadState(NOW).shipments[0];
+  assert.equal(shipmentPresentationStatus(stored).semantic, "COMPLETED");
+  assert.equal(selectShipmentTimeline(stored).structuredStatus, true);
+  assert.equal(selectShipmentTimeline(stored).tracks.length, 4);
+  const succeededDiag = stageEvents("refresh.stage.succeeded")[0]?.details;
+  assert.equal(succeededDiag?.requestProvider, "kdniao");
+  assert.equal(succeededDiag?.waybillTail, "0314");
+  assert.equal(succeededDiag?.statusSemantic, "COMPLETED");
+  assert.equal(succeededDiag?.changed, true);
+  assert.equal(succeededDiag?.result, "applied");
+});
+
+test("explicit Home pull records unchanged and cooldown outcomes for a KDNiao-selected manual row", async () => {
+  const row = paidRow();
+  const unchangedPaid = () => ({
+    success: true,
+    shipperCode: "ZTO",
+    logisticCode: WAYBILL,
+    state: "2",
+    traces: row.timeline.tracks.map((track) => ({
+      acceptTime: track.timeText,
+      acceptStation: track.detail,
+    })),
+  });
+  const round = await backgroundRound(row, (path) => (path === PAID_PATH ? unchangedPaid() : { code: 502 }), {
+    background: false,
+    force: true,
+  });
+  const firstCalls = await round.run();
+  assert.equal(firstCalls.length, 1);
+  assert.deepEqual(round.paths, [PAID_PATH]);
+  const unchangedDiag = stageEvents("refresh.stage.succeeded")[0]?.details;
+  assert.equal(unchangedDiag?.requestProvider, "kdniao");
+  assert.equal(unchangedDiag?.changed, false);
+  assert.equal(unchangedDiag?.result, "unchanged");
+
+  // Advance past the 30-second manual floor while still inside KDNiao's per-waybill cooldown:
+  Date.now = () => NOW + 45_000;
+  try {
+    await runShipmentEnrichmentForTesting(
+      loadState(NOW + 45_000),
+      "interface5",
+      "pull-cooldown",
+      (candidate) => candidate,
+      NOW + 105_000,
+      new Set(),
+      true,
+      true,
+      undefined,
+      {
+        queryManualForSource: async () => {
+          assert.fail("cooldown must skip network query");
+        },
+      },
+      true,
+      new Set(),
+      undefined,
+      false,
+    );
+    const skippedDiag = stageEvents("refresh.stage.skipped")[0]?.details;
+    assert.equal(skippedDiag?.requestProvider, "kdniao");
+    assert.equal(skippedDiag?.skipReason, "cooldown");
+    assert.equal(skippedDiag?.result, "cooldown");
+  } finally {
+    Date.now = () => NOW;
+  }
 });

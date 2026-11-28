@@ -71,15 +71,29 @@ test("opening an identity code contains a failed route or account read", async (
 });
 
 test("the diagnostics page actions contain a failed log read or prompt", async () => {
-  for (const failure of ["read", "prompt"] as const) {
+  for (const failure of ["read", "prompt", "copy_read"] as const) {
     let notice = "";
     const actions = action("../pages/DiagnosticLogPage.tsx", "async function actions()", "\n  return (\n", {
-      readDiagnostics: () => {
+      diagnosticsEnabled: () => false,
+      setRecording: () => {},
+      peekRecentDiagnostics: () => {
         if (failure === "read") throw new Error("Synthetic storage failure");
         return [];
       },
-      showItems: () => {}, recording: false,
-      Dialog: { actionSheet: async () => { throw new Error("Synthetic prompt failure"); } },
+      items: [],
+      showItems: () => {},
+      setSnapshotLoaded: () => {},
+      drainAppDiagnostics: async () => {},
+      readDiagnosticsSnapshot: async () => {
+        if (failure === "copy_read") throw new Error("Synthetic snapshot read failure");
+        return [];
+      },
+      Dialog: {
+        actionSheet: async () => {
+          if (failure === "prompt") throw new Error("Synthetic prompt failure");
+          return 1;
+        },
+      },
       setNotice: (value: string) => { notice = value; }, ACTION_FAILED_TOAST: "操作失败，请稍后重试",
     });
     await actions();

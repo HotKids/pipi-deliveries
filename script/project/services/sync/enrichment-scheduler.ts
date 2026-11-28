@@ -21,6 +21,7 @@ import {
   type SyncRuntimeState,
 } from "./shared";
 import {
+  manualBackgroundProvider,
   manualRefreshTasks,
   refreshBackgroundSfAlignment,
   refreshOnlineShipment,
@@ -63,10 +64,39 @@ export async function refreshShipmentEnrichment(
   // waybill was cut off in an earlier round has its task queued after the others. 整个任务排后（这一行本轮的 provider
   // 查询也随之排后）属截断排后细则里的「整行（整个任务）排后」，用户 2026-09-27 提交前核对答「这样做」。
   const queued = truncatedCarrierRecognitionLast(
-    manualRefreshTasks(currentState, source, now, skipRefreshIds, forceManualRefresh,
-      accountSourceFollowup, cainiaoFollowupIds, (frozen) => writeDiagnostic("refresh.stage.skipped", {
+    manualRefreshTasks(
+      currentState,
+      source,
+      now,
+      skipRefreshIds,
+      forceManualRefresh,
+      accountSourceFollowup,
+      cainiaoFollowupIds,
+      (frozen) => writeDiagnostic("refresh.stage.skipped", {
         flowId, source, stage: "account_detail", ...shipmentDiagnosticDetails(frozen, "v5_query"),
-        result: "signed_frozen", skipReason: "signed_frozen" }), backgroundHostSafe, cainiaoListUpdatedIds),
+        result: "signed_frozen", skipReason: "signed_frozen",
+      }),
+      backgroundHostSafe,
+      cainiaoListUpdatedIds,
+      forceManualRefresh
+        ? (skippedShipment, skipReason) => {
+            const requestProvider = manualBackgroundProvider(
+              skippedShipment,
+              backgroundHostSafe && !forceManualRefresh,
+              forceManualRefresh,
+            );
+            writeDiagnostic("refresh.stage.skipped", {
+              flowId,
+              source,
+              stage: "manual_refresh",
+              ...(!backgroundHostSafe ? { trigger: "list_pull" } : {}),
+              ...shipmentDiagnosticDetails(skippedShipment, requestProvider),
+              result: skipReason,
+              skipReason,
+            });
+          }
+        : undefined,
+    ),
     (task) => {
       const row = currentState.shipments.find((shipment) => shipment.identity.id === task.id);
       return row?.identity.manuallyAdded && !task.accountDetail ? [displayWaybill(row)] : [];
@@ -173,7 +203,27 @@ export async function refreshShipmentEnrichment(
         const job = queued.shift()!;
         active.set(job, run(job));
       }
-      if (!active.size) break;
+      if (!active.size) {
+        if (forceManualRefresh && queued.length && deadlineExpired(deadlineAtMs)) {
+          for (const unstarted of queued.splice(0, queued.length)) {
+            const target = currentState.shipments.find((shipment) => shipment.identity.id === unstarted.id);
+            if (!target) continue;
+            const stage = unstarted.accountDetail ? "account_detail" : "manual_refresh";
+            const requestProvider = unstarted.accountDetail
+              ? "v5_query"
+              : manualBackgroundProvider(target, backgroundHostSafe && !forceManualRefresh, forceManualRefresh);
+            writeDiagnostic("refresh.stage.skipped", {
+              flowId,
+              source,
+              stage,
+              ...shipmentDiagnosticDetails(target, requestProvider),
+              result: "deadline_exhausted",
+              skipReason: "deadline_exhausted",
+            });
+          }
+        }
+        break;
+      }
       const result = await Promise.race(active.values());
       active.delete(result.job);
       if ("error" in result) throw result.error;

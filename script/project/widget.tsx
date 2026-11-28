@@ -1,6 +1,6 @@
 import { Script, Widget } from "scripting";
-import type { AppState } from "./models";
-import { loadState, loadWidgetSnapshot, refreshDueWatchShipments, visibleShipments } from "./services/storage";
+import type { AppState, WidgetSnapshot } from "./models";
+import { loadState, loadWidgetSnapshot, peekStateRevision, refreshDueWatchShipments, visibleShipments } from "./services/storage";
 import { retireCompletedParcelActivities } from "./services/parcel-live-activity";
 import { buildWidgetSnapshot } from "./services/status";
 import {
@@ -11,7 +11,7 @@ import {
 import { FallbackWidget } from "./widget/FallbackWidget";
 import { MediumWidget } from "./widget/MediumWidget";
 import { SmallWidget } from "./widget/SmallWidget";
-import { refreshAllShipments } from "./services/sync";
+import { lastBackgroundRefreshMetrics, refreshAllShipments } from "./services/sync";
 import { ensureMealRules } from "./services/carrier-authority";
 import { synchronizeMeals } from "./services/meal/cloud";
 import {
@@ -22,6 +22,7 @@ import {
   WIDGET_REFRESH_BUDGET_MS,
   WIDGET_REFRESH_WAIT_MS,
   WIDGET_RELOAD_AFTER_MS,
+  widgetRefreshWaitBudgetMs,
   widgetReloadPolicy,
   widgetPresentationKind,
 } from "./widget/runtime";
@@ -36,7 +37,7 @@ import {
 } from "./services/logger";
 import { backgroundHostBootstrap, backgroundRefreshOptions } from "./services/background-refresh";
 
-function widgetContent(refreshedState?: AppState | null) {
+function widgetContent(refreshedState?: AppState | null, preparedSnapshot?: WidgetSnapshot) {
   const kind = widgetPresentationKind(String(Widget.family || ""));
   if (kind === "unsupported") {
     return (
@@ -48,6 +49,7 @@ function widgetContent(refreshedState?: AppState | null) {
   }
   try {
     const snapshotResult = safelyLoadWidgetSnapshot(() => {
+      if (!refreshedState && preparedSnapshot) return preparedSnapshot;
       const now = Date.now();
       return refreshedState
         ? buildWidgetSnapshot(visibleShipments(refreshedState, now), now)
@@ -145,9 +147,21 @@ async function run() {
     /* Reported as the run's result below. */
   }
   let initialState: AppState | undefined;
+  let preparedSnapshot: WidgetSnapshot | undefined;
   if (bootstrapReady && typeof loadState === "function") {
     try {
       initialState = loadState();
+      if (
+        initialState &&
+        typeof buildWidgetSnapshot === "function" &&
+        typeof visibleShipments === "function"
+      ) {
+        const snapshotNow = Date.now();
+        preparedSnapshot = buildWidgetSnapshot(
+          visibleShipments(initialState, snapshotNow),
+          snapshotNow,
+        );
+      }
     } catch {
       /* Domestic refresh still runs with its own state load. */
     }
@@ -180,9 +194,13 @@ async function run() {
   let result = "bootstrap_failed";
   let extra: DiagnosticDetails = {};
   let level: "info" | "warning" = "warning";
+  let checkpointLookupMs = 0;
   if (bootstrapReady && shouldRefresh && waitMs > 1_000) {
     const refreshStartedAtMs = Date.now();
     let watchState: AppState | undefined;
+    const effectiveWaitMs = typeof widgetRefreshWaitBudgetMs === "function"
+      ? widgetRefreshWaitBudgetMs(waitMs)
+      : Math.max(1, waitMs - 600);
     const outcome = await bestEffortWidgetRefresh(async () => {
       const budget = Math.min(WIDGET_REFRESH_BUDGET_MS, waitMs - 1_000);
       const syncWidgetMeals = async (mealBudgetMs: number): Promise<void> => {
@@ -213,10 +231,19 @@ async function run() {
         await retireCompletedParcelActivities(refreshed.state);
       }
       return summary;
-    }, waitMs);
+    }, effectiveWaitMs);
     if (outcome !== "completed" && outcome !== "partial") {
+      const checkpointStartedAtMs = Date.now();
       let checkpointState: AppState | undefined;
-      if (typeof loadState === "function") {
+      const shouldReadDiskState =
+        !initialState ||
+        (typeof peekStateRevision === "function"
+          ? (() => {
+              const rev = peekStateRevision();
+              return rev === 0 || rev > initialState.revision;
+            })()
+          : true);
+      if (shouldReadDiskState && typeof loadState === "function") {
         try {
           const latestPersisted = loadState();
           if (latestPersisted && (!initialState || latestPersisted.revision > initialState.revision)) {
@@ -226,6 +253,7 @@ async function run() {
           /* Keep watchState or early prepared initialState when disk read is unavailable. */
         }
       }
+      checkpointLookupMs = Math.max(0, Date.now() - checkpointStartedAtMs);
       refreshed.state =
         watchState && (!checkpointState || watchState.revision >= checkpointState.revision)
           ? watchState
@@ -242,9 +270,16 @@ async function run() {
         }
       }
     }
+    const bgMetrics = typeof lastBackgroundRefreshMetrics === "function"
+      ? lastBackgroundRefreshMetrics()
+      : undefined;
+    const totalCheckpointMs = (bgMetrics?.checkpointMs ?? 0) + checkpointLookupMs;
     result = outcome;
     extra = {
       preparationMs,
+      ...(bgMetrics?.accountHttpMs != null ? { accountHttpMs: bgMetrics.accountHttpMs } : {}),
+      ...(bgMetrics?.ownerWaitMs != null ? { ownerWaitMs: bgMetrics.ownerWaitMs } : {}),
+      ...(totalCheckpointMs > 0 || outcome === "timed_out" ? { checkpointMs: totalCheckpointMs } : {}),
       ...(initialState ? { baseRevision: initialState.revision } : {}),
       ...(refreshed.state ? { resultRevision: refreshed.state.revision } : {}),
       ...(outcome === "skipped" ? { skipReason: "active_cross_runtime_refresh" } : {}),
@@ -263,8 +298,19 @@ async function run() {
   // The host destroys this context as soon as the timeline is presented, so the run must be
   // reported before that call, not after it.
   const finalizationStartedAtMs = Date.now();
-  const content = widgetContent(refreshed.state ?? initialState);
-  extra = { ...extra, finalizationMs: Date.now() - finalizationStartedAtMs };
+  const snapshotReused = Boolean(!refreshed.state && preparedSnapshot);
+  const content = widgetContent(
+    snapshotReused ? undefined : (refreshed.state ?? initialState),
+    snapshotReused ? preparedSnapshot : undefined,
+  );
+  const finalizationMs = Date.now() - finalizationStartedAtMs;
+  const publicationBudgetLeftMs = Math.max(0, WIDGET_REFRESH_WAIT_MS - (Date.now() - startedAtMs));
+  extra = {
+    ...extra,
+    ...(preparedSnapshot !== undefined || refreshed.state ? { snapshotReused } : {}),
+    publicationBudgetLeftMs,
+    finalizationMs,
+  };
   finish(result, extra, level);
   flushDiagnostics();
   Widget.present(content, { reloadPolicy: widgetReloadPolicy() });

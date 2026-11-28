@@ -83,9 +83,18 @@ const runtimeState = createSyncRuntimeState();
 type RefreshPhases = {
   preparationMs?: number;
   pendingNotifications?: number;
+  queueMs?: number;
   accountMs?: number;
+  accountHttpMs?: number;
+  retryMs?: number;
+  firstUpdateMs?: number;
+  accountSucceeded?: boolean;
   accountContinued?: boolean;
   enrichmentMs?: number;
+  enrichmentAttempted?: number;
+  enrichmentSucceeded?: number;
+  enrichmentFailed?: number;
+  checkpointMs?: number;
   finalizationMs?: number;
   /**
    * D201 (owner 2026-11-21 「只记失败，成功并入流程终态（推荐）」): the cloud PDD read the refresh made, folded into its
@@ -95,6 +104,18 @@ type RefreshPhases = {
   cloudPddRecords?: number;
   cloudPddChanged?: boolean;
 };
+
+export type BackgroundRefreshMetrics = Readonly<{
+  accountHttpMs?: number;
+  ownerWaitMs?: number;
+  checkpointMs?: number;
+}>;
+
+let latestBackgroundRefreshMetrics: BackgroundRefreshMetrics = {};
+
+export function lastBackgroundRefreshMetrics(): BackgroundRefreshMetrics {
+  return latestBackgroundRefreshMetrics;
+}
 
 export function subscribeRefreshState(listener: (state: AppState) => void): () => void {
   runtimeState.refreshStateListeners.add(listener);
@@ -107,6 +128,9 @@ export function subscribeFullRefreshOutcome(
   runtimeState.fullRefreshOutcomeListeners.add(listener);
   return () => { runtimeState.fullRefreshOutcomeListeners.delete(listener); };
 }
+
+const interactiveAccountCheckpointListeners = new Map<BindingSource, Set<(summary: RefreshSummary) => void>>();
+const interactiveAccountCheckpointLatest = new Map<BindingSource, RefreshSummary>();
 
 async function runFullRefresh(
   source: BindingSource,
@@ -122,9 +146,16 @@ async function runFullRefresh(
   before: LoadedStateSnapshot,
   onAccountPhase?: (summary: RefreshSummary) => void,
   phases: RefreshPhases = {},
+  options: Readonly<{
+    fullRefreshStartedAt?: number;
+    queueOffsetMs?: number;
+    onAccountCheckpoint?: (summary: RefreshSummary) => void;
+    onBackgroundMetric?: (patch: Partial<BackgroundRefreshMetrics>) => void;
+  }> = {},
 ): Promise<RefreshSummary> {
   requireScriptSource(source);
   lease.assertCurrent();
+  const fullRefreshStartedAt = options.fullRefreshStartedAt ?? Date.now();
   const preparationStartedAt = Date.now();
   if (!backgroundHostSafe) {
     await refreshCarrierAuthorityIfNeeded();
@@ -148,15 +179,60 @@ async function runFullRefresh(
   let attempted = 0;
   let succeeded = 0;
   let failed = 0;
+  let enrichmentAttempted = 0;
+  let enrichmentSucceeded = 0;
+  let enrichmentFailed = 0;
   let accountListUpdated = false;
   const cainiaoFollowupIds = new Set<string>();
   const cainiaoListUpdatedIds = new Set<string>();
   let summary: RefreshSummary | undefined;
   const promotedPendingShipmentIds: string[] = [];
 
-  const { checkpoint, projectionCheckpoint } = fullRefreshCheckpoints(
+  const rawCheckpoints = fullRefreshCheckpoints(
     runtimeState, source, flowId, lease, initial, notificationContext,
   );
+  const recordCheckpointTiming = (startedMs: number, committed: AppState) => {
+    const elapsed = Math.max(0, Date.now() - startedMs);
+    phases.checkpointMs = (phases.checkpointMs || 0) + elapsed;
+    options.onBackgroundMetric?.({ checkpointMs: phases.checkpointMs });
+    if (committed.revision > before.state.revision && phases.firstUpdateMs == null) {
+      phases.firstUpdateMs = Math.max(0, Date.now() - fullRefreshStartedAt);
+    }
+  };
+  const checkpoint = Object.assign(
+    (candidate: AppState, mutations: DeferredRouteMutations, stage: string, base?: AppState): AppState => {
+      const cpStartedAt = Date.now();
+      const committed = rawCheckpoints.checkpoint(candidate, mutations, stage, base);
+      recordCheckpointTiming(cpStartedAt, committed);
+      return committed;
+    },
+    {
+      transientManualLease: rawCheckpoints.checkpoint.transientManualLease,
+      batched: (
+        candidate: AppState,
+        mutations: DeferredRouteMutations,
+        stage: string,
+        base?: AppState,
+      ): Promise<AppState> => {
+        const cpStartedAt = Date.now();
+        return rawCheckpoints.checkpoint.batched!(candidate, mutations, stage, base).then((committed) => {
+          recordCheckpointTiming(cpStartedAt, committed);
+          return committed;
+        });
+      },
+    },
+  );
+  const projectionCheckpoint: typeof rawCheckpoints.projectionCheckpoint = (
+    candidate,
+    mutations,
+    stage,
+    guard,
+  ) => {
+    const cpStartedAt = Date.now();
+    const committed = rawCheckpoints.projectionCheckpoint(candidate, mutations, stage, guard);
+    recordCheckpointTiming(cpStartedAt, committed.state);
+    return committed;
+  };
   // 用户 2026-09-27 第二轮清单：识别总时长三端对齐 30 秒。One sync round: the list's recognition before it is stored,
   // the projection passes and the manual rows' recognition all wait on this one budget, each stage still within its
   // own deadline. A waybill left when it runs out stays held (T23) until a later round.
@@ -184,11 +260,22 @@ async function runFullRefresh(
       lease.signal,
       orderMerges,
       recognitionBudget,
+      {
+        queueOffsetMs: options.queueOffsetMs,
+        onAccountHttpTiming: (accountHttpMs) => {
+          phases.accountHttpMs = accountHttpMs;
+          options.onBackgroundMetric?.({ accountHttpMs });
+        },
+      },
     );
     attempted += account.attempted;
     succeeded += account.succeeded;
     failed += account.failed;
     phases.accountMs = Date.now() - accountStartedAt;
+    if (account.timings?.queueMs != null) phases.queueMs = account.timings.queueMs;
+    if (account.timings?.accountHttpMs != null) phases.accountHttpMs = account.timings.accountHttpMs;
+    if (account.timings?.retryMs != null) phases.retryMs = account.timings.retryMs;
+    if (account.attempted > 0) phases.accountSucceeded = account.succeeded > 0;
     phases.accountContinued = account.canContinue;
     if (!account.canContinue) {
       return summary = {
@@ -208,8 +295,23 @@ async function runFullRefresh(
         }
       }
       currentState = checkpoint(account.state, accountMutations, "account_list");
-      logJingDongListRecords(account.parcels, initial, account.state, currentState, flowId, startedAt);
       accountListUpdated = true;
+      if (options.onAccountCheckpoint) {
+        try {
+          options.onAccountCheckpoint({
+            attempted,
+            succeeded,
+            failed,
+            accountListUpdated: true,
+            continuing: !accountListOnly,
+            state: currentState,
+            promotedPendingShipmentIds: [],
+          });
+        } catch {
+          /* UI checkpoint publication must never interrupt refresh execution */
+        }
+      }
+      logJingDongListRecords(account.parcels, initial, account.state, currentState, flowId, startedAt);
       recordNetworkRefreshSuccess("account");
       const appRoutes = account.parcels.flatMap((parcel) => {
         if (!parcel.appRoute) return [];
@@ -303,6 +405,9 @@ async function runFullRefresh(
       attempted += projection.attempted;
       succeeded += projection.succeeded;
       failed += projection.failed;
+      enrichmentAttempted += projection.attempted;
+      enrichmentSucceeded += projection.succeeded;
+      enrichmentFailed += projection.failed;
       currentState = projection.state;
       if (projection.stateChanged) {
         recordAccountOrderProjectionCommits(
@@ -322,7 +427,12 @@ async function runFullRefresh(
           deadlineAtMs: Math.min(enrichmentDeadlineAtMs ?? Infinity, deadlineAfter(8_000)),
           isCurrent: () => lease.isCurrent() && (backgroundHostSafe || projectionSceneActive()) &&
             gatewayCredentialGeneration() === generation,
-          publish: state => runtimeState.publishRefreshState(state),
+          publish: state => {
+            if (state.revision > before.state.revision && phases.firstUpdateMs == null) {
+              phases.firstUpdateMs = Math.max(0, Date.now() - fullRefreshStartedAt);
+            }
+            runtimeState.publishRefreshState(state);
+          },
           assertCurrent: () => lease.assertCurrent(),
           fold: (records, changed) => {
             phases.cloudPddRecords = records;
@@ -346,8 +456,16 @@ async function runFullRefresh(
     attempted += enrichment.attempted;
     succeeded += enrichment.succeeded;
     failed += enrichment.failed;
+    enrichmentAttempted += enrichment.attempted;
+    enrichmentSucceeded += enrichment.succeeded;
+    enrichmentFailed += enrichment.failed;
     promotedPendingShipmentIds.push(...enrichment.promotedPendingShipmentIds);
-    if (!accountListOnly) phases.enrichmentMs = Date.now() - enrichmentStartedAt;
+    if (!accountListOnly) {
+      phases.enrichmentMs = Date.now() - enrichmentStartedAt;
+      phases.enrichmentAttempted = enrichmentAttempted;
+      phases.enrichmentSucceeded = enrichmentSucceeded;
+      phases.enrichmentFailed = enrichmentFailed;
+    }
 
     lease.assertCurrent();
     if (backgroundHostSafe && succeeded > 0) {
@@ -498,12 +616,43 @@ export function refreshAllShipments(
 ): Promise<RefreshSummary> {
   const source = requireScriptSource(sourceOverride || SCRIPT_BINDING_SOURCE);
   const pending = runtimeState.interactiveFullRequests.get(source);
-  if (options.forceManualRefresh && pending) return pending;
+  if (options.forceManualRefresh && pending) {
+    if (options.onAccountCheckpoint) {
+      const committed = interactiveAccountCheckpointLatest.get(source);
+      if (committed) {
+        try { options.onAccountCheckpoint(committed); } catch { /* ignore */ }
+      } else {
+        let listeners = interactiveAccountCheckpointListeners.get(source);
+        if (!listeners) {
+          listeners = new Set();
+          interactiveAccountCheckpointListeners.set(source, listeners);
+        }
+        listeners.add(options.onAccountCheckpoint);
+      }
+    }
+    return pending;
+  }
   let answerAccountPhase: (summary: RefreshSummary) => void = () => {};
   const accountPhase = new Promise<RefreshSummary>((resolve) => { answerAccountPhase = resolve; });
+  if (options.forceManualRefresh) {
+    interactiveAccountCheckpointLatest.delete(source);
+    const listeners = new Set<(summary: RefreshSummary) => void>();
+    if (options.onAccountCheckpoint) listeners.add(options.onAccountCheckpoint);
+    interactiveAccountCheckpointListeners.set(source, listeners);
+  }
   const request = startFullRefresh(source, options.forceManualRefresh
     ? {
         ...options,
+        onAccountCheckpoint: (checkpointSummary) => {
+          interactiveAccountCheckpointLatest.set(source, checkpointSummary);
+          const listeners = interactiveAccountCheckpointListeners.get(source);
+          if (listeners) {
+            for (const listener of listeners) {
+              try { listener(checkpointSummary); } catch { /* ignore */ }
+            }
+            listeners.clear();
+          }
+        },
         onAccountPhase: (summary) => {
           answerAccountPhase(summary);
           options.onAccountPhase?.(summary);
@@ -512,7 +661,11 @@ export function refreshAllShipments(
     : options);
   if (!options.forceManualRefresh) return request;
   const tracked = request.finally(() => {
-    if (runtimeState.interactiveFullRequests.get(source) === tracked) runtimeState.interactiveFullRequests.delete(source);
+    if (runtimeState.interactiveFullRequests.get(source) === tracked) {
+      runtimeState.interactiveFullRequests.delete(source);
+      interactiveAccountCheckpointListeners.delete(source);
+      interactiveAccountCheckpointLatest.delete(source);
+    }
     if (runtimeState.interactiveAccountPhases.get(source)?.completion === tracked) runtimeState.interactiveAccountPhases.delete(source);
   });
   runtimeState.interactiveFullRequests.set(source, tracked);
@@ -556,6 +709,8 @@ async function startFullRefresh(
     accountSourceFollowup?: boolean;
     /** E1: called once when the refresh's account phase is stored and enrichment follows. */
     onAccountPhase?: (summary: RefreshSummary) => void;
+    /** Called immediately once the account_list durable checkpoint commits. */
+    onAccountCheckpoint?: (summary: RefreshSummary) => void;
   } = {},
 ): Promise<RefreshSummary> {
   const source = requireScriptSource(
@@ -564,13 +719,37 @@ async function startFullRefresh(
   // Every full-list entry shares account supplementation; host safety controls WebView and budgets.
   const accountSourceFollowup = !options.accountListOnly;
   const existing = runtimeState.refreshCoordinator.full(source);
-  if (existing) return options.accountListOnly ||
-    (accountSourceFollowup && !runtimeState.accountSourceFullRequests.has(existing)) ||
-    (options.forceManualRefresh && !runtimeState.forcedManualFullRequests.has(existing))
-    ? existing.catch(() => undefined).then(() => startFullRefresh(source, options))
-    : existing;
+  if (existing) {
+    if (options.backgroundHostSafe) {
+      const waitStartedAt = Date.now();
+      latestBackgroundRefreshMetrics = { ownerWaitMs: 0 };
+      if (!options.accountListOnly &&
+          !(accountSourceFollowup && !runtimeState.accountSourceFullRequests.has(existing)) &&
+          !(options.forceManualRefresh && !runtimeState.forcedManualFullRequests.has(existing))) {
+        return existing.finally(() => {
+          latestBackgroundRefreshMetrics = {
+            ...latestBackgroundRefreshMetrics,
+            ownerWaitMs: Math.max(0, Date.now() - waitStartedAt),
+          };
+        });
+      }
+    }
+    return options.accountListOnly ||
+      (accountSourceFollowup && !runtimeState.accountSourceFullRequests.has(existing)) ||
+      (options.forceManualRefresh && !runtimeState.forcedManualFullRequests.has(existing))
+      ? existing.catch(() => undefined).then(() => startFullRefresh(source, options))
+      : existing;
+  }
   const flowId = createDiagnosticFlowId("refresh");
   const startedAt = Date.now();
+  if (options.backgroundHostSafe) {
+    latestBackgroundRefreshMetrics = { ownerWaitMs: 0 };
+  }
+  const updateBackgroundMetric = options.backgroundHostSafe
+    ? (patch: Partial<BackgroundRefreshMetrics>) => {
+        latestBackgroundRefreshMetrics = { ...latestBackgroundRefreshMetrics, ...patch };
+      }
+    : undefined;
   const requestedBudgetMs = Number(options.budgetMs);
   const budgetMs = Number.isFinite(requestedBudgetMs) && requestedBudgetMs > 0
     ? Math.max(1_000, Math.floor(requestedBudgetMs))
@@ -610,6 +789,7 @@ async function startFullRefresh(
     }
   }
   if (!durableLease) {
+    updateBackgroundMetric?.({ ownerWaitMs: Math.max(0, Date.now() - startedAt) });
     const state = loadState(startedAt);
     writeDiagnostic("refresh.skipped", {
       flowId,
@@ -669,6 +849,7 @@ async function startFullRefresh(
     source,
     async (skipRefreshIds, lease) => {
       blockedMs = Math.max(0, Date.now() - startedAt);
+      updateBackgroundMetric?.({ ownerWaitMs: blockedMs });
       return runFullRefresh(
         source,
         deadlineAtMs,
@@ -683,6 +864,12 @@ async function startFullRefresh(
         before,
         options.onAccountPhase,
         phases,
+        {
+          fullRefreshStartedAt: startedAt,
+          queueOffsetMs: blockedMs,
+          onAccountCheckpoint: options.onAccountCheckpoint,
+          onBackgroundMetric: updateBackgroundMetric,
+        },
       );
     },
     (detail) => detail.refreshed,

@@ -152,7 +152,7 @@ public final class ExpressNotifications {
      */
     public static boolean shouldPostUpdate(ExpressItem previous, ExpressItem current) {
         if (previous == null || current == null) return false;
-        if (isFrozenJingDong(previous)) return false;
+        if (isFrozenSigned(previous)) return false;
         return shouldPostUpdate(
                 previous.semantic, notificationTitle(previous),
                 ExpressTimeline.displayHeadline(previous),
@@ -164,23 +164,28 @@ public final class ExpressNotifications {
 
     /**
      * 用户定 2026-09-25（方案 B）：账号订单投影后并进已有运单行的那一轮只看展示状态——状态变了才通知，更新的事件
-     * 配上换了的文案不算（Pixel 上已签收的圆通运单行并进同样已签收的京东订单，被当成新事件推了一遍）。冻结京东件的
+     * 配上换了的文案不算（Pixel 上已签收的圆通运单行并进同样已签收的京东订单，被当成新事件推了一遍）。已签收冻结
      * 规则照旧。{@code current} 是这一行合并后在列表和通知里显示的样子。
      */
     public static boolean shouldPostStatusChange(ExpressItem previous, ExpressItem current) {
         if (previous == null || current == null) return false;
-        if (isFrozenJingDong(previous)) return false;
+        if (isFrozenSigned(previous)) return false;
         return previous.semantic != current.semantic;
     }
 
     /**
-     * iOS isFrozenJingDongShipment 同口径：京东来源、已投影出真实运单（或本来就不是账号订单）、
-     * 且已签收的件就此冻结，之后任何改写都不再通知。
+     * Owner 2026-11-29 (A4, four-client parity, extending 2026-09-26 JD freeze to all carriers):
+     * any signed parcel with a real waybill (not an unprojected account order) is frozen for
+     * ordinary status notifications.
      */
-    public static boolean isFrozenJingDong(ExpressItem item) {
-        return item != null && item.isJingDongSource()
+    public static boolean isFrozenSigned(ExpressItem item) {
+        return item != null
                 && (!item.isAccountOrder() || !item.projectedWaybill.isEmpty())
                 && item.semantic == StatusSemantic.COMPLETED;
+    }
+
+    public static boolean isFrozenJingDong(ExpressItem item) {
+        return item != null && item.isJingDongSource() && isFrozenSigned(item);
     }
 
     static boolean shouldPostUpdate(

@@ -23,7 +23,7 @@ final class ExpressLivePresentation {
         capsule = label + " " + count;
         boolean waiting = primary.semantic == StatusSemantic.WAITING_PICKUP;
         smallIcon = waiting ? R.drawable.ic_live_package : R.drawable.ic_live_delivery;
-        accent = ExpressStatusColors.accent(primary.semantic, label, dark);
+        accent = ExpressStatusColors.capsule(primary.semantic, label, dark);
         String company = primary.displayCarrierLabel();
         String waybill = primary.displayWaybill();
         String suffix = waybill.length() <= 4 ? waybill : waybill.substring(waybill.length() - 4);

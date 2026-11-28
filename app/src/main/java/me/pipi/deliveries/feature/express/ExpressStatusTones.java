@@ -9,19 +9,19 @@ final class ExpressStatusTones {
 
     static int capsule(String label, boolean dark) {
         return switch (label) {
-            case "已下单" -> dark ? 0xFF00ACC1 : 0xFF00BCD4;
-            case "已发货" -> dark ? 0xFF039BE5 : 0xFF03A9F4;
-            case "已揽件" -> dark ? 0xFF1E88E5 : 0xFF2196F3;
-            case "运输中" -> dark ? 0xFF26A69A : 0xFF26A69A;
-            case "清关中" -> dark ? 0xFF00796B : 0xFF00796B;
-            case "待派送" -> dark ? 0xFFFFB300 : 0xFFFFC107;
-            case "派送中" -> dark ? 0xFFFB8C00 : 0xFFFF9800;
-            case "待取件" -> dark ? 0xFFF4511E : 0xFFFF5722;
-            case "已签收" -> dark ? 0xFF607D8B : 0xFF78909C;
-            case "已完成" -> dark ? 0xFF546E7A : 0xFF607D8B;
-            case "异常件" -> dark ? 0xFFE53935 : 0xFFF44336;
-            case "已取消" -> dark ? 0xFFA84E4E : 0xFFC06060;
-            case "暂无状态" -> dark ? 0xFF757575 : 0xFFBDBDBD;
+            case "已下单" -> dark ? 0xFF00A5BA : 0xFF00A7BF;
+            case "已发货" -> dark ? 0xFF0094DE : 0xFF0095DE;
+            case "已揽件" -> dark ? 0xFF1382DE : 0xFF0083DF;
+            case "运输中" -> dark ? 0xFF1A9F94 : 0xFF009388;
+            case "清关中" -> dark ? 0xFF007466 : 0xFF006B5E;
+            case "待派送" -> dark ? 0xFFF6AA00 : 0xFFE5A800;
+            case "派送中" -> dark ? 0xFFF38400 : 0xFFE78200;
+            case "待取件" -> dark ? 0xFFEC4912 : 0xFFE94000;
+            case "已签收" -> dark ? 0xFF5B7885 : 0xFF677F8A;
+            case "已完成" -> dark ? 0xFF4F6975 : 0xFF516E7C;
+            case "异常件" -> dark ? 0xFFDE312F : 0xFFDF2B22;
+            case "已取消" -> dark ? 0xFFA24949 : 0xFFAE5051;
+            case "暂无状态" -> dark ? 0xFF707070 : 0xFFA6A6A6;
             default -> 0;
         };
     }

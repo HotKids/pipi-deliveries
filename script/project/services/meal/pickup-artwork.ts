@@ -87,10 +87,8 @@ export function resolvePickupVisualStyle(
     artworkAsset,
     stickerAsset,
     stickerScale: stickerScale(assets.stickerScale),
-    buttonColor: rgbHex(button),
-    buttonForegroundColor: computeLuminance(button) > 0.52
-      ? "#000000"
-      : "#FFFFFF",
+    buttonColor: rgbHex(clampCapsuleBackground(button)),
+    buttonForegroundColor: "#FFFFFF",
     codeColor: rgbHex(code),
     gradientStartColor: rgbHex(alphaBlend(card, CARD_GRADIENT_START)),
     gradientEndColor: rgbHex(alphaBlend(card, CARD_GRADIENT_END)),
@@ -332,7 +330,60 @@ function alphaBlend(foreground: number, background: number): number {
   return 0xff000000 + red * 0x10000 + green * 0x100 + blue
 }
 
-function computeLuminance(color: number): number {
+export const MAX_CAPSULE_LUMINANCE = 0.4857
+
+export function clampCapsuleBackground(color: number): number {
+  const opaque = 0xff000000 + (channel(color, 16) * 0x10000) + (channel(color, 8) * 0x100) + channel(color, 0)
+  if (computeLuminance(opaque) <= MAX_CAPSULE_LUMINANCE) return opaque
+  const lr = linearize(channel(opaque, 16) / 255)
+  const lg = linearize(channel(opaque, 8) / 255)
+  const lb = linearize(channel(opaque, 0) / 255)
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb)
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb)
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb)
+  const okL = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+  const okA = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+  const okB = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+  let lo = 0
+  let hi = okL
+  for (let step = 0; step < 32; step++) {
+    const mid = (lo + hi) * 0.5
+    if (computeLuminance(oklabToOpaqueArgb(mid, okA, okB)) <= MAX_CAPSULE_LUMINANCE) {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  return oklabToOpaqueArgb(lo, okA, okB)
+}
+
+export function clampCapsuleBackgroundHex(hex: string): string {
+  const parsed = androidColor(hex, 0xff000000)
+  return rgbHex(clampCapsuleBackground(parsed))
+}
+
+function oklabToOpaqueArgb(okL: number, okA: number, okB: number): number {
+  const lRoot = Math.max(0, okL + 0.3963377774 * okA + 0.2158037573 * okB)
+  const mRoot = Math.max(0, okL - 0.1055613458 * okA - 0.0638541728 * okB)
+  const sRoot = Math.max(0, okL - 0.0894841775 * okA - 1.2914855480 * okB)
+  const l = lRoot * lRoot * lRoot
+  const m = mRoot * mRoot * mRoot
+  const s = sRoot * sRoot * sRoot
+  const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s
+  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s
+  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+  return 0xff000000 + linearToSrgbByte(lr) * 0x10000 + linearToSrgbByte(lg) * 0x100 + linearToSrgbByte(lb)
+}
+
+function linearToSrgbByte(linearChannel: number): number {
+  const clamped = Math.max(0, Math.min(1, linearChannel))
+  const srgb = clamped <= 0.0031308
+    ? 12.92 * clamped
+    : 1.055 * (clamped ** (1 / 2.4)) - 0.055
+  return Math.min(255, Math.max(0, Math.round(srgb * 255)))
+}
+
+export function computeLuminance(color: number): number {
   const red = linearize(channel(color, 16) / 255)
   const green = linearize(channel(color, 8) / 255)
   const blue = linearize(channel(color, 0) / 255)
@@ -340,7 +391,7 @@ function computeLuminance(color: number): number {
 }
 
 function linearize(component: number): number {
-  return component <= 0.03928
+  return component <= 0.04045
     ? component / 12.92
     : ((component + 0.055) / 1.055) ** 2.4
 }

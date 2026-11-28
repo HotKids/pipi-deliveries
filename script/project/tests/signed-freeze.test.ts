@@ -456,6 +456,7 @@ test("a hard-frozen sign-off still recognises its carrier and requests nothing e
   const stored = persist(manual);
   forceCompleteShipment(stored.identity.id, now);
   now = NOW + FORCED_COMPLETION_REFRESH_WINDOW_MS;
+  setDiagnosticsEnabled(true);
   const frozen = loadState(now).shipments[0]!;
   assert.equal(signedRefreshFrozen(frozen, now), true, "hard-frozen 72 hours after the click");
   seedRecognizedCarriers({ [waybill]: "ZTO" }, now);

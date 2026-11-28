@@ -319,4 +319,36 @@ recordShipmentChange(
 assert.equal(scheduled.length, 6);
 assert.equal(scheduled[5]?.iconName, null);
 
+// Owner 2026-11-29 (A4, four-client parity): a signed parcel with a real waybill across ANY carrier
+// (such as J&T JT5551805700314 on CaiNiao / manual) stays frozen when a later poll brings a newer track timestamp.
+saveNotificationStatuses(["COMPLETED"], 107);
+const signedJt = {
+  ...shipment("COMPLETED", "快件已签收"),
+  identity: {
+    ...shipment("COMPLETED", "快件已签收").identity,
+    id: "JT5551805700314",
+    sourceId: "JT5551805700314",
+    courierCode: "JTSD",
+    companyName: "极兔速递",
+    sourceProvider: "CaiNiao",
+  },
+  timeline: {
+    ...shipment("COMPLETED", "快件已签收").timeline,
+    waybill: "JT5551805700314",
+    statusEventAtMs: 1_795_800_000_000,
+    latestDetail: "快件已签收",
+    tracks: [{ time: "2026-11-28 18:00:00", timeMs: 1_795_800_000_000, detail: "快件已签收" }],
+  },
+};
+const signedJtLater = {
+  ...signedJt,
+  timeline: {
+    ...signedJt.timeline,
+    statusEventAtMs: 1_795_803_600_000,
+    latestDetail: "已签收，签收人凭取货码签收",
+    tracks: [{ time: "2026-11-28 19:00:00", timeMs: 1_795_803_600_000, detail: "已签收，签收人凭取货码签收" }],
+  },
+};
+assert.equal(shipmentNotificationEvent(signedJt, signedJtLater), null, "signed J&T parcel never re-notifies on newer track timestamp");
+
 console.log("notification preference and filtering tests passed");

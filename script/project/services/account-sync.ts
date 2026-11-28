@@ -69,11 +69,20 @@ import type { CarrierNormalization } from "./carrier-normalization";
 import { enhanceAccountParcels, enhancementPhone, withCurrentAccountEnhancement } from "./enhanced-account";
 import { accountParcelWithProjectionReference } from "./account-order-reference";
 
+export type AccountListPhaseTimings = {
+  queueMs?: number;
+  accountHttpMs?: number;
+  retryMs?: number;
+};
+
 export type AccountParcelFetchResult = Readonly<{
   parcels: readonly AccountParcelDto[];
   rawRecords: number;
   rejectedRecords: number;
   cachedEnhancements?: readonly AccountParcelDto[];
+  queueMs?: number;
+  accountHttpMs?: number;
+  retryMs?: number;
 }>;
 
 function accountApi(deadlineAtMs?: number, signal?: AbortSignal, onQueryAttempted?: (authorized: boolean) => void,
@@ -308,7 +317,13 @@ export async function fetchAccountParcels(
    */
   recognitionBudget: CarrierRecognitionBudget = new CarrierRecognitionBudget(),
   cachedShipments: readonly Shipment[] = [],
-  diagnosticContext: { flowId?: string; trigger?: string } = {},
+  diagnosticContext: {
+    flowId?: string;
+    trigger?: string;
+    queueOffsetMs?: number;
+    timings?: AccountListPhaseTimings;
+    onAccountHttpTiming?: (accountHttpMs: number) => void;
+  } = {},
 ): Promise<AccountParcelFetchResult> {
   requireScriptSource(source);
   assertWithinDeadline(requestDeadlineAtMs);
@@ -316,11 +331,47 @@ export async function fetchAccountParcels(
   if (!boundPhones.length) {
     return { parcels: [], rawRecords: 0, rejectedRecords: 0 };
   }
-  const response = await accountApi(requestDeadlineAtMs, signal).sync({
-    source: SCRIPT_BINDING_SOURCE,
-    identity: loadAccountIdentity(SCRIPT_BINDING_SOURCE),
-    phones: boundPhones,
-  });
+  const enteredAtMs = Date.now();
+  const baseQueueMs = Math.max(0, Math.round(diagnosticContext.queueOffsetMs || 0));
+  let httpStartedAtMs: number | undefined;
+  let response: Awaited<ReturnType<AccountApi["sync"]>>;
+  try {
+    response = await accountApi(
+      requestDeadlineAtMs,
+      signal,
+      undefined,
+      () => {
+        httpStartedAtMs = Date.now();
+        if (diagnosticContext.timings) {
+          diagnosticContext.timings.queueMs = baseQueueMs + Math.max(0, httpStartedAtMs - enteredAtMs);
+        }
+      },
+    ).sync({
+      source: SCRIPT_BINDING_SOURCE,
+      identity: loadAccountIdentity(SCRIPT_BINDING_SOURCE),
+      phones: boundPhones,
+    });
+  } catch (error) {
+    const failedAtMs = Date.now();
+    const queueMs = baseQueueMs + Math.max(0, (httpStartedAtMs ?? failedAtMs) - enteredAtMs);
+    const accountHttpMs = httpStartedAtMs == null ? 0 : Math.max(0, failedAtMs - httpStartedAtMs);
+    if (diagnosticContext.timings) {
+      diagnosticContext.timings.queueMs = queueMs;
+      diagnosticContext.timings.accountHttpMs = accountHttpMs;
+      diagnosticContext.timings.retryMs = 0;
+    }
+    diagnosticContext.onAccountHttpTiming?.(accountHttpMs);
+    throw error;
+  }
+  const httpEndedAtMs = Date.now();
+  const queueMs = baseQueueMs + Math.max(0, (httpStartedAtMs ?? httpEndedAtMs) - enteredAtMs);
+  const accountHttpMs = Math.max(0, httpEndedAtMs - (httpStartedAtMs ?? enteredAtMs));
+  if (diagnosticContext.timings) {
+    diagnosticContext.timings.queueMs = queueMs;
+    diagnosticContext.timings.accountHttpMs = accountHttpMs;
+  }
+  diagnosticContext.onAccountHttpTiming?.(accountHttpMs);
+  const recognitionBeforeMs = recognitionBudget.remainingAt(httpEndedAtMs);
   const parsed = parseAccountSyncResult(SCRIPT_BINDING_SOURCE, response);
   const freshIds = new Set(parsed.parcels.map(parcel => parcel.ownerId));
   const cachedOrders = cachedEnhancementParcels(cachedShipments, bindings, freshIds);
@@ -328,8 +379,9 @@ export async function fetchAccountParcels(
     const current = withCurrentAccountEnhancement(parcel, bindings);
     return current.enhancedMode ? accountParcelWithExistingProjection(current, cachedShipments) : current;
   });
+  const { queueOffsetMs: _q, timings: _t, onAccountHttpTiming: _h, ...enhanceDiagnostics } = diagnosticContext;
   const parcels = await enhanceAccountParcels(references, bindings,
-    { purpose: "waybill", deadlineAtMs: requestDeadlineAtMs, signal, ...diagnosticContext });
+    { purpose: "waybill", deadlineAtMs: requestDeadlineAtMs, signal, ...enhanceDiagnostics });
   // 用户 2026-09-27 第二轮清单：截断排后。A waybill cut off in an earlier round is recognised after the others;
   // the list keeps its own order.
   const recognitionOrder = truncatedCarrierRecognitionLast(
@@ -343,11 +395,18 @@ export async function fetchAccountParcels(
       budget: recognitionBudget,
     });
   }
+  const retryMs = Math.max(0, recognitionBeforeMs - recognitionBudget.remainingAt(Date.now()));
+  if (diagnosticContext.timings) {
+    diagnosticContext.timings.retryMs = retryMs;
+  }
   return {
     parcels: parcels.slice(0, parsed.parcels.length),
     rawRecords: parsed.rawRecords,
     rejectedRecords: parsed.rejectedRecords,
     cachedEnhancements: parcels.slice(parsed.parcels.length),
+    queueMs,
+    accountHttpMs,
+    retryMs,
   };
 }
 

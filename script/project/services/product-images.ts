@@ -31,7 +31,9 @@ async function decode(data: Data, signal: AbortSignal, details: DiagnosticDetail
     width: THUMBNAIL_EDGE,
     height: THUMBNAIL_EDGE,
   }) || null;
-  details.loadDurationMs = Date.now() - decodeStartedAt;
+  const decodeElapsedMs = Math.max(0, Date.now() - decodeStartedAt);
+  details.loadDurationMs = decodeElapsedMs;
+  details.decodeMs = (details.decodeMs || 0) + decodeElapsedMs;
   if (!image) details.result = "decode_failed";
   return image;
 }
@@ -47,15 +49,21 @@ async function cached(path: string, signal: AbortSignal, details: DiagnosticDeta
   try {
     const stat = await FileManager.stat(path);
     if (signal.aborted || stat.type !== "file" || stat.size <= 0 ||
-        stat.size > MAX_IMAGE_BYTES || await FileManager.isLink(path)) return null;
+        stat.size > MAX_IMAGE_BYTES || await FileManager.isLink(path)) {
+      details.cacheLookupMs = (details.cacheLookupMs || 0) + Math.max(0, Date.now() - readStartedAt);
+      return null;
+    }
     const data = await FileManager.readAsData(path);
-    details.readDurationMs = Date.now() - readStartedAt;
+    const lookupElapsedMs = Math.max(0, Date.now() - readStartedAt);
+    details.readDurationMs = lookupElapsedMs;
+    details.cacheLookupMs = (details.cacheLookupMs || 0) + lookupElapsedMs;
     let image: UIImage | null = null;
     try { image = await decode(data, signal, details); }
     catch { /* A corrupt encoded cache is replaced by the next successful download. */ }
     if (!image && !signal.aborted) await FileManager.remove(path);
     return image ? { image, data } : null;
   } catch {
+    details.cacheLookupMs = (details.cacheLookupMs || 0) + Math.max(0, Date.now() - readStartedAt);
     return null;
   }
 }
@@ -130,69 +138,74 @@ function persistRecordImage(path: string, data: Data, owner: ImageOwner): void {
 }
 
 async function download(url: string, controller: AbortController, details: DiagnosticDetails): Promise<Data | null> {
+  const networkStartedAt = Date.now();
   details.stage = "request";
   details.result = "failed";
   const visited = new Set([url]);
   let redirects = 0, rejectedRedirect = false;
-  const response = await fetch(url, {
-    timeout: TIMEOUT_MS / 1000,
-    signal: controller.signal,
-    headers: {
-      Accept: "image/jpeg,image/png,image/webp,image/gif",
-      "Accept-Encoding": "identity",
-    },
-    handleRedirect: async (request) => {
-      const target = allowedProductImageURL(request.url.trim());
-      if (controller.signal.aborted || !target || visited.has(target) || ++redirects > MAX_REDIRECTS) {
-        rejectedRedirect = true;
-        details.result = "redirect_rejected";
-        return null;
-      }
-      visited.add(target);
-      return { ...request, url: target, method: "GET", body: undefined, cookies: [], headers: {
+  try {
+    const response = await fetch(url, {
+      timeout: TIMEOUT_MS / 1000,
+      signal: controller.signal,
+      headers: {
         Accept: "image/jpeg,image/png,image/webp,image/gif",
         "Accept-Encoding": "identity",
-      } };
-    },
-  });
-  details.stage = "response";
-  details.httpStatus = response.status;
-  const mime = (response.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
-  const length = response.headers.get("content-length");
-  const expected = response.expectedContentLength;
-  const finalURL = allowedProductImageURL(response.url.trim());
-  if (controller.signal.aborted || rejectedRedirect || !response.ok ||
-      !finalURL || !visited.has(finalURL) ||
-      !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(mime) ||
-      (length != null && (!/^\d+$/.test(length.trim()) || Number(length) > MAX_IMAGE_BYTES)) ||
-      (expected != null && expected >= 0 && expected > MAX_IMAGE_BYTES)) {
-    details.result = rejectedRedirect || !finalURL || !visited.has(finalURL) ? "redirect_rejected"
-      : !response.ok ? "http_error"
-        : !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(mime) ? "unsupported_type" : "body_limit";
-    controller.abort();
-    return null;
-  }
-  const reader = response.dataStream.getReader();
-  details.stage = "body";
-  const data = Data.fromIntArray([]);
-  try {
-    while (!controller.signal.aborted) {
-      const { done, value } = await reader.read();
-      if (done) {
-        if (!data.size) details.result = "empty_body";
-        return data.size > 0 ? data : null;
-      }
-      if (!value || data.size + value.size > MAX_IMAGE_BYTES) {
-        details.result = "body_limit";
-        controller.abort();
-        return null;
-      }
-      data.append(value);
+      },
+      handleRedirect: async (request) => {
+        const target = allowedProductImageURL(request.url.trim());
+        if (controller.signal.aborted || !target || visited.has(target) || ++redirects > MAX_REDIRECTS) {
+          rejectedRedirect = true;
+          details.result = "redirect_rejected";
+          return null;
+        }
+        visited.add(target);
+        return { ...request, url: target, method: "GET", body: undefined, cookies: [], headers: {
+          Accept: "image/jpeg,image/png,image/webp,image/gif",
+          "Accept-Encoding": "identity",
+        } };
+      },
+    });
+    details.stage = "response";
+    details.httpStatus = response.status;
+    const mime = (response.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+    const length = response.headers.get("content-length");
+    const expected = response.expectedContentLength;
+    const finalURL = allowedProductImageURL(response.url.trim());
+    if (controller.signal.aborted || rejectedRedirect || !response.ok ||
+        !finalURL || !visited.has(finalURL) ||
+        !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(mime) ||
+        (length != null && (!/^\d+$/.test(length.trim()) || Number(length) > MAX_IMAGE_BYTES)) ||
+        (expected != null && expected >= 0 && expected > MAX_IMAGE_BYTES)) {
+      details.result = rejectedRedirect || !finalURL || !visited.has(finalURL) ? "redirect_rejected"
+        : !response.ok ? "http_error"
+          : !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(mime) ? "unsupported_type" : "body_limit";
+      controller.abort();
+      return null;
     }
-    return null;
+    const reader = response.dataStream.getReader();
+    details.stage = "body";
+    const data = Data.fromIntArray([]);
+    try {
+      while (!controller.signal.aborted) {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (!data.size) details.result = "empty_body";
+          return data.size > 0 ? data : null;
+        }
+        if (!value || data.size + value.size > MAX_IMAGE_BYTES) {
+          details.result = "body_limit";
+          controller.abort();
+          return null;
+        }
+        data.append(value);
+      }
+      return null;
+    } finally {
+      void reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
   } finally {
-    void reader.cancel().catch(() => {});
-    reader.releaseLock();
+    details.networkMs = Math.max(0, Date.now() - networkStartedAt);
   }
 }
 
@@ -302,7 +315,12 @@ export async function warmCachedProductImage(
 }
 
 /** Product images are optional; cancellation and every validation failure return null. */
-export async function loadProductImage(value: string, signal?: AbortSignal, owner?: ImageOwner): Promise<UIImage | null> {
+export async function loadProductImage(
+  value: string,
+  signal?: AbortSignal,
+  owner?: ImageOwner,
+  diagnosticIdentity?: DiagnosticDetails,
+): Promise<UIImage | null> {
   if (signal?.aborted || !retained(owner)) return null;
   const remembered = owner ? cachedProductImage(owner.key) : null;
   if (remembered) return remembered;
@@ -313,11 +331,15 @@ export async function loadProductImage(value: string, signal?: AbortSignal, owne
   }
   const url = allowedProductImageURL(value.trim());
   if (!url && !owner) {
-    writeDiagnostic("product.image.completed", { stage: "validation", result: "invalid_url" }, "warning");
+    writeDiagnostic("product.image.completed", {
+      ...(diagnosticIdentity || {}),
+      stage: "validation",
+      result: "invalid_url",
+    }, "warning");
     return null;
   }
   const startedAt = Date.now();
-  const details: DiagnosticDetails = { stage: "cache", result: "failed" };
+  const details: DiagnosticDetails = { ...(diagnosticIdentity || {}), stage: "cache", result: "failed" };
   let timedOut = false;
   const controller = new AbortController();
   const abort = () => controller.abort();

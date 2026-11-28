@@ -1,7 +1,7 @@
 /** Account list synchronization, parcel owner merging, and phone binding operations. */
 import type { AbortSignal } from "scripting";
 import type { AccountBinding, AppState, BindingSource, Shipment } from "../../models";
-import { accountParcelWithExistingProjection, fetchAccountParcels, parcelToShipment, applyEnhancementMetadata, withListStructuredSemantic, verifyAccountBinding } from "../account-sync";
+import { accountParcelWithExistingProjection, fetchAccountParcels, parcelToShipment, applyEnhancementMetadata, withListStructuredSemantic, verifyAccountBinding, type AccountListPhaseTimings } from "../account-sync";
 import type { AccountParcelDto } from "../account-parser";
 import { EnhancementUnbindUnavailable } from "../enhancement-unsubscribe";
 import { absorbHistoricalShipment, absorbManualShipment, accountShipmentIsSupersededRecord, accountShipmentReusesWaybill, applyAccountShipment, automaticBindingIdentityOf, automaticSourceOf, displayWaybill, isHistoricalAccountDuplicate, manualShipmentReusedBy, reusedWaybillShipment, recordAutomaticOwnerRefresh, sameCanonicalWaybill } from "../shipment-policy";
@@ -262,6 +262,10 @@ export async function synchronizeAccountList(
   orderMerges?: Map<string, string[]>,
   /** The sync round's recognition wait (用户 2026-09-27 第二轮清单：识别总时长三端对齐 30 秒). */
   recognitionBudget: CarrierRecognitionBudget = new CarrierRecognitionBudget(),
+  timingOptions: Readonly<{
+    queueOffsetMs?: number;
+    onAccountHttpTiming?: (accountHttpMs: number) => void;
+  }> = {},
 ): Promise<{
   state: AppState;
   parcels: readonly AccountParcelDto[];
@@ -270,6 +274,7 @@ export async function synchronizeAccountList(
   succeeded: number;
   failed: number;
   canContinue: boolean;
+  timings?: AccountListPhaseTimings;
 }> {
   const sourceBindings = bindingsForSource(state, source);
   if (!sourceBindings.length) {
@@ -288,6 +293,9 @@ export async function synchronizeAccountList(
   let failed = 0;
   let shipments = [...state.shipments];
   const startedAt = Date.now();
+  const listTimings: AccountListPhaseTimings = {
+    queueMs: Math.max(0, Math.round(timingOptions.queueOffsetMs || 0)),
+  };
   const listDeadlineAtMs = accountChildDeadline(
     deadlineAtMs,
     ACCOUNT_LIST_BUDGET_MS,
@@ -307,7 +315,9 @@ export async function synchronizeAccountList(
     // D224 (D3): a cancellation by the parent refresh is an expected end, recorded as INFO.
     const listCancelled = openStageCancellationEnd(flowId, signal, () => writeDiagnostic("account.sync.failed", {
       flowId, source, stage: "account_list", durationMs: Date.now() - startedAt,
-      budgetMs: stageBudgetMs(listDeadlineAtMs, startedAt), result: "failed", errorCategory: "cancelled",
+      budgetMs: stageBudgetMs(listDeadlineAtMs, startedAt),
+      ...listTimings,
+      result: "failed", errorCategory: "cancelled",
       // D175 (D20): the same fixed code Pipi's account flow writes for a cancelled list stage.
       failureCode: "cancelled",
     }, "info"));
@@ -322,7 +332,12 @@ export async function synchronizeAccountList(
       signal,
       recognitionBudget,
       state.shipments,
-      { flowId },
+      {
+        flowId,
+        queueOffsetMs: timingOptions.queueOffsetMs,
+        timings: listTimings,
+        onAccountHttpTiming: timingOptions.onAccountHttpTiming,
+      },
     ).catch((error: unknown) => {
       endCancelledList();
       throw error;
@@ -354,6 +369,7 @@ export async function synchronizeAccountList(
         stage: "account_list",
         durationMs: Date.now() - startedAt,
         budgetMs: stageBudgetMs(listDeadlineAtMs, startedAt),
+        ...listTimings,
         result: canContinue ? "cached_fallback" : "failed",
         // D175 (D20): the condition as Pipi's account flow names it, with the Worker's own code as workerError.
         ...accountListFailureDetails(error),
@@ -372,6 +388,7 @@ export async function synchronizeAccountList(
       succeeded: 0,
       failed,
       canContinue,
+      timings: listTimings,
     };
   }
   const parcels = fetched.parcels;
@@ -388,6 +405,7 @@ export async function synchronizeAccountList(
     result: "succeeded",
     durationMs: Date.now() - startedAt,
     budgetMs: stageBudgetMs(listDeadlineAtMs, startedAt),
+    ...listTimings,
     rawRecords: fetched.rawRecords,
     records: parcels.length,
     rejectedRecords: fetched.rejectedRecords,
@@ -454,6 +472,7 @@ export async function synchronizeAccountList(
     succeeded,
     failed,
     canContinue: true,
+    timings: listTimings,
   };
 }
 

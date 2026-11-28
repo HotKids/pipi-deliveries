@@ -402,7 +402,8 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
     if (typeof synchronizeParcelCloudRecords !== "function") return;
     try {
       await synchronizeParcelCloudRecords();
-      if (typeof loadAppState === "function") {
+      const diskRevision = typeof peekStateRevision === "function" ? peekStateRevision() : 0;
+      if (typeof loadAppState === "function" && (diskRevision === 0 || diskRevision > revision.current)) {
         const next = await loadAppState();
         applyState(next);
       }
@@ -595,12 +596,15 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
         }
         const foregroundStartedAt = Date.now();
         try {
-          if (peekStateRevision() > revision.current) {
+          const persistedRevision = peekStateRevision();
+          if (persistedRevision > revision.current) {
+            const readStartedAt = Date.now();
             void loadAppState().then(next => {
+              const readDurationMs = Math.max(0, Date.now() - readStartedAt);
               if (mounted) applyState(next);
               // D101: the return to the foreground read a newer revision another runtime wrote.
               writeDiagnostic("app.foreground.completed", { result: "reloaded",
-                durationMs: Date.now() - foregroundStartedAt, ...diagnosticState(next) });
+                readDurationMs, durationMs: Date.now() - foregroundStartedAt, ...diagnosticState(next) });
             }).catch((error) => {
               if (mounted) writeDiagnostic("app.shortcut.resume.failed", diagnosticErrorDetails(error), "warning");
             });
@@ -611,7 +615,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
           // D101: a return that found the stored state current and reconciled the activities; written when its
           // outcome (a pending Shortcut lookup or none) changes.
           const outcome = lookup ? "shortcut_lookup" : "reconciled";
-          if (peekStateRevision() <= revision.current && changedSinceLastLogged("app.foreground", outcome)) {
+          if (persistedRevision <= revision.current && changedSinceLastLogged("app.foreground", outcome)) {
             writeDiagnostic("app.foreground.completed", { result: outcome,
               durationMs: Date.now() - foregroundStartedAt });
           }

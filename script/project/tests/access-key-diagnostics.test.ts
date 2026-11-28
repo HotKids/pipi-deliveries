@@ -109,6 +109,7 @@ assert.deepEqual(events(), ["warning gateway.credential.missing absent"]);
 assert.equal(typeof memory.get(REPORT_KEY), "string");
 assert.ok(!String(memory.get(REPORT_KEY)).includes(ACCESS_KEY));
 clock += REPEAT_RELOG_MS + 1;
+setDiagnosticsEnabled(true);
 const laterRuntime = await import("../services/credentials.ts?runtime=later");
 laterRuntime.gatewayCredentialStatus();
 assert.deepEqual(events(), ["warning gateway.credential.missing absent", "warning gateway.credential.missing absent"],

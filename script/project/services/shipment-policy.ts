@@ -432,6 +432,20 @@ export function isFrozenJingDongShipment(
   );
 }
 
+/**
+ * Owner 2026-11-29 (A4, four-client parity, extending 2026-09-26 JD notification freeze to all
+ * carriers): any signed parcel with a real waybill never fires repeat ordinary status notifications.
+ */
+export function isFrozenSignedNotification(
+  shipment: Shipment | undefined,
+): boolean {
+  return Boolean(
+    shipment &&
+    !unprojectedAccountOrder(shipment) &&
+    shipment.timeline.semantic === "COMPLETED",
+  );
+}
+
 export function forcedCompletedAt(shipment: Shipment): number {
   const value = Number(shipment.forcedCompletedAtMs);
   return Number.isFinite(value) && value > 0 ? value : 0;

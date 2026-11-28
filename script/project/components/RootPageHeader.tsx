@@ -1,4 +1,4 @@
-import { HStack, List, Spacer, Text, VStack, ZStack, type ListProps, type VirtualNode } from "scripting";
+import { HStack, List, Spacer, Text, VStack, ZStack, useCallback, useMemo, useRef, type ListProps, type VirtualNode } from "scripting";
 import { ROOT_PAGE_BG, RoundButton, TAB_FAB_PADDING } from "./TabFloatingActionButton";
 
 export const ROOT_PAGE_MARGIN = 20;
@@ -49,6 +49,26 @@ export function RootTabList({
   onListScrollSettled?: (moving: boolean) => void;
   children?: ListProps["children"];
 }) {
+  const onListScrollSettledRef = useRef(onListScrollSettled);
+  onListScrollSettledRef.current = onListScrollSettled;
+  const movingRef = useRef(false);
+  const handleScrollPhaseChange = useCallback((_: unknown, phase: string) => {
+    const moving = phase !== "idle";
+    if (movingRef.current === moving) return;
+    movingRef.current = moving;
+    onListScrollSettledRef.current?.(moving);
+  }, []);
+  const contentMargins = useMemo(
+    () =>
+      bottomInset === undefined
+        ? ({ edges: "top" as const, insets: 0, placement: "scrollContent" as const })
+        : ({ edges: "vertical" as const, insets: { top: 0, bottom: bottomInset, leading: 0, trailing: 0 }, placement: "scrollContent" as const }),
+    [bottomInset],
+  );
+  const listOverlay = useMemo(
+    () => (emptyState ? { alignment: "center" as const, content: emptyState } : undefined),
+    [emptyState],
+  );
   return (
     <ZStack alignment="top" frame={{ maxWidth: "infinity", maxHeight: "infinity" }}>
       <VStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }} background={ROOT_PAGE_BG} ignoresSafeArea />
@@ -82,13 +102,11 @@ export function RootTabList({
           scrollContentBackground="hidden"
           frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
           refreshable={refresh}
-          onScrollPhaseChange={onListScrollSettled && Number.parseInt(Device.systemVersion, 10) >= 18
-            ? (_, phase) => onListScrollSettled(phase !== "idle")
+          onScrollPhaseChange={onListScrollSettled && typeof Device !== "undefined" && Number.parseInt(Device.systemVersion, 10) >= 18
+            ? handleScrollPhaseChange
             : undefined}
-          contentMargins={bottomInset === undefined
-            ? { edges: "top", insets: 0, placement: "scrollContent" }
-            : { edges: "vertical", insets: { top: 0, bottom: bottomInset, leading: 0, trailing: 0 }, placement: "scrollContent" }}
-          overlay={emptyState ? { alignment: "center", content: emptyState } : undefined}
+          contentMargins={contentMargins}
+          overlay={listOverlay}
         >
           {children}
         </List>

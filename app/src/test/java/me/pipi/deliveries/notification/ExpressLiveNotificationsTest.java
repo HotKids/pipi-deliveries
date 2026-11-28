@@ -218,6 +218,24 @@ public class ExpressLiveNotificationsTest {
         assertNotNull(live());
     }
 
+    @Test public void liveUsesPlan2CapsuleColorAndMatchesSharedOklchClamp() {
+        ExpressLiveNotifications.sync(context, List.of(item(1, StatusSemantic.WAITING_PICKUP)));
+        assertEquals(0xFFE94000, live().color);
+        ExpressLiveNotifications.sync(context, List.of(item(2, StatusSemantic.DELIVERY)));
+        assertEquals(0xFFE78200, live().color);
+        assertEquals(0xFFF38400,
+                ExpressLivePresentation.from(
+                        List.of(item(3, StatusSemantic.DELIVERY)),
+                        true, true, true).accent);
+        assertEquals(0xFFF6AA00,
+                me.pipi.deliveries.feature.express.ExpressStatusColors.capsule(
+                        StatusSemantic.DELIVERY, "待派送", true));
+        assertEquals(0xFFF0AD00, SamsungNowBarCompat.clampChipBackgroundForWhiteText(0xFFFFBC0D));
+        assertEquals(0xFFA2C700, SamsungNowBarCompat.clampChipBackgroundForWhiteText(0xFFC1E801));
+        assertEquals(0xFFDDB430, SamsungNowBarCompat.clampChipBackgroundForWhiteText(0xFFE3BA38));
+        assertEquals(0xFFE1B300, SamsungNowBarCompat.clampChipBackgroundForWhiteText(0xFFFFD100));
+    }
+
     static ExpressItem item(long id, StatusSemantic status) {
         return new ExpressItem(id, "", "TEST000" + id, "SF", "顺丰速运", status,
                 status.label, "Synthetic parcel", "", "[]", "", "INTERFACE5", "");

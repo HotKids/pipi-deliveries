@@ -56,10 +56,19 @@ export type DiagnosticDetails = Partial<RequestTimeoutDetails & WaitTimeoutDetai
    */
   preparationMs?: number;
   accountMs?: number;
+  accountHttpMs?: number;
+  queueMs?: number;
+  retryMs?: number;
+  firstUpdateMs?: number;
   enrichmentMs?: number;
+  enrichmentAttempted?: number;
+  enrichmentSucceeded?: number;
+  enrichmentFailed?: number;
   finalizationMs?: number;
   /** refresh.*: whether the account phase let the refresh go on to per-row work (D158). */
   accountContinued?: boolean;
+  /** refresh.*: whether the account phase itself completed without failure, distinct from per-shipment queries. */
+  accountSucceeded?: boolean;
   /**
    * refresh.* (D201, owner 2026-11-21 「只记失败，成功并入流程终态（推荐）」): the cloud PDD read inside the refresh, folded
    * into its end line: the parcels it returned and whether saving them changed the list.
@@ -76,6 +85,16 @@ export type DiagnosticDetails = Partial<RequestTimeoutDetails & WaitTimeoutDetai
   /** widget.run.completed (D159): the widget size and the duration of its refresh within the run. */
   widgetSize?: "small" | "medium" | "unsupported";
   refreshMs?: number;
+  ownerWaitMs?: number;
+  checkpointMs?: number;
+  publicationBudgetLeftMs?: number;
+  snapshotReused?: boolean;
+  /** product.image.completed: separate cache lookup, decode and network timings for the parcel. */
+  cacheLookupMs?: number;
+  decodeMs?: number;
+  networkMs?: number;
+  /** home list scroll-settle deferred update count. */
+  scrollSettleUpdates?: number;
   /** alignment.completed (D25, D183): forced refreshes used for this tuple (of 3) and whether this one counted. */
   alignmentAttempts?: number;
   attemptCounted?: boolean;
@@ -378,6 +397,11 @@ const DIAGNOSTIC_KEY = "pipi_deliveries_diagnostic_log_v1";
 const DIAGNOSTIC_ENABLED_KEY = "pipi_deliveries_diagnostic_enabled_v1";
 /** The beta SCRIPT_VERSION that last turned recording back on; shared like the switch itself. */
 const DIAGNOSTIC_BETA_VERSION_KEY = "pipi_deliveries_diagnostic_beta_version_v1";
+/** Local deadline and start time of the current 60-minute diagnostic recording session, shared across runtimes. */
+const DIAGNOSTIC_DEADLINE_KEY = "pipi_deliveries_diagnostic_deadline_ms_v1";
+const DIAGNOSTIC_STARTED_AT_KEY = "pipi_deliveries_diagnostic_started_at_ms_v1";
+const DIAGNOSTIC_SESSION_KEY = "pipi_deliveries_diagnostic_session_v1";
+export const DIAGNOSTIC_RECORDING_WINDOW_MS = 60 * 60 * 1000;
 // A single foreground refresh can emit dozens of causally related stage records.
 // Keep enough history to preserve several complete refresh flows for diagnosis.
 const MAX_RECORDS = 200;
@@ -388,10 +412,19 @@ const SOURCES = new Set<BindingSource>([SCRIPT_BINDING_SOURCE]);
 const closedFlowIds = new Set<string>();
 const flowTriggers = new Map<string, string>();
 const bufferedEntries: DiagnosticEntry[] = [];
+type EntrySessionStamp = Readonly<{ capturedAtMs: number; deadlineAtMs: number; sessionId: string }>;
+const entrySessionStamps = new WeakMap<DiagnosticEntry, EntrySessionStamp>();
 const FLUSH_RECORDS = 20;
 let flushScheduled = false;
 let bufferedEpoch: string | undefined;
-type DiagnosticPublication = { id: string; epoch: string; entries: DiagnosticEntry[]; bufferedIds: Set<string> };
+type DiagnosticPublication = {
+  id: string;
+  epoch: string;
+  sessionId: string;
+  deadlineAtMs: number;
+  entries: DiagnosticEntry[];
+  bufferedIds: Set<string>;
+};
 let pendingPublication: DiagnosticPublication | undefined;
 let appDiagnosticWrites = false;
 let appFlushRequested = false;
@@ -613,8 +646,12 @@ for (const [absolute, relative] of Object.entries(RELATIVE_TIME_KEYS)) {
 }
 for (const key of ["runtimeHost", "unfinishedEvent", "ageMs", "cancelReason", "lockScreenStyle", "pushOrigin",
   "senderRole", "signedFrozen", "localOnly", "changed", "mealRulesResult",
-  "preparationMs", "accountMs", "enrichmentMs", "finalizationMs", "accountContinued", "appliedRevision",
-  "widgetSize", "refreshMs", "alignmentAttempts", "attemptCounted", "nextAttemptInMs", "surface", "domain",
+  "preparationMs", "accountMs", "accountHttpMs", "queueMs", "retryMs", "firstUpdateMs",
+  "enrichmentMs", "enrichmentAttempted", "enrichmentSucceeded", "enrichmentFailed",
+  "finalizationMs", "accountContinued", "accountSucceeded", "appliedRevision",
+  "widgetSize", "refreshMs", "ownerWaitMs", "checkpointMs", "publicationBudgetLeftMs", "snapshotReused",
+  "cacheLookupMs", "decodeMs", "networkMs", "scrollSettleUpdates",
+  "alignmentAttempts", "attemptCounted", "nextAttemptInMs", "surface", "domain",
   "hiddenRecords", "removedRecords", "candidateMap", "projectionReason", "cloudPddRecords", "cloudPddChanged",
   "workerError"] as const) DETAIL_KEYS.add(key);
 
@@ -787,12 +824,15 @@ const BOOLEAN_KEYS = new Set<keyof DiagnosticDetails>([
   "kdniaoSucceeded",
 ]);
 for (const relative of Object.values(RELATIVE_TIME_KEYS)) NUMBER_KEYS.add(relative!.key);
-for (const key of ["ageMs", "preparationMs", "accountMs", "enrichmentMs", "finalizationMs", "appliedRevision",
-  "refreshMs", "alignmentAttempts", "nextAttemptInMs", "hiddenRecords", "removedRecords", "cloudPddRecords"] as const) {
+for (const key of ["ageMs", "preparationMs", "accountMs", "accountHttpMs", "queueMs", "retryMs", "firstUpdateMs",
+  "enrichmentMs", "enrichmentAttempted", "enrichmentSucceeded", "enrichmentFailed",
+  "finalizationMs", "appliedRevision", "refreshMs", "ownerWaitMs", "checkpointMs", "publicationBudgetLeftMs",
+  "cacheLookupMs", "decodeMs", "networkMs", "scrollSettleUpdates",
+  "alignmentAttempts", "nextAttemptInMs", "hiddenRecords", "removedRecords", "cloudPddRecords"] as const) {
   NUMBER_KEYS.add(key);
 }
-for (const key of ["senderRole", "signedFrozen", "localOnly", "changed", "accountContinued", "attemptCounted",
-  "cloudPddChanged"] as const) {
+for (const key of ["senderRole", "signedFrozen", "localOnly", "changed", "accountContinued", "accountSucceeded",
+  "snapshotReused", "attemptCounted", "cloudPddChanged"] as const) {
   BOOLEAN_KEYS.add(key);
 }
 
@@ -1654,21 +1694,108 @@ const diagnosticsTrack: string = SCRIPT_BUILD_TRACK;
 const DIAGNOSTICS_DEFAULT_ENABLED = diagnosticsTrack === "beta";
 let diagnosticsInstallChecked = false;
 
+type RecordingSessionState = Readonly<{
+  enabled: boolean;
+  deadlineAtMs: number;
+  sessionId: string;
+}>;
+const STOPPED_RECORDING_SESSION: RecordingSessionState = Object.freeze({
+  enabled: false,
+  deadlineAtMs: 0,
+  sessionId: "",
+});
+let fallbackMemorySession: RecordingSessionState | undefined;
+
+function nextDiagnosticSessionId(now: number): string {
+  return `s${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function readSharedPositiveMs(key: string): number | null {
+  const raw = Storage.get<unknown>(key, { shared: true });
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : null;
+}
+
+function readSharedSessionId(): string {
+  const raw = Storage.get<unknown>(DIAGNOSTIC_SESSION_KEY, { shared: true });
+  return typeof raw === "string" && SAFE_TEXT.test(raw) ? raw : "";
+}
+
+function clearRecordingSessionKeys(): void {
+  try {
+    Storage.remove(DIAGNOSTIC_DEADLINE_KEY, { shared: true });
+    Storage.remove(DIAGNOSTIC_STARTED_AT_KEY, { shared: true });
+    Storage.remove(DIAGNOSTIC_SESSION_KEY, { shared: true });
+  } catch {
+    /* ignore best-effort cleanup on read-only stores */
+  }
+}
+
+function dropBufferedEntriesOutsideSession(now: number, active: RecordingSessionState): void {
+  if (!active.enabled || now >= active.deadlineAtMs) {
+    bufferedEntries.length = 0;
+    pendingPublication = undefined;
+    return;
+  }
+  for (let index = bufferedEntries.length - 1; index >= 0; index--) {
+    const entry = bufferedEntries[index]!;
+    const stamp = entrySessionStamps.get(entry);
+    if (!stamp) continue;
+    if (
+      stamp.capturedAtMs >= stamp.deadlineAtMs ||
+      now >= stamp.deadlineAtMs ||
+      (active.sessionId !== "" && stamp.sessionId !== "" && stamp.sessionId !== active.sessionId)
+    ) {
+      bufferedEntries.splice(index, 1);
+    }
+  }
+  if (
+    pendingPublication &&
+    (now >= pendingPublication.deadlineAtMs ||
+      (active.sessionId !== "" &&
+        pendingPublication.sessionId !== "" &&
+        pendingPublication.sessionId !== active.sessionId))
+  ) {
+    pendingPublication = undefined;
+  }
+}
+
+function expireRecordingSessionInStorage(): RecordingSessionState {
+  try {
+    Storage.set(DIAGNOSTIC_ENABLED_KEY, false, { shared: true });
+    clearRecordingSessionKeys();
+  } catch {
+    /* diagnostics must never throw into callers */
+  }
+  bufferedEntries.length = 0;
+  pendingPublication = undefined;
+  clearOpenFlows();
+  return STOPPED_RECORDING_SESSION;
+}
+
 /**
  * 用户 2026-09-27：以后安装 beta 版就默认重新打开，安装正式版就跟随之前的设置（iOS 同 Pipi）。
- * The first touch of the switch in each runtime (app, widget, App Intent) checks the package once: a
- * beta whose SCRIPT_VERSION differs from the recorded one turns recording on and records its version,
- * so a user who turns it off within that same beta keeps it off. Formal builds leave the stored
- * switch alone (never set → the formal default, off). Storage failures change nothing else; an
- * unrecorded reopen is retried by the next runtime.
+ * 2026-11-28：自动开启与手动开启一样，每次会话记录 60 分钟，到期后自动停止；同一 Beta 版本内保持用户的停止或已到期状态。
  */
-function reopenDiagnosticsForNewBeta(): void {
+function reopenDiagnosticsForNewBeta(now = Date.now()): void {
   if (diagnosticsInstallChecked) return;
   diagnosticsInstallChecked = true;
   if (!DIAGNOSTICS_DEFAULT_ENABLED) return;
+  if (typeof Storage === "undefined") {
+    fallbackMemorySession = {
+      enabled: true,
+      deadlineAtMs: now + DIAGNOSTIC_RECORDING_WINDOW_MS,
+      sessionId: nextDiagnosticSessionId(now),
+    };
+    return;
+  }
   try {
     if (Storage.get<string>(DIAGNOSTIC_BETA_VERSION_KEY, { shared: true }) === SCRIPT_VERSION) return;
+    const deadlineAtMs = now + DIAGNOSTIC_RECORDING_WINDOW_MS;
+    const sessionId = nextDiagnosticSessionId(now);
     if (Storage.set(DIAGNOSTIC_ENABLED_KEY, true, { shared: true }) === false) return;
+    Storage.set(DIAGNOSTIC_STARTED_AT_KEY, now, { shared: true });
+    Storage.set(DIAGNOSTIC_DEADLINE_KEY, deadlineAtMs, { shared: true });
+    Storage.set(DIAGNOSTIC_SESSION_KEY, sessionId, { shared: true });
     Storage.set(DIAGNOSTIC_BETA_VERSION_KEY, SCRIPT_VERSION, { shared: true });
   } catch {
     /* the switch keeps its stored value or the track default */
@@ -1711,30 +1838,91 @@ function retirePreHandleDiagnostics(): void {
   if (cleared) writeDiagnostic("diagnostics.log.cleared", { result: "handle_upgrade" });
 }
 
-let diagnosticsEnabledInTurn: { get: unknown; value: boolean } | undefined;
+let diagnosticsEnabledInTurn: { get: unknown; state: RecordingSessionState } | undefined;
 let diagnosticsEnabledResetScheduled = false;
 
 function forgetDiagnosticsEnabledInTurn(): void {
   diagnosticsEnabledInTurn = undefined;
 }
 
-export function diagnosticsEnabled(): boolean {
-  reopenDiagnosticsForNewBeta();
+function evaluateRecordingSession(now = Date.now(), bypassTurnCache = false): RecordingSessionState {
+  reopenDiagnosticsForNewBeta(now);
   retirePreHandleDiagnostics();
   const storageGet = typeof Storage !== "undefined" ? Storage.get : undefined;
-  if (diagnosticsEnabledInTurn && diagnosticsEnabledInTurn.get === storageGet) {
-    return diagnosticsEnabledInTurn.value;
+  if (!bypassTurnCache && diagnosticsEnabledInTurn && diagnosticsEnabledInTurn.get === storageGet) {
+    const cached = diagnosticsEnabledInTurn.state;
+    if (!cached.enabled || now < cached.deadlineAtMs) return cached;
+    diagnosticsEnabledInTurn = undefined;
   }
-  let enabled = DIAGNOSTICS_DEFAULT_ENABLED;
-  try {
-    const stored = typeof Storage !== "undefined"
-      ? Storage.get<boolean>(DIAGNOSTIC_ENABLED_KEY, { shared: true })
-      : undefined;
-    enabled = typeof stored === "boolean" ? stored : DIAGNOSTICS_DEFAULT_ENABLED;
-  } catch {
-    enabled = DIAGNOSTICS_DEFAULT_ENABLED;
+  let state: RecordingSessionState;
+  if (typeof Storage === "undefined") {
+    if (!DIAGNOSTICS_DEFAULT_ENABLED) {
+      state = STOPPED_RECORDING_SESSION;
+    } else {
+      fallbackMemorySession ??= {
+        enabled: true,
+        deadlineAtMs: now + DIAGNOSTIC_RECORDING_WINDOW_MS,
+        sessionId: nextDiagnosticSessionId(now),
+      };
+      if (!fallbackMemorySession.enabled) {
+        state = STOPPED_RECORDING_SESSION;
+      } else if (now >= fallbackMemorySession.deadlineAtMs) {
+        fallbackMemorySession = STOPPED_RECORDING_SESSION;
+        bufferedEntries.length = 0;
+        pendingPublication = undefined;
+        clearOpenFlows();
+        state = STOPPED_RECORDING_SESSION;
+      } else {
+        state = fallbackMemorySession;
+      }
+    }
+  } else {
+    try {
+      const stored = Storage.get<boolean>(DIAGNOSTIC_ENABLED_KEY, { shared: true });
+      const enabled = typeof stored === "boolean" ? stored : DIAGNOSTICS_DEFAULT_ENABLED;
+      if (!enabled) {
+        state = STOPPED_RECORDING_SESSION;
+      } else {
+        let deadlineAtMs = readSharedPositiveMs(DIAGNOSTIC_DEADLINE_KEY);
+        let sessionId = readSharedSessionId();
+        if (deadlineAtMs == null) {
+          const savedStart = readSharedPositiveMs(DIAGNOSTIC_STARTED_AT_KEY);
+          const startMs = savedStart != null && savedStart <= now ? savedStart : now;
+          deadlineAtMs = startMs + DIAGNOSTIC_RECORDING_WINDOW_MS;
+          if (now >= deadlineAtMs) {
+            state = expireRecordingSessionInStorage();
+          } else {
+            sessionId = sessionId || "legacy-migrated";
+            try {
+              if (typeof stored !== "boolean") {
+                Storage.set(DIAGNOSTIC_ENABLED_KEY, true, { shared: true });
+                if (DIAGNOSTICS_DEFAULT_ENABLED) {
+                  Storage.set(DIAGNOSTIC_BETA_VERSION_KEY, SCRIPT_VERSION, { shared: true });
+                }
+              }
+              if (savedStart == null || savedStart > now) {
+                Storage.set(DIAGNOSTIC_STARTED_AT_KEY, startMs, { shared: true });
+              }
+              Storage.set(DIAGNOSTIC_DEADLINE_KEY, deadlineAtMs, { shared: true });
+              Storage.set(DIAGNOSTIC_SESSION_KEY, sessionId, { shared: true });
+            } catch {
+              /* read-only store keeps derived in-turn window */
+            }
+            state = { enabled: true, deadlineAtMs, sessionId };
+          }
+        } else if (now >= deadlineAtMs) {
+          state = expireRecordingSessionInStorage();
+        } else {
+          state = { enabled: true, deadlineAtMs, sessionId: sessionId || "legacy-migrated" };
+        }
+      }
+    } catch {
+      state = DIAGNOSTICS_DEFAULT_ENABLED
+        ? { enabled: true, deadlineAtMs: now + DIAGNOSTIC_RECORDING_WINDOW_MS, sessionId: "ephemeral" }
+        : STOPPED_RECORDING_SESSION;
+    }
   }
-  diagnosticsEnabledInTurn = { get: storageGet, value: enabled };
+  diagnosticsEnabledInTurn = { get: storageGet, state };
   if (!diagnosticsEnabledResetScheduled) {
     diagnosticsEnabledResetScheduled = true;
     void Promise.resolve().then(() => {
@@ -1742,31 +1930,69 @@ export function diagnosticsEnabled(): boolean {
       diagnosticsEnabledInTurn = undefined;
     });
   }
-  return enabled;
+  return state;
+}
+
+export function diagnosticsEnabled(): boolean {
+  return evaluateRecordingSession(Date.now()).enabled;
+}
+
+export function diagnosticsRecordingDeadlineAtMs(): number | null {
+  const session = evaluateRecordingSession(Date.now());
+  return session.enabled && session.deadlineAtMs > 0 ? session.deadlineAtMs : null;
 }
 
 /** Turning recording off stops new records; existing diagnostics remain readable. */
 export function setDiagnosticsEnabled(enabled: boolean): boolean {
-  reopenDiagnosticsForNewBeta();
+  const now = Date.now();
+  reopenDiagnosticsForNewBeta(now);
   forgetDiagnosticsEnabledInTurn();
   try {
-    if (typeof Storage === "undefined") return false;
-    Storage.set(DIAGNOSTIC_ENABLED_KEY, enabled === true, { shared: true });
-    diagnosticsEnabledInTurn = { get: Storage.get, value: enabled === true };
+    if (typeof Storage === "undefined") {
+      if (enabled === true) {
+        const session: RecordingSessionState = {
+          enabled: true,
+          deadlineAtMs: now + DIAGNOSTIC_RECORDING_WINDOW_MS,
+          sessionId: nextDiagnosticSessionId(now),
+        };
+        dropBufferedEntriesOutsideSession(now, session);
+        fallbackMemorySession = session;
+        forgetRepeatedLines();
+      } else {
+        fallbackMemorySession = STOPPED_RECORDING_SESSION;
+        bufferedEntries.length = 0;
+        pendingPublication = undefined;
+        clearOpenFlows();
+      }
+      return true;
+    }
+    if (Storage.set(DIAGNOSTIC_ENABLED_KEY, enabled === true, { shared: true }) === false) return false;
+    let state: RecordingSessionState;
+    if (enabled === true) {
+      const deadlineAtMs = now + DIAGNOSTIC_RECORDING_WINDOW_MS;
+      const sessionId = nextDiagnosticSessionId(now);
+      Storage.set(DIAGNOSTIC_STARTED_AT_KEY, now, { shared: true });
+      Storage.set(DIAGNOSTIC_DEADLINE_KEY, deadlineAtMs, { shared: true });
+      Storage.set(DIAGNOSTIC_SESSION_KEY, sessionId, { shared: true });
+      state = { enabled: true, deadlineAtMs, sessionId };
+      dropBufferedEntriesOutsideSession(now, state);
+      // A recording that starts begins with a clean repeat filter (G-MED-21).
+      forgetRepeatedLines();
+    } else {
+      clearRecordingSessionKeys();
+      state = STOPPED_RECORDING_SESSION;
+      bufferedEntries.length = 0;
+      pendingPublication = undefined;
+      // An operation that was running when recording stopped has nothing to report later.
+      clearOpenFlows();
+    }
+    diagnosticsEnabledInTurn = { get: Storage.get, state };
     if (!diagnosticsEnabledResetScheduled) {
       diagnosticsEnabledResetScheduled = true;
       void Promise.resolve().then(() => {
         diagnosticsEnabledResetScheduled = false;
         diagnosticsEnabledInTurn = undefined;
       });
-    }
-    // A recording that starts begins with a clean repeat filter (G-MED-21).
-    if (enabled) forgetRepeatedLines();
-    if (!enabled) {
-      bufferedEntries.length = 0;
-      pendingPublication = undefined;
-      // An operation that was running when recording stopped has nothing to report later.
-      clearOpenFlows();
     }
     return true;
   } catch {
@@ -2121,11 +2347,13 @@ function bufferDiagnosticBatch(
   if (event === "refresh.succeeded" || event === "refresh.failed") {
     for (const detail of details) writePendingStageEnds(String(detail.flowId || ""));
   }
-  if (!details.length || !diagnosticsEnabled()) return false;
+  if (!details.length) return false;
+  const now = Date.now();
+  const session = evaluateRecordingSession(now);
+  if (!session.enabled || now >= session.deadlineAtMs) return false;
   const cleanEvent = String(event || "").trim();
   // D10: only an event from the closed table is written.
   if (!SAFE_TEXT.test(cleanEvent) || !DIAGNOSTIC_EVENTS.has(cleanEvent)) return false;
-  const now = Date.now();
   const entries: DiagnosticEntry[] = [];
   const terminalFlowIds = new Set<string>();
   for (const rawDetail of details) {
@@ -2141,7 +2369,6 @@ function bufferDiagnosticBatch(
     }, cleanEvent);
     const flowId = cleanDetails.flowId || "";
     if (flowId && (closedFlowIds.has(flowId) || terminalFlowIds.has(flowId))) continue;
-    if (level === "info" && repeatedRoutineLine(cleanEvent, cleanDetails, now)) continue;
     if (flowId) {
       if (cleanDetails.trigger) {
         flowTriggers.set(flowId, cleanDetails.trigger);
@@ -2152,13 +2379,20 @@ function bufferDiagnosticBatch(
         cleanDetails.trigger = flowTriggers.get(flowId);
       }
     }
-    entries.push({
+    if (level === "info" && repeatedRoutineLine(cleanEvent, cleanDetails, now)) continue;
+    const entry: DiagnosticEntry = {
       id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       at: new Date(now).toISOString(),
       level,
       event: cleanEvent,
       details: cleanDetails,
+    };
+    entrySessionStamps.set(entry, {
+      capturedAtMs: now,
+      deadlineAtMs: session.deadlineAtMs,
+      sessionId: session.sessionId,
     });
+    entries.push(entry);
     if (flowId && (cleanEvent === "refresh.succeeded" || cleanEvent === "refresh.failed")) {
       terminalFlowIds.add(flowId);
     }
@@ -2202,7 +2436,8 @@ const REPEAT_FILTERS: Readonly<Record<string, Readonly<{
   "order.projection.skipped": { subject: ["ownerFingerprint", "waybillTail", "stage", "source"], outcome: ["result", "skipReason"] },
   "refresh.stage.skipped": {
     subject: ["stage", "waybillTail", "source"], outcome: ["result", "skipReason"],
-    when: (details) => details.skipReason === "cooldown" || details.skipReason === "signed_frozen",
+    when: (details) => details.trigger !== "list_pull" &&
+      (details.skipReason === "cooldown" || details.skipReason === "signed_frozen"),
   },
   "carrier.recognition.completed": {
     subject: ["waybillTail"], outcome: ["result", "skipReason"], when: (details) => details.result === "cooldown",
@@ -2232,9 +2467,30 @@ function reconcileBufferedEpoch(epoch: string): boolean {
   return true;
 }
 
-function nextDiagnosticPublication(epoch: string, now: number): DiagnosticPublication {
+function isPublicationStillValid(batch: DiagnosticPublication, now = Date.now()): boolean {
+  const active = evaluateRecordingSession(now, true);
+  if (!active.enabled || now >= active.deadlineAtMs || now >= batch.deadlineAtMs) {
+    dropBufferedEntriesOutsideSession(now, active);
+    return false;
+  }
+  if (active.sessionId !== "" && batch.sessionId !== "" && batch.sessionId !== active.sessionId) {
+    dropBufferedEntriesOutsideSession(now, active);
+    return false;
+  }
+  return true;
+}
+
+function nextDiagnosticPublication(
+  epoch: string,
+  now: number,
+  active: RecordingSessionState,
+): DiagnosticPublication {
+  dropBufferedEntriesOutsideSession(now, active);
   return pendingPublication ??= {
-    id: diagnosticBatchId(), epoch,
+    id: diagnosticBatchId(),
+    epoch,
+    sessionId: active.sessionId,
+    deadlineAtMs: active.deadlineAtMs,
     entries: bufferedEntries.filter(entry => validEntry(entry, now)),
     bufferedIds: new Set(bufferedEntries.map(entry => entry.id)),
   };
@@ -2248,12 +2504,11 @@ function acknowledgeDiagnosticPublication(batch: DiagnosticPublication): void {
   pendingPublication = undefined;
 }
 
-function hasDiagnosticWork(): boolean {
+function hasDiagnosticWork(now = Date.now()): boolean {
   if (!bufferedEntries.length) return false;
-  if (diagnosticsEnabled()) return true;
-  bufferedEntries.length = 0;
-  pendingPublication = undefined;
-  return false;
+  const active = evaluateRecordingSession(now, true);
+  dropBufferedEntriesOutsideSession(now, active);
+  return active.enabled && bufferedEntries.length > 0;
 }
 
 async function flushAppDiagnosticBatch(): Promise<void> {
@@ -2271,12 +2526,28 @@ async function flushAppDiagnosticBatch(): Promise<void> {
         && current()) retireLegacyDiagnostics();
     }
     for (let pass = 0; pass < 2 && bufferedEntries.length && bufferedEpoch === epoch; pass++) {
-      const batch = nextDiagnosticPublication(epoch, Date.now());
-      if (batch.entries.length && !await publishDiagnosticBatchAsync(batch.id, batch.epoch, batch.entries,
-        () => pendingPublication === batch && diagnosticsEnabled())) return;
+      const batchNow = Date.now();
+      const active = evaluateRecordingSession(batchNow, true);
+      if (!active.enabled || batchNow >= active.deadlineAtMs) {
+        dropBufferedEntriesOutsideSession(batchNow, active);
+        return;
+      }
+      const batch = nextDiagnosticPublication(epoch, batchNow, active);
+      if (!batch.entries.length) {
+        acknowledgeDiagnosticPublication(batch);
+        continue;
+      }
+      if (!await publishDiagnosticBatchAsync(
+        batch.id,
+        batch.epoch,
+        batch.entries,
+        () => pendingPublication === batch && isPublicationStillValid(batch, Date.now()),
+      )) {
+        return;
+      }
       acknowledgeDiagnosticPublication(batch);
     }
-    await pruneDiagnosticBatchesAsync(epoch, now, MAX_RECORDS, MAX_AGE_MS);
+    await pruneDiagnosticBatchesAsync(epoch, Date.now(), MAX_RECORDS, MAX_AGE_MS);
   } catch { /* Retry the same batch at the next flush boundary. */ }
 }
 
@@ -2309,18 +2580,26 @@ export function flushDiagnostics(): void {
     requestAppDiagnosticFlush();
     return;
   }
-  if (!hasDiagnosticWork()) return;
   const now = Date.now();
+  if (!hasDiagnosticWork(now)) return;
   try {
     const epoch = diagnosticEpoch();
     if (!reconcileBufferedEpoch(epoch)) return;
     migrateLegacyDiagnostics(now);
     for (let pass = 0; pass < 2 && bufferedEntries.length; pass++) {
-      const batch = nextDiagnosticPublication(epoch, now);
-      if (batch.entries.length) publishDiagnosticBatch(batch.id, batch.epoch, batch.entries);
+      const batchNow = Date.now();
+      const active = evaluateRecordingSession(batchNow, true);
+      if (!active.enabled || batchNow >= active.deadlineAtMs) {
+        dropBufferedEntriesOutsideSession(batchNow, active);
+        return;
+      }
+      const batch = nextDiagnosticPublication(epoch, batchNow, active);
+      if (batch.entries.length && isPublicationStillValid(batch, batchNow)) {
+        publishDiagnosticBatch(batch.id, batch.epoch, batch.entries);
+      }
       acknowledgeDiagnosticPublication(batch);
     }
-    pruneDiagnosticBatchesByMetadata(epoch, now, MAX_RECORDS, MAX_AGE_MS);
+    pruneDiagnosticBatchesByMetadata(epoch, Date.now(), MAX_RECORDS, MAX_AGE_MS);
   } catch {
     /* diagnostics must never change app behavior */
   }
@@ -2336,6 +2615,16 @@ export function writeDiagnosticBatch(
 }
 
 let lastLoadedDiagnostics: DiagnosticEntry[] = [];
+let diagnosticsSnapshotLoaded = false;
+
+export function hasLoadedDiagnosticsSnapshot(): boolean {
+  return diagnosticsSnapshotLoaded;
+}
+
+export function resetDiagnosticsSnapshotLoadedForTests(): void {
+  diagnosticsSnapshotLoaded = false;
+  lastLoadedDiagnostics = [];
+}
 
 /**
  * Returns the most recently loaded diagnostic entries merged with any in-memory buffered entries
@@ -2343,6 +2632,9 @@ let lastLoadedDiagnostics: DiagnosticEntry[] = [];
  */
 export function peekRecentDiagnostics(): DiagnosticEntry[] {
   const now = Date.now();
+  if (bufferedEntries.length) {
+    dropBufferedEntriesOutsideSession(now, evaluateRecordingSession(now, true));
+  }
   const unique = new Map<string, DiagnosticEntry>();
   for (const entry of lastLoadedDiagnostics) {
     if (validEntry(entry, now)) unique.set(entry.id, entry);
@@ -2370,6 +2662,9 @@ export function readDiagnosticsSnapshot(signal?: AbortSignal): Promise<Diagnosti
         return;
       }
       const now = Date.now();
+      if (bufferedEntries.length) {
+        dropBufferedEntriesOutsideSession(now, evaluateRecordingSession(now, true));
+      }
       const entries = storedEntries(now, false).map((entry) => cleanStoredEntry(entry));
       const unique = new Map(entries.map((entry) => [entry.id, entry]));
       let showPending = false;
@@ -2385,6 +2680,7 @@ export function readDiagnosticsSnapshot(signal?: AbortSignal): Promise<Diagnosti
         .slice(-MAX_RECORDS)
         .reverse();
       lastLoadedDiagnostics = [...result].reverse();
+      diagnosticsSnapshotLoaded = true;
       resolve(result);
     }, 0);
     const onAbort = () => {
@@ -2412,6 +2708,7 @@ export function readDiagnostics(): DiagnosticEntry[] {
   }
   const result = [...unique.values()].filter(({ event }) => event !== "carrier.authority.current").slice(-MAX_RECORDS).reverse();
   lastLoadedDiagnostics = [...result].reverse();
+  diagnosticsSnapshotLoaded = true;
   return result;
 }
 
@@ -2560,6 +2857,7 @@ export function clearDiagnostics(): void {
     clearDiagnosticFiles();
     bufferedEntries.length = 0;
     lastLoadedDiagnostics = [];
+    diagnosticsSnapshotLoaded = true;
     pendingPublication = undefined;
     bufferedEpoch = diagnosticEpoch();
     closedFlowIds.clear();

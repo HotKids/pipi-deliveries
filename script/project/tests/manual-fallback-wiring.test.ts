@@ -35,7 +35,7 @@ assert.match(listProvider, /if \(!shipment.identity.manuallyAdded\) return TIMEL
 assert.match(listProvider, /const listed = normalizeTimelineSlot\(shipmentSelectionEvidence\(shipment\).historyProvider\);/);
 assert.match(listProvider, /if \(backgroundHostSafe && listed === TIMELINE_SLOT.KDNIAO\) return TIMELINE_SLOT.KDNIAO;/);
 assert.match(listProvider, /return listed === TIMELINE_SLOT.V4_QUERY \? TIMELINE_SLOT.V4_QUERY : TIMELINE_SLOT.V6_QUERY;/);
-assert.match(list, /manualBackgroundProvider\(current, backgroundHostSafe && !forceManualRefresh\)/);
+assert.match(list, /manualBackgroundProvider\(current, backgroundHostSafe && !forceManualRefresh, forceManualRefresh\)/);
 assert.match(list, /const paid = provider === TIMELINE_SLOT.KDNIAO;/);
 assert.match(list,
   /\{ motoOnly: true \} : paid \? \{ fallbackOnly: true \}\s*: \{ pickerFirst: true, pickerOnly: true \}\),\s*includeKdniaoFallback: paid, scheduled: !forceManualRefresh, recordSchedule: true, hostSafe: true/);

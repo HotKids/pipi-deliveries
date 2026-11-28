@@ -120,7 +120,7 @@ assert.equal(widgetStatusLabel("DANGER"), "异常件");
 assert.equal(widgetStatusLabel("UNKNOWN"), "暂无状态");
 // Owner 2026-11-27/28 (修改 29 & 修改 31, five-family palette).
 assert.equal(statusTextAccent("COMPLETED"), 0x546e7a);
-assert.equal(statusCapsuleAccent("COMPLETED"), 0x78909c);
+assert.equal(statusCapsuleAccent("COMPLETED"), 0x677f8a);
 assert.equal(statusTextAccent("COMPLETED", "已完成", true), 0x90a4ae);
 assert.equal(statusTextAccent("DELIVERY"), 0xe65100);
 assert.equal(statusTextAccent("DELIVERY", "待派送", true), 0xffd54f);

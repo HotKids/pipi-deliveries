@@ -257,7 +257,7 @@ for (const [intent, expected, fileRead, record, failedSave] of [
     notifyScreenPickupSaved: async (notice: { name: string; code: string; iconPath: string; parameters: Record<string, string> }) => {
       assert.deepEqual(saved, ["pickup"], "the notification requires a durable pickup record");
       assert.equal(notice.name, "丰巢");
-      assert.equal(notice.iconPath, "platform-accounts/fengchao.png");
+      assert.equal(notice.iconPath, "parcel-activity/island-platform-fengchao.png");
       assert.equal(notice.parameters.parcelCodeRecord, "synthetic-record");
       return `已添加 ${notice.name} · ${notice.code}`;
     },

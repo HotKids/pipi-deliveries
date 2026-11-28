@@ -26,21 +26,22 @@ const hex = (value: number) => `#${value.toString(16).padStart(6, "0")}`;
 const mix = (from: number[], to: number[], amount: number) => from.map((c, i) => Math.round(c + (to[i] - c) * amount));
 const channelsHex = (channels: number[]) => "#" + channels.map(c => c.toString(16).padStart(2, "0")).join("");
 
-// Owner 2026-11-27 (修改 29) five-family 15-state palette (13 client labels: [semantic, label, lightText, darkText, lightCapsule, darkCapsule]).
+// Owner 2026-11-27 (修改 29) + 2026-11-28/29 Plan 2 capsule shift (A3) five-family 15-state palette
+// (13 client labels: [semantic, label, lightText, darkText, lightCapsule, darkCapsule]).
 const toneTable: Array<[StatusSemantic, string, number, number, number, number]> = [
-  ["ORDERED", "已下单", 0x00838f, 0x4dd0e1, 0x00bcd4, 0x00acc1],
-  ["SHIPPED", "已发货", 0x0277bd, 0x4fc3f7, 0x03a9f4, 0x039be5],
-  ["PICKED", "已揽件", 0x1565c0, 0x64b5f6, 0x2196f3, 0x1e88e5],
-  ["TRANSIT", "运输中", 0x00796b, 0x4db6ac, 0x26a69a, 0x26a69a],
-  ["TRANSIT", "清关中", 0x00695c, 0x26a69a, 0x00796b, 0x00796b],
-  ["DELIVERY", "待派送", 0xff6f00, 0xffd54f, 0xffc107, 0xffb300],
-  ["DELIVERY", "派送中", 0xe65100, 0xffb74d, 0xff9800, 0xfb8c00],
-  ["WAITING_PICKUP", "待取件", 0xbf360c, 0xff8a65, 0xff5722, 0xf4511e],
-  ["COMPLETED", "已签收", 0x546e7a, 0xb0bec5, 0x78909c, 0x607d8b],
-  ["COMPLETED", "已完成", 0x455a64, 0x90a4ae, 0x607d8b, 0x546e7a],
-  ["DANGER", "异常件", 0xc62828, 0xe57373, 0xf44336, 0xe53935],
-  ["CANCELLED", "已取消", 0x7e3a3a, 0xd98c8c, 0xc06060, 0xa84e4e],
-  ["UNKNOWN", "暂无状态", 0x757575, 0xe0e0e0, 0xbdbdbd, 0x757575],
+  ["ORDERED", "已下单", 0x00838f, 0x4dd0e1, 0x00a7bf, 0x00a5ba],
+  ["SHIPPED", "已发货", 0x0277bd, 0x4fc3f7, 0x0095de, 0x0094de],
+  ["PICKED", "已揽件", 0x1565c0, 0x64b5f6, 0x0083df, 0x1382de],
+  ["TRANSIT", "运输中", 0x00796b, 0x4db6ac, 0x009388, 0x1a9f94],
+  ["TRANSIT", "清关中", 0x00695c, 0x26a69a, 0x006b5e, 0x007466],
+  ["DELIVERY", "待派送", 0xff6f00, 0xffd54f, 0xe5a800, 0xf6aa00],
+  ["DELIVERY", "派送中", 0xe65100, 0xffb74d, 0xe78200, 0xf38400],
+  ["WAITING_PICKUP", "待取件", 0xbf360c, 0xff8a65, 0xe94000, 0xec4912],
+  ["COMPLETED", "已签收", 0x546e7a, 0xb0bec5, 0x677f8a, 0x5b7885],
+  ["COMPLETED", "已完成", 0x455a64, 0x90a4ae, 0x516e7c, 0x4f6975],
+  ["DANGER", "异常件", 0xc62828, 0xe57373, 0xdf2b22, 0xde312f],
+  ["CANCELLED", "已取消", 0x7e3a3a, 0xd98c8c, 0xae5051, 0xa24949],
+  ["UNKNOWN", "暂无状态", 0x757575, 0xe0e0e0, 0xa6a6a6, 0x707070],
 ];
 
 assert.deepEqual(PARCEL_STATUS_BADGE_OPACITY, { light: 0.12, dark: 0.22 });

@@ -23,8 +23,9 @@ import {
   diagnosticSummaryText,
   diagnosticText,
   diagnosticsEnabled,
+  drainAppDiagnostics,
+  hasLoadedDiagnosticsSnapshot,
   peekRecentDiagnostics,
-  readDiagnostics,
   readDiagnosticsSnapshot,
   setDiagnosticsEnabled,
   writeDiagnostic,
@@ -961,9 +962,25 @@ function recognitionParts(item: DiagnosticEntry): Array<string | null> {
 function phaseParts(details: DiagnosticDetails): Array<string | null> {
   return [
     details.preparationMs != null ? `准备 ${details.preparationMs} ms` : null,
+    details.queueMs != null ? `排队 ${details.queueMs} ms` : null,
     details.accountMs != null ? `账号阶段 ${details.accountMs} ms` : null,
+    details.accountHttpMs != null ? `账号请求 ${details.accountHttpMs} ms` : null,
+    details.retryMs != null ? `重试 ${details.retryMs} ms` : null,
+    details.firstUpdateMs != null ? `首轮可见更新 ${details.firstUpdateMs} ms` : null,
+    details.accountSucceeded != null ? `账号列表${details.accountSucceeded ? "已完成" : "未完成"}` : null,
     details.accountContinued === false ? "账号阶段后未继续" : null,
     details.enrichmentMs != null ? `逐票补充 ${details.enrichmentMs} ms` : null,
+    details.enrichmentAttempted != null ? `逐票尝试 ${details.enrichmentAttempted}` : null,
+    details.enrichmentSucceeded != null ? `逐票成功 ${details.enrichmentSucceeded}` : null,
+    details.enrichmentFailed != null ? `逐票失败 ${details.enrichmentFailed}` : null,
+    details.ownerWaitMs != null ? `共享刷新等待 ${details.ownerWaitMs} ms` : null,
+    details.checkpointMs != null ? `提交耗时 ${details.checkpointMs} ms` : null,
+    details.publicationBudgetLeftMs != null ? `发布余量 ${details.publicationBudgetLeftMs} ms` : null,
+    details.snapshotReused != null ? `${details.snapshotReused ? "复用" : "重读"}已备快照` : null,
+    details.cacheLookupMs != null ? `缓存查找 ${details.cacheLookupMs} ms` : null,
+    details.decodeMs != null ? `解码 ${details.decodeMs} ms` : null,
+    details.networkMs != null ? `网络下载 ${details.networkMs} ms` : null,
+    details.scrollSettleUpdates != null ? `滚动落定提交 ${details.scrollSettleUpdates} 次` : null,
     details.finalizationMs != null ? `收尾 ${details.finalizationMs} ms` : null,
     // D201: the cloud PDD read inside the refresh.
     details.cloudPddRecords != null ? `拼多多云记录 ${details.cloudPddRecords} 条` : null,
@@ -1333,6 +1350,9 @@ function EntryRow({ item, footer, showSeparator, separatorLeading = 28 }: {
 
 export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: number) => void }) {
   const [items, setItems] = useState<DiagnosticEntry[]>(peekRecentDiagnostics);
+  const [snapshotLoaded, setSnapshotLoaded] = useState(
+    () => hasLoadedDiagnosticsSnapshot() || items.length > 0,
+  );
   const [notice, setNotice] = useState("");
   const [recording, setRecording] = useState(() => diagnosticsEnabled());
   const [category, setCategory] = useState<DiagnosticCategory | "all">("all");
@@ -1357,13 +1377,18 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
   function reloadDiagnosticsOnAppear() {
     cancelSnapshotLoad();
     const immediate = peekRecentDiagnostics();
-    showItems(immediate);
+    if (immediate.length > 0) {
+      showItems(immediate);
+      setSnapshotLoaded(true);
+    }
     setRecording(diagnosticsEnabled());
     const controller = new AbortController();
     loadAbortRef.current = controller;
     void readDiagnosticsSnapshot(controller.signal).then((loaded) => {
       if (controller.signal.aborted || loadAbortRef.current !== controller) return;
       loadAbortRef.current = null;
+      setSnapshotLoaded(true);
+      setRecording(diagnosticsEnabled());
       showItems(loaded);
     });
   }
@@ -1381,20 +1406,18 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
   }
 
   async function runAction() {
-    // 复制 and 清空 act on stored entries, so they are offered only when there are some. That makes
-    // the sheet's indices depend on the log's state, hence the key list instead of fixed offsets.
-    const latest = readDiagnostics();
-    showItems(latest);
-    // Two entries when the log is empty, three when it is not. This is also a live probe: the host
-    // picks the presentation from the action count (one renders as a centred alert, three as a
-    // bottom sheet) and two is untested, so beta23 exists to find out which side it lands on.
-    // 清空 is the only action that is meaningless with an empty log; 复制 already answers with
-    // 暂无可复制的日志, so keeping it costs nothing if two turns out to render as a sheet.
-    const keys: Array<"toggle" | "copy" | "clear"> = latest.length
+    // 复制 and 清空 act on stored entries, so they are offered only when there are some. Reuse the loaded
+    // snapshot (merged with any in-memory buffered entries) so opening the sheet never synchronously scans disk.
+    const activeRecording = diagnosticsEnabled();
+    setRecording(activeRecording);
+    const recent = peekRecentDiagnostics();
+    const menuItems = recent.length >= items.length ? recent : items;
+    if (menuItems !== items) showItems(menuItems);
+    const keys: Array<"toggle" | "copy" | "clear"> = menuItems.length
       ? ["toggle", "copy", "clear"]
       : ["toggle", "copy"];
     const labels = {
-      toggle: { label: recording ? "停止记录" : "开始记录" },
+      toggle: { label: activeRecording ? "停止记录" : "开始记录" },
       copy: { label: "复制日志" },
       clear: { label: "清空日志", destructive: true },
     } as const;
@@ -1405,7 +1428,7 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
     });
     const action = index == null || index < 0 ? null : keys[index] ?? null;
     if (action === "toggle") {
-      const next = !recording;
+      const next = !activeRecording;
       if (!setDiagnosticsEnabled(next)) {
         setNotice(SAVE_FAILED_TOAST);
         return;
@@ -1415,11 +1438,16 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
         // D40: the line that says from when this log holds evidence.
         writeDiagnostic("diagnostics.recording.started", { result: "started" });
         writeRuntimeCapabilities("app");
-        showItems(readDiagnostics());
+        await drainAppDiagnostics();
+        const startedItems = await readDiagnosticsSnapshot();
+        setSnapshotLoaded(true);
+        showItems(startedItems);
       }
       setNotice(next ? "已开始记录" : "已停止记录");
     } else if (action === "copy") {
-      const latestItems = readDiagnostics();
+      await drainAppDiagnostics();
+      const latestItems = await readDiagnosticsSnapshot();
+      setSnapshotLoaded(true);
       showItems(latestItems);
       if (!latestItems.length) {
         setNotice("暂无可复制的日志");
@@ -1443,9 +1471,12 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
       try {
         clearDiagnostics();
         showItems([]);
+        setSnapshotLoaded(true);
         setNotice("日志已清空");
       } catch {
-        showItems(readDiagnostics());
+        const fallbackItems = await readDiagnosticsSnapshot();
+        setSnapshotLoaded(true);
+        showItems(fallbackItems);
         setNotice("日志清空失败，请稍后重试");
       }
     }
@@ -1513,23 +1544,25 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
       <Section
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            仅采集必要的诊断信息，相关数据仅限本地存储与使用。
+            {"仅采集必要的诊断信息，相关数据仅限本地存储与使用。\n无需调试时，建议保持关闭。"}
           </Text>
         }
       >
         {!groups.length ? (
-          <VStack
-            spacing={8}
-            padding={{ vertical: 28 }}
-            frame={{ maxWidth: "infinity" }}
-          >
-            <Image
-              systemName="doc.text.magnifyingglass"
-              font={30}
-              foregroundStyle="tertiaryLabel"
-            />
-            <Text font="subheadline" fontWeight="medium">暂无诊断日志</Text>
-          </VStack>
+          snapshotLoaded ? (
+            <VStack
+              spacing={8}
+              padding={{ vertical: 28 }}
+              frame={{ maxWidth: "infinity" }}
+            >
+              <Image
+                systemName="doc.text.magnifyingglass"
+                font={30}
+                foregroundStyle="tertiaryLabel"
+              />
+              <Text font="subheadline" fontWeight="medium">暂无诊断日志</Text>
+            </VStack>
+          ) : null
         ) : (
           groups.flatMap((group, groupIndex) => {
             const open = expanded.has(group.key);

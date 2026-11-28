@@ -8,6 +8,7 @@ import { isStoredShipmentRetained, readAppStateSnapshot } from "../services/stor
 import type { Shipment } from "../models";
 import { shipmentLifecycleKey } from "../services/shipment-lifecycle";
 import { sharedData, withSharedFileTransaction } from "../services/shared-file-transaction";
+import type { DiagnosticDetails } from "../services/logger";
 import { CourierIcon } from "./CourierIcon";
 import { iconTileShape } from "./icon-tile";
 
@@ -58,6 +59,7 @@ export function ProductThumbnail(props: {
   deferDiskDecode?: boolean;
   /** Gates post-paint effect execution when `deferDiskDecode` is enabled. */
   postPaintReady?: boolean;
+  imageDiagnostics?: DiagnosticDetails;
   size: number;
 }) {
   const cainiao = !props.cacheKey ? props.shipment.platformFields?.cainiaoImage : undefined;
@@ -141,7 +143,12 @@ export function ProductThumbnail(props: {
     }
     if (!imageURL && !cacheKey) return;
     const controller = new AbortController();
-    void loadProductImage(imageURL, controller.signal, cacheKey ? { key: cacheKey, isRetained } : undefined).then((image) => {
+    void loadProductImage(
+      imageURL,
+      controller.signal,
+      cacheKey ? { key: cacheKey, isRetained } : undefined,
+      props.imageDiagnostics,
+    ).then((image) => {
       if (controller.signal.aborted) return;
       try {
         if (cacheKey && !isRetained()) {

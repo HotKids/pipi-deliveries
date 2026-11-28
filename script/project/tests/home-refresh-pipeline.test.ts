@@ -19,7 +19,7 @@ function row(id: string, manual = false, sf = false, signed = false): Shipment {
   const identityId = `${manual ? "interface5:manual" : "interface5:account"}:${waybill}`;
   labels.set(identityId, id);
   const pack: TimelinePackage = {
-    provider: manual ? "kdniao" : "interface5", waybill, courierCode: sf || manual ? "SF" : "JD",
+    provider: manual ? "k100_h5" : "interface5", waybill, courierCode: sf || manual ? "SF" : "JD",
     companyName: "Carrier", semantic: signed ? "COMPLETED" : "TRANSIT", structuredStatus: true,
     statusEventAtMs: NOW-60000, complete: true, latestDetail: "Existing carrier event",
     latestTimeText: "2026-09-08 13:59:00", successAtMs: NOW-60000,

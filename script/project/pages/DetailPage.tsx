@@ -77,7 +77,7 @@ import { cloudParcelMetadataForCache, readCachedCloudParcelMetadata, readCloudPa
   type CloudParcelDetails } from "../services/cloud-parcel-metadata";
 import { readCachedParcelCloudPddLink, synchronizeParcelCloudRecords } from "../services/parcel-cloud-sync";
 import { needsParcelDetailFields, refreshParcelDetailFields } from "../services/parcel-detail-fields";
-import { gatewayCredentialForLocalCache, gatewayCredentialGeneration } from "../services/credentials";
+import { gatewayCredentialForLocalCache, gatewayCredentialGeneration, onGatewayCredentialChanged } from "../services/credentials";
 import { GatewayError } from "../services/gateway";
 import { SCRIPT_BUILD_TRACK } from "../services/build-track";
 import { parcelActivityContent } from "../services/parcel-pickup";
@@ -97,8 +97,10 @@ import { EXPRESS_TOAST_COPY, jdRiskControlRetryText } from "../services/express-
 import {
   createDiagnosticFlowId,
   diagnosticErrorDetails,
+  diagnosticHandle,
   diagnosticProviderWord,
   writeDiagnostic,
+  type DiagnosticDetails,
 } from "../services/logger";
 
 /** 手动加件的查询链还没跑完时，状态词与轨迹区都写这个（用户定 2026-09-08 方案 2）。 */
@@ -113,6 +115,7 @@ const DETAIL_SOURCES: Readonly<Record<string, readonly [string, string] | undefi
 };
 type DetailCloudState = { scope: string; details?: CloudParcelDetails };
 const PREFETCH_DETAIL_TTL_MS = 15_000;
+const WARM_DETAIL_CLOUD_CACHE_LIMIT = 64;
 type PrefetchedDetailEntry = Readonly<{
   shipmentId: string;
   cloudWaybill: string;
@@ -123,6 +126,32 @@ type PrefetchedDetailEntry = Readonly<{
   atMs: number;
 }>;
 let prefetchedDetailEntry: PrefetchedDetailEntry | null = null;
+const warmDetailCloudCache = new Map<string, PrefetchedDetailEntry>();
+let warmDetailCredentialSubscribed = false;
+function rememberWarmDetailEntry(entry: PrefetchedDetailEntry): void {
+  if (!warmDetailCredentialSubscribed && typeof onGatewayCredentialChanged === "function") {
+    warmDetailCredentialSubscribed = true;
+    try {
+      onGatewayCredentialChanged(() => {
+        warmDetailCloudCache.clear();
+        prefetchedDetailEntry = null;
+      });
+    } catch {
+      /* optional in isolated tests */
+    }
+  }
+  warmDetailCloudCache.delete(entry.shipmentId);
+  warmDetailCloudCache.set(entry.shipmentId, entry);
+  while (warmDetailCloudCache.size > WARM_DETAIL_CLOUD_CACHE_LIMIT) {
+    const oldest = warmDetailCloudCache.keys().next().value;
+    if (typeof oldest !== "string") break;
+    warmDetailCloudCache.delete(oldest);
+  }
+}
+export function clearWarmDetailCloudCacheForTests(): void {
+  warmDetailCloudCache.clear();
+  prefetchedDetailEntry = null;
+}
 let prefetchDetailController: AbortController | null = null;
 let prefetchDetailTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -180,6 +209,7 @@ export function prefetchShipmentDetailEntry(
       pddLink,
       atMs: Date.now(),
     };
+    rememberWarmDetailEntry(prefetchedDetailEntry);
     const directKey = shipment.identity.enhancedMode || shipment.identity.productImageURL
       ? productImageCacheKey(shipment.identity) : "";
     const cainiaoKey = !directKey && shipment.platformFields?.cainiaoImage?.url
@@ -514,31 +544,44 @@ export function DetailPage(props: {
       prefetchedDetailEntry.shipmentId === shipment.identity.id &&
       prefetchedDetailEntry.cloudWaybill === cloudWaybill &&
       prefetchedDetailEntry.cloudLifecycle === cloudLifecycle &&
+      prefetchedDetailEntry.credential?.generation === gatewayCredentialGeneration() &&
       Date.now() - prefetchedDetailEntry.atMs < PREFETCH_DETAIL_TTL_MS
     ? prefetchedDetailEntry : undefined;
+  const rawWarmEntry = !canReadSyncLocalCache && typeof warmDetailCloudCache !== "undefined"
+    ? warmDetailCloudCache.get(shipment.identity.id)
+    : undefined;
+  const warmCachedEntry = prefetchedMatch ?? (rawWarmEntry &&
+      rawWarmEntry.cloudWaybill === cloudWaybill &&
+      rawWarmEntry.cloudLifecycle === cloudLifecycle &&
+      rawWarmEntry.credential?.generation === gatewayCredentialGeneration()
+    ? rawWarmEntry
+    : undefined);
   const cloudCredential = /^[A-Z0-9]{6,64}$/.test(cloudWaybill)
-    ? (prefetchedMatch ? prefetchedMatch.credential : canReadSyncLocalCache ? gatewayCredentialForLocalCache() : null)
+    ? (warmCachedEntry ? warmCachedEntry.credential : canReadSyncLocalCache ? gatewayCredentialForLocalCache() : null)
     : null;
   const cloudGeneration = cloudCredential?.generation ?? null;
   const cloudParcel = JSON.stringify([cloudWaybill, cloudLifecycle]);
   const cloudScope = cloudCredential ? JSON.stringify([cloudGeneration, cloudParcel]) : "";
   const initialCloudMetadata = useMemo(() => {
-    if (!cloudCredential || cloudCredential.rejected) return;
-    if (prefetchedMatch) return prefetchedMatch.metadata;
-    if (!canReadSyncLocalCache) return;
+    if (!cloudCredential || cloudCredential.rejected) return undefined;
+    if (warmCachedEntry?.metadata) {
+      return ownsCloudWaybill(props.visibleShipments) ? warmCachedEntry.metadata : undefined;
+    }
+    if (!canReadSyncLocalCache) return undefined;
     try {
       const metadata = readCachedCloudParcelMetadata(cloudCredential.scope, cloudParcel);
       if (metadata && ownsCloudWaybill(props.visibleShipments)) return metadata;
     } catch { /* Shipment state or the optional cache may be temporarily unavailable. */ }
-  }, [canReadSyncLocalCache, cloudScope, cloudCredential?.rejected, prefetchedMatch, props.visibleShipments]);
+    return undefined;
+  }, [canReadSyncLocalCache, cloudScope, cloudCredential?.rejected, warmCachedEntry, props.visibleShipments]);
   const restoredPddLink = useMemo(() => {
-    if (!cloudCredential || cloudCredential.rejected || !cloudWaybill) return;
-    if (prefetchedMatch) return prefetchedMatch.pddLink;
-    if (!canReadSyncLocalCache) return;
+    if (!cloudCredential || cloudCredential.rejected || !cloudWaybill) return undefined;
+    if (warmCachedEntry?.pddLink) return warmCachedEntry.pddLink;
+    if (!canReadSyncLocalCache) return undefined;
     try {
       return readCachedParcelCloudPddLink(cloudCredential.scope, cloudWaybill);
     } catch { return undefined; }
-  }, [canReadSyncLocalCache, cloudCredential?.scope, cloudCredential?.rejected, cloudWaybill, prefetchedMatch]);
+  }, [canReadSyncLocalCache, cloudCredential?.scope, cloudCredential?.rejected, cloudWaybill, warmCachedEntry]);
   const restoredCloud = initialCloudMetadata || restoredPddLink
     ? { ...(initialCloudMetadata ? { metadata: initialCloudMetadata } : {}), ...(restoredPddLink ? { pddLink: restoredPddLink } : {}) }
     : undefined;
@@ -563,12 +606,33 @@ export function DetailPage(props: {
       ? { url: platformFields.productImageURL, scope: cloudCredential.scope } : undefined,
     [cloudCredential?.scope, platformFields.productImageURL],
   );
+  const imageDiagnostics = useMemo<DiagnosticDetails>(() => ({
+    ...(unprojectedAccountOrder(shipment)
+      ? { ownerFingerprint: diagnosticHandle("order", shipment.identity.sourceId) }
+      : { waybillTail: waybillSuffix(waybill) }),
+    ...(shipment.identity.courierCode ? { carrierCode: shipment.identity.courierCode.trim().toUpperCase() } : {}),
+    ...(shipment.identity.sourceProvider ? { sourceProvider: shipment.identity.sourceProvider.trim().toLowerCase() } : {}),
+  }), [shipment, waybill]);
   const note = shipment.note?.trim();
   const showParcelInfo = Boolean(platformFields.estimate || platformFields.title || note);
   const productNameMenu = props.persistedShipment ? {
     menuItems: <Button title="编辑商品名" action={() => void editProductName()} />,
   } : undefined;
   const pickup = parcelActivityContent(shipment);
+  useEffect(() => {
+    if (!cloudCredential || cloudCredential.rejected || !cloudWaybill) return;
+    if (initialCloudMetadata || restoredPddLink) {
+      rememberWarmDetailEntry({
+        shipmentId: shipment.identity.id,
+        cloudWaybill,
+        cloudLifecycle,
+        credential: cloudCredential,
+        metadata: initialCloudMetadata,
+        pddLink: restoredPddLink,
+        atMs: Date.now(),
+      });
+    }
+  }, [cloudCredential, cloudLifecycle, cloudWaybill, initialCloudMetadata, restoredPddLink, shipment.identity.id]);
 
   function readOwnerState(): AppState {
     return readAppStateSnapshot().state;
@@ -582,6 +646,7 @@ export function DetailPage(props: {
 
   function clearCloudMetadata() {
     pendingWhileScrolling.current.cloud = undefined;
+    if (typeof warmDetailCloudCache !== "undefined") warmDetailCloudCache.delete(shipment.identity.id);
     setCloud({ scope: cloudScope });
   }
 
@@ -600,6 +665,21 @@ export function DetailPage(props: {
       const fallbackLink = cloudDetails?.pddLink ?? restoredPddLink;
       const details = fetched?.pddLink || !fallbackLink ? fetched : { ...(fetched ?? {}), pddLink: fallbackLink };
       showCloud({ scope: cloudScope, details });
+      if (typeof rememberWarmDetailEntry === "function") {
+        if (details?.metadata || details?.pddLink) {
+          rememberWarmDetailEntry({
+            shipmentId: shipment.identity.id,
+            cloudWaybill,
+            cloudLifecycle,
+            credential: cloudCredential,
+            metadata: details.metadata,
+            pddLink: details.pddLink,
+            atMs: Date.now(),
+          });
+        } else if (typeof warmDetailCloudCache !== "undefined") {
+          warmDetailCloudCache.delete(shipment.identity.id);
+        }
+      }
       if (details?.pddLink && !pddOrigin) {
         try {
           const next = saveCloudPddParcelSource(shipment, details.pddLink, currentCredential);
@@ -1075,6 +1155,7 @@ export function DetailPage(props: {
             deferDiskDecode={true}
             postPaintReady={detailPostPaintReady}
             allowDownload={detailPostPaintReady && imageDownloadScope === imageScope}
+            imageDiagnostics={imageDiagnostics}
             imageURL={shipment.identity.productImageURL}
             cloudImage={cloudImageProp}
           />

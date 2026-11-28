@@ -268,6 +268,7 @@ const detail = (trigger: "identity_projection" | "detail_pull", capture: () => P
   assert.ok(retry()?.emptyShellConfirmedAtMs, "the second empty page a rest later confirms it");
 
   clock = NOW + DAY;
+  setDiagnosticsEnabled(true);
   assert.equal((await pass()).result, "nothing_due");
   assert.equal(pageLoads, 2, "the Home pass never reopens a confirmed empty page");
   const logged = readDiagnostics().length;

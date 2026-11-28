@@ -7,7 +7,8 @@ import { createPickupRuntime } from "../services/meal/pickup-runtime";
 import { parsePickupCredentials } from "../services/meal/pickup-parser";
 import { chineseParentheses, mealFromModel, onlineMealRequiresQR, recognizeMealText } from "../services/meal/recognize";
 import { decodeMealQRs } from "../services/meal/qr";
-import { alternateMealArtwork, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
+import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
+import { PARCEL_STATUS_CAPSULE_TONES } from "../services/status-tones.generated";
 import { completeMeal, currentMeal, putMealObservations, readMeals, stageLuckinDraft, updateMeals,
   type MealEnvelope, type MealSession } from "../services/meal/records";
 import { applyMealPage, applyMealReceipt, mealPullRequest, prepareMealBatch, recoverMealConflict } from "../services/meal/cloud";
@@ -418,4 +419,31 @@ assert.equal(prepareMealBatch(candidate, now, id(72)).batch?.mutations[0].payloa
 const newBatch = prepareMealBatch({ ...candidate, session: advertised.session }, now, id(72)).batch!;
 assert.equal(newBatch.includeMealTemperature, true);
 assert.equal(newBatch.mutations[0].payload.drinkTemperature, "hot");
+
+// Owner 2026-11-28 (§三, §四, §六, §七, §八): OKLCH <= 0.4857 clamping, all-white meal capsule ink,
+// exact 3-brand meal button targets, and Plan 2 express capsule table compliance.
+assert.equal(clampCapsuleBackgroundHex("#FFBC0D"), "#F0AD00"); // 麦当劳
+assert.equal(clampCapsuleBackgroundHex("#C1E801"), "#A2C700"); // 混果汁
+assert.equal(clampCapsuleBackgroundHex("#E3BA38"), "#DDB430"); // 去茶山
+assert.equal(clampCapsuleBackgroundHex("#FFD100"), "#E1B300"); // 美团电影
+assert.equal(clampCapsuleBackgroundHex("#FF0000"), "#FF0000"); // 霸王茶姬
+assert.equal(clampCapsuleBackgroundHex("#FF6400"), "#FF6400"); // 打车
+
+const runtimeBrands = (raw as { brands: Array<{ id: string; palette?: { buttonBg?: string } | null }> }).brands;
+assert.equal(runtimeBrands.length, 38);
+for (const brand of runtimeBrands) {
+  const style = resolvePickupVisualStyle(raw, { brandId: brand.id, productName: "饮品", evidenceText: "" });
+  assert.equal(style.buttonForegroundColor, "#FFFFFF", `expected white button ink for ${brand.id}`);
+  const rgb = Number.parseInt(style.buttonColor.slice(1), 16);
+  assert.ok(computeLuminance(0xff000000 + rgb) <= MAX_CAPSULE_LUMINANCE, `expected lum <= 0.4857 for ${brand.id}: ${style.buttonColor}`);
+  if (brand.id === "maidanglao") assert.equal(style.buttonColor, "#F0AD00");
+  else if (brand.id === "hunguozhi") assert.equal(style.buttonColor, "#A2C700");
+  else if (brand.id === "quchashan") assert.equal(style.buttonColor, "#DDB430");
+  else if (brand.id === "bawangchaji") assert.equal(style.buttonColor, "#FF0000");
+}
+for (const [label, [light, dark]] of Object.entries(PARCEL_STATUS_CAPSULE_TONES)) {
+  assert.ok(computeLuminance(0xff000000 + light) <= MAX_CAPSULE_LUMINANCE, `light capsule ${label}`);
+  assert.ok(computeLuminance(0xff000000 + dark) <= MAX_CAPSULE_LUMINANCE, `dark capsule ${label}`);
+}
+
 console.log("Meal pickup, QR, local outbox and cloud recovery tests passed");

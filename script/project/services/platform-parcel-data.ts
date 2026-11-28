@@ -114,38 +114,60 @@ function chinaDay(time: number): number {
   return Math.floor((time + CHINA_OFFSET) / DAY) * DAY;
 }
 
+const ESTIMATE_DAY_RE =
+  /(今天|今日|明天|明日|次日|后天)|(?<![:\d])(?:(\d{4})[年/-])?(\d{1,2})(?:月(\d{1,2})日?|[/-](\d{1,2})(?![:\d/-]))(?:[（(]?周[一二三四五六日天][)）]?)?/g;
+const ESTIMATE_BEFORE_SUFFIX_RE =
+  /^\s*(?:(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[-~～至]\s*(?:[01]?\d|2[0-3]):[0-5]\d)?\s*)?前/;
+
+function resolveEstimateDay(day: RegExpExecArray, observed: number): number | null {
+  if (day[1]) {
+    const offset = day[1] === "明天" || day[1] === "明日" || day[1] === "次日"
+      ? 1
+      : day[1] === "后天"
+        ? 2
+        : 0;
+    return observed + offset * DAY;
+  }
+  let year = Number(day[2]) || new Date(observed).getUTCFullYear();
+  const month = Number(day[3]);
+  const date = Number(day[4] || day[5]);
+  let arrival = Date.UTC(year, month - 1, date);
+  if (!day[2] && arrival < observed - 10 * DAY) arrival = Date.UTC(++year, month - 1, date);
+  const resolved = new Date(arrival);
+  if (resolved.getUTCMonth() !== month - 1 || resolved.getUTCDate() !== date) return null;
+  return arrival;
+}
+
 export function displayDeliveryEstimate(rawText: string, capturedAt: number, now = Date.now()): string {
   const text = rawText.replace(/。$/, "");
   if (capturedAt <= 0 || capturedAt > now || !/^预计[^\r\n"<>。；;]{1,70}?送达$/.test(text)) return "";
-  const matches = Array.from(
-    text.matchAll(/(今天|今日|明天|明日|后天)|(?<![:\d])(?:(\d{4})[年/-])?(\d{1,2})(?:月(\d{1,2})日?|[/-](\d{1,2})(?![:\d/-]))(?:[（(]?周[一二三四五六日天][)）]?)?/g),
-  );
-  const day = matches[matches.length - 1];
-  if (!day) return "";
   const observed = chinaDay(capturedAt);
-  let arrival: number;
-  if (day[1]) arrival = observed + (day[1] === "明天" || day[1] === "明日" ? 1 : day[1] === "后天" ? 2 : 0) * DAY;
-  else {
-    let year = Number(day[2]) || new Date(observed).getUTCFullYear();
-    const month = Number(day[3]);
-    const date = Number(day[4] || day[5]);
-    arrival = Date.UTC(year, month - 1, date);
-    if (!day[2] && arrival < observed - 10 * DAY) arrival = Date.UTC(++year, month - 1, date);
-    const resolved = new Date(arrival);
-    if (resolved.getUTCMonth() !== month - 1 || resolved.getUTCDate() !== date) return "";
-  }
+  const matches = Array.from(text.matchAll(ESTIMATE_DAY_RE));
+  const validMatches = matches.flatMap((match) => {
+    const arrival = resolveEstimateDay(match, observed);
+    return arrival == null ? [] : [{ match, arrival }];
+  });
+  const lastValid = validMatches[validMatches.length - 1];
+  if (!lastValid || validMatches.length !== matches.length) return "";
+  const { match: day, arrival } = lastValid;
   const today = chinaDay(now);
   if (arrival < today || arrival > observed + 60 * DAY) return "";
+  const afterDay = text.slice((day.index ?? 0) + day[0].length);
+  if (validMatches.length >= 2 || ESTIMATE_BEFORE_SUFFIX_RE.test(afterDay)) {
+    return text;
+  }
   const diffDays = Math.round((arrival - today) / DAY);
   const dateLabel = diffDays === 0
     ? "今天"
     : diffDays === 1
       ? "明天"
-      : (() => {
-          const date = new Date(arrival);
-          return (date.getUTCMonth() + 1) + "月" + date.getUTCDate() + "日";
-        })();
-  return text.slice(0, day.index) + dateLabel + text.slice((day.index ?? 0) + day[0].length);
+      : diffDays === 2
+        ? "后天"
+        : (() => {
+            const date = new Date(arrival);
+            return (date.getUTCMonth() + 1) + "月" + date.getUTCDate() + "日";
+          })();
+  return text.slice(0, day.index) + dateLabel + afterDay;
 }
 
 export function normalizeParcelDeliveryEstimate(raw: unknown, now = Date.now()): string {

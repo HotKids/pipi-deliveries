@@ -9,9 +9,14 @@ export type WidgetPresentationKind = "small" | "medium" | "unsupported";
 // Reserve time for loading the local snapshot and presenting it within the widget host's run.
 export const WIDGET_REFRESH_BUDGET_MS = 7_000;
 export const WIDGET_REFRESH_WAIT_MS = 8_000;
+export const WIDGET_PUBLICATION_RESERVE_MS = 600;
 export const WIDGET_RELOAD_AFTER_MS = 15 * 60 * 1_000;
 export const WIDGET_RECENT_STATE_MS = 60_000;
 export const WIDGET_FAILURE_BACKOFF_MS = 45_000;
+
+export function widgetRefreshWaitBudgetMs(remainingHostWaitMs: number): number {
+  return Math.max(1, Math.floor(remainingHostWaitMs) - WIDGET_PUBLICATION_RESERVE_MS);
+}
 
 export function widgetPresentationKind(family: string): WidgetPresentationKind {
   if (family === "systemSmall") return "small";

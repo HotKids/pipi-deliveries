@@ -6,7 +6,7 @@ import type { AppState, BindingSource, PendingManualQuery, RefreshSummary, Shipm
 import { manualProviderSchedule, queryManualForSource, type ManualCarrierDetection, type ManualQueryOutcome, type ManualSourceDependencies } from "../manual-query";
 import { committedPendingPromotionShipmentId } from "../pending-promotion";
 import { loadShipmentRoute, saveShipmentRoute } from "../routes";
-import { applyManualShipment, beginManualRefreshAttempt, displayWaybill, MANUAL_REFRESH_MIN_INTERVAL_MS, forcedCompletedAt, hasPickerTimelineStart, hasTimelineStartBeforeKdniao, isShunFengSourceShipment, isHomeAccountQuerySource, ownsManualRefreshLease, releaseManualRefreshLease, shipmentSelectionEvidence, shipmentHeadlineMatchesStatus, shipmentDetailComplete, shouldRefreshShipmentRow, shouldScheduleManualRefresh, manualPullHistoryIncomplete, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, type StatusAlignmentTimes, unprojectedAccountOrder } from "../shipment-policy";
+import { applyManualShipment, beginManualRefreshAttempt, displayWaybill, MANUAL_REFRESH_MIN_INTERVAL_MS, forcedCompletedAt, hasPickerTimelineStart, hasTimelineStartBeforeKdniao, isShunFengSourceShipment, isHomeAccountQuerySource, ownsManualRefreshLease, releaseManualRefreshLease, selectShipmentTimeline, shipmentSelectionEvidence, shipmentHeadlineMatchesStatus, shipmentDetailComplete, shouldRefreshShipmentRow, shouldScheduleManualRefresh, manualPullHistoryIncomplete, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, type StatusAlignmentTimes, unprojectedAccountOrder } from "../shipment-policy";
 import { bindingsForSource, commitRefreshState, commitRoutePointers, loadState, pruneRoutesForState as safelyPruneRoutes, saveState } from "../storage";
 import { normalizeWaybill, shipmentPresentationStatus, sortShipments, timedTracks } from "../status";
 import { acquireRenewingDurableRefreshLease, beginRuntimeManualRefreshAttempt, ownsRuntimeManualRefreshAttempt, refreshProviderDue, refreshProviderCooldownDetails, releaseRuntimeManualRefreshAttempt } from "../refresh-runtime-state";
@@ -73,6 +73,7 @@ export function manualRefreshTasks(
   onSignedFrozen?: (shipment: Shipment) => void,
   backgroundStatusAlignment = false,
   cainiaoListUpdatedIds: ReadonlySet<string> = cainiaoFollowupIds,
+  onManualAdmissionSkipped?: (shipment: Shipment, skipReason: "not_due" | "lease_held") => void,
 ): ManualRefreshTask[] {
   const homeFollowup = (current: Shipment): boolean => {
     if (!homeAccountQueryEligible(current, cainiaoFollowupIds.has(current.identity.id))) return false;
@@ -84,17 +85,30 @@ export function manualRefreshTasks(
   // 「头条 状态 详情页 都推进到了签收状态…就冻结快递 后续不再进行任何刷新」); a right-swipe signed row inside its refresh
   // window is judged by its own status (shouldRefreshShipmentRow / refreshGateView). These rows were already left out
   // by the terminal freeze before, so no skip line is written for them each round.
-  const tasks = state.shipments.filter(current =>
-    current.identity.bindingSource === source && !skipRefreshIds.has(current.identity.id) && (
-      accountSourceFollowup && isHomeAccountQuerySource(current)
-        ? homeFollowup(current)
-        : (backgroundStatusAlignment && Boolean(backgroundSfAlignmentTimes(current, now))) ||
-          (!unprojectedAccountOrder(current) && current.timeline.provider !== "demo" &&
-          shouldRefreshShipmentRow(current, now) &&
-          shipmentPresentationStatus(refreshGateView(current, now)).semantic !== "CANCELLED" &&
-          shouldScheduleManualRefresh(withRuntimeManualRefreshAttempt(current, now), now))
-    )
-  ).map(current => {
+  const tasks = state.shipments.filter(current => {
+    if (current.identity.bindingSource !== source || skipRefreshIds.has(current.identity.id)) return false;
+    if (accountSourceFollowup && isHomeAccountQuerySource(current)) {
+      return homeFollowup(current);
+    }
+    if (backgroundStatusAlignment && Boolean(backgroundSfAlignmentTimes(current, now))) {
+      return true;
+    }
+    if (
+      unprojectedAccountOrder(current) ||
+      current.timeline.provider === "demo" ||
+      !shouldRefreshShipmentRow(current, now) ||
+      shipmentPresentationStatus(refreshGateView(current, now)).semantic === "CANCELLED"
+    ) {
+      return false;
+    }
+    const effective = withRuntimeManualRefreshAttempt(current, now);
+    if (shouldScheduleManualRefresh(effective, now)) return true;
+    if (onManualAdmissionSkipped) {
+      const leaseHeld = Number(effective.manualRefreshLease?.expiresAtMs || 0) > now;
+      onManualAdmissionSkipped(current, leaseHeld ? "lease_held" : "not_due");
+    }
+    return false;
+  }).map(current => {
     const effective = withRuntimeManualRefreshAttempt(current, now);
     return {
       id: current.identity.id,
@@ -345,15 +359,31 @@ async function fallbackPendingCloudPddShipment(input: {
   };
 }
 
-/** Explicit Home refresh retains Online even when background polling follows a paid history package. */
+/**
+ * Manual-row provider selection for background polling and explicit Home list pulls:
+ * - Background hosts follow selected `kdniao` or `v4_query`, otherwise `v6_query`.
+ * - Explicit Home list pulls (`forceManualRefresh`) also reuse `kdniao` when the live manual row
+ *   already displays a trusted structured `kdniao` status, governed by its same-waybill cooldown/quota.
+ * - Ordinary automatic foreground syncs retain Online (`v6_query`) / Moto (`v4_query`).
+ */
 export function manualBackgroundProvider(
   shipment: Shipment,
   backgroundHostSafe: boolean,
+  forceManualRefresh = false,
 ): typeof TIMELINE_SLOT.V4_QUERY | typeof TIMELINE_SLOT.V6_QUERY | typeof TIMELINE_SLOT.KDNIAO {
   if (!shipment.identity.manuallyAdded) return TIMELINE_SLOT.V6_QUERY;
   const listed = normalizeTimelineSlot(shipmentSelectionEvidence(shipment).historyProvider);
-  // The October 19 paid-refresh approval applies only to background hosts and the actual list selection.
   if (backgroundHostSafe && listed === TIMELINE_SLOT.KDNIAO) return TIMELINE_SLOT.KDNIAO;
+  if (forceManualRefresh) {
+    const selected = selectShipmentTimeline(shipment);
+    const statusProvider = normalizeTimelineSlot(shipmentSelectionEvidence(shipment).statusProvider);
+    const trustedKdniao =
+      (listed === TIMELINE_SLOT.KDNIAO ||
+        (statusProvider === TIMELINE_SLOT.KDNIAO && selected.structuredStatus === true)) &&
+      selected.semantic !== "UNKNOWN" &&
+      timedTracks(selected.tracks).length > 0;
+    if (trustedKdniao) return TIMELINE_SLOT.KDNIAO;
+  }
   return listed === TIMELINE_SLOT.V4_QUERY ? TIMELINE_SLOT.V4_QUERY : TIMELINE_SLOT.V6_QUERY;
 }
 
@@ -375,15 +405,17 @@ export async function refreshOnlineShipment(
   let schedule = manualProviderSchedule({ source, waybill: displayWaybill(current),
     rawCourierCode: current.identity.rawCourierCode, phoneTail: current.identity.phoneTail,
     sourceProvider: current.identity.sourceProvider });
-  const provider = manualBackgroundProvider(current, backgroundHostSafe && !forceManualRefresh);
+  const provider = manualBackgroundProvider(current, backgroundHostSafe && !forceManualRefresh, forceManualRefresh);
   const moto = provider === TIMELINE_SLOT.V4_QUERY;
   const paid = provider === TIMELINE_SLOT.KDNIAO;
   const scheduleProvider = moto ? "moto" : paid ? "kdniao" : "picker";
-  // Owner 2026-11-10 (item 1) & I-05: a Home list pull obeys the same per-waybill Picker/Moto cooldown as scheduled work;
+  const explicitPullTrigger = forceManualRefresh && !backgroundHostSafe ? { trigger: "list_pull" } : {};
+  // Owner 2026-11-10 (item 1) & I-05: a Home list pull obeys the same per-waybill Picker/Moto/KDNiao cooldown as scheduled work;
   // check manual cooldown before carrier recognition so parcels in active manual cooldown skip network carrier detection.
-  if ((!forceManualRefresh || !manualPullHistoryIncomplete(current)) &&
+  if ((paid || !forceManualRefresh || !manualPullHistoryIncomplete(current)) &&
       !refreshProviderDue(schedule.key, scheduleProvider, schedule.identityFingerprint)) {
     writeDiagnostic("refresh.stage.skipped", { flowId, source, stage: "manual_refresh",
+      ...explicitPullTrigger,
       ...shipmentDiagnosticDetails(current, provider),
       ...refreshProviderCooldownDetails(schedule.key, scheduleProvider, schedule.identityFingerprint),
       result: "cooldown", skipReason: "cooldown" });
@@ -497,13 +529,17 @@ export async function refreshOnlineShipment(
     stageCancelled.close();
     release();
     attempted++; failed++;
-    writeDiagnostic("refresh.stage.failed", { flowId, source, stage: "manual_refresh", ...shipmentDiagnosticDetails(reserved || current, provider),
-      durationMs: Date.now() - startedAt, ...diagnosticErrorDetails(error) }, "warning");
+    const errDetails = diagnosticErrorDetails(error);
+    writeDiagnostic("refresh.stage.failed", { flowId, source, stage: "manual_refresh",
+      ...shipmentDiagnosticDetails(reserved || current, provider),
+      ...(errDetails.errorCategory === "timeout" ? { result: "timed_out" } : {}),
+      durationMs: Date.now() - startedAt, ...errDetails }, "warning");
     return summary();
   }
   if (outcome?.skipReason === "cooldown") {
     release();
     writeDiagnostic("refresh.stage.skipped", { flowId, source, stage: "manual_refresh",
+      ...explicitPullTrigger,
       ...shipmentDiagnosticDetails(reserved || current, provider),
       ...refreshProviderCooldownDetails(schedule.key, scheduleProvider, schedule.identityFingerprint),
       result: "cooldown", skipReason: "cooldown" });
@@ -512,13 +548,25 @@ export async function refreshOnlineShipment(
   attempted++;
   const mutations: DeferredRouteMutations = new Map();
   if (outcome?.shipment && timedTracks(outcome.shipment.timeline.tracks).length) {
+    const beforeSelected = selectShipmentTimeline(reserved);
+    const beforePresentation = shipmentPresentationStatus(reserved);
     const merged = deferIncomingRoute(applyManualShipment(reserved, outcome.shipment, Date.now()),
       outcome.shipment, outcome.routeUrl, Date.now(), mutations);
+    const afterSelected = selectShipmentTimeline(merged);
+    const afterPresentation = shipmentPresentationStatus(merged);
+    const changed =
+      afterPresentation.semantic !== beforePresentation.semantic ||
+      afterSelected.latestTimeText !== beforeSelected.latestTimeText ||
+      afterSelected.latestDetail !== beforeSelected.latestDetail ||
+      afterSelected.tracks.length !== beforeSelected.tracks.length;
     await commitAsync({ ...releaseManualRefreshLease(merged, attemptId), manualRefreshAttemptAtMs: startedAt },
       mutations, "manual_refresh");
     release();
     succeeded++;
-    writeDiagnostic("refresh.stage.succeeded", { flowId, source, stage: "manual_refresh", ...shipmentDiagnosticDetails(reserved || merged, provider, outcome.shipment.timeline), durationMs: Date.now() - startedAt });
+    writeDiagnostic("refresh.stage.succeeded", { flowId, source, stage: "manual_refresh",
+      ...shipmentDiagnosticDetails(merged, provider, outcome.shipment.timeline),
+      changed, result: changed ? "applied" : "unchanged",
+      durationMs: Date.now() - startedAt });
   } else {
     if (outcome?.shipment && outcome.routeUrl && isShunFengSourceShipment(reserved)) {
       await commitAsync({

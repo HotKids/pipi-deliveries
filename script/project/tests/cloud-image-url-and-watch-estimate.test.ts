@@ -70,7 +70,7 @@ const withdrawn = keepPlatformFields(withEstimate, watchRow());
 assert.equal(withdrawn.platformFields?.estimate, undefined, "a withdrawn Watch estimate is not revived");
 const cloud = { waybill: watchWaybill, anchorAt: NOW - 60_000, terminalAt: 0, deliveryEstimate: "预计9月12日送达",
   deliveryEstimateObservedAt: NOW - 5_000 };
-assert.equal(displayedPlatformFields(withEstimate, NOW, cloud as never).estimate, "预计9月10日送达",
+assert.equal(displayedPlatformFields(withEstimate, NOW, cloud as never).estimate, "预计后天送达",
   "the Watch's own estimate goes first while it has one");
 assert.equal(displayedPlatformFields(withdrawn, NOW, cloud as never).estimate, "预计9月12日送达",
   "the cloud estimate shows once the Watch estimate is withdrawn");

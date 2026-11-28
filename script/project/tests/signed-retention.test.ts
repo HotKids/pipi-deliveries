@@ -355,6 +355,7 @@ test("a newer event cannot publish a notification for a hidden signed owner", ()
 test("an outbox event that becomes hidden is acknowledged without blocking the next visible event", async () => {
   memory.clear();
   const hidden = notificationRow("SF123456789010");
+  hidden.timeline.semantic = "DELIVERY";
   const active = notificationRow("SF123456789011");
   active.timeline.semantic = "TRANSIT";
   const initial = saveState({ ...emptyState(), shipments: [hidden, active] }, NOW);
@@ -363,7 +364,11 @@ test("an outbox event that becomes hidden is acknowledged without blocking the n
     ...initial,
     shipments: initial.shipments.map((shipment) => shipment.identity.id === hidden.identity.id ? {
       ...shipment, sourceTimeline: undefined, updatedAtMs: beforeHidden,
-      timeline: { ...shipment.timeline, latestDetail: "快件已签收，配送服务已完成", statusEventAtMs: beforeHidden },
+      timeline: { ...shipment.timeline, semantic: "COMPLETED" as const,
+        latestDetail: "快件已签收，配送服务已完成", statusEventAtMs: beforeHidden,
+        latestTimeText: listTime(NOW), tracks: [{
+          timeText: listTime(NOW), timeMs: NOW, detail: "快件已签收，配送服务已完成", statusCode: "SIGNED", raw: {},
+        }] },
     } : shipment),
   }, "interface5", beforeHidden).state;
   assert.deepEqual(first.pendingNotifications?.map((event) => event.shipmentId), [hidden.identity.id]);
