@@ -563,7 +563,7 @@ function assertCurrent(platform: WebPlatform, session: PlatformSession, signal?:
 }
 
 const JD_ESTIMATE_ORDER_COOLDOWN_MS = 10 * 60_000;
-const JD_ESTIMATE_READS_PER_SYNC_CAP = 6;
+const JD_ESTIMATE_READS_PER_ROUND_CAP = 4;
 const JD_FORECAST_SETTLE_MAX_POLLS = 3;
 const JD_FORECAST_SETTLE_MAX_MS = 1_200;
 const jdOrderEstimateAttempts = new Map<string, { generation: string; atMs: number }>();
@@ -820,7 +820,11 @@ export async function fetchJdParcels(
   session: PlatformSession,
   shipments: readonly Shipment[],
   saveOrderFields: (fields: PlatformParcel[]) => void,
-  options?: { allShipments?: readonly Shipment[]; bypassEstimateCooldown?: boolean },
+  options?: {
+    allShipments?: readonly Shipment[];
+    estimateShipments?: readonly Shipment[];
+    bypassEstimateCooldown?: boolean;
+  },
 ) {
   const jdOrders = new Map<string, Shipment>();
   const allRows = options?.allShipments ?? shipments;
@@ -838,10 +842,11 @@ export async function fetchJdParcels(
   }
   const waiting = new Set(shipments.filter((shipment) => shipmentPresentationStatus(shipment).semantic === "WAITING_PICKUP")
     .map((shipment) => normalizeWaybill(displayWaybill(shipment))).filter(Boolean));
+  const estimateTargets = options?.estimateShipments ?? [];
   return withProviderPage("jingdong", session, async (web, deadline, reportStage) => {
     const now = Date.now();
     const missingEstimate = new Set(
-      shipments
+      estimateTargets
         .filter((shipment) => missingJdDeliveryEstimate(shipment, now))
         .map((shipment) => normalizeWaybill(displayWaybill(shipment)))
         .filter(Boolean),
@@ -909,7 +914,7 @@ export async function fetchJdParcels(
         Date.now() - prevAttempt.atMs >= JD_ESTIMATE_ORDER_COOLDOWN_MS;
       const needsEstimate =
         wantsEstimate &&
-        estimateDetailReads < JD_ESTIMATE_READS_PER_SYNC_CAP &&
+        estimateDetailReads < JD_ESTIMATE_READS_PER_ROUND_CAP &&
         estimateCooledDown;
       if (!needsTitle && !needsWaitingCode && !needsEstimate) continue;
       if (needsEstimate && !needsTitle && !needsWaitingCode) {

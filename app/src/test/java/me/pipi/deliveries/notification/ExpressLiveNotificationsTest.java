@@ -248,7 +248,8 @@ public class ExpressLiveNotificationsTest {
         assertEquals("派送中 1", delSpec.capsule);
         assertEquals("顺丰速运 0123", ExpressLiveNotifications.nowBarSecondary(uncodedDelivery));
 
-        // 2. Waiting with pickup code & station location (no remark):
+        // 2. Waiting without remark (even if packageDyn contains pickUpCode / stationInfo, Lite
+        // skips data it does not own per §9.6 #8 / L9-1..3):
         String codedTracks = "[{\"time\":\"2026-11-28 11:00:00\",\"context\":\"包裹已送达驿站\","
                 + "\"packageDyn\":{\"pickUpCode\":\"3-2-6148\",\"stationInfo\":\"菜鸟驿站科技园店\"}}]";
         ExpressItem codedWaiting = new ExpressItem(
@@ -256,17 +257,17 @@ public class ExpressLiveNotificationsTest {
                 "待取件", "包裹已送达驿站", "2026-11-28 11:00:00", codedTracks, "", "INTERFACE5", "");
         ExpressLivePresentation codedSpec = ExpressLivePresentation.from(
                 List.of(codedWaiting), true, true, false);
-        assertEquals("📦  圆通速递 8899 · 3-2-6148", codedSpec.summary);
-        assertEquals("🏪  菜鸟驿站科技园店", codedSpec.detail);
+        assertEquals("📦  圆通速递 8899", codedSpec.summary);
+        assertEquals("🚚  包裹已送达驿站", codedSpec.detail);
 
-        // 3. Waiting with pickup code AND remark: includes tail AND remark (no duplicate code)!
+        // 3. Waiting with remark: Line 2 appends " · <备注>", Line 3 shows "🚚  <最新轨迹>"!
         ExpressItem codedWithNote = new ExpressItem(
                 12L, "", "YT0000008899", "YTO", "圆通速递", StatusSemantic.WAITING_PICKUP,
                 "待取件", "包裹已送达驿站", "2026-11-28 11:00:00", codedTracks, "猫粮", "INTERFACE5", "");
         ExpressLivePresentation noteSpec = ExpressLivePresentation.from(
                 List.of(codedWithNote), true, true, false);
         assertEquals("📦  圆通速递 8899 · 猫粮", noteSpec.summary);
-        assertEquals("🏪  菜鸟驿站科技园店", noteSpec.detail);
+        assertEquals("🚚  包裹已送达驿站", noteSpec.detail);
 
         // 4. Unprojected JD order without real waybill: uses order tail 4 in live Line 2 while
         // keeping collapsed Lock Screen Now Bar secondary ("京东购物") unchanged!

@@ -144,6 +144,7 @@ export interface PickupRuntime {
   readonly categoryKeywords: ReadonlyMap<string, readonly string[]>
   readonly completionStatus: PickupPattern
   readonly cancellationStatus: PickupPattern
+  readonly explicitRedemptionCueWords: readonly string[]
   readonly progressStatusWords: readonly string[]
   readonly terminalStatusWords: readonly string[]
   readonly scoring: {
@@ -337,6 +338,7 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
     categoryKeywords: categoryKeywordMap(unknownBrand),
     completionStatus: requiredPattern(behavior, "completionStatusRegex", "behavior"),
     cancellationStatus: requiredPattern(behavior, "cancellationStatusRegex", "behavior"),
+    explicitRedemptionCueWords: stringsAt(behavior, "explicitRedemptionCueWords"),
     progressStatusWords: stringsAt(objectField(root, "orderStatusWords"), "progress"),
     terminalStatusWords: stringsAt(objectField(root, "orderStatusWords"), "terminal"),
     scoring: {

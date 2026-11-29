@@ -125,6 +125,25 @@ public final class ExpressNotificationsTest {
         assertFalse(ExpressNotifications.isFrozenSigned(proseAccountCompleted));
         assertTrue(ExpressNotifications.shouldPostUpdate(proseAccountCompleted, signedOrder));
 
+        // P9-3 + P9-4: Prose-inferred ordinary parcel completion (non-account order without
+        // WorkerStatusProjection, sourceStatusStructured, statusDescription, or raw status enum)
+        // must ALSO NOT freeze (final fallback is false, never true), and JD behaves identically
+        // to other carriers!
+        ExpressItem proseParcelCompleted = new ExpressItem(
+                10L, "", "SF1234567890", "SF", "顺丰速运", StatusSemantic.COMPLETED,
+                "", "已签收，感谢使用顺丰", "2026-09-19 19:00:00",
+                "[{\"time\":\"2026-09-19 19:00:00\",\"context\":\"已签收，感谢使用顺丰\"}]",
+                "", "MANUAL", "", 1_789_560_318_000L, 1_789_560_318_000L,
+                "MANUAL", "", "", "", false, "", "", "", "");
+        assertFalse(ExpressNotifications.hasStructuredCompletedStatus(proseParcelCompleted));
+        assertFalse(ExpressNotifications.isFrozenSigned(proseParcelCompleted));
+        ExpressItem sfStructuredSignedLater = new ExpressItem(
+                10L, "", "SF1234567890", "SF", "顺丰速运", StatusSemantic.COMPLETED,
+                StatusSemantic.COMPLETED.label, "本人签收", "2026-09-19 20:05:22",
+                "[]", "", "MANUAL", "", 1_789_819_522_000L, 1_789_819_522_000L,
+                "MANUAL", "", "", "", false, "", "", "", "");
+        assertTrue(ExpressNotifications.shouldPostUpdate(proseParcelCompleted, sfStructuredSignedLater));
+
         assertFalse(ExpressNotifications.shouldPostStatusChange(null, signedOrder));
         assertFalse(ExpressNotifications.shouldPostStatusChange(signedParcel, null));
     }

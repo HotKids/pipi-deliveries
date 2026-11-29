@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import me.pipi.deliveries.util.ColorMath;
+
 /**
  * Samsung Now Bar visual hints layered on the standard promoted notification.
  *
@@ -39,7 +41,7 @@ public final class SamsungNowBarCompat {
     // Color.luminance(rgb) > 0.5000 (#BBBBBB lum=0.4969 cw=1.92 -> white; #BCBCBC lum=0.5029 cw=1.90
     // -> black). Keep a safety ceiling at luminance <= 0.4857 (contrastWithWhite >= 1.96) and clamp
     // only over-threshold colors via OKLCH lightness reduction preserving chroma and hue.
-    public static final double MAX_CHIP_LUMINANCE = 0.4857;
+    public static final double MAX_CHIP_LUMINANCE = ColorMath.MAX_CAPSULE_LUMINANCE;
     static final double MAX_CAPSULE_LUMINANCE = MAX_CHIP_LUMINANCE;
     private static final int COMPAT_SCHEMA = 3;
     // Diagnostic kill switch only. Normal builds retain the Samsung SystemUI
@@ -49,16 +51,7 @@ public final class SamsungNowBarCompat {
     private static volatile Context cachedAppContext;
     private static volatile String cachedUpdatePackage;
     private static volatile long cachedUpdateTime = -1L;
-    private static volatile String currentProcessSession =
-            safePid() + ":" + UUID.randomUUID();
-
-    private static int safePid() {
-        try {
-            return Process.myPid();
-        } catch (RuntimeException unmockedJvmTest) {
-            return 0;
-        }
-    }
+    private static volatile String currentProcessSession;
 
     static final class PendingNowBarProbe {
         final String namespace;
@@ -100,11 +93,18 @@ public final class SamsungNowBarCompat {
     }
 
     static String processSession() {
-        return currentProcessSession;
+        String existing = currentProcessSession;
+        if (existing != null) return existing;
+        synchronized (SamsungNowBarCompat.class) {
+            if (currentProcessSession == null) {
+                currentProcessSession = Process.myPid() + ":" + UUID.randomUUID();
+            }
+            return currentProcessSession;
+        }
     }
 
     static void resetProcessSessionForTest() {
-        currentProcessSession = safePid() + ":" + UUID.randomUUID();
+        currentProcessSession = Process.myPid() + ":" + UUID.randomUUID();
     }
 
     /**
@@ -248,52 +248,7 @@ public final class SamsungNowBarCompat {
     }
 
     public static int clampChipBackgroundForWhiteText(int backgroundColor) {
-        int opaque = 0xff000000 | backgroundColor;
-        if (relativeLuminance(opaque) <= MAX_CHIP_LUMINANCE) return opaque;
-        double lr = linearize(((opaque >> 16) & 0xff) / 255.0);
-        double lg = linearize(((opaque >> 8) & 0xff) / 255.0);
-        double lb = linearize((opaque & 0xff) / 255.0);
-        double l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-        double m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-        double s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-        double okL = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
-        double okA = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
-        double okB = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
-        double lo = 0.0;
-        double hi = okL;
-        for (int step = 0; step < 32; step++) {
-            double mid = (lo + hi) * 0.5;
-            if (relativeLuminance(oklabToOpaqueArgb(mid, okA, okB)) <= MAX_CHIP_LUMINANCE) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        return oklabToOpaqueArgb(lo, okA, okB);
-    }
-
-    private static int oklabToOpaqueArgb(double okL, double okA, double okB) {
-        double lRoot = Math.max(0.0, okL + 0.3963377774 * okA + 0.2158037573 * okB);
-        double mRoot = Math.max(0.0, okL - 0.1055613458 * okA - 0.0638541728 * okB);
-        double sRoot = Math.max(0.0, okL - 0.0894841775 * okA - 1.2914855480 * okB);
-        double l = lRoot * lRoot * lRoot;
-        double m = mRoot * mRoot * mRoot;
-        double s = sRoot * sRoot * sRoot;
-        double lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-        double lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-        double lb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
-        return 0xff000000
-                | (linearToSrgbByte(lr) << 16)
-                | (linearToSrgbByte(lg) << 8)
-                | linearToSrgbByte(lb);
-    }
-
-    private static int linearToSrgbByte(double linearChannel) {
-        double clamped = Math.max(0.0, Math.min(1.0, linearChannel));
-        double srgb = clamped <= 0.0031308
-                ? 12.92 * clamped
-                : 1.055 * Math.pow(clamped, 1.0 / 2.4) - 0.055;
-        return (int) Math.min(255L, Math.max(0L, Math.round(srgb * 255.0)));
+        return ColorMath.clampBackgroundForWhiteText(backgroundColor);
     }
 
     static double contrastWithWhite(int color) {
@@ -302,14 +257,7 @@ public final class SamsungNowBarCompat {
     }
 
     static double relativeLuminance(int color) {
-        double r = linearize(((color >> 16) & 0xff) / 255.0);
-        double g = linearize(((color >> 8) & 0xff) / 255.0);
-        double b = linearize((color & 0xff) / 255.0);
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    }
-
-    private static double linearize(double channel) {
-        return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+        return ColorMath.relativeLuminance(color);
     }
 
     public static boolean shouldTryPickupNowBar(Context context) {
@@ -468,7 +416,7 @@ public final class SamsungNowBarCompat {
                     .put("postedAt", postedAt)
                     .put("timeoutAt", timeoutAt)
                     .put("osBuild", osBuildFingerprint())
-                    .put("processSession", currentProcessSession)
+                    .put("processSession", processSession())
                     .put("channelId", channelId == null ? "" : channelId)
                     .put("dismissalFingerprint", dismissalFingerprint == null ? "" : dismissalFingerprint)
                     .put("dismissalToken", dismissalToken == null ? "" : dismissalToken);

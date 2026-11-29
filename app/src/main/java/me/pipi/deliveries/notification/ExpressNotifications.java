@@ -188,21 +188,46 @@ public final class ExpressNotifications {
                 && (!item.isAccountOrder() || !item.projectedWaybill.isEmpty());
     }
 
-    private static boolean hasStructuredCompletedStatus(ExpressItem item) {
+    static boolean hasStructuredCompletedStatus(ExpressItem item) {
         if (item == null || item.semantic != StatusSemantic.COMPLETED) return false;
         me.pipi.deliveries.model.WorkerStatusProjection projection =
                 me.pipi.deliveries.model.WorkerStatusProjection.cached(item.tracksJson);
-        if (projection != null
-                && projection.matches(item.sourceSemantic, item.statusEventTime)
-                && !projection.structured) {
-            return false;
+        if (projection != null) {
+            return projection.semantic == StatusSemantic.COMPLETED && projection.structured;
         }
-        if (item.isAccountOrder()
-                && !item.sourceStatusStructured
-                && StatusSemantic.fromStored("", item.statusDescription) != StatusSemantic.COMPLETED) {
-            return false;
+        if (item.sourceStatusStructured && item.sourceSemantic == StatusSemantic.COMPLETED) {
+            return true;
         }
-        return true;
+        if (StatusSemantic.fromStored("", item.statusDescription) == StatusSemantic.COMPLETED) {
+            return true;
+        }
+        return hasRawStructuredCompletedNode(item.tracksJson);
+    }
+
+    private static boolean hasRawStructuredCompletedNode(String tracksJson) {
+        if (tracksJson == null || tracksJson.trim().isEmpty()) return false;
+        try {
+            org.json.JSONArray rows = new org.json.JSONArray(tracksJson.trim());
+            for (int i = 0; i < rows.length(); i++) {
+                org.json.JSONObject row = rows.optJSONObject(i);
+                if (row == null) continue;
+                me.pipi.deliveries.model.WorkerStatusProjection node =
+                        me.pipi.deliveries.model.WorkerStatusProjection.nodeEvidence(row);
+                if (node != null) {
+                    return node.semantic == StatusSemantic.COMPLETED && node.structured;
+                }
+                String code = row.optString("logisticsStatus", "");
+                String desc = row.optString("logisticsStatusDesc", "");
+                if (!code.isEmpty() || !desc.isEmpty()) {
+                    return StatusSemantic.fromStored(code, desc) == StatusSemantic.COMPLETED;
+                }
+                if (row.has("statusCode")) {
+                    return "3".equals(row.optString("statusCode", "").trim());
+                }
+                return false;
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     public static boolean isFrozenJingDong(ExpressItem item) {

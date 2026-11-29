@@ -202,17 +202,31 @@ installSharedFileMock(memory);
   );
   assert.match(
     diagPage,
-    /const persisted = await readDiagnosticsSnapshot\(\);\s*const menuItems = persisted\.length >= recent\.length \? persisted : recent;[\s\S]*?const latestItems = await readDiagnosticsSnapshot\(\);/,
-    "Action menu loads persisted snapshot (including widget/App Intent disk entries) before deciding menu visibility",
+    /const menuItems = recent\.length >= items\.length \? recent : items;[\s\S]*?Dialog\.actionSheet[\s\S]*?const latestItems = await readDiagnosticsSnapshot\(\);/,
+    "I9-9: Action menu reuses loaded items on open without awaiting disk I/O, and flushes/reads snapshot inside copy",
+  );
+  const beforeActionSheet = diagPage.slice(
+    diagPage.indexOf("async function runAction()"),
+    diagPage.indexOf("Dialog.actionSheet"),
+  );
+  assert.doesNotMatch(
+    beforeActionSheet,
+    /await\s+(?:drainAppDiagnostics|readDiagnosticsSnapshot)\b/,
+    "I9-9: runAction must NEVER await drainAppDiagnostics or readDiagnosticsSnapshot before opening Dialog.actionSheet",
   );
 
-  // I8-8 functional test: when in-process memory (`peekRecentDiagnostics`) is empty, entries persisted on disk
-  // by a widget or App Intent MUST still expose both 复制日志 and 清空日志 in the action sheet!
+  // I8-8 & I9-9 functional test: opening the menu performs ZERO disk flushes/reads beforehand, exposes
+  // 复制日志 and 清空日志 immediately even when in-memory items are empty, and flushes/reads disk upon selecting 复制日志!
   const beginIdx = diagPage.indexOf("async function actions()");
   const endIdx = diagPage.indexOf("\n  return (\n", beginIdx);
   const actionBlock = stripTypeScriptTypes(diagPage.slice(beginIdx, endIdx));
   let capturedSheetActions: Array<{ label: string; destructive?: boolean }> = [];
   let shownItemsCount = -1;
+  let drainsBeforeSheet = -1;
+  let readsBeforeSheet = -1;
+  let drainCalls = 0;
+  let readCalls = 0;
+  let copiedPayload = "";
   const diskWidgetEntry = {
     id: "widget-entry-1",
     at: "2026-11-28T12:00:00.000Z",
@@ -223,18 +237,31 @@ installSharedFileMock(memory);
   const actionScope = {
     diagnosticsEnabled: () => false,
     setRecording: () => {},
-    drainAppDiagnostics: async () => {},
+    drainAppDiagnostics: async () => {
+      drainCalls += 1;
+    },
     peekRecentDiagnostics: () => [],
-    readDiagnosticsSnapshot: async () => [diskWidgetEntry],
+    readDiagnosticsSnapshot: async () => {
+      readCalls += 1;
+      return [diskWidgetEntry];
+    },
     items: [],
     showItems: (next: unknown[]) => {
       shownItemsCount = next.length;
     },
     setSnapshotLoaded: () => {},
+    diagnosticSummaryText: (entries: unknown[]) => `summary:${entries.length}`,
+    diagnosticText: (entries: unknown[]) => `body:${entries.length}`,
+    copyText: async (text: string) => {
+      copiedPayload = text;
+      return "copied";
+    },
     Dialog: {
       actionSheet: async (opts: { actions: Array<{ label: string; destructive?: boolean }> }) => {
+        drainsBeforeSheet = drainCalls;
+        readsBeforeSheet = readCalls;
         capturedSheetActions = opts.actions;
-        return -1;
+        return 1; // Select 复制日志
       },
     },
     setNotice: () => {},
@@ -245,12 +272,17 @@ installSharedFileMock(memory);
     `${actionBlock}\nreturn actions;`,
   )(...Object.values(actionScope)) as () => Promise<void>;
   await invokeActions();
-  assert.equal(shownItemsCount, 1, "I8-8: opening menu refreshes displayed entries from persisted disk snapshot");
+  assert.equal(drainsBeforeSheet, 0, "I9-9: menu opens immediately without awaiting drainAppDiagnostics");
+  assert.equal(readsBeforeSheet, 0, "I9-9: menu opens immediately without awaiting readDiagnosticsSnapshot");
   assert.deepEqual(
     capturedSheetActions.map((item) => item.label),
     ["开始记录", "复制日志", "清空日志"],
-    "I8-8: persisted widget/App Intent log entries on disk expose both 复制日志 and 清空日志",
+    "I8-8: action sheet still exposes both 复制日志 and 清空日志 when in-process memory is empty",
   );
+  assert.equal(drainCalls, 1, "I9-9: drainAppDiagnostics runs after selecting 复制日志");
+  assert.equal(readCalls, 1, "I9-9: readDiagnosticsSnapshot runs after selecting 复制日志");
+  assert.equal(shownItemsCount, 1, "selecting 复制日志 updates displayed entries from persisted disk snapshot");
+  assert.equal(copiedPayload, "summary:1\nbody:1");
 }
 
 // ============================================================================

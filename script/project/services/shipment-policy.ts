@@ -44,6 +44,7 @@ import {
   splitJingDongH5Nodes,
   terminalEvidenceAtMs,
   shipmentDetailPresentationStatus,
+  shipmentPresentationStatus,
   shouldRefreshShipment,
   timedTracks,
   timelineCapability,
@@ -439,25 +440,38 @@ function isStructuredCompletedWaybillShipment(
     return false;
   }
   const sourceView = withoutForcedCompletion(shipment);
-  const structured =
-    sourceView.timeline.structuredStatus === true ||
-    timelineNormalizedStatus(sourceView.timeline)?.structured === true;
-  return structured && sourceView.timeline.semantic === "COMPLETED";
+  if (shipmentPresentationStatus(sourceView).semantic !== "COMPLETED") {
+    return false;
+  }
+  const candidates = [
+    sourceView.timeline,
+    sourceView.sourceTimeline,
+    ...(sourceView.manualTimelines ?? []),
+  ];
+  return candidates.some(
+    (pkg) =>
+      pkg != null &&
+      pkg.semantic === "COMPLETED" &&
+      (pkg.structuredStatus === true || timelineNormalizedStatus(pkg)?.structured === true),
+  );
 }
 
 /**
- * Owner 2026-11-28 (A4 / I8-2, four-client parity): suppress repeat ordinary post-signing
- * notifications ONLY when a parcel with a real waybill was already in structured `COMPLETED`
- * and the incoming state is ALSO structured `COMPLETED`. Text-inferred `COMPLETED` without
- * structured `COMPLETED` and real transitions out of `COMPLETED` (such as `DANGER`,
- * `WAITING_PICKUP`, `PICKED`, `DELIVERY`) are never suppressed.
+ * Owner 2026-11-28 / 2026-11-29 (A4 / I8-2 / I9-1, four-client parity): suppress repeat ordinary
+ * post-signing notifications ONLY when a parcel with a real waybill was already in confirmed
+ * structured `COMPLETED` (`previous`) and the incoming displayed status (`current`, without manual
+ * right-swipe latch) is still `COMPLETED`. Purely text-inferred `COMPLETED` without structured
+ * `COMPLETED` never freezes, and real transitions out of `COMPLETED` (such as `DANGER`,
+ * `WAITING_PICKUP`, `PICKED`, `DELIVERY`, `TRANSIT`) notify normally.
  */
 export function isFrozenSignedNotification(
   previous: Shipment | undefined,
   current?: Shipment | undefined,
 ): boolean {
   if (!isStructuredCompletedWaybillShipment(previous)) return false;
-  return current === undefined ? true : isStructuredCompletedWaybillShipment(current);
+  if (current === undefined) return true;
+  if (unprojectedAccountOrder(current) || !displayWaybill(current)) return false;
+  return shipmentPresentationStatus(withoutForcedCompletion(current)).semantic === "COMPLETED";
 }
 
 export function forcedCompletedAt(shipment: Shipment): number {

@@ -373,6 +373,40 @@ assert.notEqual(
   "text-inferred COMPLETED without structuredStatus must not freeze notifications",
 );
 
+// I9-1 (§9.6 #5): Once previous is confirmed structured COMPLETED, a new post-signing node in the
+// current round whose stored timeline has structuredStatus: false (still displayed as 已签收) MUST stay
+// frozen and NEVER push a duplicate 已签收 notification!
+const signedJtNewNodeUnstructured = {
+  ...signedJt,
+  sourceTimeline: signedJt.timeline,
+  timeline: {
+    ...signedJt.timeline,
+    structuredStatus: false,
+    statusEventAtMs: 1_795_804_200_000,
+    latestDetail: "感谢您使用极兔速递，期待再次为您服务",
+    tracks: [{ timeText: "2026-11-28 19:10:00", timeMs: 1_795_804_200_000, detail: "感谢您使用极兔速递，期待再次为您服务", statusCode: "", raw: {} }],
+  },
+};
+assert.equal(
+  shipmentNotificationEvent(signedJt, { ...signedJtNewNodeUnstructured, sourceTimeline: null }),
+  null,
+  "I9-1: structured COMPLETED -> displayed COMPLETED with structuredStatus:false stays frozen",
+);
+const signedJtThirdNode = {
+  ...signedJtNewNodeUnstructured,
+  timeline: {
+    ...signedJtNewNodeUnstructured.timeline,
+    statusEventAtMs: 1_795_805_000_000,
+    latestDetail: "派件评价已完成",
+    tracks: [{ timeText: "2026-11-28 19:23:20", timeMs: 1_795_805_000_000, detail: "派件评价已完成", statusCode: "", raw: {} }],
+  },
+};
+assert.equal(
+  shipmentNotificationEvent(signedJtNewNodeUnstructured, signedJtThirdNode),
+  null,
+  "I9-1: round stored with structuredStatus:false on timeline + structured sourceTimeline stays frozen on subsequent post-signing nodes",
+);
+
 // Real transitions out of structured COMPLETED must NEVER be suppressed:
 for (const [nextSemantic, nextDetail, expectedStatusLabel] of [
   ["DANGER", "快件客户拒收，正在退回始发地", "异常件"],

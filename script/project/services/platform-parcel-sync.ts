@@ -13,7 +13,7 @@ import { fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, missingJdDeliver
 import { deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel } from "./platform-parcel-merge";
 import { projectionSceneActive } from "./projection-viewport";
 import { displayWaybill, selectShipmentTimeline } from "./shipment-policy";
-import { mergeTimelineAuthorities } from "./status";
+import { mergeTimelineAuthorities, normalizeWaybill } from "./status";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
 import { ShipmentLifecycleChangedError, shipmentLifecycleKey } from "./shipment-lifecycle";
 import {
@@ -25,8 +25,44 @@ import { beginDiagnosticOperation, diagnosticErrorDetails, writeDiagnostic } fro
 import { EXPRESS_TOAST_COPY } from "./express-toast-copy";
 
 const DISCOVERY_INTERVAL = 4 * 3_600_000;
+const OBSERVED_ROWS_KEY_PREFIX = "pipi.deliveries.platform.observed.v1.";
 const observedRows = new Map<ExpressPlatform, { generation: string; keys: Set<string> }>();
 const regularAttempts = new Map<ExpressPlatform, { generation: string; atMs: number }>();
+
+function readObservedRows(platform: ExpressPlatform): { generation: string; keys: Set<string> } | undefined {
+  if (typeof Storage !== "undefined" && typeof Storage.get === "function") {
+    try {
+      const raw = Storage.get<string>(OBSERVED_ROWS_KEY_PREFIX + platform, { shared: true });
+      if (!raw) return undefined;
+      const parsed = JSON.parse(raw) as { generation?: unknown; keys?: unknown };
+      if (typeof parsed?.generation === "string" && parsed.generation && Array.isArray(parsed.keys)) {
+        return {
+          generation: parsed.generation,
+          keys: new Set(parsed.keys.filter((item): item is string => typeof item === "string")),
+        };
+      }
+    } catch {
+      // Fall back to in-memory map if shared Storage is unavailable.
+    }
+    return undefined;
+  }
+  return observedRows.get(platform);
+}
+
+function writeObservedRows(platform: ExpressPlatform, generation: string, keys: Set<string>): void {
+  observedRows.set(platform, { generation, keys });
+  if (typeof Storage !== "undefined" && typeof Storage.set === "function") {
+    try {
+      Storage.set(
+        OBSERVED_ROWS_KEY_PREFIX + platform,
+        JSON.stringify({ generation, keys: [...keys] }),
+        { shared: true },
+      );
+    } catch {
+      // Keep in-memory state if shared Storage write fails.
+    }
+  }
+}
 type PlatformSyncResult = { added: number; partial: boolean; changed: boolean };
 /** Diagnostics only (D116): the stage a round is in, and the first stage that failed in a partial round. */
 type PlatformSyncProgressNote = { stage: string; failedStage?: string; failure?: unknown };
@@ -38,7 +74,7 @@ const inFlight = new Map<ExpressPlatform, {
 const cainiaoProfileInFlight = new Set<string>();
 
 type RefreshMode = "observe" | "pull" | "manual";
-type ReadScope = { recipients: boolean; regular: boolean };
+type ReadScope = { recipients: boolean; regular: boolean; jdEstimateShipments: readonly Shipment[] };
 /** `stage: "sender"` reports a running Cainiao round that committed its recipients and now reads sender appointments. */
 export type PlatformSyncProgress = (platform: ExpressPlatform, running: boolean, stage?: "sender") => void;
 type PlatformRefreshIssue = { platform: ExpressPlatform; reason: "expired" | "partial" | "failed" };
@@ -56,8 +92,8 @@ export function platformObservationSignature(
       const provider = shipment.identity.sourceProvider?.toLowerCase() || "";
       if (provider === "cainiao" || provider === "jingdong" || provider === "pinduoduo" || provider === "fengchao" ||
           shipment.pddImport?.ownerKey) {
-        const needsEstimate = provider === "jingdong" && deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment);
-        parts.push(`source:${provider}:${shipment.pddImport?.ownerKey || ""}:${shipmentLifecycleKey(shipment)}${needsEstimate ? ":est" : ""}`);
+        const waybillPart = provider === "jingdong" ? `:${normalizeWaybill(displayWaybill(shipment))}` : "";
+        parts.push(`source:${provider}:${shipment.pddImport?.ownerKey || ""}:${shipmentLifecycleKey(shipment)}${waybillPart}`);
       }
     }
   }
@@ -70,8 +106,24 @@ export function platformObservationSignature(
 function scopeFor(platform: ExpressPlatform, session: PlatformSession, visible: readonly Shipment[], mode: RefreshMode,
   records: AppState["pickupCodeRecords"]): ReadScope {
   const now = Date.now();
-  const last = observedRows.get(platform);
+  let last = readObservedRows(platform);
+  if (!last && session.syncedAtMs) {
+    const seeded = new Set<string>();
+    for (const shipment of visible) {
+      if (shipment.identity.createdAtMs <= session.syncedAtMs) {
+        if (eligiblePickup(shipment)) {
+          seeded.add("pickup:" + shipmentLifecycleKey(shipment));
+        } else if (shipment.identity.sourceProvider?.toLowerCase() === platform ||
+          platform === "pinduoduo" && shipment.pddImport?.ownerKey === session.ownerKey) {
+          const suffix = platform === "jingdong" ? `:${normalizeWaybill(displayWaybill(shipment))}` : "";
+          seeded.add(`source:${shipmentLifecycleKey(shipment)}${suffix}`);
+        }
+      }
+    }
+    last = { generation: session.generation, keys: seeded };
+  }
   const keys = new Set<string>();
+  const sourceKeyByShipment = new Map<Shipment, string>();
   let waiting = false;
   let jdMissingEstimate = false;
   for (const shipment of visible) {
@@ -80,14 +132,17 @@ function scopeFor(platform: ExpressPlatform, session: PlatformSession, visible: 
       keys.add("pickup:" + shipmentLifecycleKey(shipment));
     } else if (shipment.identity.sourceProvider?.toLowerCase() === platform ||
       platform === "pinduoduo" && shipment.pddImport?.ownerKey === session.ownerKey) {
-      keys.add("source:" + shipmentLifecycleKey(shipment));
+      const suffix = platform === "jingdong" ? `:${normalizeWaybill(displayWaybill(shipment))}` : "";
+      const sourceKey = `source:${shipmentLifecycleKey(shipment)}${suffix}`;
+      keys.add(sourceKey);
+      sourceKeyByShipment.set(shipment, sourceKey);
       if (platform === "jingdong" && deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now)) {
         jdMissingEstimate = true;
-        keys.add("source:est:" + shipmentLifecycleKey(shipment));
       }
     }
   }
-  const newKeys = [...keys].filter((key) => last?.generation !== session.generation || !last.keys.has(key));
+  const newKeySet = new Set([...keys].filter((key) => last?.generation !== session.generation || !last.keys.has(key)));
+  const newKeys = [...newKeySet];
   const hour = new Date(now + 8 * 3_600_000).getUTCHours();
   const attempt = regularAttempts.get(platform);
   const lastAt = platform === "pinduoduo" ? session.lastDiscoveryAtMs : session.syncedAtMs;
@@ -99,9 +154,17 @@ function scopeFor(platform: ExpressPlatform, session: PlatformSession, visible: 
     Boolean(standalone && (mode === "pull" || due));
   const regular = mode === "manual" || due && (platform !== "pinduoduo" || hour >= 7 && hour < 23) ||
     platform === "jingdong" && (newKeys.some((key) => key.startsWith("source:")) || (mode === "pull" && jdMissingEstimate));
-  observedRows.set(platform, { generation: session.generation, keys });
+  const jdEstimateShipments = platform !== "jingdong"
+    ? []
+    : mode === "pull" || mode === "manual"
+      ? visible.filter((shipment) => !eligiblePickup(shipment) && deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now))
+      : visible.filter((shipment) => {
+          const sourceKey = sourceKeyByShipment.get(shipment);
+          return Boolean(sourceKey && newKeySet.has(sourceKey) && deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now));
+        });
+  writeObservedRows(platform, session.generation, keys);
   if (regular) regularAttempts.set(platform, { generation: session.generation, atMs: now });
-  return { recipients, regular };
+  return { recipients, regular, jdEstimateShipments };
 }
 
 async function importPddParcels(session: PlatformSession, observations: readonly PlatformParcel[],
@@ -325,6 +388,7 @@ async function syncPlatform(
     note.stage = "jd_sync_orders";
     const data = await fetchJdParcels(session, visible, (parcels) => persist({ parcels }), {
       allShipments: before.shipments,
+      estimateShipments: scope.jdEstimateShipments,
       bypassEstimateCooldown: mode === "manual",
     });
     try {
@@ -351,9 +415,10 @@ async function syncPlatform(
     const observed = scope.regular ? readAppStateSnapshot().state : before;
     const waiting = visibleShipments(observed).filter(eligiblePickup);
     if (waiting.length) await read("pdd_pickup", async () => {
-      const round = observedRows.get(platform);
+      const round = readObservedRows(platform);
       if (round?.generation === session.generation) {
         for (const shipment of waiting) round.keys.add("pickup:" + shipmentLifecycleKey(shipment));
+        writeObservedRows(platform, session.generation, round.keys);
       }
       const data = await readPdd(session, "/api/express_trackbox/station/package", {
         entry_source: "8", dynamic_qrcode: false, install_token: "", dp_source: "", redirect_app: false,

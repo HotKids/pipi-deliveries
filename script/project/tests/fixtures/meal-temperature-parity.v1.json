@@ -53,13 +53,13 @@
       "id": 9,
       "product": "烟火易冷(大杯)",
       "spec": "烟火易冷 大杯 热",
-      "expected": ""
+      "expected": "hot"
     },
     {
       "id": 10,
-      "product": "",
-      "spec": "烟火易冷 热",
-      "expected": ""
+      "product": "烟火易冷（大杯）",
+      "spec": "烟火易冷 大杯 热",
+      "expected": "hot"
     },
     {
       "id": 11,
@@ -131,7 +131,7 @@
       "id": 22,
       "product": "伯牙绝弦",
       "spec": "大杯 常温 不另外加糖",
-      "expected": ""
+      "expected": "cold"
     },
     {
       "id": 23,
@@ -150,6 +150,13 @@
       "product": "拿铁",
       "spec": "   ",
       "expected": ""
+    },
+    {
+      "id": 26,
+      "product": "热拿铁",
+      "spec": "大杯 标准糖",
+      "expected": "",
+      "expectedDefaultCup": "cold"
     }
   ]
 }

@@ -114,9 +114,9 @@ function chinaDay(time: number): number {
   return Math.floor((time + CHINA_OFFSET) / DAY) * DAY;
 }
 
-const ESTIMATE_WEEKDAY_PART = "(?:[（(]?(?:周|星期)[一二三四五六日天][)）]?)?";
+const ESTIMATE_WEEKDAY_PART = "(?:\\s*[（(]?(?:周|星期)[一二三四五六日天][)）]?)?";
 const ESTIMATE_NON_DATE_UNIT_PART =
-  "(?:天|日|小时|时|点|分钟|分|秒|周|个?工作日|个?自然日)";
+  "(?:天|日\\s*内|小时|时|点|分钟|分|秒|周|个?工作日|个?自然日)";
 const ESTIMATE_DAY_RE = new RegExp(
   `(?<rel>今天|今日|明天|明日|次日|后天)` +
     `|(?<![:\\d])(?:(?<ryr>\\d{4})\\s*[年/-]\\s*)?(?<rmo>\\d{1,2})\\s*月\\s*(?<rd1>\\d{1,2})\\s*[日号]?${ESTIMATE_WEEKDAY_PART}\\s*[-~～至到—–]\\s*(?<rd2>\\d{1,2})\\s*[日号]${ESTIMATE_WEEKDAY_PART}` +
@@ -126,6 +126,8 @@ const ESTIMATE_DAY_RE = new RegExp(
 );
 const ESTIMATE_UNDATED_BEFORE_RE =
   /^预计\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上|今[天日]|今晚|今夜)?\s*(?:(?:[01]?\d|2[0-4])(?::[0-5]\d|[点时](?:[0-5]\d分?|半)?)|中午|傍晚|午夜|凌晨)\s*前送达$/;
+const ESTIMATE_TIME_RANGE_RE =
+  /(?<!\d)(?:[01]?\d|2[0-4])(?::[0-5]\d|[点时](?:[0-5]\d分?|半)?)\s*[-~～至到—–]\s*(?:(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜间)?\s*)(?:[01]?\d|2[0-4])(?::[0-5]\d|[点时](?:[0-5]\d分?|半)?)/;
 
 function resolveMonthDay(yearRaw: string | undefined, month: number, date: number, observed: number): number | null {
   let year = Number(yearRaw) || new Date(observed).getUTCFullYear();
@@ -136,10 +138,23 @@ function resolveMonthDay(yearRaw: string | undefined, month: number, date: numbe
   return arrival;
 }
 
+function formatMonthDayLabel(arrival: number): string {
+  const date = new Date(arrival);
+  return (date.getUTCMonth() + 1) + "月" + date.getUTCDate() + "日";
+}
+
+function formatRelativeOrMonthDayLabel(arrival: number, today: number): string {
+  const diffDays = Math.round((arrival - today) / DAY);
+  if (diffDays === 0) return "今天";
+  if (diffDays === 1) return "明天";
+  if (diffDays === 2) return "后天";
+  return formatMonthDayLabel(arrival);
+}
+
 type EstimateDayToken = Readonly<{
   match: RegExpExecArray;
   arrivals: readonly number[];
-  weekday: string;
+  isRelative: boolean;
 }>;
 
 function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDayToken | null {
@@ -150,7 +165,7 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
       : groups.rel === "后天"
         ? 2
         : 0;
-    return { match: day, arrivals: [observed + offset * DAY], weekday: "" };
+    return { match: day, arrivals: [observed + offset * DAY], isRelative: true };
   }
   if (groups.rmo) {
     const month = Number(groups.rmo);
@@ -160,11 +175,11 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
     const start = resolveMonthDay(groups.ryr, month, startDay, observed);
     const end = resolveMonthDay(groups.ryr, month, endDay, observed);
     if (start == null || end == null || end < start) return null;
-    return { match: day, arrivals: [start, end], weekday: "" };
+    return { match: day, arrivals: [start, end], isRelative: false };
   }
   if (groups.yyr) {
     const arrival = resolveMonthDay(groups.yyr, Number(groups.ymo), Number(groups.yd1 || groups.yd2), observed);
-    return arrival == null ? null : { match: day, arrivals: [arrival], weekday: groups.ywk ?? "" };
+    return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
   }
   const arrival = resolveMonthDay(
     undefined,
@@ -172,7 +187,7 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
     Number(groups.md || groups.sd || groups.dd || groups.pd),
     observed,
   );
-  return arrival == null ? null : { match: day, arrivals: [arrival], weekday: groups.wk ?? "" };
+  return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
 }
 
 export function displayDeliveryEstimate(rawText: string, capturedAt: number, now = Date.now()): string {
@@ -196,22 +211,36 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
   const totalDates = validMatches.reduce((sum, item) => sum + item.arrivals.length, 0);
   const arrival = lastValid.arrivals[lastValid.arrivals.length - 1]!;
   if (arrival < today || arrival > observed + 60 * DAY) return "";
-  const { match: day, weekday } = lastValid;
+  const { match: day } = lastValid;
   const afterDay = text.slice((day.index ?? 0) + day[0].length);
-  if (totalDates >= 2 || afterDay.includes("前")) {
-    return text;
+  const isRangeOrQualified =
+    totalDates >= 2 ||
+    afterDay.includes("前") ||
+    ESTIMATE_TIME_RANGE_RE.test(afterDay);
+  if (isRangeOrQualified) {
+    if (observed === today) return text;
+    const relativeTokens = validMatches.filter((token) => token.isRelative);
+    if (!relativeTokens.length) return text;
+    const anyPastRelative = relativeTokens.some((token) => token.arrivals[0]! < today);
+    let rewritten = "";
+    let cursor = 0;
+    for (const token of relativeTokens) {
+      const start = token.match.index ?? 0;
+      const end = start + token.match[0].length;
+      const tokenArrival = token.arrivals[0]!;
+      const replacement = anyPastRelative
+        ? formatMonthDayLabel(tokenArrival)
+        : formatRelativeOrMonthDayLabel(tokenArrival, today);
+      rewritten += text.slice(cursor, start) + replacement;
+      cursor = end;
+    }
+    return rewritten + text.slice(cursor);
   }
   const diffDays = Math.round((arrival - today) / DAY);
-  const dateLabel = diffDays === 0
-    ? "今天"
-    : diffDays === 1
-      ? "明天"
-      : diffDays === 2
-        ? "后天"
-        : (() => {
-            const date = new Date(arrival);
-            return (date.getUTCMonth() + 1) + "月" + date.getUTCDate() + "日" + weekday;
-          })();
+  if (diffDays > 2 && !lastValid.isRelative) {
+    return text;
+  }
+  const dateLabel = formatRelativeOrMonthDayLabel(arrival, today);
   return text.slice(0, day.index) + dateLabel + afterDay;
 }
 

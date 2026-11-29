@@ -8,6 +8,7 @@ type ParityCase = Readonly<{
   product: string;
   spec: string;
   expected: "" | "hot" | "cold";
+  expectedDefaultCup?: "cold" | "hot";
 }>;
 
 type ParityFixture = Readonly<{
@@ -22,9 +23,9 @@ const rawRules = JSON.parse(
   readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"),
 ) as { hotColdKeywords: unknown };
 
-test("I8-4: all 25 meal temperature parity cases match byte-for-byte against pickup-rules.json hotColdKeywords", () => {
+test("I8-4 / P9-2 / I9-6: all 26 meal temperature parity cases match byte-for-byte against pickup-rules.json hotColdKeywords", () => {
   assert.equal(fixture.schemaVersion, 1);
-  assert.equal(fixture.cases.length, 25);
+  assert.equal(fixture.cases.length, 26);
 
   for (const item of fixture.cases) {
     const actual = recognizeMealTemperature(rawRules.hotColdKeywords, item.product, item.spec);
@@ -44,9 +45,31 @@ test("I8-4: all 25 meal temperature parity cases match byte-for-byte against pic
       item.expected,
       `case #${item.id} resolvePickupVisualStyle drinkTemperature mismatch`,
     );
+
+    if (item.expectedDefaultCup === "cold") {
+      // Tea brand without fruit/milk rule & coffee brands (including Starbucks) resolve unknown temperature to cold cup
+      assert.equal(style.artworkAsset, "aod_static_tea_common_cold.webp");
+      const starbucksStyle = resolvePickupVisualStyle(rawRules, {
+        brandId: "xingbake",
+        productName: item.product,
+        evidenceText: item.spec,
+      });
+      assert.equal(starbucksStyle.drinkTemperature, undefined);
+      assert.equal(starbucksStyle.artworkAsset, "aod_static_coffee_latte.webp");
+      const commonCoffeeStyle = resolvePickupVisualStyle(rawRules, {
+        brandId: "jpgcoffee",
+        productName: "美式",
+        evidenceText: item.spec,
+      });
+      assert.equal(commonCoffeeStyle.drinkTemperature, undefined);
+      assert.equal(commonCoffeeStyle.artworkAsset, "aod_static_coffee_common_cold.webp");
+    }
   }
 
-  // Verify both-cold-and-hot unknown cases omit drinkTemperature and resolve identically to empty-spec unknown
+  // Verify常温 / 热 (both cold and hot) yields "" (unknown), while常温 alone yields "cold"
+  assert.equal(recognizeMealTemperature(rawRules.hotColdKeywords, "伯牙绝弦", "常温 / 热"), "");
+
+  // Verify both-cold-and-hot unknown cases omit drinkTemperature and resolve identically to empty-spec unknown cold cup
   const bothColdAndHotStyle = resolvePickupVisualStyle(rawRules, {
     brandId: "chabaidao",
     productName: "经典鲜茶",
@@ -58,5 +81,6 @@ test("I8-4: all 25 meal temperature parity cases match byte-for-byte against pic
     evidenceText: "",
   });
   assert.equal(bothColdAndHotStyle.drinkTemperature, undefined);
+  assert.equal(bothColdAndHotStyle.artworkAsset, "aod_static_tea_common_cold.webp");
   assert.deepEqual(bothColdAndHotStyle, emptySpecUnknownStyle);
 });

@@ -52,6 +52,7 @@ export function resolvePickupVisualStyle(
     ? clean(brand.category)
     : categoryFromText(runtime, styleText)
   const temperature = input.drinkTemperature ?? resolveTemperature(runtime, input.productName, input.evidenceText)
+  const fallbackTemperature = defaultTemperature(runtime)
   const artwork = resolveArtwork(runtime, unknown, brand, category, styleText, temperature)
   const temperaturePair = temperature === "unknown"
     ? validatedTemperaturePair(artwork,
@@ -78,7 +79,7 @@ export function resolvePickupVisualStyle(
   const rawSticker = Object.prototype.hasOwnProperty.call(assets, "artworkSticker")
     ? clean(assets.artworkSticker)
     : clean(assets.sticker)
-  const artworkAsset = temperaturePair?.cold ?? assetBasename(artwork.aodAsset)
+  const artworkAsset = (temperaturePair ? temperaturePair[fallbackTemperature] : undefined) ?? assetBasename(artwork.aodAsset)
   const stickerAsset = shouldOverlayPickupBrand(brandId, artworkAsset)
     ? assetBasename(rawSticker)
     : ""
@@ -182,7 +183,8 @@ function resolveArtwork(
       }
     }
     if (bestRule) return ruleArtwork(bestRule)
-    return temperature === "cold"
+    const resolvedTemp = temperature === "unknown" ? defaultTemperature(runtime) : temperature
+    return resolvedTemp === "cold"
       ? {
           backgroundAsset: commonCold,
           aodAsset: clean(categoryStyle.aodStaticCommonCold),
@@ -197,7 +199,9 @@ function resolveArtwork(
   const aods = optionalObject(unknown.aodByCategory)
   const cupDefault = optionalObject(cups[category])
   const aodDefault = optionalObject(aods[category])
-  const temperatureKey = temperature === "cold" ? "cold" : "hot"
+  const temperatureKey = (temperature === "unknown" ? defaultTemperature(runtime) : temperature) === "cold"
+    ? "cold"
+    : "hot"
   return {
     backgroundAsset: clean(cupDefault[temperatureKey]),
     aodAsset: clean(aodDefault[temperatureKey]),
@@ -227,6 +231,11 @@ function stripIngredients(hotCold: JsonObject, source: string): string {
 function stripRecognizedProducts(productEvidence: string, artworkEvidence: string): string {
   let rest = artworkEvidence
   const candidates = new Set<string>()
+  const addForms = (value: string) => {
+    candidates.add(value)
+    candidates.add(value.replace(/（/gu, "(").replace(/）/gu, ")"))
+    candidates.add(value.replace(/\(/gu, "（").replace(/\)/gu, "）"))
+  }
   const pushVariants = (name: string) => {
     const trimmed = clean(name)
     if (!trimmed) return
@@ -234,9 +243,11 @@ function stripRecognizedProducts(productEvidence: string, artworkEvidence: strin
       ? trimmed.replace(/(?<= )[®™] /gu, "").replace(/[®™]/gu, "").trim()
       : trimmed
     for (const base of withoutMarks && withoutMarks !== trimmed ? [trimmed, withoutMarks] : [trimmed]) {
-      candidates.add(base)
-      candidates.add(base.replace(/（/gu, "(").replace(/）/gu, ")"))
-      candidates.add(base.replace(/\(/gu, "（").replace(/\)/gu, "）"))
+      addForms(base)
+      const stem = base.replace(/(?:\s*[（(][^）)]*[）)])+\s*$/u, "").trim()
+      if (stem.length >= 2 && stem !== base) {
+        addForms(stem)
+      }
     }
   }
   pushVariants(productEvidence)
@@ -261,12 +272,41 @@ export function recognizeMealTemperature(
   const extra = clean(artworkEvidence)
   if (!extra) return ""
   const rest = prod ? stripRecognizedProducts(prod, extra) : extra
-  const cleaned = stripIngredients(hotCold, rest)
+  let cleaned = stripIngredients(hotCold, rest)
   if (!clean(cleaned)) return ""
-  const restCold = coldKeywords.some((keyword) => cleaned.includes(keyword.toLowerCase()))
-  const restHot = hotKeywords.some((keyword) => cleaned.includes(keyword.toLowerCase()))
+  const entries: Array<{ kind: "cold" | "hot"; token: string }> = []
+  const seen = new Set<string>()
+  for (const keyword of coldKeywords) {
+    const token = keyword.toLowerCase()
+    if (token && !seen.has(`cold:${token}`)) {
+      seen.add(`cold:${token}`)
+      entries.push({ kind: "cold", token })
+    }
+  }
+  for (const keyword of hotKeywords) {
+    const token = keyword.toLowerCase()
+    if (token && !seen.has(`hot:${token}`)) {
+      seen.add(`hot:${token}`)
+      entries.push({ kind: "hot", token })
+    }
+  }
+  entries.sort((left, right) => right.token.length - left.token.length)
+  let restCold = false
+  let restHot = false
+  for (const { kind, token } of entries) {
+    if (cleaned.includes(token)) {
+      if (kind === "cold") restCold = true
+      else restHot = true
+      cleaned = cleaned.split(token).join("\n")
+    }
+  }
   if (restCold !== restHot) return restCold ? "cold" : "hot"
   return ""
+}
+
+function defaultTemperature(runtime: JsonObject): MealTemperature {
+  const raw = clean(optionalObject(runtime.hotColdKeywords).defaultTemperature).toLowerCase()
+  return raw === "hot" ? "hot" : "cold"
 }
 
 function resolveTemperature(

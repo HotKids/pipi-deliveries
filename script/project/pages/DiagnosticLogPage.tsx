@@ -1406,19 +1406,15 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
   }
 
   async function runAction() {
-    // 复制 and 清空 act on stored entries, so read the persisted snapshot (including entries written on disk by
-    // widgets, App Intents, or Shortcuts) merged with buffered entries before deciding menu visibility.
+    // Open the menu immediately without awaiting disk flush or snapshot reads (I9-9); flush + disk read
+    // run inside the Copy / Start handler after selection, while offering 清空日志 alongside 复制日志 so
+    // entries written on disk by widgets, App Intents, or Shortcuts remain actionable (I8-8).
     const activeRecording = diagnosticsEnabled();
     setRecording(activeRecording);
-    await drainAppDiagnostics();
     const recent = peekRecentDiagnostics();
-    const persisted = await readDiagnosticsSnapshot();
-    const menuItems = persisted.length >= recent.length ? persisted : recent;
-    setSnapshotLoaded(true);
-    showItems(menuItems);
-    const keys: Array<"toggle" | "copy" | "clear"> = menuItems.length
-      ? ["toggle", "copy", "clear"]
-      : ["toggle", "copy"];
+    const menuItems = recent.length >= items.length ? recent : items;
+    if (menuItems !== items) showItems(menuItems);
+    const keys: Array<"toggle" | "copy" | "clear"> = ["toggle", "copy", "clear"];
     const labels = {
       toggle: { label: activeRecording ? "停止记录" : "开始记录" },
       copy: { label: "复制日志" },

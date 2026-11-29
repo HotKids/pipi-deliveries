@@ -54,7 +54,9 @@ function mealObservation(payload: MealPayload, rawRules: MealRules["raw"], produ
 
 type Candidate = { content: string; boundingBox: VisionBoundingBox };
 
-const EXPLICIT_REDEMPTION_CUE_PATTERN = /待扫码核销|扫码核销|请出示二维码|出示二维码|核销二维码|请扫码核销/u;
+function hasExplicitRedemptionCueWord(runtime: MealRules["parsed"], text: string): boolean {
+  return runtime.explicitRedemptionCueWords.some(word => word.length > 0 && text.includes(word));
+}
 
 function resolveRedemptionBrand(
   runtime: MealRules["parsed"],
@@ -101,7 +103,7 @@ function hasRedemptionBrandCues(
   const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
   const combined = [...fieldLines, ...candidateLines].join("\n");
   if (!combined) return false;
-  return combined.includes(brand.redemption.pageStatus) || EXPLICIT_REDEMPTION_CUE_PATTERN.test(combined);
+  return combined.includes(brand.redemption.pageStatus) || hasExplicitRedemptionCueWord(runtime, combined);
 }
 
 export function onlineMealRequiresQR(
@@ -129,9 +131,6 @@ export function onlineMealRequiresQR(
   return brand?.id === "ruixing";
 }
 
-const INVALID_MODEL_PICKUP_CODE_PATTERN =
-  /^(?:无|暂无|未知|待取餐|待核销|待扫码核销|扫码核销|制作中|精心制作中|请出示二维码|请扫码取餐|null|none|undefined|n\/a|-+)$/iu;
-
 export function mealFromModel(
   fields: Record<string, unknown>,
   capturedAt: number,
@@ -139,7 +138,7 @@ export function mealFromModel(
   candidates?: readonly Candidate[],
 ): MealObservation | null {
   const code = modelText(fields, "pickupCode", 256);
-  if (!code || INVALID_MODEL_PICKUP_CODE_PATTERN.test(code)) return null;
+  if (!code) return null;
   const name = modelText(fields, "brand", 256);
   const merchant = modelText(fields, "merchantName");
   const product = modelText(fields, "productName");
@@ -170,9 +169,18 @@ export async function recognizeMealImage(image: UIImage, candidates: readonly Ca
   if (model && !explicitRedemption && !onlineMealRequiresQR(model, rules, candidates) && modelText(model, "pickupCode", 256)) {
     return recognizeMealText(candidates, width, height, capturedAt, [], rules, model);
   }
-  const qrPayloads = explicitRedemption
+  const parseNativeQr = () =>
+    typeof QRCode !== "undefined" && typeof QRCode.parseImage === "function"
+      ? QRCode.parseImage(image).then(value => value ? [value] : [], () => [])
+      : Promise.resolve([] as string[]);
+  let qrPayloads = explicitRedemption
     ? readMealQRs(image)
-    : await QRCode.parseImage(image).then(value => value ? [value] : [], () => []);
+    : await parseNativeQr();
+  if (explicitRedemption && !qrPayloads.length) {
+    qrPayloads = await parseNativeQr();
+  } else if (!explicitRedemption && !qrPayloads.length) {
+    qrPayloads = readMealQRs(image);
+  }
   return recognizeMealText(candidates, width, height, capturedAt, qrPayloads, rules, model);
 }
 
@@ -253,13 +261,47 @@ export function recognizeMealText(
       };
     }
   }
-  const allowLuckinDraft = !model || onlineBrand(
-    rules.parsed,
-    modelText(model, "brand", 256),
-    modelText(model, "pickupCode", 256),
-    modelText(model, "productName"),
-    modelText(model, "productSpec"),
-  )?.id === "ruixing";
+  const modelOnlineBrand = model
+    ? onlineBrand(
+        rules.parsed,
+        modelText(model, "brand", 256),
+        modelText(model, "pickupCode", 256),
+        modelText(model, "productName"),
+        modelText(model, "productSpec"),
+      )
+    : undefined;
+  if (model && modelOnlineBrand?.requireQrCode) {
+    const cancelled = blocks.some(row => rules.parsed.cancellationStatus.finds(row.text));
+    const matchedQr = qrPayloads
+      .map(value => value.trim())
+      .find(barcode => barcode.length > 0 && (modelOnlineBrand.qrPattern ? modelOnlineBrand.qrPattern.matches(barcode) : true));
+    if (!cancelled && matchedQr) {
+      const onlineCode = modelText(model, "pickupCode", 256);
+      const onlineProduct = modelText(model, "productName");
+      const onlineMerchant = modelText(model, "merchantName");
+      const onlineSpec = modelText(model, "productSpec");
+      const fallbackParsed = parsed[0];
+      const payload: MealPayload = {
+        brandId: modelOnlineBrand.id,
+        brandName: modelOnlineBrand.name,
+        code: onlineCode,
+        merchantName: chineseParentheses(
+          onlineMerchant ? cleanMerchant(onlineMerchant, rules.parsed) : (fallbackParsed?.merchantName ?? ""),
+        ),
+        productName: productTitle(onlineProduct || fallbackParsed?.productName || ""),
+        createdAt: capturedAt,
+        expiresAt: capturedAt + rules.parsed.ttlSeconds * 1000,
+        ...(!onlineCode ? { status: "待取餐" } : {}),
+        qrPayload: matchedQr,
+        ...mealOrderMetadata(rules.raw, blocks, modelText(model, "waitTime", 128) || fallbackParsed?.waitTime || ""),
+        ...onlineMetadata(model),
+      };
+      return {
+        meals: [mealObservation(payload, rules.raw, payload.productName ?? "", [evidenceText, onlineSpec].filter(Boolean).join("\n"))],
+      };
+    }
+  }
+  const allowLuckinDraft = !model || modelOnlineBrand?.id === "ruixing";
   const draft = allowLuckinDraft ? parseLuckinDraft(input, rules.parsed) : undefined;
   return { meals: [], ...(draft ? { draft: observation(draft, true) } : {}) };
 }

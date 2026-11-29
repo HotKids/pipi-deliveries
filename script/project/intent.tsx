@@ -167,11 +167,17 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
     try { await scheduleScreenShortcutStatus(onlineFallbackNotice); } catch { /* Best-effort fallback toast */ }
   }
   note.stage = "vision_ocr";
-  const recognized = await waitForRefresh(Vision.recognizeText(image, {
-    recognitionLanguages: ["zh-Hans", "en"],
-    recognitionLevel: "accurate",
-    usesLanguageCorrection: false,
-  }), deadline);
+  let recognized: Awaited<ReturnType<typeof Vision.recognizeText>>;
+  try {
+    recognized = await waitForRefresh(Vision.recognizeText(image, {
+      recognitionLanguages: ["zh-Hans", "en"],
+      recognitionLevel: "accurate",
+      usesLanguageCorrection: false,
+    }), deadline);
+  } catch (error) {
+    if (onlineRequiresLocalOcr || !onlineQR) throw error;
+    recognized = { candidates: [] } as unknown as Awaited<ReturnType<typeof Vision.recognizeText>>;
+  }
   if (!isCurrent()) return { ...none, cancelled: true };
   const width = image.width * image.scale, height = image.height * image.scale;
   const rows = parcelImageRows(recognized.candidates, width, height);

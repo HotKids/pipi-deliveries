@@ -326,6 +326,7 @@ test("Task 2: JD 派送中/等待收货 estimated delivery time capture, normali
       }
       async evaluateJavaScript(script: string) {
         clock += 250;
+        if (script.startsWith("window.__pipiDeliveriesPreviousJDPage = true")) return true;
         if (this.url.includes("orderlist")) {
           return { state: "ok", orders: [{ orderId: jdOrder, title: "示例自营商品", state: "等待收货" }] };
         }
@@ -341,6 +342,169 @@ test("Task 2: JD 派送中/等待收货 estimated delivery time capture, normali
     assert.equal(detailVisits, 1, "JD detail page is visited even when title is already populated because ETA is missing");
     const updated = loadState().shipments[0];
     assert.equal(displayedPlatformFields(updated, clock).estimate, "预计今天15:00-21:00送达");
+  } finally {
+    const session = platformSession("jingdong");
+    if (session) clearPlatformLogin("jingdong", session.generation);
+    globalThis.WebViewController = originalController;
+    registerProjectionViewportHost(null);
+  }
+});
+
+test("I6-7 / I9-8 (§9.1): routine 4-hour background sync skips JD logistics page ETA scrape while new in-transit parcels and manual pull-to-refresh fetch ETA", async () => {
+  resetEnv();
+  const makeJdRow = (idx: number) => {
+    const wb = `JD770000000020${idx}`;
+    const ord = `290000000020${idx}`;
+    return makeManualShipment(wb, {
+      identity: {
+        id: `interface5:jd:${wb}`,
+        sourceOwner: "account:13800001234",
+        sourceId: ord,
+        orderId: ord,
+        accountOrder: true,
+        projectedWaybill: wb,
+        sourceProvider: "jingdong",
+        courierCode: "jd",
+        rawCourierCode: "jd",
+        companyName: "京东快递",
+        manuallyAdded: false,
+      },
+      timeline: {
+        waybill: wb,
+        courierCode: "jd",
+        companyName: "京东快递",
+        semantic: "TRANSIT",
+        latestDetail: "快件在途",
+      },
+      platformFields: {
+        waybill: wb,
+        waybillGeneration: 0,
+        title: { text: `示例自营商品${idx}`, source: "jingdong" },
+      },
+    });
+  };
+
+  const initialRows = [1, 2, 3, 4, 5, 6].map(makeJdRow);
+  saveState({ ...emptyState(), shipments: initialRows }, clock);
+  savePlatformLogin("jingdong", "", { kind: "web", cookies: JD_COOKIES }, "synthetic_pin", "示例昵称");
+
+  const originalController = globalThis.WebViewController;
+  let orderListVisits = 0;
+  let detailVisits = 0;
+  let emitForecast = false;
+  let activeOrders = initialRows.map((row, i) => ({
+    orderId: row.identity.orderId!,
+    title: `示例自营商品${i + 1}`,
+    state: "运输中",
+    waybill: row.identity.projectedWaybill!,
+  }));
+
+  Object.assign(globalThis, {
+    WebViewController: class {
+      injected = "";
+      url = "";
+      sandbox: Record<string, unknown> = {};
+      async setCookie() { return true; }
+      async getAllCookies() { return JD_COOKIES; }
+      async addUserScript(opts: { source: string }) {
+        this.injected = opts.source;
+        return "jd-forecast-hook";
+      }
+      async loadURL(url: string) {
+        this.url = url;
+        const parsed = new URL(url);
+        if (parsed.pathname.includes("deal_wuliu")) {
+          detailVisits += 1;
+          const dealId = parsed.searchParams.get("dealId") ?? "";
+          const entry = activeOrders.find((item) => item.orderId === dealId);
+          const wb = entry?.waybill ?? "JD7700000000201";
+          const eta = emitForecast ? "预计明天18:00前送达" : "";
+          this.sandbox = {
+            URL,
+            URLSearchParams,
+            location: parsed,
+            document: {
+              title: "订单跟踪",
+              body: {
+                innerText: `运单号：${wb}\n京东快递`,
+                querySelectorAll: () => (eta ? [{ textContent: eta }] : []),
+              },
+              querySelector: (sel: string) =>
+                sel.includes("Summary-module")
+                  ? { querySelectorAll: (s: string) => (s.includes("data-copy-cont") ? [{ getAttribute: () => wb }] : []) }
+                  : null,
+              querySelectorAll: () => (eta ? [{ textContent: eta }] : []),
+            },
+            XMLHttpRequest: class { open() {} send() {} addEventListener() {} },
+            fetch: async () => ({
+              ok: true,
+              url: "https://api.m.jd.com/client.action?functionId=orderTrackBusiness",
+              clone: () => ({
+                text: async () => JSON.stringify({
+                  body: { ...(eta ? { promiseText: eta } : {}), waybillCode: wb },
+                }),
+              }),
+            }),
+          };
+          this.sandbox.window = this.sandbox;
+          this.sandbox.top = this.sandbox;
+          if (this.injected) {
+            runInNewContext(this.injected, this.sandbox);
+            await (this.sandbox.fetch as (u: string) => Promise<unknown>)("https://api.m.jd.com/client.action?functionId=orderTrackBusiness");
+          }
+        }
+        return true;
+      }
+      async evaluateJavaScript(script: string) {
+        clock += 250;
+        if (script.startsWith("window.__pipiDeliveriesPreviousJDPage = true")) return true;
+        if (this.url.includes("orderlist")) {
+          orderListVisits += 1;
+          return {
+            state: "ok",
+            orders: activeOrders.map(({ orderId, title, state }) => ({ orderId, title, state })),
+          };
+        }
+        return runInNewContext(`(function(){${script}})()`, this.sandbox);
+      }
+      dispose() {}
+    },
+  });
+  registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
+  try {
+    // 1) Initial observation of newly discovered rows checks up to 4 (no ETA returned yet)
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(orderListVisits, 1);
+    assert.equal(detailVisits, 4, "newly discovered in-transit rows cap at 4 per round");
+
+    // 2) Routine 4-hour background sync: all 6 rows are STILL missing ETA, yet 0 logistics pages are scraped!
+    detailVisits = 0;
+    emitForecast = true;
+    clock += 4 * 3_600_000 + 60_000;
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(orderListVisits, 2, "routine 4-hour background sync still reads JD order list");
+    assert.equal(detailVisits, 0, "I6-7 / I9-8: routine 4-hour background sync NEVER scrapes JD logistics pages for missing ETA");
+
+    // 3) Newly discovered 7th in-transit JD parcel triggers ETA fetch for ONLY that new parcel!
+    const seventhRow = makeJdRow(7);
+    activeOrders = [
+      ...activeOrders,
+      { orderId: seventhRow.identity.orderId!, title: "示例自营商品7", state: "运输中", waybill: seventhRow.identity.projectedWaybill! },
+    ];
+    saveState({ ...loadState(), shipments: [...loadState().shipments, seventhRow] }, clock);
+    clock += 30_000;
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(detailVisits, 1, "newly discovered 7th in-transit JD parcel fetches ETA without scraping older rows");
+    const seventhUpdated = loadState().shipments.find((s) => s.identity.projectedWaybill === seventhRow.identity.projectedWaybill)!;
+    assert.equal(displayedPlatformFields(seventhUpdated, clock).estimate, "预计明天18:00前送达");
+
+    // 4) Manual pull-to-refresh ("pull") fetches ETA for the remaining missing-ETA rows (up to 4 per round)
+    detailVisits = 0;
+    clock += 11 * 60_000;
+    await refreshPlatformParcels(() => {}, "pull", "jingdong");
+    assert.equal(detailVisits, 4, "manual pull-to-refresh fetches JD logistics page ETA for up to 4 missing-ETA rows");
+    const firstUpdated = loadState().shipments.find((s) => s.identity.projectedWaybill === initialRows[0]!.identity.projectedWaybill)!;
+    assert.equal(displayedPlatformFields(firstUpdated, clock).estimate, "预计明天18:00前送达");
   } finally {
     const session = platformSession("jingdong");
     if (session) clearPlatformLogin("jingdong", session.generation);
