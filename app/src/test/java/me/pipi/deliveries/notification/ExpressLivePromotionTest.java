@@ -109,28 +109,6 @@ public class ExpressLivePromotionTest extends ExpressLiveNotificationsTest {
             PromotedNotificationPublisher.setClockForTest(() -> fakeNow[0]);
             assertTrue(ExpressLiveNotifications.sync(context, List.of(item(1, StatusSemantic.DELIVERY))));
 
-            // Simulate monochrome fallback binding in both light mode AND dark mode (P6-7)!
-            android.widget.RemoteViews monoRv = new android.widget.RemoteViews(
-                    context.getPackageName(), me.pipi.deliveries.R.layout.express_live_now_bar_expanded);
-            SamsungNowBarCompat.bindExpandedIcon(
-                    context, monoRv, me.pipi.deliveries.R.id.express_now_bar_icon,
-                    android.R.drawable.ic_dialog_info, true);
-            android.view.View monoLightRoot = monoRv.apply(context, new android.widget.FrameLayout(context));
-            android.widget.ImageView monoLightIcon = monoLightRoot.findViewById(
-                    me.pipi.deliveries.R.id.express_now_bar_icon);
-            assertEquals(SamsungNowBarCompat.EXPANDED_MONOCHROME_LIGHT_INK,
-                    monoLightIcon.getImageTintList().getDefaultColor());
-            android.content.res.Configuration nightCfg =
-                    new android.content.res.Configuration(context.getResources().getConfiguration());
-            nightCfg.uiMode = (nightCfg.uiMode & ~android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                    | android.content.res.Configuration.UI_MODE_NIGHT_YES;
-            android.content.Context nightCtx = context.createConfigurationContext(nightCfg);
-            android.view.View monoDarkRoot = monoRv.apply(nightCtx, new android.widget.FrameLayout(nightCtx));
-            android.widget.ImageView monoDarkIcon = monoDarkRoot.findViewById(
-                    me.pipi.deliveries.R.id.express_now_bar_icon);
-            assertEquals(SamsungNowBarCompat.EXPANDED_MONOCHROME_DARK_INK,
-                    monoDarkIcon.getImageTintList().getDefaultColor());
-
             // Simulate process death before 1.2s probe while SystemUI removes style=1:
             assertNotNull(SamsungNowBarCompat.readPendingNowBarProbe(context, "express.live"));
             java.lang.reflect.Field probesField =

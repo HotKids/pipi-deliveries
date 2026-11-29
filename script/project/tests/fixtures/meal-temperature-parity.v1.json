@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": 1,
+      "product": "烟火易冷",
+      "spec": "标准杯 热 标准糖",
+      "expected": "hot"
+    },
+    {
+      "id": 2,
+      "product": "烟火易冷",
+      "spec": "标准杯 去冰",
+      "expected": "cold"
+    },
+    {
+      "id": 3,
+      "product": "烟火易冷",
+      "spec": "标准杯 标准糖",
+      "expected": ""
+    },
+    {
+      "id": 4,
+      "product": "烟火易冷",
+      "spec": "",
+      "expected": ""
+    },
+    {
+      "id": 5,
+      "product": "烟火易冷/幽兰拿铁",
+      "spec": "标准杯/大杯",
+      "expected": ""
+    },
+    {
+      "id": 6,
+      "product": "烟火易冷/幽兰拿铁",
+      "spec": "烟火易冷 热 / 幽兰拿铁 温",
+      "expected": "hot"
+    },
+    {
+      "id": 7,
+      "product": "烟火易冷（标准杯）",
+      "spec": "烟火易冷(标准杯) 热",
+      "expected": "hot"
+    },
+    {
+      "id": 8,
+      "product": "烟火易冷(大杯)",
+      "spec": "烟火易冷（大杯） 少冰",
+      "expected": "cold"
+    },
+    {
+      "id": 9,
+      "product": "烟火易冷(大杯)",
+      "spec": "烟火易冷 大杯 热",
+      "expected": ""
+    },
+    {
+      "id": 10,
+      "product": "",
+      "spec": "烟火易冷 热",
+      "expected": ""
+    },
+    {
+      "id": 11,
+      "product": "生椰拿铁",
+      "spec": "大杯 少冰 热饮杯套",
+      "expected": ""
+    },
+    {
+      "id": 12,
+      "product": "幽兰拿铁",
+      "spec": "冰 / 热 可选",
+      "expected": ""
+    },
+    {
+      "id": 13,
+      "product": "冰美式",
+      "spec": "",
+      "expected": ""
+    },
+    {
+      "id": 14,
+      "product": "冰美式",
+      "spec": "大杯 标准糖",
+      "expected": ""
+    },
+    {
+      "id": 15,
+      "product": "热拿铁",
+      "spec": "大杯",
+      "expected": ""
+    },
+    {
+      "id": 16,
+      "product": "生椰拿铁（冰）",
+      "spec": "大杯",
+      "expected": ""
+    },
+    {
+      "id": 17,
+      "product": "热带水果茶",
+      "spec": "大杯 正常糖",
+      "expected": ""
+    },
+    {
+      "id": 18,
+      "product": "冻梨美式",
+      "spec": "大杯 冻梨 热",
+      "expected": "hot"
+    },
+    {
+      "id": 19,
+      "product": "冰博克拿铁",
+      "spec": "冰博克 温热",
+      "expected": "hot"
+    },
+    {
+      "id": 20,
+      "product": "冰博克拿铁",
+      "spec": "冰博克 少冰",
+      "expected": "cold"
+    },
+    {
+      "id": 21,
+      "product": "美式咖啡®",
+      "spec": "美式咖啡 热",
+      "expected": "hot"
+    },
+    {
+      "id": 22,
+      "product": "伯牙绝弦",
+      "spec": "大杯 常温 不另外加糖",
+      "expected": ""
+    },
+    {
+      "id": 23,
+      "product": "伯牙绝弦",
+      "spec": "大杯 热 少甜",
+      "expected": "hot"
+    },
+    {
+      "id": 24,
+      "product": "茉莉奶绿+桂花乌龙",
+      "spec": "茉莉奶绿 冰 + 桂花乌龙 热",
+      "expected": ""
+    },
+    {
+      "id": 25,
+      "product": "拿铁",
+      "spec": "   ",
+      "expected": ""
+    }
+  ]
+}

@@ -409,3 +409,66 @@ test("an outbox event that becomes hidden is acknowledged without blocking the n
     Date.now = realNow;
   }
 });
+
+test("I8-2: visible structured COMPLETED row suppresses repeat COMPLETED nodes but notifies real transitions out of COMPLETED", () => {
+  for (const [nextSemantic, nextDetail] of [
+    ["DANGER", "客户拒收，快件退回中"],
+    ["WAITING_PICKUP", "快件退回驿站待取"],
+    ["PICKED", "退回快件已重新揽收"],
+    ["DELIVERY", "快递员正在重新派送"],
+  ] as const) {
+    memory.clear();
+    const signedStay = notificationRow("SF123456789020");
+    const signedTransition = notificationRow("SF123456789021");
+    const initial = saveState({ ...emptyState(), shipments: [signedStay, signedTransition] }, NOW);
+    const later = NOW + 3_600_000;
+    const incoming = initial.shipments.map((shipment) =>
+      shipment.identity.id === signedStay.identity.id
+        ? {
+            ...shipment,
+            sourceTimeline: undefined,
+            updatedAtMs: later,
+            timeline: {
+              ...shipment.timeline,
+              semantic: "COMPLETED" as const,
+              structuredStatus: true,
+              statusEventAtMs: later,
+              latestTimeText: listTime(later),
+              latestDetail: "已签收，补充回执节点",
+              tracks: [
+                { timeText: listTime(later), timeMs: later, detail: "已签收，补充回执节点", statusCode: "3", raw: {} },
+                ...shipment.timeline.tracks,
+              ],
+            },
+          }
+        : {
+            ...shipment,
+            sourceTimeline: undefined,
+            updatedAtMs: later,
+            timeline: {
+              ...shipment.timeline,
+              semantic: nextSemantic,
+              structuredStatus: true,
+              statusEventAtMs: later,
+              latestTimeText: listTime(later),
+              latestDetail: nextDetail,
+              tracks: [
+                { timeText: listTime(later), timeMs: later, detail: nextDetail, statusCode: "", raw: {} },
+                ...shipment.timeline.tracks,
+              ],
+            },
+          },
+    );
+    const committed = commitRefreshState(
+      initial,
+      { ...initial, shipments: incoming },
+      "interface5",
+      later,
+    ).state;
+    assert.deepEqual(
+      committed.pendingNotifications?.map((event) => [event.shipmentId, event.semantic]),
+      [[signedTransition.identity.id, nextSemantic]],
+      `COMPLETED -> ${nextSemantic} must queue a notification while COMPLETED -> COMPLETED stays frozen`,
+    );
+  }
+});

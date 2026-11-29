@@ -40,6 +40,7 @@ const { currentMeal, putMealObservations, readMeals } = await import("../service
 const {
   PARCEL_CLOUD_QUARANTINE_MAX_REJECTIONS,
   PARCEL_CLOUD_QUARANTINE_TTL_MS,
+  applyParcelReceipt,
   dropRejectedParcelBatch,
   isClockSkewMutationRejection,
   isDeterministicParcelMutationRejection,
@@ -61,9 +62,11 @@ const { registerProjectionViewportHost } = await import("../services/projection-
 const { displayWaybill } = await import("../services/shipment-policy.ts");
 const { normalizeWaybill, shipmentPresentationStatus } = await import("../services/status.ts");
 const { sameShipmentRowPresentation, selectForegroundShipmentsProjection } = await import("../services/ui-state.ts");
+const { parseHandoffWindow } = await import("../services/platform-parcel-data.ts");
 const {
   IGNORED_CLOUD_MANUAL_WAYBILL_MAX,
   IGNORED_CLOUD_MANUAL_WAYBILL_TTL_MS,
+  completeCurrentParcelCard,
   emptyState,
   expireDueParcelHandoffs,
   forceCompleteShipment,
@@ -71,6 +74,7 @@ const {
   removeShipmentWithCleanup,
   saveRecognizedParcelCode,
   saveState,
+  setParcelHandoffWindow,
   setPickupCardNote,
   setShipmentNote,
   upsertPendingQuery,
@@ -1235,6 +1239,36 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
       0,
       "I2-5 loophole closed: failed Vision OCR without decoded QR fails closed and never saves unverified 茶颜悦色 text code",
     );
+
+    // I7-3 (Owner Ruling A6): ordinary/unnamed brands ALSO fail closed when Vision OCR fails or returns 0 candidates,
+    // or when online recognition produces no valid pickup code!
+    const unnamedOrdinary = {
+      brand: "",
+      pickupCode: "88",
+      merchantName: "示例快餐店",
+      productName: "招牌套餐",
+    };
+    const unnamedEmptyOcr = await runShortcutOnline({ onlineFields: unnamedOrdinary, visionResult: "empty" });
+    assert.equal(
+      unnamedEmptyOcr.savedObservations.length,
+      0,
+      "I7-3 (A6): unnamed ordinary brand is NOT saved when Vision OCR returns 0 candidates",
+    );
+    const unnamedThrowOcr = await runShortcutOnline({ onlineFields: unnamedOrdinary, visionResult: "throw" });
+    assert.equal(
+      unnamedThrowOcr.savedObservations.length,
+      0,
+      "I7-3 (A6): unnamed ordinary brand is NOT saved when Vision OCR throws",
+    );
+    const invalidCodeOrdinary = await runShortcutOnline({
+      onlineFields: { brand: "麦当劳", pickupCode: "待取餐", productName: "巨无霸套餐" },
+      visionResult: "empty",
+    });
+    assert.equal(
+      invalidCodeOrdinary.savedObservations.length,
+      0,
+      "I7-3 (A6): ordinary brand with placeholder/invalid pickupCode is NOT saved",
+    );
   } finally {
     if (prevQRCode === undefined) delete (globalThis as Record<string, unknown>).QRCode;
     else Object.assign(globalThis, { QRCode: prevQRCode });
@@ -1280,8 +1314,8 @@ test("I6-2: stripping productName never falls back to matching 冷/热 inside pr
     assert.equal(style.drinkTemperature, "hot", `I6-2: ${prod} + ${spec} strips product variants and detects hot`);
   }
 
-  // 3) mealFromModel (recognize.ts:109) when model omits productSpec
-  const width = 1179, height = 1050;
+  // 3) I7-2: mealFromModel (recognize.ts:154) when model omits productSpec passes "" (never raw page OCR text!),
+  // so brand lines like 蜜雪冰城 or footer lines like 客服热线 do NOT misclassify temperature!
   const makeCandidates = (lines: readonly string[]) =>
     lines.map((content, idx) => ({
       content,
@@ -1295,21 +1329,29 @@ test("I6-2: stripping productName never falls back to matching 冷/热 inside pr
   );
   assert.equal(noSpecNoScreen?.payload.drinkTemperature, undefined, "no model spec and no screen candidates -> neutral");
 
-  const noSpecNeutralScreen = mealFromModel(
-    { brand: "茶颜悦色", pickupCode: "983", productName: "烟火易冷" },
+  const mixueNoSpec = mealFromModel(
+    { brand: "蜜雪冰城", pickupCode: "601", productName: "珍珠奶茶" },
     NOW,
     rules,
-    makeCandidates(["弦钰小主", "烟火易冷", "大杯 标准糖"]),
+    makeCandidates(["蜜雪冰城", "取餐号 601", "珍珠奶茶"]),
   );
-  assert.equal(noSpecNeutralScreen?.payload.drinkTemperature, undefined, "neutral screen spec -> neutral, never cold");
+  assert.equal(
+    mixueNoSpec?.payload.drinkTemperature,
+    undefined,
+    "I7-2: 蜜雪冰城 brand line in OCR must NOT misclassify 珍珠奶茶 as cold when model omits productSpec",
+  );
 
-  const noSpecHotScreen = mealFromModel(
-    { brand: "茶颜悦色", pickupCode: "983", productName: "烟火易冷" },
+  const starbucksHotlineNoSpec = mealFromModel(
+    { brand: "星巴克", pickupCode: "2.心间有彩虹", productName: "拿铁" },
     NOW,
     rules,
-    makeCandidates(["弦钰小主", "烟火易冷", "免核销 | 下单立取,热,标准糖"]),
+    makeCandidates(["星巴克", "拿铁", "客服热线 400-820-6998"]),
   );
-  assert.equal(noSpecHotScreen?.payload.drinkTemperature, "hot", "screen spec with 热 -> hot even when model omits productSpec");
+  assert.equal(
+    starbucksHotlineNoSpec?.payload.drinkTemperature,
+    undefined,
+    "I7-2: 客服热线 in OCR must NOT misclassify 拿铁 as hot when model omits productSpec",
+  );
 });
 
 test("R1 residuals: ignoredCloudManualWaybills retains 365d / 2048 and records 21-day retention-pruned local manual rows", async () => {
@@ -1809,5 +1851,222 @@ test("I2-9: local handoff +4h expiry never blocks cloud +2h completion, and newe
   assert.equal(queuedMerged?.lifecycle, "history");
   assert.equal(queuedMerged?.payload?.completedAt, completedAt2h);
   assert.equal(queuedMerged?.payload?.note, "离线添加的兼容备注");
+});
+
+test("I7-5 & I7-6: completing after an earlier note/window edit uses current completion clock (now), and local completion/window edits merge per-field to preserve remote notes", async () => {
+  // 1) I7-5: User edits note on pickup card at +1h (synced as rev 2), then taps 我已取件 at +3h -> mutation editedAt is +3h (now), NOT +1h!
+  const scope = resetEnv();
+  const pickupId = "99999999-9999-4999-8999-000000009101";
+  const t0 = clock;
+  await pullCloudSnapshot([
+    {
+      recordId: pickupId,
+      type: "parcel_pickup",
+      revision: 1,
+      changedAt: t0,
+      editedAt: t0,
+      deleted: false,
+      lifecycle: "active",
+      historyAt: 0,
+      payload: {
+        brandId: "cainiao",
+        code: "1-2-9101",
+        location: "科技园驿站",
+        capturedAt: t0,
+      },
+    },
+  ], 10);
+
+  // Edit note at +1h and commit cloud receipt (revision 2)
+  const noteEditAt = t0 + 3_600_000;
+  clock = noteEditAt;
+  const pickupCard1 = activePickupCards([], loadState(clock).pickupCodeRecords).find((c) => c.code === "1-2-9101")!;
+  setPickupCardNote(pickupCard1, "", "周六取", clock);
+  reconcileParcelCloudRecordsWithLocal(scope, clock);
+  let batch1 = prepareParcelBatch(readParcelCloudState(scope, clock), "99999999-9999-4999-8999-000000009111");
+  const committedNote = applyParcelReceipt(batch1, batch1.batch!, {
+    ok: true,
+    schemaVersion: 1,
+    enabled: true,
+    ownerId: OWNER_ID,
+    endpointId: ENDPOINT_ID,
+    generation: 1,
+    epoch: EPOCH,
+    sequence: batch1.batch!.sequence,
+    nextSequence: batch1.batch!.sequence + 1,
+    results: [
+      {
+        recordId: pickupId,
+        mutationId: batch1.batch!.mutations[0].mutationId,
+        revision: 2,
+        deleted: false,
+        editedAt: noteEditAt,
+      },
+    ],
+  }, clock);
+  memory.set(
+    "file:/group/pipi-deliveries/parcel-cloud-sync-v1.json",
+    JSON.stringify({ version: 1, scopes: { [scope]: committedNote } }),
+  );
+  resetParcelCloudDeniedBackoffForTests();
+
+  // Complete card (我已取件) at +3h: queued mutation MUST carry editedAt === +3h (NOT stale +1h noteEditAt!)
+  const completeAt = t0 + 3 * 3_600_000;
+  clock = completeAt;
+  const pickupCard2 = activePickupCards([], loadState(clock).pickupCodeRecords).find((c) => c.code === "1-2-9101")!;
+  completeCurrentParcelCard(pickupCard2, clock);
+  reconcileParcelCloudRecordsWithLocal(scope, clock);
+  const completedEdit = readParcelCloudState(scope, clock).edits[pickupId]!;
+  assert.ok(completedEdit, "I7-5: completion queues outbound parcel_pickup mutation");
+  assert.equal(completedEdit.payload?.completedAt, completeAt);
+  assert.equal(
+    completedEdit.editedAt,
+    completeAt,
+    "I7-5: completing after an earlier note edit uses current completion clock (now), not older note editedAtMs",
+  );
+
+  // 2) I7-6: Endpoint A syncs note "放门口" on handoff at +2h (rev 2), while iOS edits handoff window at +3h without touching note ->
+  //    per-field merge preserves "放门口" locally AND in the queued outbound mutation (never overwriting with note: "")!
+  resetEnv();
+  const handoffId = "99999999-9999-4999-8999-000000009102";
+  const h0 = clock;
+  const initialWinStart = h0 + 5 * 3_600_000;
+  const initialWinEnd = h0 + 6 * 3_600_000;
+  const initialExpires = initialWinEnd + 3_600_000;
+  await pullCloudSnapshot([
+    {
+      recordId: handoffId,
+      type: "parcel_handoff",
+      revision: 1,
+      changedAt: h0,
+      editedAt: h0,
+      deleted: false,
+      lifecycle: "active",
+      historyAt: 0,
+      payload: {
+        platform: "cainiao",
+        code: "8812",
+        capturedAt: h0,
+        windowStartAt: initialWinStart,
+        windowEndAt: initialWinEnd,
+        windowText: "11-28 15:00–16:00 上门",
+        expiresAt: initialExpires,
+      },
+    },
+  ], 10);
+
+  // Local user reschedules time-slot at +3h (before pulling Endpoint A's +2h note!)
+  const localRescheduleAt = h0 + 3 * 3_600_000;
+  clock = localRescheduleAt;
+  const handoffRecord = loadState(clock).pickupCodeRecords!.find((r) => r.id === handoffId)!;
+  assert.equal(handoffRecord.kind, "handoff");
+  const parsedWin = parseHandoffWindow("11-28 17:00–18:00", clock, true)!;
+  assert.ok(parsedWin);
+  setParcelHandoffWindow(handoffRecord, parsedWin, clock);
+  reconcileParcelCloudRecordsWithLocal(scope, clock);
+
+  // Now pull Endpoint A's earlier +2h note ("放门口", revision 2) at +4h
+  const remoteNoteAt = h0 + 2 * 3_600_000;
+  clock = h0 + 4 * 3_600_000;
+  await pullCloudDelta([
+    {
+      recordId: handoffId,
+      type: "parcel_handoff",
+      revision: 2,
+      changedAt: remoteNoteAt,
+      editedAt: remoteNoteAt,
+      deleted: false,
+      lifecycle: "active",
+      historyAt: 0,
+      payload: {
+        platform: "cainiao",
+        code: "8812",
+        capturedAt: h0,
+        windowStartAt: initialWinStart,
+        windowEndAt: initialWinEnd,
+        windowText: "11-28 15:00–16:00 上门",
+        expiresAt: initialExpires,
+        note: "放门口",
+      },
+    },
+  ], 12);
+
+  const mergedHandoff = (loadState(clock).pickupCodeRecords ?? []).find((r) => r.id === handoffId)!;
+  assert.equal(mergedHandoff.kind, "handoff");
+  assert.equal(
+    mergedHandoff.note,
+    "放门口",
+    "I7-6: earlier remote note from another endpoint is preserved locally when local only changed handoff window",
+  );
+  assert.equal(
+    mergedHandoff.kind === "handoff" ? mergedHandoff.windowStartAtMs : 0,
+    parsedWin[0],
+    "I7-6: newer local handoff window is preserved alongside remote note",
+  );
+  const queuedHandoffEdit = readParcelCloudState(scope, clock).edits[handoffId]!;
+  assert.ok(queuedHandoffEdit, "I7-6: merged handoff queues outbound update for newer local window");
+  assert.equal(
+    queuedHandoffEdit.payload?.note,
+    "放门口",
+    "I7-6: queued outbound mutation preserves remote note instead of overwriting with empty string",
+  );
+  assert.equal(queuedHandoffEdit.payload?.windowStartAt, parsedWin[0]);
+  assert.equal(queuedHandoffEdit.payload?.windowEndAt, parsedWin[1]);
+
+  // Also verify standalone parcel_pickup: Endpoint A adds note at +2h while local completes at +3h without note
+  resetEnv();
+  const pickupMergeId = "99999999-9999-4999-8999-000000009103";
+  const p0 = clock;
+  await pullCloudSnapshot([
+    {
+      recordId: pickupMergeId,
+      type: "parcel_pickup",
+      revision: 1,
+      changedAt: p0,
+      editedAt: p0,
+      deleted: false,
+      lifecycle: "active",
+      historyAt: 0,
+      payload: {
+        brandId: "cainiao",
+        code: "7-7-9103",
+        location: "多多驿站",
+        capturedAt: p0,
+      },
+    },
+  ], 10);
+
+  clock = p0 + 3 * 3_600_000;
+  const pCard = activePickupCards([], loadState(clock).pickupCodeRecords).find((c) => c.code === "7-7-9103")!;
+  completeCurrentParcelCard(pCard, clock);
+  reconcileParcelCloudRecordsWithLocal(scope, clock);
+
+  clock = p0 + 4 * 3_600_000;
+  await pullCloudDelta([
+    {
+      recordId: pickupMergeId,
+      type: "parcel_pickup",
+      revision: 2,
+      changedAt: p0 + 2 * 3_600_000,
+      editedAt: p0 + 2 * 3_600_000,
+      deleted: false,
+      lifecycle: "active",
+      historyAt: 0,
+      payload: {
+        brandId: "cainiao",
+        code: "7-7-9103",
+        location: "多多驿站",
+        capturedAt: p0,
+        note: "第二个货架最上层",
+      },
+    },
+  ], 12);
+
+  const mergedStandalonePickup = (loadState(clock).pickupCodeRecords ?? []).find((r) => r.id === pickupMergeId)!;
+  assert.equal(mergedStandalonePickup.completedAtMs, p0 + 3 * 3_600_000);
+  assert.equal(mergedStandalonePickup.note, "第二个货架最上层");
+  const queuedPickupEdit = readParcelCloudState(scope, clock).edits[pickupMergeId]!;
+  assert.equal(queuedPickupEdit.payload?.completedAt, p0 + 3 * 3_600_000);
+  assert.equal(queuedPickupEdit.payload?.note, "第二个货架最上层");
 });
 

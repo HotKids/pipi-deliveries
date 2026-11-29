@@ -319,36 +319,112 @@ recordShipmentChange(
 assert.equal(scheduled.length, 6);
 assert.equal(scheduled[5]?.iconName, null);
 
-// Owner 2026-11-29 (A4, four-client parity): a signed parcel with a real waybill across ANY carrier
-// (such as J&T JT5551805700314 on CaiNiao / manual) stays frozen when a later poll brings a newer track timestamp.
-saveNotificationStatuses(["COMPLETED"], 107);
+// Owner 2026-11-28 (A4 / I8-2, four-client parity): suppress repeat ordinary notifications ONLY when
+// BOTH previous and current states are structured COMPLETED (with a real waybill; unprojected JD orders
+// stay unfrozen). Text-inferred COMPLETED and real transitions out of COMPLETED (DANGER, WAITING_PICKUP,
+// PICKED, DELIVERY) must NEVER be suppressed.
+saveNotificationStatuses(NOTIFICATION_STATUS_OPTIONS, 107);
 const signedJt = {
   ...shipment("COMPLETED", "快件已签收"),
   identity: {
     ...shipment("COMPLETED", "快件已签收").identity,
-    id: "JT5551805700314",
-    sourceId: "JT5551805700314",
+    id: "JT0000000001005",
+    sourceId: "JT0000000001005",
     courierCode: "JTSD",
     companyName: "极兔速递",
     sourceProvider: "CaiNiao",
   },
   timeline: {
     ...shipment("COMPLETED", "快件已签收").timeline,
-    waybill: "JT5551805700314",
+    waybill: "JT0000000001005",
+    structuredStatus: true,
     statusEventAtMs: 1_795_800_000_000,
     latestDetail: "快件已签收",
-    tracks: [{ time: "2026-11-28 18:00:00", timeMs: 1_795_800_000_000, detail: "快件已签收" }],
+    tracks: [{ timeText: "2026-11-28 18:00:00", timeMs: 1_795_800_000_000, detail: "快件已签收", statusCode: "3", raw: {} }],
   },
 };
 const signedJtLater = {
   ...signedJt,
   timeline: {
     ...signedJt.timeline,
+    structuredStatus: true,
     statusEventAtMs: 1_795_803_600_000,
     latestDetail: "已签收，签收人凭取货码签收",
-    tracks: [{ time: "2026-11-28 19:00:00", timeMs: 1_795_803_600_000, detail: "已签收，签收人凭取货码签收" }],
+    tracks: [{ timeText: "2026-11-28 19:00:00", timeMs: 1_795_803_600_000, detail: "已签收，签收人凭取货码签收", statusCode: "3", raw: {} }],
   },
 };
-assert.equal(shipmentNotificationEvent(signedJt, signedJtLater), null, "signed J&T parcel never re-notifies on newer track timestamp");
+assert.equal(
+  shipmentNotificationEvent(signedJt, signedJtLater),
+  null,
+  "structured COMPLETED -> structured COMPLETED never re-notifies on newer track timestamp",
+);
+
+// Text-inferred COMPLETED (structuredStatus: false) must NOT freeze notifications:
+const textInferredSigned = {
+  ...signedJt,
+  timeline: {
+    ...signedJt.timeline,
+    structuredStatus: false,
+  },
+};
+assert.notEqual(
+  shipmentNotificationEvent(textInferredSigned, signedJtLater),
+  null,
+  "text-inferred COMPLETED without structuredStatus must not freeze notifications",
+);
+
+// Real transitions out of structured COMPLETED must NEVER be suppressed:
+for (const [nextSemantic, nextDetail, expectedStatusLabel] of [
+  ["DANGER", "快件客户拒收，正在退回始发地", "异常件"],
+  ["WAITING_PICKUP", "快件已重新投递至驿站，请及时取件", "待取件"],
+  ["PICKED", "退回快件已重新揽收", "已揽件"],
+  ["DELIVERY", "快递员正在重新派送", "派送中"],
+] as const) {
+  const transitioned = {
+    ...signedJt,
+    timeline: {
+      ...signedJt.timeline,
+      semantic: nextSemantic,
+      structuredStatus: true,
+      statusEventAtMs: 1_795_807_200_000,
+      latestDetail: nextDetail,
+      tracks: [{ timeText: "2026-11-28 20:00:00", timeMs: 1_795_807_200_000, detail: nextDetail, statusCode: "", raw: {} }],
+    },
+  };
+  const event = shipmentNotificationEvent(signedJt, transitioned);
+  assert.ok(event, `COMPLETED -> ${nextSemantic} transition must notify`);
+  assert.equal(event.semantic, nextSemantic);
+  assert.ok(event.title.includes(expectedStatusLabel), `expected ${expectedStatusLabel} in ${event.title}`);
+  assert.equal(event.body, nextDetail);
+}
+
+// Unprojected JD account order stays unfrozen even if order-scoped COMPLETED had structuredStatus:
+const unprojectedCompletedOrder = {
+  ...orderedJingDong,
+  timeline: {
+    ...orderedJingDong.timeline,
+    semantic: "COMPLETED" as const,
+    structuredStatus: true,
+    statusEventAtMs: 1_795_800_000_000,
+  },
+  statusPresentation: {
+    scope: "ORDER" as const,
+    semantic: "COMPLETED" as const,
+    text: "订单已完成",
+  },
+};
+const unprojectedLaterCompletedOrder = {
+  ...unprojectedCompletedOrder,
+  timeline: {
+    ...unprojectedCompletedOrder.timeline,
+    statusEventAtMs: 1_795_803_600_000,
+    latestDetail: "订单售后服务更新",
+  },
+};
+assert.notEqual(
+  shipmentNotificationEvent(unprojectedCompletedOrder, unprojectedLaterCompletedOrder),
+  null,
+  "unprojected JD orders without a real waybill stay unfrozen",
+);
 
 console.log("notification preference and filtering tests passed");

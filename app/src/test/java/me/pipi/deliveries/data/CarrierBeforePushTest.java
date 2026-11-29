@@ -420,7 +420,9 @@ public final class CarrierBeforePushTest {
         Notification live = posted.stream().filter(n -> "express_live".equals(n.getChannelId())).findFirst().orElseThrow();
         assertEquals("派送中 1 件", live.extras.getCharSequence(Notification.EXTRA_TITLE).toString());
         String body = live.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().replace("\u200B", "");
-        assertTrue(body, body.startsWith(company + " · " + waybill));
+        String suffix = waybill.length() <= 4 ? waybill : waybill.substring(waybill.length() - 4);
+        String expectedPrefix = "📦  " + company + (suffix.isEmpty() ? "" : " " + suffix);
+        assertTrue(body, body.startsWith(expectedPrefix));
         assertTrue(posted.stream().noneMatch(n -> "express_delivery".equals(n.getChannelId())));
     }
 

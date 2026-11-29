@@ -202,8 +202,54 @@ installSharedFileMock(memory);
   );
   assert.match(
     diagPage,
-    /const menuItems = recent\.length >= items\.length \? recent : items;[\s\S]*?const latestItems = await readDiagnosticsSnapshot\(\);/,
-    "Action menu reuses loaded items on open and reads async snapshot for copy",
+    /const persisted = await readDiagnosticsSnapshot\(\);\s*const menuItems = persisted\.length >= recent\.length \? persisted : recent;[\s\S]*?const latestItems = await readDiagnosticsSnapshot\(\);/,
+    "Action menu loads persisted snapshot (including widget/App Intent disk entries) before deciding menu visibility",
+  );
+
+  // I8-8 functional test: when in-process memory (`peekRecentDiagnostics`) is empty, entries persisted on disk
+  // by a widget or App Intent MUST still expose both 复制日志 and 清空日志 in the action sheet!
+  const beginIdx = diagPage.indexOf("async function actions()");
+  const endIdx = diagPage.indexOf("\n  return (\n", beginIdx);
+  const actionBlock = stripTypeScriptTypes(diagPage.slice(beginIdx, endIdx));
+  let capturedSheetActions: Array<{ label: string; destructive?: boolean }> = [];
+  let shownItemsCount = -1;
+  const diskWidgetEntry = {
+    id: "widget-entry-1",
+    at: "2026-11-28T12:00:00.000Z",
+    level: "info",
+    event: "widget.run.completed",
+    details: { runtimeHost: "widget", result: "completed" },
+  };
+  const actionScope = {
+    diagnosticsEnabled: () => false,
+    setRecording: () => {},
+    drainAppDiagnostics: async () => {},
+    peekRecentDiagnostics: () => [],
+    readDiagnosticsSnapshot: async () => [diskWidgetEntry],
+    items: [],
+    showItems: (next: unknown[]) => {
+      shownItemsCount = next.length;
+    },
+    setSnapshotLoaded: () => {},
+    Dialog: {
+      actionSheet: async (opts: { actions: Array<{ label: string; destructive?: boolean }> }) => {
+        capturedSheetActions = opts.actions;
+        return -1;
+      },
+    },
+    setNotice: () => {},
+    ACTION_FAILED_TOAST: "操作失败，请稍后重试",
+  };
+  const invokeActions = Function(
+    ...Object.keys(actionScope),
+    `${actionBlock}\nreturn actions;`,
+  )(...Object.values(actionScope)) as () => Promise<void>;
+  await invokeActions();
+  assert.equal(shownItemsCount, 1, "I8-8: opening menu refreshes displayed entries from persisted disk snapshot");
+  assert.deepEqual(
+    capturedSheetActions.map((item) => item.label),
+    ["开始记录", "复制日志", "清空日志"],
+    "I8-8: persisted widget/App Intent log entries on disk expose both 复制日志 and 清空日志",
   );
 }
 
@@ -533,7 +579,10 @@ function decodePngRgba(filePath: string): {
   const liveActivitySource = readFileSync(join(projectRoot, "live_activity.tsx"), "utf8");
   assert.match(liveActivitySource, /aspectRatio=\{\{\s*value:\s*1,\s*contentMode:\s*"fit"\s*\}\}/);
   assert.match(liveActivitySource, /idealWidth:\s*badgeSize[\s\S]*?maxWidth:\s*badgeSize[\s\S]*?idealHeight:\s*badgeSize[\s\S]*?maxHeight:\s*badgeSize/);
-  assert.match(liveActivitySource, /<Image image=\{brand\} renderingMode="original" resizable scaleToFit frame=\{badgeFrame\} \/>/);
+  assert.match(
+    liveActivitySource,
+    /<Image image=\{brand\} renderingMode="original" resizable scaleToFit frame=\{badgeFrame\} clipShape="circle" \/>/,
+  );
   assert.doesNotMatch(liveActivitySource, /scaleToFill/);
   assert.match(liveActivitySource, /compactLeading=\{<HStack widgetURL=\{url\}>\{glyph\}<\/HStack>\}/);
   assert.match(liveActivitySource, /minimal=\{<HStack widgetURL=\{url\}>\{glyph\}<\/HStack>\}/);

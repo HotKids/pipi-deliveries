@@ -56,7 +56,7 @@ export function shipmentNotificationEvent(
   rule: Readonly<{ statusChangeOnly?: boolean }> = {},
 ): Omit<ShipmentNotificationEvent, "id"> | null {
   if (!previous || previous.timeline.provider === "pending") return null;
-  if (isFrozenSignedNotification(previous)) return null;
+  if (isFrozenSignedNotification(previous, current)) return null;
   // Preferences and comparisons follow the visible status, including JD order completion.
   if (!notificationEnabled(presentedSemantic(current) as StatusSemantic)) return null;
   // Text-only rewrites of the same old event must not notify again.

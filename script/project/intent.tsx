@@ -111,7 +111,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
   };
   const scope = mealCredentialScope();
   let onlineQR: Record<string, unknown> | undefined;
-  let pendingOnlineMeal: ReturnType<typeof mealFromModel> = null;
+  let onlineRequiresLocalOcr = false;
   let onlineFallbackNotice = "";
   if (operation.mode === "online") {
     note.stage = "online_recognition";
@@ -140,7 +140,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
                 onlineQR = result.fields;
               } else if (isGenericUnnamedBrand) {
                 onlineQR = result.fields;
-                pendingOnlineMeal = meal;
+                onlineRequiresLocalOcr = true;
               } else {
                 return { ...none, meals: { ids: putMealObservations(scope, [meal], true), scope } };
               }
@@ -167,24 +167,17 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
     try { await scheduleScreenShortcutStatus(onlineFallbackNotice); } catch { /* Best-effort fallback toast */ }
   }
   note.stage = "vision_ocr";
-  let recognized: Awaited<ReturnType<typeof Vision.recognizeText>>;
-  try {
-    recognized = await waitForRefresh(Vision.recognizeText(image, {
-      recognitionLanguages: ["zh-Hans", "en"],
-      recognitionLevel: "accurate",
-      usesLanguageCorrection: false,
-    }), deadline);
-  } catch (error) {
-    pendingOnlineMeal = null;
-    if (!onlineQR) throw error;
-    recognized = { candidates: [] } as unknown as Awaited<ReturnType<typeof Vision.recognizeText>>;
-  }
+  const recognized = await waitForRefresh(Vision.recognizeText(image, {
+    recognitionLanguages: ["zh-Hans", "en"],
+    recognitionLevel: "accurate",
+    usesLanguageCorrection: false,
+  }), deadline);
   if (!isCurrent()) return { ...none, cancelled: true };
   const width = image.width * image.scale, height = image.height * image.scale;
   const rows = parcelImageRows(recognized.candidates, width, height);
   const parcel = recognizeParcelCodes(rows, capturedAtMs);
-  if (!recognized.candidates.length && pendingOnlineMeal && scope && mealCredentialScope() === scope) {
-    return { parcel, meals: { ids: putMealObservations(scope, [pendingOnlineMeal], true), scope } };
+  if (onlineRequiresLocalOcr && !recognized.candidates.length) {
+    onlineQR = undefined;
   }
   if ((!onlineQR && (parcel.lookup || parcel.independent || !recognized.candidates.length)) || !scope || mealCredentialScope() !== scope) {
     return { parcel };

@@ -4,6 +4,8 @@ import { memory, NOW } from "./state-storage-mock";
 import type { Shipment, TimelinePackage } from "../models";
 import type { AccountParcelDto } from "../services/account-parser";
 import { emptyState, saveState, loadState, commitRefreshState, removeBinding } from "../services/storage";
+import { manualProviderSchedule } from "../services/manual-query";
+import { recordRefreshProviderResult } from "../services/refresh-runtime-state";
 import { runShipmentEnrichmentForTesting } from "../services/sync";
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -14,12 +16,12 @@ function deferred() {
 }
 const labels = new Map<string, string>();
 const label = (s: Shipment) => labels.get(s.identity.id) || s.identity.id;
-function row(id: string, manual = false, sf = false, signed = false): Shipment {
+function row(id: string, manual = false, sf = false, signed = false, manualProvider: "k100_h5" | "kdniao" = "k100_h5"): Shipment {
   const waybill = `${sf || manual ? "SF" : "JD"}123456${id.replace(/[^a-z0-9]/gi, "").toUpperCase()}`;
   const identityId = `${manual ? "interface5:manual" : "interface5:account"}:${waybill}`;
   labels.set(identityId, id);
   const pack: TimelinePackage = {
-    provider: manual ? "k100_h5" : "interface5", waybill, courierCode: sf || manual ? "SF" : "JD",
+    provider: manual ? manualProvider : "interface5", waybill, courierCode: sf || manual ? "SF" : "JD",
     companyName: "Carrier", semantic: signed ? "COMPLETED" : "TRANSIT", structuredStatus: true,
     statusEventAtMs: NOW-60000, complete: true, latestDetail: "Existing carrier event",
     latestTimeText: "2026-09-08 13:59:00", successAtMs: NOW-60000,
@@ -195,4 +197,68 @@ test("route-only SF Online result releases ownership in its result commit", asyn
     }) });
   assert.deepEqual(h.commits, ["manual_refresh_attempt", "manual_refresh_route"]);
   assert.equal(loadState(NOW).shipments[0]?.manualRefreshLease, undefined);
+});
+
+test("Home pull pipeline routes ready KDNiao history to KDNiao, cooling KDNiao history to Online, and non-KDNiao history with KDNiao status donor to Online", async () => {
+  const readyKdniao = row("kdniao-ready", true, false, false, "kdniao");
+  const coolingKdniao = row("kdniao-cooling", true, false, false, "kdniao");
+  const statusDonorOnly = row("kdniao-donor", true, false, false, "k100_h5");
+  statusDonorOnly.timeline = { ...statusDonorOnly.timeline, semantic: "UNKNOWN", structuredStatus: false };
+  statusDonorOnly.manualTimelines = [
+    statusDonorOnly.timeline,
+    {
+      ...statusDonorOnly.timeline,
+      provider: "kdniao",
+      semantic: "DELIVERY",
+      structuredStatus: true,
+      complete: false,
+      tracks: [statusDonorOnly.timeline.tracks[0]!],
+    },
+  ];
+  statusDonorOnly.detailSelection = { provider: "k100_h5", selectedAtMs: NOW - 30_000 };
+
+  const h = harness([readyKdniao, coolingKdniao, statusDonorOnly]);
+  const coolingSchedule = manualProviderSchedule({
+    source: "interface5",
+    waybill: coolingKdniao.identity.sourceId,
+    rawCourierCode: coolingKdniao.identity.rawCourierCode,
+    phoneTail: coolingKdniao.identity.phoneTail,
+    sourceProvider: coolingKdniao.identity.sourceProvider,
+  });
+  recordRefreshProviderResult({
+    key: coolingSchedule.key,
+    provider: "kdniao",
+    identityFingerprint: coolingSchedule.identityFingerprint,
+    result: "success",
+    now: NOW - 60_000,
+  });
+
+  const observed = new Map<string, { pickerOnly: boolean; fallbackOnly: boolean; includeKdniaoFallback: boolean }>();
+  await runShipmentEnrichmentForTesting(h.initial, "interface5", "kdniao-pull-routing", h.checkpoint, NOW + 60_000,
+    new Set(), true, false, undefined, {
+      queryManualForSource: async (input) => {
+        observed.set(input.waybill, {
+          pickerOnly: Boolean(input.pickerOnly),
+          fallbackOnly: Boolean(input.fallbackOnly),
+          includeKdniaoFallback: Boolean(input.includeKdniaoFallback),
+        });
+        return { shipment: null, pending: null, routeUrl: "" };
+      },
+    });
+
+  assert.deepEqual(observed.get(readyKdniao.identity.sourceId), {
+    pickerOnly: false,
+    fallbackOnly: true,
+    includeKdniaoFallback: true,
+  });
+  assert.deepEqual(observed.get(coolingKdniao.identity.sourceId), {
+    pickerOnly: true,
+    fallbackOnly: false,
+    includeKdniaoFallback: false,
+  });
+  assert.deepEqual(observed.get(statusDonorOnly.identity.sourceId), {
+    pickerOnly: true,
+    fallbackOnly: false,
+    includeKdniaoFallback: false,
+  });
 });

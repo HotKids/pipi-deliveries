@@ -152,7 +152,7 @@ public final class ExpressNotifications {
      */
     public static boolean shouldPostUpdate(ExpressItem previous, ExpressItem current) {
         if (previous == null || current == null) return false;
-        if (isFrozenSigned(previous)) return false;
+        if (isFrozenSigned(previous, current)) return false;
         return shouldPostUpdate(
                 previous.semantic, notificationTitle(previous),
                 ExpressTimeline.displayHeadline(previous),
@@ -169,19 +169,40 @@ public final class ExpressNotifications {
      */
     public static boolean shouldPostStatusChange(ExpressItem previous, ExpressItem current) {
         if (previous == null || current == null) return false;
-        if (isFrozenSigned(previous)) return false;
+        if (isFrozenSigned(previous, current)) return false;
         return previous.semantic != current.semantic;
     }
 
     /**
-     * Owner 2026-11-29 (A4, four-client parity, extending 2026-09-26 JD freeze to all carriers):
-     * any signed parcel with a real waybill (not an unprojected account order) is frozen for
-     * ordinary status notifications.
+     * Owner 2026-11-28 (§8 #3 A4 narrowing, four-client parity): suppresses ordinary notifications
+     * ONLY when {@code previous} had structured {@link StatusSemantic#COMPLETED} (with a real
+     * waybill) AND {@code current} remains structured {@link StatusSemantic#COMPLETED}. Real
+     * transitions out of {@code COMPLETED} notify normally, and prose-inferred completions are excluded.
      */
+    public static boolean isFrozenSigned(ExpressItem previous, ExpressItem current) {
+        return isFrozenSigned(previous) && hasStructuredCompletedStatus(current);
+    }
+
     public static boolean isFrozenSigned(ExpressItem item) {
-        return item != null
-                && (!item.isAccountOrder() || !item.projectedWaybill.isEmpty())
-                && item.semantic == StatusSemantic.COMPLETED;
+        return hasStructuredCompletedStatus(item)
+                && (!item.isAccountOrder() || !item.projectedWaybill.isEmpty());
+    }
+
+    private static boolean hasStructuredCompletedStatus(ExpressItem item) {
+        if (item == null || item.semantic != StatusSemantic.COMPLETED) return false;
+        me.pipi.deliveries.model.WorkerStatusProjection projection =
+                me.pipi.deliveries.model.WorkerStatusProjection.cached(item.tracksJson);
+        if (projection != null
+                && projection.matches(item.sourceSemantic, item.statusEventTime)
+                && !projection.structured) {
+            return false;
+        }
+        if (item.isAccountOrder()
+                && !item.sourceStatusStructured
+                && StatusSemantic.fromStored("", item.statusDescription) != StatusSemantic.COMPLETED) {
+            return false;
+        }
+        return true;
     }
 
     public static boolean isFrozenJingDong(ExpressItem item) {

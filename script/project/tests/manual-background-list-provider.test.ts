@@ -311,7 +311,7 @@ test("a non-selected KDNiao candidate never opens background paid refresh", asyn
 });
 
 test("explicit Home pull reuses KDNiao for a WAITING_PICKUP J&T manual row and updates detail + pending count from the same commit", async () => {
-  const jtWaybill = "JT5462998120314";
+  const jtWaybill = "JT0000000001006";
   const waitingTracks = [
     { timeMs: NOW - 2 * 3600000, timeText: providerTime(NOW - 2 * 3600000), detail: "快件已到达代收点，请凭取件码及时取件", statusCode: "204", raw: {} },
     { timeMs: NOW - 6 * 3600000, timeText: providerTime(NOW - 6 * 3600000), detail: "快件运输中", statusCode: "2", raw: {} },
@@ -431,13 +431,13 @@ test("explicit Home pull reuses KDNiao for a WAITING_PICKUP J&T manual row and u
   assert.equal(selectShipmentTimeline(stored).tracks.length, 4);
   const succeededDiag = stageEvents("refresh.stage.succeeded")[0]?.details;
   assert.equal(succeededDiag?.requestProvider, "kdniao");
-  assert.equal(succeededDiag?.waybillTail, "0314");
+  assert.equal(succeededDiag?.waybillTail, "1006");
   assert.equal(succeededDiag?.statusSemantic, "COMPLETED");
   assert.equal(succeededDiag?.changed, true);
   assert.equal(succeededDiag?.result, "applied");
 });
 
-test("explicit Home pull records unchanged and cooldown outcomes for a KDNiao-selected manual row", async () => {
+test("explicit Home pull falls back to free Online during KDNiao cooldown while background refresh skips", async () => {
   const row = paidRow();
   const unchangedPaid = () => ({
     success: true,
@@ -462,12 +462,40 @@ test("explicit Home pull records unchanged and cooldown outcomes for a KDNiao-se
   assert.equal(unchangedDiag?.result, "unchanged");
 
   // Advance past the 30-second manual floor while still inside KDNiao's per-waybill cooldown:
+  // 1) Background refresh still skips without switching providers (2026-10-19 rule).
+  // 2) Explicit Home pull falls back to querying free Online instead of skipping the row!
   Date.now = () => NOW + 45_000;
   try {
     await runShipmentEnrichmentForTesting(
       loadState(NOW + 45_000),
       "interface5",
-      "pull-cooldown",
+      "bg-cooldown",
+      (candidate) => candidate,
+      NOW + 105_000,
+      new Set(),
+      false,
+      false,
+      undefined,
+      {
+        queryManualForSource: async () => {
+          assert.fail("background KDNiao cooldown must skip without switching to Online");
+        },
+      },
+      false,
+      new Set(),
+      undefined,
+      true,
+    );
+    const bgSkippedDiag = stageEvents("refresh.stage.skipped")[0]?.details;
+    assert.equal(bgSkippedDiag?.requestProvider, "kdniao");
+    assert.equal(bgSkippedDiag?.skipReason, "cooldown");
+
+    const pullOnlinePaths: string[] = [];
+    const pullCalls: Parameters<typeof queryManualForSource>[0][] = [];
+    await runShipmentEnrichmentForTesting(
+      loadState(NOW + 45_000),
+      "interface5",
+      "pull-cooldown-online-fallback",
       (candidate) => candidate,
       NOW + 105_000,
       new Set(),
@@ -475,8 +503,18 @@ test("explicit Home pull records unchanged and cooldown outcomes for a KDNiao-se
       true,
       undefined,
       {
-        queryManualForSource: async () => {
-          assert.fail("cooldown must skip network query");
+        queryManualForSource: async (input) => {
+          pullCalls.push(input);
+          return queryManualForSource({
+            ...input,
+            dependencies: {
+              now: () => NOW + 45_000,
+              post: async (path) => {
+                pullOnlinePaths.push(path);
+                return { code: 502 };
+              },
+            },
+          });
         },
       },
       true,
@@ -484,11 +522,40 @@ test("explicit Home pull records unchanged and cooldown outcomes for a KDNiao-se
       undefined,
       false,
     );
-    const skippedDiag = stageEvents("refresh.stage.skipped")[0]?.details;
-    assert.equal(skippedDiag?.requestProvider, "kdniao");
-    assert.equal(skippedDiag?.skipReason, "cooldown");
-    assert.equal(skippedDiag?.result, "cooldown");
+    assert.equal(pullCalls.length, 1);
+    assert.equal(pullCalls[0]?.pickerOnly, true, "Home pull falls back to Online while KDNiao cools");
+    assert.equal(pullCalls[0]?.includeKdniaoFallback, false);
+    assert.ok(pullOnlinePaths.length > 0 && pullOnlinePaths.every((path) => path === ONLINE_PATH));
   } finally {
     Date.now = () => NOW;
   }
+});
+
+test("explicit Home pull retains Online when timeline is from another source even if structured status donor was KDNiao", async () => {
+  const k100Row = manualRow("k100_h5");
+  const kdniaoStatusDonor: TimelinePackage = {
+    ...k100Row.timeline,
+    provider: "kdniao",
+    semantic: "DELIVERY",
+    structuredStatus: true,
+    statusEventAtMs: k100Row.timeline.tracks[0]!.timeMs,
+    complete: false,
+    tracks: [k100Row.timeline.tracks[0]!],
+  };
+  const mixedRow: Shipment = {
+    ...k100Row,
+    manualTimelines: [k100Row.timeline, kdniaoStatusDonor],
+    detailSelection: { provider: "k100_h5", selectedAtMs: NOW - 1_800_000 },
+  };
+  mixedRow.timeline = selectShipmentTimeline(mixedRow);
+  const evidence = shipmentSelectionEvidence(mixedRow);
+  assert.equal(evidence.historyProvider, "k100_h5", "timeline/history comes from k100_h5");
+  assert.equal(evidence.statusProvider, "kdniao", "structured status donor comes from kdniao");
+
+  const round = await backgroundRound(mixedRow, () => ({ code: 502 }), { background: false, force: true });
+  const calls = await round.run();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.pickerOnly, true, "Home pull must query Online when historyProvider is not kdniao");
+  assert.equal(calls[0]?.includeKdniaoFallback, false);
+  assert.ok(round.paths.length > 0 && round.paths.every((path) => path === ONLINE_PATH));
 });

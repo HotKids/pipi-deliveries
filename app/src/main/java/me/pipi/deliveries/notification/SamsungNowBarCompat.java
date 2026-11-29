@@ -3,14 +3,11 @@ package me.pipi.deliveries.notification;
 import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.content.Context;
-import android.content.res.ColorStateList;
-import android.content.res.Configuration;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
 import android.util.Log;
-import android.widget.RemoteViews;
 
 import org.json.JSONObject;
 
@@ -37,14 +34,13 @@ public final class SamsungNowBarCompat {
     private static final String COMPAT_NOW_BAR_CONFIRMED_BUILD_PREFIX = "confirmed_os_build:";
     private static final String COMPAT_NOW_BAR_PENDING_PROBE_PREFIX = "pending_probe:";
     static final long PENDING_PROBE_STALE_MS = 1_500L;
-    public static final int EXPANDED_MONOCHROME_LIGHT_INK = 0xFF1C1B1F;
-    public static final int EXPANDED_MONOCHROME_DARK_INK = 0xFFFFFFFF;
     // Measured on Fold8 (SM-F9710, One UI 9.0) and S26U (SM-S9480, One UI 9.0) on 2026-11-28:
     // SystemUI switches status-bar chip foreground from #FCFCFF white to #252525 black strictly at
     // Color.luminance(rgb) > 0.5000 (#BBBBBB lum=0.4969 cw=1.92 -> white; #BCBCBC lum=0.5029 cw=1.90
     // -> black). Keep a safety ceiling at luminance <= 0.4857 (contrastWithWhite >= 1.96) and clamp
     // only over-threshold colors via OKLCH lightness reduction preserving chroma and hue.
-    static final double MAX_CAPSULE_LUMINANCE = 0.4857;
+    public static final double MAX_CHIP_LUMINANCE = 0.4857;
+    static final double MAX_CAPSULE_LUMINANCE = MAX_CHIP_LUMINANCE;
     private static final int COMPAT_SCHEMA = 3;
     // Diagnostic kill switch only. Normal builds retain the Samsung SystemUI
     // protection and reset its learned result after every APK installation.
@@ -54,7 +50,15 @@ public final class SamsungNowBarCompat {
     private static volatile String cachedUpdatePackage;
     private static volatile long cachedUpdateTime = -1L;
     private static volatile String currentProcessSession =
-            Process.myPid() + ":" + UUID.randomUUID();
+            safePid() + ":" + UUID.randomUUID();
+
+    private static int safePid() {
+        try {
+            return Process.myPid();
+        } catch (RuntimeException unmockedJvmTest) {
+            return 0;
+        }
+    }
 
     static final class PendingNowBarProbe {
         final String namespace;
@@ -100,7 +104,7 @@ public final class SamsungNowBarCompat {
     }
 
     static void resetProcessSessionForTest() {
-        currentProcessSession = Process.myPid() + ":" + UUID.randomUUID();
+        currentProcessSession = safePid() + ":" + UUID.randomUUID();
     }
 
     /**
@@ -177,49 +181,6 @@ public final class SamsungNowBarCompat {
 
     private SamsungNowBarCompat() {}
 
-    /**
-     * Binds an icon onto a Now Bar expanded {@link RemoteViews} slot, applying day/night high-contrast
-     * tinting to monochrome vector glyphs while keeping full-color courier logos and brand stickers untinted.
-     */
-    @SuppressLint("NewApi")
-    public static void bindExpandedIcon(
-            Context context, RemoteViews expanded, int iconViewId, Icon icon, boolean monochrome) {
-        if (expanded == null) return;
-        expanded.setImageViewIcon(iconViewId, icon);
-        applyExpandedIconTint(context, expanded, iconViewId, monochrome);
-    }
-
-    @SuppressLint("NewApi")
-    public static void bindExpandedIcon(
-            Context context, RemoteViews expanded, int iconViewId, int iconRes, boolean monochrome) {
-        if (expanded == null) return;
-        expanded.setImageViewResource(iconViewId, iconRes);
-        applyExpandedIconTint(context, expanded, iconViewId, monochrome);
-    }
-
-    @SuppressLint("NewApi")
-    private static void applyExpandedIconTint(
-            Context context, RemoteViews expanded, int iconViewId, boolean monochrome) {
-        if (Build.VERSION.SDK_INT >= 31) {
-            if (monochrome) {
-                expanded.setColorStateList(
-                        iconViewId,
-                        "setImageTintList",
-                        ColorStateList.valueOf(EXPANDED_MONOCHROME_LIGHT_INK),
-                        ColorStateList.valueOf(EXPANDED_MONOCHROME_DARK_INK));
-            } else {
-                expanded.setColorStateList(iconViewId, "setImageTintList", null, null);
-            }
-        } else if (monochrome && context != null) {
-            boolean night = (context.getResources().getConfiguration().uiMode
-                    & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-            expanded.setInt(
-                    iconViewId,
-                    "setColorFilter",
-                    night ? EXPANDED_MONOCHROME_DARK_INK : EXPANDED_MONOCHROME_LIGHT_INK);
-        }
-    }
-
     public static boolean applyIfAllowed(Context context, Notification.Builder builder,
                                          int smallIcon, CharSequence chipText,
                                          CharSequence primary, CharSequence secondary,
@@ -286,9 +247,9 @@ public final class SamsungNowBarCompat {
         return true;
     }
 
-    static int clampChipBackgroundForWhiteText(int backgroundColor) {
+    public static int clampChipBackgroundForWhiteText(int backgroundColor) {
         int opaque = 0xff000000 | backgroundColor;
-        if (relativeLuminance(opaque) <= MAX_CAPSULE_LUMINANCE) return opaque;
+        if (relativeLuminance(opaque) <= MAX_CHIP_LUMINANCE) return opaque;
         double lr = linearize(((opaque >> 16) & 0xff) / 255.0);
         double lg = linearize(((opaque >> 8) & 0xff) / 255.0);
         double lb = linearize((opaque & 0xff) / 255.0);
@@ -302,7 +263,7 @@ public final class SamsungNowBarCompat {
         double hi = okL;
         for (int step = 0; step < 32; step++) {
             double mid = (lo + hi) * 0.5;
-            if (relativeLuminance(oklabToOpaqueArgb(mid, okA, okB)) <= MAX_CAPSULE_LUMINANCE) {
+            if (relativeLuminance(oklabToOpaqueArgb(mid, okA, okB)) <= MAX_CHIP_LUMINANCE) {
                 lo = mid;
             } else {
                 hi = mid;
@@ -365,18 +326,6 @@ public final class SamsungNowBarCompat {
         if (prefs.getBoolean(rejectionKey(namespace), false)) return false;
         return !("pickup.live".equals(namespace) || namespace == null || namespace.isEmpty())
                 || !prefs.getBoolean(COMPAT_PICKUP_NOW_BAR_REJECTED, false);
-    }
-
-    public static Notification pickupNowBarCandidate(Notification enhanced, String capsule,
-                                                     String primary, String secondary,
-                                                     RemoteViews expanded) {
-        return nowBarCandidate(enhanced, capsule, primary, secondary);
-    }
-
-    public static Notification nowBarCandidate(Notification enhanced, CharSequence capsule,
-                                               CharSequence primary, CharSequence secondary,
-                                               RemoteViews expanded) {
-        return nowBarCandidate(enhanced, capsule, primary, secondary);
     }
 
     public static Notification nowBarCandidate(Notification enhanced, CharSequence capsule,

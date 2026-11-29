@@ -144,7 +144,7 @@ public final class ExpressSyncRecognitionBudgetTest {
                 .getAllNotifications().stream().filter(n -> "express_live".equals(n.getChannelId()))
                 .findFirst().orElseThrow();
         String body = live.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().replace("\u200B", "");
-        assertTrue(body, body.startsWith("圆通速递 · YT7700189164"));
+        assertTrue(body, body.startsWith("📦  圆通速递 9164"));
     }
 
     /**

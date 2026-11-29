@@ -1854,8 +1854,18 @@ public final class ExpressRepositoryDatabaseTest {
         assertEquals(StatusSemantic.COMPLETED, frozen.semantic);
         assertTrue(me.pipi.deliveries.notification.ExpressNotifications.isFrozenJingDong(frozen));
 
+        String laterSignedAt = relativeTime(-30L * 60L * 1000L);
+        ExpressItem newerSigned = new ExpressItem(
+                frozen.rowId, phone, "JD0256719000305", "JD", "京东快递",
+                StatusSemantic.COMPLETED, "已签收", "本人签收", laterSignedAt,
+                timedTracks(laterSignedAt, "本人签收"), "", "interface5", "",
+                frozen.statusEventTime + 60_000L, frozen.updatedAt + 60_000L,
+                "interface5", "", "interface5", "",
+                true, "", "", "[]", "JingDong");
         ExpressItem transit = insertOrder("JDORDER000306", "13900000306");
         assertFalse(me.pipi.deliveries.notification.ExpressNotifications.shouldPostUpdate(
+                frozen, newerSigned));
+        assertTrue(me.pipi.deliveries.notification.ExpressNotifications.shouldPostUpdate(
                 frozen, transit));
         assertTrue(me.pipi.deliveries.notification.ExpressNotifications.shouldPostUpdate(
                 transit, frozen));

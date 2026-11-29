@@ -3894,7 +3894,7 @@
     "genericName": "取餐码"
   },
   "hotColdKeywords": {
-    "_algorithm": "① 先把 ingredient_strip 里的配料/品类词从文本中剥掉（它们含冰/冻字但不表温度）② 再在剩余文本里找 cold/hot 标记 ③ 都没有 → 默认 hot",
+    "_algorithm": "① 先从规格文本中剥离商品名（含全半角括号与®™变体）与 ingredient_strip 配料/品类词（含冰/冻字但不表温度）② 再在剩余规格文本里找 cold/hot 标记 ③ 冷热同时命中或均未命中 → 判未知（数据不记冷热，不回退看商品名；卡片与通知默认画热饮杯）",
     "ingredient_strip": [
       "冻梨",
       "凍梨",

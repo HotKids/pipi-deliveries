@@ -97,16 +97,34 @@ public final class ExpressNotificationsTest {
         ExpressItem signedOrder = parcel(StatusSemantic.COMPLETED, "I5-JD", "JingDong", "YT1234567897051",
                 "您的包裹已送货上门，放至家门口", 1_789_819_522_000L);
         assertTrue(ExpressNotifications.isFrozenSigned(signedParcel));
-        assertFalse("Owner 2026-11-29 (A4): signed parcels stay frozen across all carriers",
+        assertTrue(ExpressNotifications.isFrozenSigned(signedParcel, signedOrder));
+        assertFalse("Owner 2026-11-28 (§8 #3 A4): COMPLETED -> COMPLETED stays silent across carriers",
                 ExpressNotifications.shouldPostUpdate(signedParcel, signedOrder));
         assertFalse(ExpressNotifications.shouldPostStatusChange(signedParcel, signedOrder));
         assertTrue(ExpressNotifications.shouldPostStatusChange(parcel(StatusSemantic.DELIVERY,
                 "INTERFACE5", "CaiNiao", "", "快递员正在派送", 1_789_500_000_000L), signedOrder));
-        assertFalse("a frozen JD row stays frozen", ExpressNotifications.shouldPostStatusChange(
-                parcel(StatusSemantic.COMPLETED, "INTERFACE5", "JingDong", "", "您的快件已签收",
-                        1_789_560_318_000L),
-                parcel(StatusSemantic.DELIVERY, "I5-JD", "JingDong", "YT1234567897051",
-                        "快递员正在派送", 1_789_819_522_000L)));
+
+        // COMPLETED -> DANGER / WAITING_PICKUP / DELIVERY must notify normally!
+        for (StatusSemantic next : new StatusSemantic[]{
+                StatusSemantic.DANGER, StatusSemantic.WAITING_PICKUP, StatusSemantic.DELIVERY}) {
+            ExpressItem transitioned = parcel(next, "I5-JD", "JingDong", "YT1234567897051",
+                    "包裹状态更新：" + next.label, 1_789_819_522_000L);
+            assertFalse(ExpressNotifications.isFrozenSigned(signedParcel, transitioned));
+            assertTrue("Expected COMPLETED -> " + next + " to notify via shouldPostUpdate",
+                    ExpressNotifications.shouldPostUpdate(signedParcel, transitioned));
+            assertTrue("Expected COMPLETED -> " + next + " to notify via shouldPostStatusChange",
+                    ExpressNotifications.shouldPostStatusChange(signedParcel, transitioned));
+        }
+
+        // Prose-inferred account-order completion (unstructured, blank statusDescription) is NOT frozen!
+        ExpressItem proseAccountCompleted = new ExpressItem(
+                9L, "", "3630448013820579", "YTO", "圆通速递", StatusSemantic.COMPLETED,
+                "", "您的订单已签收", "2026-09-19 19:00:00", "[]", "", "I5-JD", "",
+                1_789_560_318_000L, 1_789_560_318_000L, "I5-JD", "", "v5", "",
+                false, "YT1234567897051", "圆通速递", "[]", "JingDong");
+        assertFalse(ExpressNotifications.isFrozenSigned(proseAccountCompleted));
+        assertTrue(ExpressNotifications.shouldPostUpdate(proseAccountCompleted, signedOrder));
+
         assertFalse(ExpressNotifications.shouldPostStatusChange(null, signedOrder));
         assertFalse(ExpressNotifications.shouldPostStatusChange(signedParcel, null));
     }

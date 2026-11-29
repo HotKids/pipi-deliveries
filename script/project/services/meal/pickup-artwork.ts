@@ -217,11 +217,11 @@ function categoryFromText(runtime: JsonObject, source: string): string {
 }
 
 function stripIngredients(hotCold: JsonObject, source: string): string {
-  let value = clean(source)
+  let value = source
   for (const ingredient of strings(hotCold.ingredient_strip)) {
     value = value.split(ingredient).join("")
   }
-  return value
+  return value.toLowerCase()
 }
 
 function stripRecognizedProducts(productEvidence: string, artworkEvidence: string): string {
@@ -249,27 +249,32 @@ function stripRecognizedProducts(productEvidence: string, artworkEvidence: strin
   return rest
 }
 
+export function recognizeMealTemperature(
+  hotColdRules: unknown,
+  productEvidence: string,
+  artworkEvidence: string,
+): "cold" | "hot" | "" {
+  const hotCold = optionalObject(hotColdRules)
+  const coldKeywords = strings(hotCold.cold)
+  const hotKeywords = strings(hotCold.hot)
+  const prod = clean(productEvidence)
+  const extra = clean(artworkEvidence)
+  if (!extra) return ""
+  const rest = prod ? stripRecognizedProducts(prod, extra) : extra
+  const cleaned = stripIngredients(hotCold, rest)
+  if (!clean(cleaned)) return ""
+  const restCold = coldKeywords.some((keyword) => cleaned.includes(keyword.toLowerCase()))
+  const restHot = hotKeywords.some((keyword) => cleaned.includes(keyword.toLowerCase()))
+  if (restCold !== restHot) return restCold ? "cold" : "hot"
+  return ""
+}
+
 function resolveTemperature(
   runtime: JsonObject,
   productEvidence: string,
   artworkEvidence: string,
 ): "cold" | "hot" | "unknown" {
-  const hotCold = optionalObject(runtime.hotColdKeywords)
-  const coldKeywords = strings(hotCold.cold)
-  const hotKeywords = strings(hotCold.hot)
-  const prod = clean(productEvidence)
-  const extra = clean(artworkEvidence)
-  if (!extra) return "unknown"
-  const rest = prod ? stripRecognizedProducts(prod, extra) : extra
-  const value = stripIngredients(hotCold, rest)
-  if (!clean(value)) return "unknown"
-  const hasCold = containsAny(value, coldKeywords)
-  const hasHot = containsAny(value, hotKeywords)
-  if (hasCold && !hasHot) return "cold"
-  if (hasHot && !hasCold) return "hot"
-  if (hasCold) return "cold"
-  if (hasHot) return "hot"
-  return "unknown"
+  return recognizeMealTemperature(runtime.hotColdKeywords, productEvidence, artworkEvidence) || "unknown"
 }
 
 function matchesRuleBrand(brand: JsonObject, ruleBrand: string): boolean {

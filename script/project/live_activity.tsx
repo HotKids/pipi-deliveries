@@ -67,7 +67,7 @@ function registerParcelActivityOnce(): ParcelActivityBuilder {
       const glyph = (
         <ZStack aspectRatio={{ value: 1, contentMode: "fit" }}>
           {brand ? (
-            <Image image={brand} renderingMode="original" resizable scaleToFit frame={badgeFrame} />
+            <Image image={brand} renderingMode="original" resizable scaleToFit frame={badgeFrame} clipShape="circle" />
           ) : (
             <Circle
               fill="rgba(255,255,255,0.16)"

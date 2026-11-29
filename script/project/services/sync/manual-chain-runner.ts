@@ -19,7 +19,7 @@ import { pendingManualPreviewShipment, prepareManualPreview } from "../manual-pr
 import { applyRecognizedPickup } from "../parcel-pickup";
 import type { ParcelLookup } from "../parcel-code-ocr";
 import { beginDiagnosticFlow, createDiagnosticFlowId, diagnosticErrorDetails, openStageCancellationEnd, writeDiagnostic, type DiagnosticDetails } from "../logger";
-import { requireScriptSource } from "../script-source";
+import { requireScriptSource, SCRIPT_BINDING_SOURCE } from "../script-source";
 import { CarrierRecognitionBudget } from "../carrier-recognition";
 import { resolveCarrierCpCode, resolveCarrierQuery } from "../carrier-query";
 import { needsManualPhoneTail } from "../jt-h5";
@@ -361,9 +361,9 @@ async function fallbackPendingCloudPddShipment(input: {
 
 /**
  * Manual-row provider selection for background polling and explicit Home list pulls:
- * - Background hosts follow selected `kdniao` or `v4_query`, otherwise `v6_query`.
- * - Explicit Home list pulls (`forceManualRefresh`) also reuse `kdniao` when the live manual row
- *   already displays a trusted structured `kdniao` status, governed by its same-waybill cooldown/quota.
+ * - Background hosts follow selected `kdniao` or `v4_query`, otherwise `v6_query` (cooldown skips in background).
+ * - Explicit Home list pulls (`forceManualRefresh`) reuse `kdniao` ONLY when the selected list timeline/history
+ *   comes from `kdniao`; during `kdniao` cooldown on Home pull, fall back to free Online (`v6_query`).
  * - Ordinary automatic foreground syncs retain Online (`v6_query`) / Moto (`v4_query`).
  */
 export function manualBackgroundProvider(
@@ -374,15 +374,20 @@ export function manualBackgroundProvider(
   if (!shipment.identity.manuallyAdded) return TIMELINE_SLOT.V6_QUERY;
   const listed = normalizeTimelineSlot(shipmentSelectionEvidence(shipment).historyProvider);
   if (backgroundHostSafe && listed === TIMELINE_SLOT.KDNIAO) return TIMELINE_SLOT.KDNIAO;
-  if (forceManualRefresh) {
+  if (forceManualRefresh && listed === TIMELINE_SLOT.KDNIAO) {
     const selected = selectShipmentTimeline(shipment);
-    const statusProvider = normalizeTimelineSlot(shipmentSelectionEvidence(shipment).statusProvider);
-    const trustedKdniao =
-      (listed === TIMELINE_SLOT.KDNIAO ||
-        (statusProvider === TIMELINE_SLOT.KDNIAO && selected.structuredStatus === true)) &&
-      selected.semantic !== "UNKNOWN" &&
-      timedTracks(selected.tracks).length > 0;
-    if (trustedKdniao) return TIMELINE_SLOT.KDNIAO;
+    if (selected.semantic !== "UNKNOWN" && timedTracks(selected.tracks).length > 0) {
+      const schedule = manualProviderSchedule({
+        source: shipment.identity.bindingSource ?? SCRIPT_BINDING_SOURCE,
+        waybill: displayWaybill(shipment),
+        rawCourierCode: shipment.identity.rawCourierCode,
+        phoneTail: shipment.identity.phoneTail,
+        sourceProvider: shipment.identity.sourceProvider,
+      });
+      if (refreshProviderDue(schedule.key, "kdniao", schedule.identityFingerprint)) {
+        return TIMELINE_SLOT.KDNIAO;
+      }
+    }
   }
   return listed === TIMELINE_SLOT.V4_QUERY ? TIMELINE_SLOT.V4_QUERY : TIMELINE_SLOT.V6_QUERY;
 }

@@ -114,46 +114,91 @@ function chinaDay(time: number): number {
   return Math.floor((time + CHINA_OFFSET) / DAY) * DAY;
 }
 
-const ESTIMATE_DAY_RE =
-  /(今天|今日|明天|明日|次日|后天)|(?<![:\d])(?:(\d{4})[年/-])?(\d{1,2})(?:月(\d{1,2})日?|[/-](\d{1,2})(?![:\d/-]))(?:[（(]?周[一二三四五六日天][)）]?)?/g;
-const ESTIMATE_BEFORE_SUFFIX_RE =
-  /^\s*(?:(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[-~～至]\s*(?:[01]?\d|2[0-3]):[0-5]\d)?\s*)?前/;
+const ESTIMATE_WEEKDAY_PART = "(?:[（(]?(?:周|星期)[一二三四五六日天][)）]?)?";
+const ESTIMATE_NON_DATE_UNIT_PART =
+  "(?:天|日|小时|时|点|分钟|分|秒|周|个?工作日|个?自然日)";
+const ESTIMATE_DAY_RE = new RegExp(
+  `(?<rel>今天|今日|明天|明日|次日|后天)` +
+    `|(?<![:\\d])(?:(?<ryr>\\d{4})\\s*[年/-]\\s*)?(?<rmo>\\d{1,2})\\s*月\\s*(?<rd1>\\d{1,2})\\s*[日号]?${ESTIMATE_WEEKDAY_PART}\\s*[-~～至到—–]\\s*(?<rd2>\\d{1,2})\\s*[日号]${ESTIMATE_WEEKDAY_PART}` +
+    `|(?<![:\\d])(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d]))(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
+    `|(?<![:\\d])(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_PART})|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_PART})|\\.(?<pd>\\d{1,2})(?![:\\d.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})`,
+  "g",
+);
+const ESTIMATE_UNDATED_BEFORE_RE =
+  /^预计\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上|今[天日]|今晚|今夜)?\s*(?:(?:[01]?\d|2[0-4])(?::[0-5]\d|[点时](?:[0-5]\d分?|半)?)|中午|傍晚|午夜|凌晨)\s*前送达$/;
 
-function resolveEstimateDay(day: RegExpExecArray, observed: number): number | null {
-  if (day[1]) {
-    const offset = day[1] === "明天" || day[1] === "明日" || day[1] === "次日"
-      ? 1
-      : day[1] === "后天"
-        ? 2
-        : 0;
-    return observed + offset * DAY;
-  }
-  let year = Number(day[2]) || new Date(observed).getUTCFullYear();
-  const month = Number(day[3]);
-  const date = Number(day[4] || day[5]);
+function resolveMonthDay(yearRaw: string | undefined, month: number, date: number, observed: number): number | null {
+  let year = Number(yearRaw) || new Date(observed).getUTCFullYear();
   let arrival = Date.UTC(year, month - 1, date);
-  if (!day[2] && arrival < observed - 10 * DAY) arrival = Date.UTC(++year, month - 1, date);
+  if (!yearRaw && arrival < observed - 10 * DAY) arrival = Date.UTC(++year, month - 1, date);
   const resolved = new Date(arrival);
   if (resolved.getUTCMonth() !== month - 1 || resolved.getUTCDate() !== date) return null;
   return arrival;
+}
+
+type EstimateDayToken = Readonly<{
+  match: RegExpExecArray;
+  arrivals: readonly number[];
+  weekday: string;
+}>;
+
+function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDayToken | null {
+  const groups = day.groups ?? {};
+  if (groups.rel) {
+    const offset = groups.rel === "明天" || groups.rel === "明日" || groups.rel === "次日"
+      ? 1
+      : groups.rel === "后天"
+        ? 2
+        : 0;
+    return { match: day, arrivals: [observed + offset * DAY], weekday: "" };
+  }
+  if (groups.rmo) {
+    const month = Number(groups.rmo);
+    const startDay = Number(groups.rd1);
+    const endDay = Number(groups.rd2);
+    if (endDay < startDay) return null;
+    const start = resolveMonthDay(groups.ryr, month, startDay, observed);
+    const end = resolveMonthDay(groups.ryr, month, endDay, observed);
+    if (start == null || end == null || end < start) return null;
+    return { match: day, arrivals: [start, end], weekday: "" };
+  }
+  if (groups.yyr) {
+    const arrival = resolveMonthDay(groups.yyr, Number(groups.ymo), Number(groups.yd1 || groups.yd2), observed);
+    return arrival == null ? null : { match: day, arrivals: [arrival], weekday: groups.ywk ?? "" };
+  }
+  const arrival = resolveMonthDay(
+    undefined,
+    Number(groups.mo),
+    Number(groups.md || groups.sd || groups.dd || groups.pd),
+    observed,
+  );
+  return arrival == null ? null : { match: day, arrivals: [arrival], weekday: groups.wk ?? "" };
 }
 
 export function displayDeliveryEstimate(rawText: string, capturedAt: number, now = Date.now()): string {
   const text = rawText.replace(/。$/, "");
   if (capturedAt <= 0 || capturedAt > now || !/^预计[^\r\n"<>。；;]{1,70}?送达$/.test(text)) return "";
   const observed = chinaDay(capturedAt);
+  const today = chinaDay(now);
   const matches = Array.from(text.matchAll(ESTIMATE_DAY_RE));
+  if (!matches.length) {
+    if (ESTIMATE_UNDATED_BEFORE_RE.test(text) && observed >= today && observed <= observed + 60 * DAY) {
+      return text;
+    }
+    return "";
+  }
   const validMatches = matches.flatMap((match) => {
-    const arrival = resolveEstimateDay(match, observed);
-    return arrival == null ? [] : [{ match, arrival }];
+    const token = resolveEstimateDay(match, observed);
+    return token == null ? [] : [token];
   });
   const lastValid = validMatches[validMatches.length - 1];
   if (!lastValid || validMatches.length !== matches.length) return "";
-  const { match: day, arrival } = lastValid;
-  const today = chinaDay(now);
+  const totalDates = validMatches.reduce((sum, item) => sum + item.arrivals.length, 0);
+  const arrival = lastValid.arrivals[lastValid.arrivals.length - 1]!;
   if (arrival < today || arrival > observed + 60 * DAY) return "";
+  const { match: day, weekday } = lastValid;
   const afterDay = text.slice((day.index ?? 0) + day[0].length);
-  if (validMatches.length >= 2 || ESTIMATE_BEFORE_SUFFIX_RE.test(afterDay)) {
+  if (totalDates >= 2 || afterDay.includes("前")) {
     return text;
   }
   const diffDays = Math.round((arrival - today) / DAY);
@@ -165,7 +210,7 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
         ? "后天"
         : (() => {
             const date = new Date(arrival);
-            return (date.getUTCMonth() + 1) + "月" + date.getUTCDate() + "日";
+            return (date.getUTCMonth() + 1) + "月" + date.getUTCDate() + "日" + weekday;
           })();
   return text.slice(0, day.index) + dateLabel + afterDay;
 }

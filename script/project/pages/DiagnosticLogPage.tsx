@@ -1406,13 +1406,16 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
   }
 
   async function runAction() {
-    // 复制 and 清空 act on stored entries, so they are offered only when there are some. Reuse the loaded
-    // snapshot (merged with any in-memory buffered entries) so opening the sheet never synchronously scans disk.
+    // 复制 and 清空 act on stored entries, so read the persisted snapshot (including entries written on disk by
+    // widgets, App Intents, or Shortcuts) merged with buffered entries before deciding menu visibility.
     const activeRecording = diagnosticsEnabled();
     setRecording(activeRecording);
+    await drainAppDiagnostics();
     const recent = peekRecentDiagnostics();
-    const menuItems = recent.length >= items.length ? recent : items;
-    if (menuItems !== items) showItems(menuItems);
+    const persisted = await readDiagnosticsSnapshot();
+    const menuItems = persisted.length >= recent.length ? persisted : recent;
+    setSnapshotLoaded(true);
+    showItems(menuItems);
     const keys: Array<"toggle" | "copy" | "clear"> = menuItems.length
       ? ["toggle", "copy", "clear"]
       : ["toggle", "copy"];

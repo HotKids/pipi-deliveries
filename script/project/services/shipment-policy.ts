@@ -432,18 +432,32 @@ export function isFrozenJingDongShipment(
   );
 }
 
-/**
- * Owner 2026-11-29 (A4, four-client parity, extending 2026-09-26 JD notification freeze to all
- * carriers): any signed parcel with a real waybill never fires repeat ordinary status notifications.
- */
-export function isFrozenSignedNotification(
+function isStructuredCompletedWaybillShipment(
   shipment: Shipment | undefined,
 ): boolean {
-  return Boolean(
-    shipment &&
-    !unprojectedAccountOrder(shipment) &&
-    shipment.timeline.semantic === "COMPLETED",
-  );
+  if (!shipment || unprojectedAccountOrder(shipment) || !displayWaybill(shipment)) {
+    return false;
+  }
+  const sourceView = withoutForcedCompletion(shipment);
+  const structured =
+    sourceView.timeline.structuredStatus === true ||
+    timelineNormalizedStatus(sourceView.timeline)?.structured === true;
+  return structured && sourceView.timeline.semantic === "COMPLETED";
+}
+
+/**
+ * Owner 2026-11-28 (A4 / I8-2, four-client parity): suppress repeat ordinary post-signing
+ * notifications ONLY when a parcel with a real waybill was already in structured `COMPLETED`
+ * and the incoming state is ALSO structured `COMPLETED`. Text-inferred `COMPLETED` without
+ * structured `COMPLETED` and real transitions out of `COMPLETED` (such as `DANGER`,
+ * `WAITING_PICKUP`, `PICKED`, `DELIVERY`) are never suppressed.
+ */
+export function isFrozenSignedNotification(
+  previous: Shipment | undefined,
+  current?: Shipment | undefined,
+): boolean {
+  if (!isStructuredCompletedWaybillShipment(previous)) return false;
+  return current === undefined ? true : isStructuredCompletedWaybillShipment(current);
 }
 
 export function forcedCompletedAt(shipment: Shipment): number {

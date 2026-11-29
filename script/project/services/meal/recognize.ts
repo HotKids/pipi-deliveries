@@ -129,6 +129,9 @@ export function onlineMealRequiresQR(
   return brand?.id === "ruixing";
 }
 
+const INVALID_MODEL_PICKUP_CODE_PATTERN =
+  /^(?:无|暂无|未知|待取餐|待核销|待扫码核销|扫码核销|制作中|精心制作中|请出示二维码|请扫码取餐|null|none|undefined|n\/a|-+)$/iu;
+
 export function mealFromModel(
   fields: Record<string, unknown>,
   capturedAt: number,
@@ -136,12 +139,11 @@ export function mealFromModel(
   candidates?: readonly Candidate[],
 ): MealObservation | null {
   const code = modelText(fields, "pickupCode", 256);
-  if (!code) return null;
+  if (!code || INVALID_MODEL_PICKUP_CODE_PATTERN.test(code)) return null;
   const name = modelText(fields, "brand", 256);
   const merchant = modelText(fields, "merchantName");
   const product = modelText(fields, "productName");
   const spec = modelText(fields, "productSpec");
-  const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
   const brand = onlineBrand(rules.parsed, name, code, product, spec)
     ?? (!name ? resolveRedemptionBrand(rules.parsed, fields, candidates) : undefined);
   const payload: MealPayload = {
@@ -150,7 +152,7 @@ export function mealFromModel(
     productName: productTitle(product), createdAt: capturedAt, expiresAt: capturedAt + rules.parsed.ttlSeconds * 1000,
     ...onlineMetadata(fields),
   };
-  const specEvidence = spec ? (product ? `${product}\n${spec}` : spec) : candidateLines.join("\n");
+  const specEvidence = spec ? (product ? `${product}\n${spec}` : spec) : "";
   return mealObservation(payload, rules.raw, product, specEvidence);
 }
 

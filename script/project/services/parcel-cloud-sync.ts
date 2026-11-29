@@ -174,6 +174,8 @@ export type ParcelSyncedBaseline = Readonly<{
   localKey: string;
   editedAt: number;
   noteText?: string;
+  windowStartAt?: number;
+  windowEndAt?: number;
   localDigest?: string;
 }>;
 
@@ -933,6 +935,7 @@ export function applyParcelReceipt(
       mutation.type === "parcel_handoff"
         ? (cloudTime(effectiveReceiptPayload?.completedAt, Math.max(now, editedAt)) > 0 ? "history" : "active")
         : (mutation.lifecycle ?? "active");
+    const syncedFutureBound = Math.max(now, editedAt) + 366 * 86_400_000;
     synced[id] = {
       revision: receipt.revision,
       type: mutation.type,
@@ -944,6 +947,12 @@ export function applyParcelReceipt(
         : (mutation.type === "parcel_pickup" || mutation.type === "parcel_handoff")
           ? { noteText: "" }
           : {}),
+      ...(mutation.type === "parcel_handoff"
+        ? {
+            windowStartAt: cloudTime(effectiveReceiptPayload?.windowStartAt, syncedFutureBound),
+            windowEndAt: cloudTime(effectiveReceiptPayload?.windowEndAt, syncedFutureBound),
+          }
+        : {}),
       ...(isWholeRecordType(mutation.type) && effectiveReceiptPayload
         ? {
             localDigest: canonicalWholeRecordDigest(
@@ -2152,6 +2161,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
     let pickupRecordsChanged = false;
     let waybillPickupsChanged = false;
     let shipmentsForPickups = workingState.shipments;
+    const perFieldMergedRecordIds = new Set<string>();
     const normalizeParcelCodeForMatch = (value: string): string =>
       cleanString(value).replace(/\s+/g, "").toUpperCase();
     const isLocalCodeBoundToOtherCloudRecord = (item: PickupCodeRecord, currentRecordId: string): boolean => {
@@ -2332,43 +2342,28 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
             ...(existingItem.note !== undefined ? { note: existingItem.note } : remoteHasNote ? { note: "" } : {}),
           };
           const localLifecycle = localComp > 0 ? "history" : "active";
-          const localDigest = canonicalWholeRecordDigest("parcel_pickup", localLifecycle, localPayload, now);
-          const unsynced = !previousSync || previousSync.localDigest !== localDigest;
           const localEditedAt = Math.min(
             now,
             Math.max(localCap, localComp, existingItem.editedAtMs ? Math.trunc(existingItem.editedAtMs) : 0),
           );
-          const remoteCompletesUnfinished = completedAt > 0 && localComp === 0;
-          if (unsynced && !remoteCompletesUnfinished) {
-            if (envelope.editedAt < localEditedAt) {
-              delete nextSynced[envelope.recordId];
-              continue;
-            }
-            if (
-              envelope.editedAt === localEditedAt &&
-              localWinsWholeRecordTie("parcel_pickup", localLifecycle, localPayload, envelope, now)
-            ) {
-              delete nextSynced[envelope.recordId];
-              continue;
-            }
-          }
+          const localBeatsRemote =
+            localEditedAt > envelope.editedAt ||
+            (localEditedAt === envelope.editedAt &&
+              localWinsWholeRecordTie("parcel_pickup", localLifecycle, localPayload, envelope, now));
           mergedCompletedAt = completedAt > 0 && localComp > 0
-            ? (envelope.editedAt >= localEditedAt ? completedAt : localComp)
+            ? (localBeatsRemote ? localComp : completedAt)
             : (completedAt || localComp);
           if (localNoteChanged && !remoteNoteChanged) {
             mergedNote = localNote;
           } else if (localNoteChanged && remoteNoteChanged) {
-            mergedNote =
-              envelope.editedAt > localEditedAt ||
-              (envelope.editedAt === localEditedAt &&
-                !localWinsWholeRecordTie("parcel_pickup", localLifecycle, localPayload, envelope, now))
-                ? remoteNote
-                : localNote;
+            mergedNote = localBeatsRemote ? localNote : remoteNote;
           } else {
             mergedNote = remoteHasNote ? remoteNote : localNote;
           }
-          if (localNoteChanged && mergedNote === localNote && (!remoteHasNote || remoteNote !== localNote)) {
+          const remoteEffectiveNote = remoteHasNote ? remoteNote : "";
+          if (mergedCompletedAt !== completedAt || mergedNote !== remoteEffectiveNote) {
             mergedEditedAtMs = Math.min(now, Math.max(localEditedAt, envelope.editedAt + 1));
+            perFieldMergedRecordIds.add(envelope.recordId);
           }
         }
         if (mergedCompletedAt > 0 && now - mergedCompletedAt > RETENTION_CUTOFF_MS) {
@@ -2388,7 +2383,14 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           platform,
           code,
           capturedAtMs: capturedAt,
-          ...(location ? { locationName: location } : {}),
+          ...(location
+            ? { locationName: location }
+            : existingItem?.locationName
+              ? {
+                  locationName: existingItem.locationName,
+                  ...(existingItem.address ? { address: existingItem.address } : {}),
+                }
+              : {}),
           ...(mergedCompletedAt > 0 ? { completedAtMs: mergedCompletedAt } : {}),
           ...(mergedNote ? { note: mergedNote } : {}),
           ...(mergedEditedAtMs ? { editedAtMs: mergedEditedAtMs } : {}),
@@ -2453,6 +2455,15 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           const syncedNote = previousSync?.noteText ?? "";
           const localNoteChanged = previousSync ? localNote !== syncedNote : localNote.length > 0;
           const remoteNoteChanged = previousSync ? (remoteHasNote && remoteNote !== syncedNote) : (remoteHasNote && remoteNote.length > 0);
+          const hasWindowBaseline = previousSync?.windowStartAt !== undefined || previousSync?.windowEndAt !== undefined;
+          const syncedWinStart = previousSync?.windowStartAt ?? 0;
+          const syncedWinEnd = previousSync?.windowEndAt ?? 0;
+          const localWindowChanged = hasWindowBaseline
+            ? (localWinStart !== syncedWinStart || localWinEnd !== syncedWinEnd)
+            : Boolean(existingItem.editedAtMs && (localWinStart !== windowStartAt || localWinEnd !== windowEndAt));
+          const remoteWindowChanged = hasWindowBaseline
+            ? (windowStartAt !== syncedWinStart || windowEndAt !== syncedWinEnd)
+            : (localWinStart !== windowStartAt || localWinEnd !== windowEndAt);
           const localPayload: Record<string, unknown> = {
             platform: existingItem.platform,
             code: existingItem.code.trim().slice(0, 256),
@@ -2466,54 +2477,48 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           };
           // Passive wall-clock handoff window expiry (`expired`) is a local projection, NOT a user edit.
           const localUserLifecycle = localComp > 0 ? "history" : "active";
-          const localUserDigest = canonicalWholeRecordDigest("parcel_handoff", localUserLifecycle, localPayload, now);
-          const unsyncedUserEdit = !previousSync || previousSync.localDigest !== localUserDigest;
           const localEditedAt = Math.min(
             now,
             Math.max(localCap, localComp, existingItem.editedAtMs ? Math.trunc(existingItem.editedAtMs) : 0),
           );
-          const remoteCompletesUnfinished = completedAt > 0 && localComp === 0;
-          if (unsyncedUserEdit && !remoteCompletesUnfinished) {
-            if (envelope.editedAt < localEditedAt) {
-              delete nextSynced[envelope.recordId];
-              continue;
-            }
-            if (
-              envelope.editedAt === localEditedAt &&
-              localWinsWholeRecordTie("parcel_handoff", localUserLifecycle, localPayload, envelope, now)
-            ) {
-              delete nextSynced[envelope.recordId];
-              continue;
-            }
-          }
+          const localBeatsRemote =
+            localEditedAt > envelope.editedAt ||
+            (localEditedAt === envelope.editedAt &&
+              localWinsWholeRecordTie("parcel_handoff", localUserLifecycle, localPayload, envelope, now));
           mergedCompletedAt = completedAt > 0 && localComp > 0
-            ? (envelope.editedAt >= localEditedAt ? completedAt : existingItem.completedAtMs!)
+            ? (localBeatsRemote ? existingItem.completedAtMs! : completedAt)
             : (completedAt || (existingItem.completedAtMs ?? 0));
-          if (
-            existingItem.editedAtMs &&
-            localEditedAt > envelope.editedAt &&
-            (localWinStart !== windowStartAt || localWinEnd !== windowEndAt)
-          ) {
+          const useLocalWindow =
+            (localWindowChanged && !remoteWindowChanged) ||
+            (localWindowChanged && remoteWindowChanged && localBeatsRemote);
+          if (useLocalWindow) {
             mergedWinStart = localWinStart;
             mergedWinEnd = localWinEnd;
             mergedWinText = existingItem.windowText ?? "";
             mergedExpires = localExpires;
-            mergedEditedAtMs = Math.min(now, Math.max(localEditedAt, envelope.editedAt + 1));
           }
           if (localNoteChanged && !remoteNoteChanged) {
             mergedNote = localNote;
           } else if (localNoteChanged && remoteNoteChanged) {
-            mergedNote =
-              envelope.editedAt > localEditedAt ||
-              (envelope.editedAt === localEditedAt &&
-                !localWinsWholeRecordTie("parcel_handoff", localUserLifecycle, localPayload, envelope, now))
-                ? remoteNote
-                : localNote;
+            mergedNote = localBeatsRemote ? localNote : remoteNote;
           } else {
             mergedNote = remoteHasNote ? remoteNote : localNote;
           }
-          if (localNoteChanged && mergedNote === localNote && (!remoteHasNote || remoteNote !== localNote)) {
+          const effectiveMergedComp = mergedCompletedAt > 0
+            ? (mergedExpires > 0 && mergedCompletedAt >= mergedExpires
+                ? Math.max(1, mergedExpires - 1)
+                : Math.min(now, Math.trunc(mergedCompletedAt)))
+            : 0;
+          const remoteEffectiveNote = remoteHasNote ? remoteNote : "";
+          if (
+            effectiveMergedComp !== completedAt ||
+            mergedWinStart !== windowStartAt ||
+            mergedWinEnd !== windowEndAt ||
+            mergedWinText !== windowText ||
+            mergedNote !== remoteEffectiveNote
+          ) {
             mergedEditedAtMs = Math.min(now, Math.max(localEditedAt, envelope.editedAt + 1));
+            perFieldMergedRecordIds.add(envelope.recordId);
           }
         }
         const terminalClock = mergedCompletedAt || (mergedExpires > 0 && mergedExpires <= now ? mergedExpires : 0);
@@ -2524,6 +2529,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
             localKey: `code:${localId}`,
             editedAt: envelope.editedAt,
             noteText: remoteNote,
+            windowStartAt,
+            windowEndAt,
             localDigest: canonicalWholeRecordDigest("parcel_handoff", completedAt > 0 ? "history" : "active", payload, now),
           };
           continue;
@@ -2562,6 +2569,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           localKey: `code:${localId}`,
           editedAt: envelope.editedAt,
           noteText: remoteNote,
+          windowStartAt,
+          windowEndAt,
           localDigest: canonicalWholeRecordDigest("parcel_handoff", completedAt > 0 ? "history" : "active", payload, now),
         };
       }
@@ -2821,7 +2830,11 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
             delete nextEdits[recordId];
             return;
           }
-          if (editedAt === cloud.editedAt && !localWinsWholeRecordTie(type, lifecycle, payload, cloud, now)) {
+          if (
+            editedAt === cloud.editedAt &&
+            !perFieldMergedRecordIds.has(recordId) &&
+            !localWinsWholeRecordTie(type, lifecycle, payload, cloud, now)
+          ) {
             delete nextEdits[recordId];
             return;
           }
@@ -3246,6 +3259,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
 
       if (record.kind === "pickup") {
         const completedAt = record.completedAtMs && record.completedAtMs > 0 ? Math.min(now, Math.trunc(record.completedAtMs)) : 0;
+        const remoteCompletedAt = existingRemote && !existingRemote.deleted ? cloudTime(existingRemote.payload?.completedAt, now) : 0;
+        const localCompletedSinceSync = completedAt > 0 && completedAt !== remoteCompletedAt;
         const userEditedAt = record.editedAtMs && record.editedAtMs > 0 ? Math.min(now, Math.trunc(record.editedAtMs)) : 0;
         const location = [record.locationName, record.address].filter(Boolean).join(" ").trim();
         const lifecycle = completedAt > 0 ? "history" : "active";
@@ -3273,7 +3288,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           completedAt > 0 ? capturedAt : 0,
           payload,
           localChangedSinceSync
-            ? (userEditedAt || now)
+            ? (localCompletedSinceSync ? now : (Math.max(completedAt, userEditedAt) || now))
             : syncedSameRevision
               ? Math.max(capturedAt, completedAt, userEditedAt, existingRemote?.editedAt ?? 0)
               : Math.max(capturedAt, completedAt, userEditedAt),
@@ -3288,6 +3303,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
         const completedAt = rawCompletedAt > 0
           ? (expiresAt > 0 && rawCompletedAt >= expiresAt ? Math.max(1, expiresAt - 1) : rawCompletedAt)
           : 0;
+        const remoteCompletedAt = existingRemote && !existingRemote.deleted ? cloudTime(existingRemote.payload?.completedAt, now) : 0;
+        const localCompletedSinceSync = rawCompletedAt > 0 && completedAt !== remoteCompletedAt;
         const userEditedAt = record.editedAtMs && record.editedAtMs > 0 ? Math.min(now, Math.trunc(record.editedAtMs)) : 0;
         const deadline = parcelHandoffDeadline(record);
         const historic = completedAt > 0 || (expiresAt > 0 && expiresAt <= now) || Boolean(deadline !== undefined && deadline <= now && expiresAt > 0);
@@ -3320,7 +3337,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           historic ? capturedAt : 0,
           payload,
           localChangedSinceSync
-            ? (userEditedAt || now)
+            ? (localCompletedSinceSync ? now : (Math.max(rawCompletedAt, userEditedAt) || now))
             : syncedSameRevision
               ? Math.max(capturedAt, completedAt, userEditedAt, passiveExpiryAt, existingRemote?.editedAt ?? 0)
               : Math.max(capturedAt, completedAt, userEditedAt, passiveExpiryAt),
