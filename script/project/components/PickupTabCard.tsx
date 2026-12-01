@@ -188,6 +188,7 @@ export function prewarmPickupTabAssets(cards: readonly ParcelActivityContent[], 
 function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playback, autoPlay, playOnMount, replayRequest }: PickupArtwork & {
   autoPlay: boolean; playOnMount: boolean; replayRequest: number;
 }) {
+  const OFF_SCREEN_DWELL_MS = 50;
   const [appearance, setAppearance] = useState(0);
   const [atlas, setAtlas] = useState(playback ? cachedArtworkAtlas(playback.path) : undefined);
   const [playbackScheduled, setPlaybackScheduled] = useState(false);
@@ -197,8 +198,15 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
   const mounted = useRef(true);
   const playbackReadyRef = useRef(false);
   playbackReadyRef.current = playbackReady;
+  const scrolledOffScreen = useRef(false);
+  const disappearedSinceLastAppear = useRef(false);
+  const offScreenTimer = useRef<number | undefined>(undefined);
   const startTimer = useRef<number | undefined>(undefined);
   const playbackGeneration = useRef(0);
+  const clearOffScreenTimer = () => {
+    if (offScreenTimer.current !== undefined) clearTimeout(offScreenTimer.current);
+    offScreenTimer.current = undefined;
+  };
   const cancelPlaybackStart = () => {
     playbackGeneration.current += 1;
     if (startTimer.current !== undefined) clearTimeout(startTimer.current);
@@ -207,6 +215,11 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
   };
   function startPlayback(immediate = false) {
     if (!playback) return;
+    if (immediate) {
+      clearOffScreenTimer();
+      scrolledOffScreen.current = false;
+      disappearedSinceLastAppear.current = false;
+    }
     if (startTimer.current !== undefined) {
       if (!immediate) return;
       cancelPlaybackStart();
@@ -248,10 +261,12 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
     mounted.current = true;
     return () => {
       mounted.current = false;
+      clearOffScreenTimer();
       cancelPlaybackStart();
     };
   }, []);
   useEffect(() => {
+    clearOffScreenTimer();
     if (!autoPlay || !playback) {
       cancelPlaybackStart();
       playbackReadyRef.current = false;
@@ -259,6 +274,7 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
       setCanvasHandedOff(false);
       return;
     }
+    if (scrolledOffScreen.current) return;
     startPlayback();
   }, [autoPlay, playback?.path]);
   useEffect(() => {
@@ -270,9 +286,26 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
   const still = keepStaticUnderlay ? bundledImage(baseAsset) : undefined;
   const showStaticSticker = Boolean(logo && !showCanvas && (!playbackScheduled || atlas === null));
   const handleAppear = !playOnMount ? () => {
-    if (autoPlay && playback) startPlayback();
+    clearOffScreenTimer();
+    const wasOffScreen = scrolledOffScreen.current || disappearedSinceLastAppear.current;
+    scrolledOffScreen.current = false;
+    disappearedSinceLastAppear.current = false;
+    if (autoPlay && playback) {
+      if (wasOffScreen && playbackReadyRef.current) {
+        playbackReadyRef.current = false;
+      }
+      startPlayback();
+    }
   } : undefined;
   const handleDisappear = !playOnMount ? () => {
+    clearOffScreenTimer();
+    disappearedSinceLastAppear.current = true;
+    if (autoPlay && playback) {
+      offScreenTimer.current = setTimeout(() => {
+        offScreenTimer.current = undefined;
+        if (mounted.current) scrolledOffScreen.current = true;
+      }, OFF_SCREEN_DWELL_MS);
+    }
     cancelPlaybackStart();
     if (playback) {
       playbackReadyRef.current = false;

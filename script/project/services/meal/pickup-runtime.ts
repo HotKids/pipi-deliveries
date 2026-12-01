@@ -140,6 +140,7 @@ export interface PickupRuntime {
   readonly trademarkWords: ReadonlyMap<string, string>
   readonly loyaltyWords: ReadonlyMap<string, string>
   readonly productCueWords: ReadonlyMap<string, string>
+  readonly weakBrandKeywords: ReadonlySet<string>
   readonly falsePositiveGuards: readonly string[]
   readonly codeBrandRules: readonly PickupCodeBrandRule[]
   readonly categoryKeywords: ReadonlyMap<string, readonly string[]>
@@ -262,6 +263,9 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
   const trademarkWords = wordMap(root.brandTrademarkWords, brandsById)
   const loyaltyWords = wordMap(root.brandLoyaltyCueWords, brandsById)
   const productCueWords = wordMap(root.brandProductCueWords, brandsById)
+  const weakBrandKeywords = root.weakBrandKeywords !== undefined
+    ? new Set(stringsAt(objectField(root, "weakBrandKeywords"), "words").map((word) => word.trim().toLowerCase()))
+    : new Set<string>()
   const falsePositiveGuards = stringsAt(
     objectField(root, "brandFalsePositiveGuards"),
     "labels",
@@ -336,6 +340,7 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
     trademarkWords,
     loyaltyWords,
     productCueWords,
+    weakBrandKeywords,
     falsePositiveGuards,
     codeBrandRules,
     categoryKeywords: categoryKeywordMap(unknownBrand),

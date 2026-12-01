@@ -164,13 +164,74 @@ for required in \
   assets/widget/empty-medium-dark.png \
   assets/couriers/default.png \
   assets/couriers/sf.png \
-  assets/couriers/zto.png
+  assets/couriers/zto.png \
+  assets/meal-pickup/aod_static_coffee_common_cold.png \
+  assets/meal-pickup/aod_static_coffee_common_cold-watch.png \
+  assets/meal-pickup/aod_static_coffee_common_hot.png \
+  assets/meal-pickup/aod_static_coffee_common_hot-watch.png \
+  assets/meal-pickup/aod_static_coffee_latte.png \
+  assets/meal-pickup/aod_static_coffee_latte-watch.png \
+  assets/meal-pickup/aod_static_coffee_milk.png \
+  assets/meal-pickup/aod_static_coffee_milk-watch.png \
+  assets/meal-pickup/aod_static_coffee_xingbake_hot.png \
+  assets/meal-pickup/aod_static_coffee_xingbake_hot-watch.png \
+  assets/meal-pickup/aod_static_coffee_xingbake_xingbingle.png \
+  assets/meal-pickup/aod_static_coffee_xingbake_xingbingle-watch.png \
+  assets/meal-pickup/aod_static_takeout_common.png \
+  assets/meal-pickup/aod_static_takeout_common-watch.png \
+  assets/meal-pickup/aod_static_takeout_kendeji.png \
+  assets/meal-pickup/aod_static_takeout_kendeji-watch.png \
+  assets/meal-pickup/aod_static_takeout_maidanglao.png \
+  assets/meal-pickup/aod_static_takeout_maidanglao-watch.png \
+  assets/meal-pickup/aod_static_takeout_tustin.png \
+  assets/meal-pickup/aod_static_takeout_tustin-watch.png \
+  assets/meal-pickup/aod_static_tea_common_cold.png \
+  assets/meal-pickup/aod_static_tea_common_cold-watch.png \
+  assets/meal-pickup/aod_static_tea_common_hot.png \
+  assets/meal-pickup/aod_static_tea_common_hot-watch.png \
+  assets/meal-pickup/aod_static_tea_grap.png \
+  assets/meal-pickup/aod_static_tea_grap-watch.png \
+  assets/meal-pickup/aod_static_tea_green.png \
+  assets/meal-pickup/aod_static_tea_green-watch.png \
+  assets/meal-pickup/aod_static_tea_milk.png \
+  assets/meal-pickup/aod_static_tea_milk-watch.png \
+  assets/meal-pickup/aod_static_tea_oolong.png \
+  assets/meal-pickup/aod_static_tea_oolong-watch.png \
+  assets/meal-pickup/aod_static_tea_orange.png \
+  assets/meal-pickup/aod_static_tea_orange-watch.png \
+  assets/meal-pickup/aod_static_tea_peach.png \
+  assets/meal-pickup/aod_static_tea_peach-watch.png \
+  assets/meal-pickup/aod_static_tea_red.png \
+  assets/meal-pickup/aod_static_tea_red-watch.png \
+  assets/meal-pickup/aod_static_tea_yellow.png \
+  assets/meal-pickup/aod_static_tea_yellow-watch.png
 do
   test -f "$TEMP_DIR/$required" || {
     printf 'Missing package file: %s\n' "$required" >&2
     exit 1
   }
 done
+
+WATCH_CUP_COUNT=0
+for meal_cup in "$TEMP_DIR"/assets/meal-pickup/aod_static_*.png; do
+  test -f "$meal_cup" || {
+    printf 'Missing meal pickup cup assets in package\n' >&2
+    exit 1
+  }
+  case "$meal_cup" in
+    *-frames.png|*-watch.png) continue ;;
+  esac
+  watch_cup="${meal_cup%.png}-watch.png"
+  test -f "$watch_cup" || {
+    printf 'Missing watch meal pickup asset in package: %s\n' "${watch_cup#$TEMP_DIR/}" >&2
+    exit 1
+  }
+  WATCH_CUP_COUNT=$((WATCH_CUP_COUNT + 1))
+done
+test "$WATCH_CUP_COUNT" -ge 20 || {
+  printf 'Expected at least 20 watch meal pickup cup assets in package, found %s\n' "$WATCH_CUP_COUNT" >&2
+  exit 1
+}
 
 if find "$TEMP_DIR" -path '*/tests/*' -o -path '*/tools/*' -o -name 'KDBOT_TOKEN_INTEGRATION.md' | grep -q .; then
   printf 'Development-only files were included in the package\n' >&2

@@ -10,10 +10,19 @@ import me.pipi.deliveries.model.StatusSemantic;
 
 /**
  * Canonical provider-tagged timeline node status reader shared zero-divergence between Pipi and
- * Deliveries Lite (P12-6). Reads all status mappings from {@link ExpressStatusLabels#rules()}
- * ({@code StatusLabelRulesJson}) without hardcoded status tables, inspects only timed nodes whose
- * own provider schema recognizes a structured status field, selects the newest timed structured
- * node, and fails closed on same-timestamp conflicting ties.
+ * Deliveries Lite (P12-6, P13-1..P13-3).
+ *
+ * <p>Ownership boundary (P13-3):</p>
+ * <ul>
+ *   <li>{@code ExpressStructuredNodeStatus}: evaluates whether individual {@code time}-stamped
+ *       timeline nodes carry structured provider status evidence (used by Pipi
+ *       {@code TrackTimelinePolicy.latestStructuredStatusEvidence} and Lite
+ *       {@code ExpressNotifications.hasLatestRawStructuredCompletedNode}).</li>
+ *   <li>Pipi {@code StatusSemantic.from*}: maps top-level upstream response status fields when
+ *       importing snapshots.</li>
+ *   <li>Lite {@code ExpressTimeline.nodeSemantic}: projects per-{@code Track} display/authority
+ *       semantics across Lite's {@code TimelineSlot} slots and multi-field node timestamps.</li>
+ * </ul>
  */
 public final class ExpressStructuredNodeStatus {
     public static final String STATUS_SOURCE = "_pipiStatusSource";
@@ -233,6 +242,7 @@ public final class ExpressStructuredNodeStatus {
     public static String statusSchema(String provider, String source, JSONObject row) {
         String tagged = row == null ? "" : row.optString(STATUS_SOURCE, "")
                 .trim().toLowerCase(Locale.ROOT);
+        if (LENOVO_PUBQUERY_STATUS_SOURCE.equals(tagged)) return "v4";
         if (!tagged.isEmpty()) return canonicalTaggedSource(tagged);
         String providerKey = provider == null ? "" : provider.trim().toLowerCase(Locale.ROOT);
         if (providerKey.startsWith("detached_")) {
@@ -293,33 +303,57 @@ public final class ExpressStructuredNodeStatus {
             ExpressStatusLabels rules, String description, String raw) {
         String cleanRaw = raw == null ? "" : raw.trim();
         String cleanDesc = description == null ? "" : description.trim();
-        if (!cleanRaw.isEmpty() && rules.samsungJdStatusAlias(cleanRaw) == StatusSemantic.SHIPPED) {
+        if ("待揽件".equals(cleanRaw)) {
             return StatusSemantic.SHIPPED;
         }
         StatusSemantic descriptor = rules.samsungDescriptorOverride(cleanRaw, cleanDesc);
         if (descriptor != null) return descriptor;
-        String illegal = rules.samsungJdDescriptorStatus();
-        if (!illegal.isEmpty() && illegal.equals(cleanRaw.toUpperCase(Locale.ROOT))) {
-            if (rules.samsungJdPreservedDescription(cleanDesc)) {
-                StatusSemantic alias = rules.samsungJdStatusAlias(cleanDesc);
-                if (alias != null) return alias;
-                StatusSemantic preserved = rules.code("structuredDescriptions", cleanDesc);
-                if (preserved != null) return preserved;
-            }
-            StatusSemantic alias = rules.samsungJdStatusAlias(cleanDesc);
-            if (alias != null
-                    && !rules.samsungJdOrderStageSemantic(alias)
-                    && alias != StatusSemantic.DANGER) {
-                return alias;
-            }
+        StatusSemantic illegalStatus = samsungJdIllegalStatusDescription(rules, cleanDesc, cleanRaw);
+        if (illegalStatus != StatusSemantic.UNKNOWN) return illegalStatus;
+        if ("ILLEGAL STATUS".equals(cleanRaw.toUpperCase(Locale.ROOT))
+                && "取消".equals(cleanDesc)) {
+            return StatusSemantic.CANCELLED;
         }
         StatusSemantic structured = fromSamsung(rules, cleanDesc, cleanRaw);
         if (structured == StatusSemantic.UNKNOWN
                 && cleanRaw.isEmpty()
-                && rules.samsungJdStatusAlias(cleanDesc) == StatusSemantic.PICKED) {
+                && ("揽收".equals(cleanDesc) || "已揽收".equals(cleanDesc))) {
             return StatusSemantic.PICKED;
         }
         return structured;
+    }
+
+    /**
+     * P13-2: Original Samsung JD ILLEGAL STATUS allowlist (StatusSemantic.java:328-344).
+     * Extra v3JD.statusAliases ("已签收", "签收", "签收/订单完成", "派送", "待揽件", "问题件", etc.)
+     * must NEVER apply under ILLEGAL STATUS, so unlisted descriptions stay UNKNOWN.
+     */
+    private static StatusSemantic samsungJdIllegalStatusDescription(
+            ExpressStatusLabels rules, String description, String raw) {
+        String expected = rules.samsungJdDescriptorStatus();
+        if (expected.isEmpty()
+                || !expected.equals(raw.toUpperCase(Locale.ROOT))) {
+            return StatusSemantic.UNKNOWN;
+        }
+        StatusSemantic legacy = samsungJdIllegalDescription(description);
+        if (legacy == null) return StatusSemantic.UNKNOWN;
+        StatusSemantic alias = rules.samsungJdStatusAlias(description);
+        return alias != null ? alias : legacy;
+    }
+
+    private static StatusSemantic samsungJdIllegalDescription(String description) {
+        switch (description) {
+            case "取消": return StatusSemantic.CANCELLED;
+            case "订单完成":
+            case "评价赢京豆": return StatusSemantic.COMPLETED;
+            case "快递柜存放": return StatusSemantic.WAITING_PICKUP;
+            case "派件": return StatusSemantic.DELIVERY;
+            case "分拣":
+            case "中转到(中转场/分拣中心)":
+            case "中转发(中转场/分拣中心)":
+            case "开始跨境运输": return StatusSemantic.TRANSIT;
+            default: return null;
+        }
     }
 
     private static StatusSemantic fromStructuredDescription(
@@ -348,11 +382,11 @@ public final class ExpressStructuredNodeStatus {
                 firstDangerCode = value;
             }
         }
-        if (result == StatusSemantic.DANGER && "FAILED".equals(firstDangerCode)) {
-            String desc = meizuDescription(row);
-            if ("清关中".equals(desc) || "待清关".equals(desc) || "已清关".equals(desc)) {
-                return StatusSemantic.TRANSIT;
-            }
+        if (result == StatusSemantic.DANGER
+                && readProjection(row.optJSONObject("normalizedStatus")) == null
+                && !StatusSemantic.meizuFailedDescriptionCode(
+                        firstDangerCode, meizuDescription(row)).isEmpty()) {
+            return StatusSemantic.TRANSIT;
         }
         return result;
     }
@@ -369,71 +403,29 @@ public final class ExpressStructuredNodeStatus {
     private static String meizuDescription(JSONObject row) {
         for (String field : MEIZU_DESCRIPTION_FIELDS) {
             Object raw = row.opt(field);
-            if (!(raw instanceof String)) continue;
-            String trimmed = ((String) raw).trim();
+            if (!(raw instanceof String || raw instanceof Number)) continue;
+            String trimmed = String.valueOf(raw).trim();
             if (!trimmed.isEmpty()) return trimmed;
         }
         return "";
     }
 
     private static String canonicalTaggedSource(String tagged) {
-        switch (tagged) {
-            case LENOVO_PUBQUERY_STATUS_SOURCE:
-            case "v4_query":
-            case "interface4":
-                return "v4";
-            case "meizu":
-            case "meizu_picker":
-            case "v6_picker":
-            case "v6_query":
-            case "interface6":
-                return MEIZU_SCHEMA;
-            case "interface5":
-            case "i5-jd":
-            case "v5_query":
-                return "v5";
-            case "interface1":
-            case "v1_query":
-                return "v1";
-            case "interface2":
-            case "v2_query":
-                return "v2";
-            case "interface3":
-            case "v3_query":
-                return "v3";
-            default:
-                return tagged;
-        }
+        return "meizu_picker".equals(tagged) || "v6_picker".equals(tagged)
+                ? MEIZU_SCHEMA : tagged;
     }
 
     private static String normalizeInterfaceId(String raw) {
         switch (raw) {
-            case "interface1":
-            case "v1_query":
-                return "v1";
-            case "interface2":
-            case "v2_query":
-                return "v2";
-            case "interface3":
-            case "v3_query":
-                return "v3";
-            case "interface4":
-            case "v4_query":
-            case "v4_public":
-            case LENOVO_PUBQUERY_STATUS_SOURCE:
-                return "v4";
-            case "interface5":
-            case "i5-jd":
-            case "v5_query":
-                return "v5";
-            case "interface6":
-            case "v6_picker":
-            case "v6_query":
-            case "meizu":
-            case "meizu_picker":
-                return "v6";
-            default:
+            case "v1":
+            case "v2":
+            case "v3":
+            case "v4":
+            case "v5":
+            case "v6":
                 return raw;
+            default:
+                return "";
         }
     }
 

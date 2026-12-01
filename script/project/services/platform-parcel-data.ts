@@ -197,9 +197,23 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
   return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
 }
 
+const CONDITIONAL_ESTIMATE_CLAUSE_RE = /^\s*(?:如|若|超过)/u;
+
+function hasConditionalEstimateClause(text: string): boolean {
+  if (text.includes("未送达")) return true;
+  return text.split(/[，,]/).slice(1).some((clause) => CONDITIONAL_ESTIMATE_CLAUSE_RE.test(clause));
+}
+
 export function displayDeliveryEstimate(rawText: string, capturedAt: number, now = Date.now()): string {
   const text = rawText.replace(/。$/, "");
-  if (capturedAt <= 0 || capturedAt > now || !/^预计[^\r\n"<>。；;]{1,70}?送达$/.test(text)) return "";
+  if (
+    capturedAt <= 0 ||
+    capturedAt > now ||
+    !/^预计[^\r\n"<>。；;]{1,70}?送达$/.test(text) ||
+    hasConditionalEstimateClause(text)
+  ) {
+    return "";
+  }
   const observed = chinaDay(capturedAt);
   const today = chinaDay(now);
   const allMatches = Array.from(text.matchAll(ESTIMATE_DAY_RE));

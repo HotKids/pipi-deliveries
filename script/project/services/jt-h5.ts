@@ -38,7 +38,7 @@ export function needsManualPhoneTail(error: unknown): boolean {
 
 /** The official input event runs JT's own verification; no signing or request replay is used. */
 export function jtH5JavaScript(waybill: string, phoneTails: readonly string[]): string {
-  return `return (() => {
+  return /* cjk-spacing-raw: embedded WebView DOM/toast script */ `return (() => {
     const empty = {tracks: [], page: {}};
     const expected = ${JSON.stringify(normalizeWaybill(waybill))};
     const tails = ${JSON.stringify(phoneTails)};

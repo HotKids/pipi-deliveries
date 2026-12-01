@@ -353,33 +353,43 @@ export function contentBrand(runtime: PickupRuntime, text: string): PickupBrandR
   match = brandFromWords(runtime, lowerText, guardSpans, runtime.loyaltyWords)
   if (match) return match
 
-  let bestBrand: PickupBrandRule | undefined
-  let bestLength = 0
-  const consider = (rawCandidate: string, candidateBrand: PickupBrandRule | undefined) => {
-    const candidate = rawCandidate.trim()
-    if (!candidate || !candidateBrand || candidate.length <= bestLength) return
-    if (hasUnmaskedHit(lowerText, guardSpans, candidate)) {
-      bestBrand = candidateBrand
-      bestLength = candidate.length
+  const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(candidate.trim().toLowerCase())
+
+  const matchTierCandidates = (weak: boolean): PickupBrandRule | undefined => {
+    let bestBrand: PickupBrandRule | undefined
+    let bestLength = 0
+    const consider = (rawCandidate: string, candidateBrand: PickupBrandRule | undefined) => {
+      const candidate = rawCandidate.trim()
+      if (!candidate || !candidateBrand || isWeak(candidate) !== weak || candidate.length <= bestLength) return
+      if (hasUnmaskedHit(lowerText, guardSpans, candidate)) {
+        bestBrand = candidateBrand
+        bestLength = candidate.length
+      }
     }
+
+    for (const brand of runtime.brands) {
+      consider(brand.name, brand)
+      for (const label of brand.miniLabels) consider(label, brand)
+      for (const keyword of brand.keywords) {
+        if (!runtime.productCueWords.has(keyword)) consider(keyword, brand)
+      }
+    }
+    for (const [label, brandId] of runtime.miniLabelToBrand) {
+      consider(label, runtime.brandsById.get(brandId))
+    }
+    for (const [name, brandId] of runtime.brandNameToBrand) {
+      consider(name, runtime.brandsById.get(brandId))
+    }
+    return bestBrand
   }
 
-  for (const brand of runtime.brands) {
-    consider(brand.name, brand)
-    for (const label of brand.miniLabels) consider(label, brand)
-    for (const keyword of brand.keywords) {
-      if (!runtime.productCueWords.has(keyword)) consider(keyword, brand)
-    }
-  }
-  for (const [label, brandId] of runtime.miniLabelToBrand) {
-    consider(label, runtime.brandsById.get(brandId))
-  }
-  for (const [name, brandId] of runtime.brandNameToBrand) {
-    consider(name, runtime.brandsById.get(brandId))
-  }
-  if (bestBrand) return bestBrand
+  match = matchTierCandidates(false)
+  if (match) return match
 
-  return brandFromWords(runtime, lowerText, guardSpans, runtime.productCueWords)
+  match = brandFromWords(runtime, lowerText, guardSpans, runtime.productCueWords)
+  if (match) return match
+
+  return matchTierCandidates(true)
 }
 
 function brandFromWords(

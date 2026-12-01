@@ -147,13 +147,14 @@ export function parcelActivityTarget(state: AppState, linkId: unknown): (ParcelA
 function prepareArtwork(content: ParcelActivityContent): void {
   const root = Path.join(FileManager.appGroupDocumentsDirectory, PARCEL_ACTIVITY_ART);
   FileManager.createDirectorySync(root, true);
-  const { mark, sticker, meal, mealSticker } = parcelCardArtwork(content);
+  const { mark, sticker, meal, mealWatch, mealSticker } = parcelCardArtwork(content);
   const sources = [
     { path: "parcel-activity/box.png", name: "box.png" },
     { path: `parcel-activity/${PARCEL_LOCK_SCREEN_BOX}`, name: PARCEL_LOCK_SCREEN_BOX },
     mark,
     sticker,
     meal,
+    mealWatch,
     mealSticker,
   ];
   for (const file of sources) {

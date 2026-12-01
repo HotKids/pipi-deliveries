@@ -26,8 +26,8 @@ function chinaNoonMs(dateText: string): number {
   return parsed;
 }
 
-test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6: displayDeliveryEstimate matches all 30 shared parity cases", () => {
-  assert.equal(fixture.cases.length, 30);
+test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 33 shared parity cases", () => {
+  assert.equal(fixture.cases.length, 33);
   for (const entry of fixture.cases) {
     const observedAt = chinaNoonMs(entry.observedDate);
     const now = chinaNoonMs(entry.nowDate);
@@ -36,7 +36,35 @@ test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6: displayDeliveryEstimate ma
       entry.expectedDynamic,
       `parity case ${entry.id} (${entry.raw})`,
     );
+    const normalized = normalizeParcelDeliveryEstimate(entry.raw, observedAt);
+    assert.equal(
+      normalized ? displayDeliveryEstimate(normalized, observedAt, now) : "",
+      entry.expectedDynamic,
+      `normalize+display parity case ${entry.id} (${entry.raw})`,
+    );
   }
+});
+
+test("M13-1: conditional post-comma or 未送达 clauses are never extracted or rendered as delivery forecasts", () => {
+  const nov30 = chinaNoonMs("2026-11-30");
+  for (const conditional of [
+    "预计3天送达，如12月1日前未送达请联系客服",
+    "预计3天送达，如12月1日前未送达",
+    "预计3天送达，若12月1日前未送达可申请赔付",
+    "预计3天送达，若12月1日前送达算准时",
+    "预计3天送达，超过12月1日送达包退",
+    "预计3天送达，超过12月1日送达",
+    "预计3天送达，12月1日前未送达必赔",
+    "预计12月1日前未送达",
+  ]) {
+    assert.equal(normalizeParcelDeliveryEstimate(conditional, nov30), "", `normalize ${conditional}`);
+    assert.equal(displayDeliveryEstimate(conditional, nov30, nov30), "", `display ${conditional}`);
+  }
+  assert.equal(
+    normalizeParcelDeliveryEstimate("预计明天送达，如12月1日前未送达请联系客服", nov30),
+    "预计明天送达",
+    "a valid primary forecast before a conditional clause still extracts only the primary forecast",
+  );
 });
 
 test("I10-7 + §6.1 + B11-5: day-count ranges return empty string while slash M/D[日号] and non-range hyphen M-D[日号] parse as calendar dates", () => {

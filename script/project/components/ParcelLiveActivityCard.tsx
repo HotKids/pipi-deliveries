@@ -391,8 +391,12 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
   const watchScale = SMART_STACK_ART_COLUMN_WIDTH / card.artWidth;
   const watchArtFrame = { width: SMART_STACK_ART_COLUMN_WIDTH, height: card.artHeight * watchScale };
   const watchStickerWidth = stickerWidth * watchScale;
+  const mealWatchPath = isMeal ? mealPath(assets.mealWatch) : undefined;
+  const watchMealFile = !artwork && mealWatchPath && FileManager.isFileSync(mealWatchPath) ? mealWatchPath : undefined;
   const watchBoxFile = hasWatchBox ? watchBoxPath : lockScreenBoxPath;
-  const watchArtworkImage = watchBoxFile ? { filePath: watchBoxFile } : artworkImage;
+  const watchArtworkImage = isMeal
+    ? (watchMealFile ? { filePath: watchMealFile } : undefined)
+    : (watchBoxFile ? { filePath: watchBoxFile } : artworkImage);
   const watchContentWidth = SMART_STACK_MAX_WIDTH - SMART_STACK_ART_COLUMN_WIDTH - SMART_STACK_ART_GAP -
     SMART_STACK_TRAILING_INSET;
   const smartStack = (

@@ -1,4 +1,4 @@
-# 派派助手 iOS（Scripting 版）
+# 派派助手（iOS Scripting）
 
 在 iPhone 或 iPad 上集中查看快递，支持手机号同步、手动查件、物流通知和主屏幕小组件。需在 Scripting App 中运行，查询和同步需要有效的 Access Key。
 
@@ -9,15 +9,15 @@
 3. 在 Telegram 私聊“派派助手”机器人，发送 `/key`，点击“领取密钥”。点击“复制密钥”，再到“设置 → 授权”粘贴 Access Key 并保存。
 4. 在“设置 → 管理账号”中通过短信验证绑定手机号，或直接在首页输入运单号查询。
 
-每个账号一把密钥，可在多台设备使用。发 `/key` 可再次复制，也可随时重置。重置后旧密钥立即失效，已接入的设备需要粘贴新密钥。新设备首次通过服务验证时，Telegram 会收到接入提醒。Access Key 用于同步快递信息，请妥善保存，**不要分享**。显示“脚本密钥暂未开放”时，请联系管理员。
+每个账号一把密钥，可在多台设备使用。发 `/key` 可再次复制，也可随时重置。重置后旧密钥立即失效，已接入的设备需要粘贴新密钥。新设备首次通过服务验证时，Telegram 会收到接入提醒。Access Key 用于同步快递信息，请妥善保存，**不要分享**。显示“激活密钥暂未开放”时，请联系管理员。
 
 ## 在 Pipi Android 中使用 Access Key
 
-Pipi Android 支持使用与 iOS 同一把 16 位 `Access Key` 开启增强模式：
+Pipi Android 支持使用与 iOS Scripting 同一把 16 位 `Access Key` 开启增强模式：
 
-1. 在 Telegram 私聊“派派助手”机器人发送 `/key`，领取并复制 16 位 `Access Key`（与 iOS 共用同一把密钥）。
-2. 在 Pipi Android 中打开「更多数据源」，**长按**右上角的 Telegram 图标打开「Access Key 激活」，粘贴 `Access Key` 并点击「激活」，即可开启增强模式。
-3. 云同步仍由机器人的 `/sync` 与账号设置控制；在 Pipi 中解绑仅退出当前设备的增强模式，不会吊销密钥，不影响已接入的 iOS 设备。如需吊销旧密钥，请在机器人中重置。
+1. 在 Telegram 私聊“派派助手”机器人发送 `/key`，领取并复制 16 位 `Access Key`（与 iOS Scripting 共用同一把密钥）。
+2. Pipi Android：在「更多数据源」页长按右上角的 Telegram 图标，粘贴 Access Key；也可点击该图标，通过 Telegram 登录激活。
+3. 云同步仍由机器人的 `/sync` 与账号设置控制；在 Pipi Android 中解除激活仅退出当前设备的增强模式，不会吊销密钥，不影响已接入的 iOS Scripting 设备。如需吊销旧密钥，请在机器人中重置。
 
 ## 日常使用
 

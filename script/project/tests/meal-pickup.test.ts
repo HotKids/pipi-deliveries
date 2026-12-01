@@ -515,7 +515,7 @@ assert.notEqual(oct9Geisha.meals[0]?.payload.brandId, "peetscoffee");
 assert.equal(oct9Geisha.meals[0]?.payload.code, "E2040");
 assert.match(oct9Geisha.meals[0]?.artwork.artworkAsset ?? "", /^aod_static_coffee_/);
 
-// B11-1 + I11-1 + I11-7 + I12-1: Shared meal brand & category parity fixture (all 20 cases) + online unbranded category naming
+// B11-1 + I11-1 + I11-7 + I12-1 + I13-1: Shared meal brand & category parity fixture (all 25 cases) + online unbranded category naming
 const brandParityFixture = JSON.parse(
   readFileSync(new URL("./fixtures/meal-brand-parity.v1.json", import.meta.url), "utf8"),
 ) as {
@@ -531,8 +531,14 @@ const brandParityFixture = JSON.parse(
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 20);
+assert.equal(brandParityFixture.cases.length, 25);
 for (const entry of brandParityFixture.cases) {
+  const detectedBrand = contentBrand(rules.parsed, `${entry.context}\n${entry.product}`);
+  assert.equal(
+    detectedBrand?.id ?? rules.parsed.genericBrandId,
+    entry.expectedBrandId,
+    `parity case ${entry.id}: contentBrand`,
+  );
   const rows: [string, number, number?, number?][] = [];
   let y = 40;
   for (const line of entry.context.split("\n")) {
@@ -544,7 +550,8 @@ for (const entry of brandParityFixture.cases) {
     y += 50;
   }
   rows.push([entry.product, y + 40, 180, 620], ["¥18", y + 40, 920, 1040]);
-  const recognized = recognizeMealText(candidates(rows), width, height, now, [], rules);
+  const qrPayloads = detectedBrand?.requireQrCode ? ["a1234567AA0="] : [];
+  const recognized = recognizeMealText(candidates(rows), width, height, now, qrPayloads, rules);
   assert.equal(recognized.meals.length, 1, `parity case ${entry.id}: expected 1 meal`);
   const meal = recognized.meals[0]!;
   assert.equal(meal.payload.brandId, entry.expectedBrandId, `parity case ${entry.id}: brandId`);
@@ -561,6 +568,33 @@ assert.equal(isUnmaskedHit(rules.parsed, "四喜茶\n喜茶", "喜茶"), true);
 assert.equal(contentBrand(rules.parsed, "四喜茶\n喜茶")?.id, "xicha");
 assert.equal(contentBrand(rules.parsed, "阿嬷手作\n罗汉果汁糖")?.id, "amoshouzuo");
 assert.equal(contentBrand(rules.parsed, "霸王茶姬\nGrid Coffee")?.id, "gridcoffee");
+
+// §7.1 I13-1: Weak brand keywords ("麦香", "UNCLE", "羽衣甘蓝", "JPG") yield to any non-weak brand on the same page
+// (including Tier ①–④ cues regardless of length), while still matching as a fallback when no other brand hits.
+assert.deepEqual([...rules.parsed.weakBrandKeywords].sort(), ["jpg", "uncle", "羽衣甘蓝", "麦香"]);
+assert.equal(contentBrand(rules.parsed, "麦香奶茶")?.id, "maidanglao");
+assert.equal(contentBrand(rules.parsed, "UNCLE")?.id, "qiudashu");
+assert.equal(contentBrand(rules.parsed, "uncle")?.id, "qiudashu");
+assert.equal(contentBrand(rules.parsed, "羽衣甘蓝轻体瓶")?.id, "gaga");
+assert.equal(contentBrand(rules.parsed, "photo.JPG")?.id, "jpgcoffee");
+assert.equal(contentBrand(rules.parsed, "photo.jpg")?.id, "jpgcoffee");
+assert.equal(contentBrand(rules.parsed, "UNCLE\n霸王茶姬")?.id, "bawangchaji");
+assert.equal(contentBrand(rules.parsed, "UNCLE\n星巴克")?.id, "xingbake");
+assert.equal(contentBrand(rules.parsed, "UNCLE\n喜茶")?.id, "xicha");
+assert.equal(contentBrand(rules.parsed, "photo.JPG\n瑞幸")?.id, "ruixing");
+assert.equal(contentBrand(rules.parsed, "photo.jpg\n古茗")?.id, "guming");
+assert.equal(contentBrand(rules.parsed, "羽衣甘蓝轻体瓶\n喜茶")?.id, "xicha");
+assert.equal(contentBrand(rules.parsed, "麦香奶茶\n喜茶")?.id, "xicha");
+assert.equal(contentBrand(rules.parsed, "UNCLE\n茉莉初雪")?.id, "naixue", "Tier ④ productCueWords outrank weak keywords");
+assert.equal(contentBrand(rules.parsed, "JPG Coffee\n瑞幸")?.id, "jpgcoffee", "JPG Coffee stays strong Tier ③");
+assert.equal(contentBrand(rules.parsed, "丘大叔\n喜茶")?.id, "qiudashu", "丘大叔 stays strong Tier ③");
+assert.equal(contentBrand(rules.parsed, "麦当劳\n喜茶")?.id, "maidanglao", "麦当劳 stays strong Tier ③");
+assert.equal(contentBrand(rules.parsed, "金拱门\n喜茶")?.id, "maidanglao", "金拱门 stays strong Tier ③");
+{
+  const { weakBrandKeywords: _omitted, ...legacyRulePack } = raw as Record<string, unknown>;
+  const legacyParsed = createPickupRuntime(legacyRulePack);
+  assert.equal(legacyParsed.weakBrandKeywords.size, 0, "rule packs prior to v6 parse cleanly with an empty weak set");
+}
 
 // I11-7: onlineBrand has no hardcoded peetscoffee code fallback when brand name is empty
 assert.equal(onlineBrand(rules.parsed, ""), undefined);

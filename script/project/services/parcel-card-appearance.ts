@@ -29,10 +29,17 @@ function mealAsset(asset?: string) {
   return { path: `meal-pickup/${filename}`, name: filename };
 }
 
+function mealWatchAsset(asset?: string) {
+  if (!asset || !/^[\w.-]+\.(?:png|webp)$/iu.test(asset)) return undefined;
+  const filename = asset.replace(/(?:-watch)?\.(?:png|webp)$/iu, "-watch.png");
+  return { path: `meal-pickup/${filename}`, name: filename };
+}
+
 export function parcelCardArtwork(card: Pick<ParcelActivityContent,
   "kind" | "mealStyle" | "mealBrandId" | "artworkChoice" | "platform" | "carrierIcon">) {
   if (card.kind === "meal") return {
     meal: mealAsset(card.mealStyle?.artworkAsset),
+    mealWatch: mealWatchAsset(card.mealStyle?.artworkAsset),
     mealSticker: mealAsset(card.mealStyle?.stickerAsset),
     mark: mealAsset(card.mealBrandId ? `brand-${card.mealBrandId}.png` : undefined),
   };

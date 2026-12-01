@@ -240,6 +240,30 @@
       "nowDate": "2026-01-01",
       "expectedDynamic": "",
       "expectedStatic": ""
+    },
+    {
+      "id": "conditional_unsent_if_clause_hidden",
+      "raw": "预计3天送达，如12月1日前未送达请联系客服",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "conditional_ruo_clause_hidden",
+      "raw": "预计3天送达，若12月1日前未送达可申请赔付",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "conditional_chaoguo_clause_hidden",
+      "raw": "预计3天送达，超过12月1日送达包退",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
     }
   ]
 }

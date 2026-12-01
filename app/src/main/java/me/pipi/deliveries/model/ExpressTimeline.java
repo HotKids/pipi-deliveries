@@ -218,6 +218,14 @@ public final class ExpressTimeline {
         return statuses;
     }
 
+    /**
+     * Projects per-{@link Track} display/authority semantics across Lite's {@link TimelineSlot}
+     * slots and multi-field {@code RawTrack} timestamps ({@link #latestTrackStatuses}).
+     *
+     * <p>Ownership boundary (P13-3): strict provider-tagged structured node evidence for
+     * notification signed-freeze lives in {@link me.pipi.deliveries.data.ExpressStructuredNodeStatus}
+     * (shared zero-divergence with Pipi), not here.</p>
+     */
     private static StatusSemantic nodeSemantic(RawTrack track, String provider) {
         if (hasJtStatusLabel(track.value)) return StatusSemantic.fromJtLabel(track.value.optString("jtStatusLabel"));
         String source = first(track.value, "_pipiStatusSource");

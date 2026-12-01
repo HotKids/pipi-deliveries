@@ -180,6 +180,51 @@
       "expectedBrandId": "chabaidao",
       "expectedBrandName": "茶百道",
       "expectedCategory": "tea"
+    },
+    {
+      "id": "weak_uncle_yields_to_chagee",
+      "code": "A2057",
+      "product": "伯牙绝弦",
+      "context": "订单详情\n取餐码\n备餐中\nUNCLE\n霸王茶姬",
+      "expectedBrandId": "bawangchaji",
+      "expectedBrandName": "霸王茶姬",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "weak_jpg_yields_to_luckin",
+      "code": "A2058",
+      "product": "生椰拿铁",
+      "context": "订单详情\n取餐码\n备餐中\nphoto.JPG\n瑞幸",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "weak_kale_yields_to_heytea",
+      "code": "A2059",
+      "product": "羽衣甘蓝轻体瓶",
+      "context": "订单详情\n取餐码\n备餐中\n喜茶",
+      "expectedBrandId": "xicha",
+      "expectedBrandName": "喜茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "weak_maixiang_yields_to_heytea",
+      "code": "A2060",
+      "product": "麦香奶茶",
+      "context": "订单详情\n取餐码\n备餐中\n喜茶",
+      "expectedBrandId": "xicha",
+      "expectedBrandName": "喜茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "strong_jpg_coffee_beats_shorter_brand",
+      "code": "A2061",
+      "product": "美式咖啡",
+      "context": "订单详情\n取餐码\n备餐中\nJPG Coffee\n瑞幸",
+      "expectedBrandId": "jpgcoffee",
+      "expectedBrandName": "JPG",
+      "expectedCategory": "coffee"
     }
   ]
 }
