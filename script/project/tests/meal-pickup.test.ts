@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import { installSharedFileMock } from "./shared-file-mock";
 import { createPickupRuntime } from "../services/meal/pickup-runtime";
-import { parsePickupCredentials, onlineBrand } from "../services/meal/pickup-parser";
+import { contentBrand, isUnmaskedHit, parsePickupCredentials, onlineBrand } from "../services/meal/pickup-parser";
 import { chineseParentheses, mealFromModel, onlineMealRequiresQR, recognizeMealText } from "../services/meal/recognize";
 import { decodeMealQRs } from "../services/meal/qr";
 import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
@@ -515,7 +515,7 @@ assert.notEqual(oct9Geisha.meals[0]?.payload.brandId, "peetscoffee");
 assert.equal(oct9Geisha.meals[0]?.payload.code, "E2040");
 assert.match(oct9Geisha.meals[0]?.artwork.artworkAsset ?? "", /^aod_static_coffee_/);
 
-// B11-1 + I11-1 + I11-7: Shared meal brand & category parity fixture (all 11 cases) + online unbranded category naming
+// B11-1 + I11-1 + I11-7 + I12-1: Shared meal brand & category parity fixture (all 20 cases) + online unbranded category naming
 const brandParityFixture = JSON.parse(
   readFileSync(new URL("./fixtures/meal-brand-parity.v1.json", import.meta.url), "utf8"),
 ) as {
@@ -531,7 +531,7 @@ const brandParityFixture = JSON.parse(
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 11);
+assert.equal(brandParityFixture.cases.length, 20);
 for (const entry of brandParityFixture.cases) {
   const rows: [string, number, number?, number?][] = [];
   let y = 40;
@@ -551,6 +551,16 @@ for (const entry of brandParityFixture.cases) {
   assert.equal(meal.payload.brandName, entry.expectedBrandName, `parity case ${entry.id}: brandName`);
   assert.equal(meal.artwork.category, entry.expectedCategory, `parity case ${entry.id}: category`);
 }
+
+// I12-1: Whole-phrase guard span-coverage never strips single-character guards ("门", "店") inside "金拱门",
+// and respects unmasked second occurrences when a first occurrence is guarded.
+assert.equal(isUnmaskedHit(rules.parsed, "金拱门", "金拱门"), true);
+assert.equal(contentBrand(rules.parsed, "金拱门")?.id, "maidanglao");
+assert.equal(isUnmaskedHit(rules.parsed, "四喜茶", "喜茶"), false);
+assert.equal(isUnmaskedHit(rules.parsed, "四喜茶\n喜茶", "喜茶"), true);
+assert.equal(contentBrand(rules.parsed, "四喜茶\n喜茶")?.id, "xicha");
+assert.equal(contentBrand(rules.parsed, "阿嬷手作\n罗汉果汁糖")?.id, "amoshouzuo");
+assert.equal(contentBrand(rules.parsed, "霸王茶姬\nGrid Coffee")?.id, "gridcoffee");
 
 // I11-7: onlineBrand has no hardcoded peetscoffee code fallback when brand name is empty
 assert.equal(onlineBrand(rules.parsed, ""), undefined);

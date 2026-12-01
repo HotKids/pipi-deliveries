@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    { "input": "", "expected": "" },
+    { "input": "快递100小程序", "expected": "快递 100 小程序" },
+    { "input": "30天最低价", "expected": "30 天最低价" },
+    { "input": "预计11月30日09:00-21:00送达", "expected": "预计 11 月 30 日 09:00-21:00 送达" },
+    { "input": "预计今天09:00-21:00送达", "expected": "预计今天 09:00-21:00 送达" },
+    { "input": "预计明天下午3点送达", "expected": "预计明天下午 3 点送达" },
+    { "input": "快递100", "expected": "快递 100" },
+    { "input": "邮政EMS", "expected": "邮政 EMS" },
+    { "input": "QQ邮箱", "expected": "QQ 邮箱" },
+    { "input": "双11", "expected": "双 11" },
+    { "input": "11月30日", "expected": "11 月 30 日" },
+    { "input": "2026年12月5日", "expected": "2026 年 12 月 5 日" },
+    { "input": "2时30分", "expected": "2 时 30 分" },
+    { "input": "1小时17分钟", "expected": "1 小时 17 分钟" },
+    { "input": "05车12A号", "expected": "05 车 12A 号" },
+    { "input": "上海百联世纪B1店", "expected": "上海百联世纪 B1 店" },
+    { "input": "检票口1、2", "expected": "检票口 1、2" },
+    { "input": "京东快递：SF123", "expected": "京东快递：SF123" },
+    { "input": "【深圳万丰站】快件已到达B2分拨中心", "expected": "【深圳万丰站】快件已到达 B2 分拨中心" },
+    { "input": "预计12月5日（周六）送达", "expected": "预计 12 月 5 日（周六）送达" },
+    { "input": "200ml", "expected": "200ml" },
+    { "input": "09:00-21:00", "expected": "09:00-21:00" },
+    { "input": "T6011", "expected": "T6011" },
+    { "input": "派件员张三13800138000正在为您派件", "expected": "派件员张三 13800138000 正在为您派件" },
+    { "input": "快递 100 小程序", "expected": "快递 100 小程序" },
+    { "input": "𠀀123", "expected": "𠀀 123" },
+    { "input": "A𠀀B", "expected": "A 𠀀 B" }
+  ]
+}

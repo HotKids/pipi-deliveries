@@ -17,7 +17,7 @@ type EstimateParityCase = Readonly<{
 }>;
 
 const fixture = JSON.parse(
-  readFileSync(new URL("../../../../tools/delivery_estimate_parity_cases.json", import.meta.url), "utf8"),
+  readFileSync(new URL("./fixtures/delivery-estimate-parity.v1.json", import.meta.url), "utf8"),
 ) as { schemaVersion: number; cases: readonly EstimateParityCase[] };
 
 function chinaNoonMs(dateText: string): number {
@@ -26,8 +26,8 @@ function chinaNoonMs(dateText: string): number {
   return parsed;
 }
 
-test("§6.1 + I10-7 + §6.11 + B11-5: displayDeliveryEstimate matches all 23 shared parity cases", () => {
-  assert.equal(fixture.cases.length, 23);
+test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6: displayDeliveryEstimate matches all 30 shared parity cases", () => {
+  assert.equal(fixture.cases.length, 30);
   for (const entry of fixture.cases) {
     const observedAt = chinaNoonMs(entry.observedDate);
     const now = chinaNoonMs(entry.nowDate);
@@ -90,5 +90,18 @@ test("I10-7 + §6.1 + B11-5: day-count ranges return empty string while slash M/
   assert.equal(
     normalizeParcelDeliveryEstimate("预计12/3日送达", nov29),
     "预计12/3日送达",
+  );
+  // B12-3: Mixed day-count range + calendar date in one sentence preserves full sentence and rewrites calendar date
+  assert.equal(
+    normalizeParcelDeliveryEstimate("预计3-5日送达，最晚12-1日送达", nov29),
+    "预计3-5日送达，最晚12-1日送达",
+  );
+  assert.equal(
+    displayDeliveryEstimate("预计3-5日送达，最晚12-1日送达", nov29, nov29),
+    "预计 3-5 日送达，最晚后天送达",
+  );
+  assert.equal(
+    displayDeliveryEstimate("预计3-5日送达，最晚12-1日送达", chinaNoonMs("2026-11-25"), chinaNoonMs("2026-11-25")),
+    "预计 3-5 日送达，最晚 12-1 日送达",
   );
 });

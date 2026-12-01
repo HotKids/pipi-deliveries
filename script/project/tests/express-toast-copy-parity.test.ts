@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { EXPRESS_TOAST_COPY } from "../services/express-toast-copy";
 
 function javaToastTable(path: string) {
@@ -11,7 +11,8 @@ function javaToastTable(path: string) {
 }
 
 const liteTable = javaToastTable("../../../app/src/main/java/me/pipi/deliveries/feature/express/ExpressToastCopy.java");
-const pipiTable = javaToastTable("../../../../flutter_app/android/app/src/main/java/me/pipi/assistant/express/ExpressToastCopy.java");
+const pipiUrl = new URL("../../../../flutter_app/android/app/src/main/java/me/pipi/assistant/express/ExpressToastCopy.java", import.meta.url);
+const pipiTable = existsSync(pipiUrl) ? javaToastTable(pipiUrl.href) : null;
 const snake = (key: string) => key.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase();
 const iosTable = new Map(Object.entries(EXPRESS_TOAST_COPY).map(([key, value]) => [snake(key), value]));
 
@@ -25,7 +26,7 @@ for (const [iosKey, pipiKey] of Object.entries({
   PICKUP_RECORD_DELETED: "PICKUP_RECORD_DELETED",
 })) {
   assert.ok(iosTable.has(iosKey), iosKey);
-  assert.equal(iosTable.get(iosKey), pipiTable.get(pipiKey), iosKey);
+  if (pipiTable) assert.equal(iosTable.get(iosKey), pipiTable.get(pipiKey), iosKey);
   if (!liteTable.has(iosKey)) iosTable.delete(iosKey);
 }
 

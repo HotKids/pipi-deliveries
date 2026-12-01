@@ -167,7 +167,12 @@ public final class ExpressStatusLabels {
      * returns null so the caller's existing switch stays in force.
      */
     public StatusSemantic code(String group, String rawCode) {
-        return codeIn(statusRules, group, rawCode);
+        return codeIn(statusRules, group, rawCode, false);
+    }
+
+    /** Exact case-sensitive whole-token lookup in one statusRules group. */
+    public StatusSemantic codeCaseSensitive(String group, String rawCode) {
+        return codeIn(statusRules, group, rawCode, true);
     }
 
     /**
@@ -226,6 +231,44 @@ public final class ExpressStatusLabels {
         return value instanceof String ? ((String) value).trim() : "";
     }
 
+    /** True when description is listed in v3JD.preservedDescriptions. */
+    public boolean samsungJdPreservedDescription(String description) {
+        JSONObject policy = objectAt(statusRules, "v3JD");
+        if (policy == null) return false;
+        Object listed = policy.opt("preservedDescriptions");
+        if (!(listed instanceof JSONArray)) return false;
+        String wanted = description == null ? "" : description.trim();
+        if (wanted.isEmpty()) return false;
+        JSONArray array = (JSONArray) listed;
+        for (int index = 0; index < array.length(); index++) {
+            if (textEquals(array.opt(index), wanted)) return true;
+        }
+        return false;
+    }
+
+    /** True when semantic is listed in v3JD.orderStageSemantics. */
+    public boolean samsungJdOrderStageSemantic(StatusSemantic candidate) {
+        if (candidate == null) return false;
+        JSONObject policy = objectAt(statusRules, "v3JD");
+        if (policy == null) return false;
+        Object listed = policy.opt("orderStageSemantics");
+        if (!(listed instanceof JSONArray)) return false;
+        JSONArray array = (JSONArray) listed;
+        for (int index = 0; index < array.length(); index++) {
+            if (textEquals(array.opt(index), candidate.name())) return true;
+        }
+        return false;
+    }
+
+    /** v3JD.orderDoubtCancelTuple.description, or "". */
+    public String samsungJdOrderDoubtCancelDescription() {
+        JSONObject policy = objectAt(statusRules, "v3JD");
+        JSONObject tuple = objectAt(policy, "orderDoubtCancelTuple");
+        if (tuple == null) return "";
+        Object value = tuple.opt("description");
+        return value instanceof String ? ((String) value).trim() : "";
+    }
+
     /** Exact OPPO JD cancelled-SIGN tuple from oppoJd.cancelledSignTuple. */
     public boolean oppoJdCancelledSign(String state, String stateDescription, String logisticDetail) {
         JSONObject policy = objectAt(statusRules, "v2JD");
@@ -235,6 +278,23 @@ public final class ExpressStatusLabels {
         return textEquals(tuple.opt("state"), state)
                 && textEquals(tuple.opt("stateDesc"), stateDescription)
                 && textEquals(tuple.opt("detail"), logisticDetail);
+    }
+
+    /** Applies v2JD.realWaybillFloorFrom → realWaybillFloorTo when present. */
+    public StatusSemantic oppoJdRealWaybillFloor(StatusSemantic candidate) {
+        if (candidate == null) return StatusSemantic.UNKNOWN;
+        JSONObject policy = objectAt(statusRules, "v2JD");
+        if (policy == null) return candidate;
+        Object fromRaw = policy.opt("realWaybillFloorFrom");
+        Object toRaw = policy.opt("realWaybillFloorTo");
+        if (!(fromRaw instanceof JSONArray) || !(toRaw instanceof String)) return candidate;
+        StatusSemantic floor = semantic(((String) toRaw).trim());
+        if (floor == null || floor == StatusSemantic.UNKNOWN) return candidate;
+        JSONArray array = (JSONArray) fromRaw;
+        for (int index = 0; index < array.length(); index++) {
+            if (textEquals(array.opt(index), candidate.name())) return floor;
+        }
+        return candidate;
     }
 
     /** proseRules[group][field] string list. Missing group or field returns empty. */
@@ -274,11 +334,12 @@ public final class ExpressStatusLabels {
         return ((String) expected).trim().equals(actual == null ? "" : actual.trim());
     }
 
-    private static StatusSemantic codeIn(JSONObject rules, String group, String rawCode) {
+    private static StatusSemantic codeIn(
+            JSONObject rules, String group, String rawCode, boolean caseSensitive) {
         if (rules == null || group == null || group.isEmpty()) return null;
         String wanted = rawCode == null ? "" : rawCode.trim();
         if (wanted.isEmpty()) return null;
-        String folded = wanted.toUpperCase(Locale.ROOT);
+        String folded = caseSensitive ? wanted : wanted.toUpperCase(Locale.ROOT);
         Object groupRaw = rules.opt(group);
         if (!(groupRaw instanceof JSONObject)) return null;
         JSONObject groupObject = (JSONObject) groupRaw;
@@ -293,7 +354,10 @@ public final class ExpressStatusLabels {
             for (int index = 0; index < array.length(); index++) {
                 Object item = array.opt(index);
                 if (!(item instanceof String)) continue;
-                if (folded.equals(((String) item).trim().toUpperCase(Locale.ROOT))) return semantic;
+                String entry = ((String) item).trim();
+                if (folded.equals(caseSensitive ? entry : entry.toUpperCase(Locale.ROOT))) {
+                    return semantic;
+                }
             }
         }
         return null;

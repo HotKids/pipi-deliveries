@@ -297,61 +297,110 @@ function positiveHostBrand(
   return undefined
 }
 
+type GuardSpan = readonly [start: number, end: number, length: number]
+
+function collectGuardSpans(lowerText: string, guards: readonly string[]): GuardSpan[] {
+  const spans: GuardSpan[] = []
+  for (const guard of guards) {
+    const lowerGuard = guard.trim().toLowerCase()
+    if (!lowerGuard || lowerGuard.length > lowerText.length) continue
+    let from = 0
+    while (from <= lowerText.length - lowerGuard.length) {
+      const idx = lowerText.indexOf(lowerGuard, from)
+      if (idx < 0) break
+      spans.push([idx, idx + lowerGuard.length, lowerGuard.length])
+      from = idx + 1
+    }
+  }
+  return spans
+}
+
+function hasUnmaskedHit(
+  lowerText: string,
+  guardSpans: readonly GuardSpan[],
+  candidate: string,
+): boolean {
+  const lowerCandidate = candidate.toLowerCase()
+  if (!lowerCandidate || lowerCandidate.length > lowerText.length) return false
+  let from = 0
+  while (from <= lowerText.length - lowerCandidate.length) {
+    const idx = lowerText.indexOf(lowerCandidate, from)
+    if (idx < 0) break
+    const end = idx + lowerCandidate.length
+    const guarded = guardSpans.some(
+      ([gStart, gEnd, gLength]) =>
+        gLength >= lowerCandidate.length && gStart <= idx && gEnd >= end,
+    )
+    if (!guarded) return true
+    from = idx + 1
+  }
+  return false
+}
+
+export function isUnmaskedHit(runtime: PickupRuntime, text: string, candidate: string): boolean {
+  const trimmed = candidate.trim()
+  if (!trimmed) return false
+  const lowerText = text.toLowerCase()
+  return hasUnmaskedHit(lowerText, collectGuardSpans(lowerText, runtime.falsePositiveGuards), trimmed)
+}
+
 export function contentBrand(runtime: PickupRuntime, text: string): PickupBrandRule | undefined {
-  let match = brandFromWords(runtime, text, runtime.trademarkWords)
+  const lowerText = text.toLowerCase()
+  const guardSpans = collectGuardSpans(lowerText, runtime.falsePositiveGuards)
+
+  let match = brandFromWords(runtime, lowerText, guardSpans, runtime.trademarkWords)
   if (match) return match
-  match = brandFromWords(runtime, text, runtime.loyaltyWords)
+  match = brandFromWords(runtime, lowerText, guardSpans, runtime.loyaltyWords)
   if (match) return match
 
-  let masked = text
-  for (const guard of runtime.falsePositiveGuards) masked = masked.split(guard).join("")
   let bestBrand: PickupBrandRule | undefined
   let bestLength = 0
+  const consider = (rawCandidate: string, candidateBrand: PickupBrandRule | undefined) => {
+    const candidate = rawCandidate.trim()
+    if (!candidate || !candidateBrand || candidate.length <= bestLength) return
+    if (hasUnmaskedHit(lowerText, guardSpans, candidate)) {
+      bestBrand = candidateBrand
+      bestLength = candidate.length
+    }
+  }
+
   for (const brand of runtime.brands) {
-    for (const rawKeyword of [...brand.keywords, brand.name]) {
-      const candidate = rawKeyword.trim()
-      if (
-        candidate &&
-        !runtime.productCueWords.has(candidate) &&
-        masked.includes(candidate) &&
-        candidate.length > bestLength
-      ) {
-        bestBrand = brand
-        bestLength = candidate.length
-      }
+    consider(brand.name, brand)
+    for (const label of brand.miniLabels) consider(label, brand)
+    for (const keyword of brand.keywords) {
+      if (!runtime.productCueWords.has(keyword)) consider(keyword, brand)
     }
   }
   for (const [label, brandId] of runtime.miniLabelToBrand) {
-    if (label.length > bestLength && containsIgnoreCase(masked, label)) {
-      const candidateBrand = runtime.brandsById.get(brandId)
-      if (candidateBrand) {
-        bestBrand = candidateBrand
-        bestLength = label.length
-      }
-    }
+    consider(label, runtime.brandsById.get(brandId))
   }
   for (const [name, brandId] of runtime.brandNameToBrand) {
-    if (name.length > bestLength && containsIgnoreCase(masked, name)) {
-      const candidateBrand = runtime.brandsById.get(brandId)
-      if (candidateBrand) {
-        bestBrand = candidateBrand
-        bestLength = name.length
-      }
-    }
+    consider(name, runtime.brandsById.get(brandId))
   }
   if (bestBrand) return bestBrand
-  return brandFromWords(runtime, masked, runtime.productCueWords)
+
+  return brandFromWords(runtime, lowerText, guardSpans, runtime.productCueWords)
 }
 
 function brandFromWords(
   runtime: PickupRuntime,
-  text: string,
+  lowerText: string,
+  guardSpans: readonly GuardSpan[],
   words: ReadonlyMap<string, string>,
 ): PickupBrandRule | undefined {
-  for (const [word, brandId] of words) {
-    if (containsIgnoreCase(text, word)) return runtime.brandsById.get(brandId)
+  let bestBrand: PickupBrandRule | undefined
+  let bestLength = 0
+  for (const [rawWord, brandId] of words) {
+    const candidate = rawWord.trim()
+    if (!candidate || candidate.length <= bestLength) continue
+    if (!hasUnmaskedHit(lowerText, guardSpans, candidate)) continue
+    const brand = runtime.brandsById.get(brandId)
+    if (brand) {
+      bestBrand = brand
+      bestLength = candidate.length
+    }
   }
-  return undefined
+  return bestBrand
 }
 
 function acceptPage(

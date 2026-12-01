@@ -158,6 +158,14 @@ type EstimateDayToken = Readonly<{
   isRelative: boolean;
 }>;
 
+function isDayCountRangeMatch(day: RegExpExecArray): boolean {
+  const groups = day.groups ?? {};
+  if (!groups.dd || !groups.dri) return false;
+  const first = Number(groups.mo);
+  const second = Number(groups.dd);
+  return first >= 1 && first <= 7 && second >= 1 && second <= 7 && first < second;
+}
+
 function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDayToken | null {
   const groups = day.groups ?? {};
   if (groups.rel) {
@@ -182,11 +190,9 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
     const arrival = resolveMonthDay(groups.yyr, Number(groups.ymo), Number(groups.yd1 || groups.yd2), observed);
     return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
   }
+  if (isDayCountRangeMatch(day)) return null;
   const month = Number(groups.mo);
   const date = Number(groups.md || groups.sd || groups.dd || groups.pd);
-  if (groups.dd && groups.dri && month >= 1 && month <= 7 && date >= 1 && date <= 7 && month < date) {
-    return null;
-  }
   const arrival = resolveMonthDay(undefined, month, date, observed);
   return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
 }
@@ -196,9 +202,10 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
   if (capturedAt <= 0 || capturedAt > now || !/^预计[^\r\n"<>。；;]{1,70}?送达$/.test(text)) return "";
   const observed = chinaDay(capturedAt);
   const today = chinaDay(now);
-  const matches = Array.from(text.matchAll(ESTIMATE_DAY_RE));
+  const allMatches = Array.from(text.matchAll(ESTIMATE_DAY_RE));
+  const matches = allMatches.filter((match) => !isDayCountRangeMatch(match));
   if (!matches.length) {
-    if (ESTIMATE_UNDATED_BEFORE_RE.test(text) && observed >= today && observed <= observed + 60 * DAY) {
+    if (!allMatches.length && ESTIMATE_UNDATED_BEFORE_RE.test(text) && observed >= today && observed <= observed + 60 * DAY) {
       return formatCjkSpacing(text);
     }
     return "";
@@ -243,8 +250,11 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
 }
 
 export function normalizeParcelDeliveryEstimate(raw: unknown, now = Date.now()): string {
-  const value = cleanScalarText(raw).match(/预计[^\r\n"<>。；;]{1,70}?送达/)?.[0] || "";
-  return displayDeliveryEstimate(value, now, now) ? value : "";
+  const cleaned = cleanScalarText(raw);
+  const first = cleaned.match(/预计[^\r\n"<>。；;]{1,70}?送达/)?.[0] || "";
+  if (first && displayDeliveryEstimate(first, now, now)) return first;
+  const compound = cleaned.match(/预计[^\r\n"<>。；;]{1,70}?送达[，,][^\r\n"<>。；;]{1,50}?送达/)?.[0] || "";
+  return compound && displayDeliveryEstimate(compound, now, now) ? compound : "";
 }
 
 export function deliveryForecast(raw: unknown, now: number): string {

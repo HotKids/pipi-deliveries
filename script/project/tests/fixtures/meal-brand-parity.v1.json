@@ -99,6 +99,87 @@
       "expectedBrandId": "pickup",
       "expectedBrandName": "咖啡",
       "expectedCategory": "coffee"
+    },
+    {
+      "id": "known_keyword_maixiang_mcdonalds",
+      "code": "A2049",
+      "product": "麦香奶茶",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "maidanglao",
+      "expectedBrandName": "麦当劳",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "known_keyword_uncle_qiudashu",
+      "code": "A2050",
+      "product": "鸭屎香柠檬茶",
+      "context": "订单详情\n取餐码\n备餐中\nUNCLE",
+      "expectedBrandId": "qiudashu",
+      "expectedBrandName": "丘大叔",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "known_keyword_kale_gaga",
+      "code": "A2051",
+      "product": "羽衣甘蓝轻体瓶",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "gaga",
+      "expectedBrandName": "gaga",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "known_keyword_photo_jpg",
+      "code": "A2052",
+      "product": "美式咖啡",
+      "context": "订单详情\n取餐码\n备餐中\nphoto.JPG",
+      "expectedBrandId": "jpgcoffee",
+      "expectedBrandName": "JPG",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "keyword_jingongmen_mcdonalds",
+      "code": "A2053",
+      "product": "巨无霸",
+      "context": "订单详情\n取餐码\n备餐中\n金拱门",
+      "expectedBrandId": "maidanglao",
+      "expectedBrandName": "麦当劳",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "cooccurrence_amashouzuo_beats_product_cue",
+      "code": "A2054",
+      "product": "罗汉果汁糖",
+      "context": "订单详情\n取餐码\n备餐中\n阿嬷手作",
+      "expectedBrandId": "amoshouzuo",
+      "expectedBrandName": "阿嬷手作",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "cooccurrence_gridcoffee_longer_than_chagee",
+      "code": "A2055",
+      "product": "美式咖啡",
+      "context": "订单详情\n取餐码\n备餐中\n霸王茶姬\nGrid Coffee",
+      "expectedBrandId": "gridcoffee",
+      "expectedBrandName": "GRID",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "cooccurrence_trademark_beats_page_keyword",
+      "code": "Q1019",
+      "product": "冰旋·贵阳味绿豆冰浆",
+      "context": "订单详情\n取餐码\n备餐中\n霸王茶姬",
+      "expectedBrandId": "quchashan",
+      "expectedBrandName": "去茶山",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "cooccurrence_loyalty_beats_page_keyword",
+      "code": "A2056",
+      "product": "杨枝甘露",
+      "context": "订单详情\n取餐码\n备餐中\n霸王茶姬\n熊猫币",
+      "expectedBrandId": "chabaidao",
+      "expectedBrandName": "茶百道",
+      "expectedCategory": "tea"
     }
   ]
 }

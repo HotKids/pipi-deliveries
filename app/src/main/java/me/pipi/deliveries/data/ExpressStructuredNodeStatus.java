@@ -1,0 +1,546 @@
+package me.pipi.deliveries.data;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.Locale;
+
+import me.pipi.deliveries.model.ExpressTimeCodec;
+import me.pipi.deliveries.model.StatusSemantic;
+
+/**
+ * Canonical provider-tagged timeline node status reader shared zero-divergence between Pipi and
+ * Deliveries Lite (P12-6). Reads all status mappings from {@link ExpressStatusLabels#rules()}
+ * ({@code StatusLabelRulesJson}) without hardcoded status tables, inspects only timed nodes whose
+ * own provider schema recognizes a structured status field, selects the newest timed structured
+ * node, and fails closed on same-timestamp conflicting ties.
+ */
+public final class ExpressStructuredNodeStatus {
+    public static final String STATUS_SOURCE = "_pipiStatusSource";
+    static final String LENOVO_PUBQUERY_STATUS_SOURCE = "lenovo_pubquery";
+    static final String STATUS_DETAIL = "_pipiStatusDetail";
+    private static final String PACKET_NORMALIZED_FIELD = "_pipiNormalizedStatus";
+    private static final String MEIZU_SCHEMA = "v6_query";
+    private static final String[] MEIZU_COARSE_FIELDS = {
+            "logsiticsStatus", "logisticsStatus", "status", "state"
+    };
+    private static final String[] MEIZU_DESCRIPTION_FIELDS = {
+            "logisticsStatusDesc", "stateName"
+    };
+
+    public static final class Evidence {
+        public static final Evidence NONE =
+                new Evidence(false, StatusSemantic.UNKNOWN, 0L, null);
+
+        public final boolean found;
+        public final StatusSemantic semantic;
+        public final long eventTime;
+        public final JSONObject normalizedStatusJson;
+
+        public Evidence(
+                boolean found,
+                StatusSemantic semantic,
+                long eventTime,
+                JSONObject normalizedStatusJson) {
+            this.found = found;
+            this.semantic = semantic == null ? StatusSemantic.UNKNOWN : semantic;
+            this.eventTime = Math.max(0L, eventTime);
+            this.normalizedStatusJson = normalizedStatusJson;
+        }
+    }
+
+    private static final class NodeProjection {
+        final StatusSemantic semantic;
+        final String code;
+        final int priority;
+        final long eventAtMs;
+        final boolean structured;
+        final JSONObject raw;
+
+        NodeProjection(
+                StatusSemantic semantic,
+                String code,
+                int priority,
+                long eventAtMs,
+                boolean structured,
+                JSONObject raw) {
+            this.semantic = semantic == null ? StatusSemantic.UNKNOWN : semantic;
+            this.code = code == null ? "" : code;
+            this.priority = Math.max(0, priority);
+            this.eventAtMs = Math.max(0L, eventAtMs);
+            this.structured = structured;
+            this.raw = raw;
+        }
+    }
+
+    private ExpressStructuredNodeStatus() {}
+
+    /** True when the newest timed structured node in {@code tracksJson} resolves to COMPLETED. */
+    public static boolean hasLatestStructuredCompletedNode(
+            String provider, String source, String tracksJson) {
+        Evidence evidence = latest(provider, source, tracksJson);
+        return evidence.found && evidence.semantic == StatusSemantic.COMPLETED;
+    }
+
+    /** Returns the newest timed structured status recognized by this snapshot's provider contract. */
+    public static Evidence latest(String provider, String source, String tracksJson) {
+        NodeProjection packet = packetProjectionFromTracks(tracksJson);
+        if (packet != null) {
+            return packet.structured
+                    && packet.semantic != StatusSemantic.UNKNOWN
+                    && packet.eventAtMs > 0L
+                    ? new Evidence(true, packet.semantic, packet.eventAtMs, packet.raw)
+                    : Evidence.NONE;
+        }
+        Evidence newest = Evidence.NONE;
+        boolean ambiguousNewestTime = false;
+        try {
+            JSONArray rows = new JSONArray(cleanJson(tracksJson));
+            for (int index = 0; index < rows.length(); index++) {
+                JSONObject row = rows.optJSONObject(index);
+                if (row == null) continue;
+                String time = row.opt("time") instanceof String
+                        ? compactWhitespace((String) row.opt("time")) : "";
+                NodeProjection normalized = nodeEvidence(row);
+                long eventTime = normalized == null
+                        ? Math.max(0L, ExpressTimeCodec.parseTrackTime(time))
+                        : normalized.eventAtMs;
+                if (eventTime <= 0L || !hasProviderStructuredStatus(provider, source, row)) {
+                    continue;
+                }
+                StatusSemantic semantic = structuredEventSemantic(provider, source, row);
+                if (!newest.found || eventTime > newest.eventTime) {
+                    newest = new Evidence(
+                            true, semantic, eventTime, normalized == null ? null : normalized.raw);
+                    ambiguousNewestTime = false;
+                } else if (eventTime == newest.eventTime
+                        && (semantic == StatusSemantic.UNKNOWN
+                        || newest.semantic == StatusSemantic.UNKNOWN
+                        || semantic != newest.semantic)) {
+                    ambiguousNewestTime = true;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Malformed historical timeline data is absence of structured evidence.
+        }
+        return ambiguousNewestTime || newest.semantic == StatusSemantic.UNKNOWN
+                ? Evidence.NONE : newest;
+    }
+
+    public static boolean hasJtStatusLabel(JSONObject row) {
+        return row != null
+                && "jt_h5".equals(row.optString(STATUS_SOURCE))
+                && row.opt("jtStatusLabel") instanceof String;
+    }
+
+    public static boolean hasProviderStructuredStatus(
+            String provider, String source, JSONObject row) {
+        if (row == null) return false;
+        NodeProjection normalized = nodeEvidence(row);
+        if (normalized != null) return normalized.structured;
+        String schema = statusSchema(provider, source, row);
+        if ("jt_h5".equals(schema)) return hasJtStatusLabel(row);
+        if ("kuaidi100".equals(schema)) return row.has("statusCode");
+        if ("kdniao".equals(schema)) return row.has("logisticsStatus");
+        if ("v2".equals(schema)) return row.has("logisticsStatus");
+        if (MEIZU_SCHEMA.equals(schema)) {
+            return meizuStructuredSemantic(ExpressStatusLabels.rules(), row)
+                    != StatusSemantic.UNKNOWN;
+        }
+        switch (schema) {
+            case "v3_jd":
+            case "cainiao":
+            case "v1":
+            case "v3":
+            case "v4":
+            case "v5":
+                return row.has("logisticsStatus") || row.has("logisticsStatusDesc");
+            default:
+                return false;
+        }
+    }
+
+    public static StatusSemantic structuredEventSemantic(
+            String provider, String source, JSONObject row) {
+        NodeProjection normalized = nodeEvidence(row);
+        if (normalized != null) return normalized.semantic;
+        return rawStructuredEventSemantic(provider, source, row);
+    }
+
+    public static StatusSemantic rawStructuredEventSemantic(
+            String provider, String source, JSONObject row) {
+        ExpressStatusLabels rules = ExpressStatusLabels.rules();
+        String schema = statusSchema(provider, source, row);
+        if ("jt_h5".equals(schema)) {
+            return hasJtStatusLabel(row)
+                    ? nonNull(rules.code("jtLabels", row.optString("jtStatusLabel")))
+                    : StatusSemantic.UNKNOWN;
+        }
+        if (row != null && "kuaidi100".equals(schema) && row.has("statusCode")) {
+            Object code = row.opt("statusCode");
+            if (code instanceof String || code instanceof Number) {
+                return nonNull(rules.code("k100", String.valueOf(code)));
+            }
+            return StatusSemantic.UNKNOWN;
+        }
+        String raw = usableStructuredValue(row, "logisticsStatus");
+        String description = usableStructuredValue(row, "logisticsStatusDesc");
+        String detail = usableStructuredValue(row, STATUS_DETAIL);
+        if (detail.isEmpty()) detail = usableStructuredValue(row, "context");
+        switch (schema) {
+            case MEIZU_SCHEMA:
+                return meizuStructuredSemantic(rules, row);
+            case "v2":
+                if (row == null || !row.has("logisticsStatus")) {
+                    return StatusSemantic.UNKNOWN;
+                }
+                if ("JD".equals(source == null ? "" : source.trim())) {
+                    if (rules.oppoJdCancelledSign(raw, description, detail)) {
+                        return StatusSemantic.CANCELLED;
+                    }
+                    return rules.oppoJdRealWaybillFloor(nonNull(rules.code("v2", raw)));
+                }
+                return nonNull(rules.code("v2", raw));
+            case "kdniao":
+                return row != null && row.has("logisticsStatus")
+                        ? nonNull(rules.code("kdniao", raw))
+                        : StatusSemantic.UNKNOWN;
+            case "v3_jd":
+                return fromSamsungJd(rules, description, raw);
+            case "cainiao":
+                StatusSemantic cainiao = rules.code("cainiao", raw);
+                if (cainiao != null) return cainiao;
+                if (!raw.isEmpty()) return StatusSemantic.UNKNOWN;
+                return fromStructuredDescription(rules, description);
+            case "v1":
+                return raw.isEmpty()
+                        ? fromStructuredDescription(rules, description)
+                        : nonNull(rules.code("v1NonCainiao", raw));
+            case "v3":
+                return fromSamsung(rules, description, raw);
+            case "v4":
+                if (raw.isEmpty()) return fromStructuredDescription(rules, description);
+                StatusSemantic v4 = rules.code("v1NonCainiao", raw);
+                return v4 == null ? StatusSemantic.TRANSIT : v4;
+            case "v5":
+                StatusSemantic v5 = rules.code("v5StateNum", raw);
+                return v5 != null ? v5 : fromStructuredDescription(rules, description);
+            default:
+                return StatusSemantic.UNKNOWN;
+        }
+    }
+
+    public static String statusSchema(String provider, String source, JSONObject row) {
+        String tagged = row == null ? "" : row.optString(STATUS_SOURCE, "")
+                .trim().toLowerCase(Locale.ROOT);
+        if (!tagged.isEmpty()) return canonicalTaggedSource(tagged);
+        String providerKey = provider == null ? "" : provider.trim().toLowerCase(Locale.ROOT);
+        if (providerKey.startsWith("detached_")) {
+            providerKey = providerKey.substring("detached_".length());
+        }
+        providerKey = normalizeInterfaceId(providerKey);
+        if ("v2".equals(providerKey)) return "v2";
+        if ("v5".equals(providerKey)) return "v5";
+        if ("v3".equals(providerKey) && isSamsungJdSource(source)) {
+            return "v3_jd";
+        }
+        if (isCainiaoSource(source)) return "cainiao";
+        switch (providerKey) {
+            case "v1":
+            case "v3":
+            case "v4":
+                return providerKey;
+            default:
+                return "";
+        }
+    }
+
+    static boolean isSamsungJdSource(String source) {
+        String trimmed = source == null ? "" : source.trim();
+        String value = trimmed.toLowerCase(Locale.ROOT);
+        return "jingdong".equals(value) || "jd".equals(value)
+                || "jd_express".equals(value) || "京东".equals(trimmed)
+                || "京东物流".equals(trimmed);
+    }
+
+    static boolean isCainiaoSource(String source) {
+        String trimmed = source == null ? "" : source.trim();
+        String value = trimmed.toLowerCase(Locale.ROOT);
+        return "cainiao".equals(value) || "20".equals(value) || "50".equals(value)
+                || "菜鸟".equals(trimmed) || "菜鸟裹裹".equals(trimmed);
+    }
+
+    private static StatusSemantic fromSamsung(
+            ExpressStatusLabels rules, String description, String raw) {
+        String rawCode = raw == null ? "" : raw.trim().toUpperCase(Locale.ROOT);
+        if (!rawCode.isEmpty() && !isAsciiToken(rawCode)) {
+            StatusSemantic legacy = rules.code("cainiao", rawCode);
+            if (legacy == null && rawCode.equals(rules.samsungJdOrderDoubtCancelDescription())) {
+                legacy = rules.code("structuredDescriptions", rawCode);
+            }
+            if (legacy != null) {
+                StatusSemantic alias = rules.samsungJdStatusAlias(rawCode);
+                return alias != null ? alias : legacy;
+            }
+        }
+        StatusSemantic v1 = rules.code("v1NonCainiao", rawCode);
+        if (v1 != null) return v1;
+        if (!rawCode.isEmpty()) return StatusSemantic.UNKNOWN;
+        return fromStructuredDescription(rules, description);
+    }
+
+    private static StatusSemantic fromSamsungJd(
+            ExpressStatusLabels rules, String description, String raw) {
+        String cleanRaw = raw == null ? "" : raw.trim();
+        String cleanDesc = description == null ? "" : description.trim();
+        if (!cleanRaw.isEmpty() && rules.samsungJdStatusAlias(cleanRaw) == StatusSemantic.SHIPPED) {
+            return StatusSemantic.SHIPPED;
+        }
+        StatusSemantic descriptor = rules.samsungDescriptorOverride(cleanRaw, cleanDesc);
+        if (descriptor != null) return descriptor;
+        String illegal = rules.samsungJdDescriptorStatus();
+        if (!illegal.isEmpty() && illegal.equals(cleanRaw.toUpperCase(Locale.ROOT))) {
+            if (rules.samsungJdPreservedDescription(cleanDesc)) {
+                StatusSemantic alias = rules.samsungJdStatusAlias(cleanDesc);
+                if (alias != null) return alias;
+                StatusSemantic preserved = rules.code("structuredDescriptions", cleanDesc);
+                if (preserved != null) return preserved;
+            }
+            StatusSemantic alias = rules.samsungJdStatusAlias(cleanDesc);
+            if (alias != null
+                    && !rules.samsungJdOrderStageSemantic(alias)
+                    && alias != StatusSemantic.DANGER) {
+                return alias;
+            }
+        }
+        StatusSemantic structured = fromSamsung(rules, cleanDesc, cleanRaw);
+        if (structured == StatusSemantic.UNKNOWN
+                && cleanRaw.isEmpty()
+                && rules.samsungJdStatusAlias(cleanDesc) == StatusSemantic.PICKED) {
+            return StatusSemantic.PICKED;
+        }
+        return structured;
+    }
+
+    private static StatusSemantic fromStructuredDescription(
+            ExpressStatusLabels rules, String description) {
+        StatusSemantic ruled = rules.code("structuredDescriptions", description);
+        if (ruled != null) return ruled;
+        return nonNull(rules.code("jtLabels", description));
+    }
+
+    private static StatusSemantic meizuStructuredSemantic(
+            ExpressStatusLabels rules, JSONObject row) {
+        if (row == null) return StatusSemantic.UNKNOWN;
+        StatusSemantic result = StatusSemantic.UNKNOWN;
+        String firstDangerCode = "";
+        for (String field : MEIZU_COARSE_FIELDS) {
+            Object raw = row.opt(field);
+            if (!(raw instanceof String)) continue;
+            String value = (String) raw;
+            StatusSemantic candidate = meizuExactCoarseSemantic(rules, value);
+            if (candidate == StatusSemantic.UNKNOWN) continue;
+            if (result != StatusSemantic.UNKNOWN && candidate != result) {
+                return StatusSemantic.UNKNOWN;
+            }
+            result = candidate;
+            if (candidate == StatusSemantic.DANGER && firstDangerCode.isEmpty()) {
+                firstDangerCode = value;
+            }
+        }
+        if (result == StatusSemantic.DANGER && "FAILED".equals(firstDangerCode)) {
+            String desc = meizuDescription(row);
+            if ("清关中".equals(desc) || "待清关".equals(desc) || "已清关".equals(desc)) {
+                return StatusSemantic.TRANSIT;
+            }
+        }
+        return result;
+    }
+
+    private static StatusSemantic meizuExactCoarseSemantic(
+            ExpressStatusLabels rules, String value) {
+        if (value == null || !value.equals(value.trim())) return StatusSemantic.UNKNOWN;
+        StatusSemantic ruled = rules.codeCaseSensitive("storedCodes", value);
+        if (ruled == null) return StatusSemantic.UNKNOWN;
+        if (rules.subtypePriority(ruled, value) > 0) return StatusSemantic.UNKNOWN;
+        return ruled;
+    }
+
+    private static String meizuDescription(JSONObject row) {
+        for (String field : MEIZU_DESCRIPTION_FIELDS) {
+            Object raw = row.opt(field);
+            if (!(raw instanceof String)) continue;
+            String trimmed = ((String) raw).trim();
+            if (!trimmed.isEmpty()) return trimmed;
+        }
+        return "";
+    }
+
+    private static String canonicalTaggedSource(String tagged) {
+        switch (tagged) {
+            case LENOVO_PUBQUERY_STATUS_SOURCE:
+            case "v4_query":
+            case "interface4":
+                return "v4";
+            case "meizu":
+            case "meizu_picker":
+            case "v6_picker":
+            case "v6_query":
+            case "interface6":
+                return MEIZU_SCHEMA;
+            case "interface5":
+            case "i5-jd":
+            case "v5_query":
+                return "v5";
+            case "interface1":
+            case "v1_query":
+                return "v1";
+            case "interface2":
+            case "v2_query":
+                return "v2";
+            case "interface3":
+            case "v3_query":
+                return "v3";
+            default:
+                return tagged;
+        }
+    }
+
+    private static String normalizeInterfaceId(String raw) {
+        switch (raw) {
+            case "interface1":
+            case "v1_query":
+                return "v1";
+            case "interface2":
+            case "v2_query":
+                return "v2";
+            case "interface3":
+            case "v3_query":
+                return "v3";
+            case "interface4":
+            case "v4_query":
+            case "v4_public":
+            case LENOVO_PUBQUERY_STATUS_SOURCE:
+                return "v4";
+            case "interface5":
+            case "i5-jd":
+            case "v5_query":
+                return "v5";
+            case "interface6":
+            case "v6_picker":
+            case "v6_query":
+            case "meizu":
+            case "meizu_picker":
+                return "v6";
+            default:
+                return raw;
+        }
+    }
+
+    private static NodeProjection packetProjectionFromTracks(String tracksJson) {
+        NodeProjection selected = null;
+        try {
+            JSONArray tracks = new JSONArray(cleanJson(tracksJson));
+            for (int index = 0; index < tracks.length(); index++) {
+                JSONObject row = tracks.optJSONObject(index);
+                if (row == null) continue;
+                NodeProjection value = readProjection(row.optJSONObject(PACKET_NORMALIZED_FIELD));
+                if (value != null
+                        && (selected == null
+                        || value.eventAtMs > selected.eventAtMs
+                        || (value.semantic == selected.semantic
+                        && value.priority > selected.priority))) {
+                    selected = value;
+                }
+            }
+        } catch (Exception ignored) {
+            // Invalid historical JSON has no packet projection.
+        }
+        return selected;
+    }
+
+    private static NodeProjection nodeEvidence(JSONObject row) {
+        NodeProjection value = readProjection(row == null ? null : row.optJSONObject("normalizedStatus"));
+        return value == null || (!value.structured && value.code.isEmpty()) ? null : value;
+    }
+
+    private static NodeProjection readProjection(JSONObject value) {
+        if (value == null || value.optInt("version", 0) != 1) return null;
+        StatusSemantic semantic;
+        try {
+            semantic = StatusSemantic.valueOf(value.optString("semantic", "UNKNOWN"));
+        } catch (IllegalArgumentException ignored) {
+            semantic = StatusSemantic.UNKNOWN;
+        }
+        return new NodeProjection(
+                semantic,
+                value.optString("code", ""),
+                value.optInt("priority", 0),
+                value.optLong("eventAtMs", 0L),
+                value.optBoolean("structured", false),
+                value);
+    }
+
+    static String usableStructuredValue(JSONObject row, String key) {
+        if (row == null || !(row.opt(key) instanceof String)) return "";
+        String value = normalizePresentation((String) row.opt(key));
+        return hasNonWhitespace(value) ? value : "";
+    }
+
+    private static String normalizePresentation(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(raw.length());
+        for (int index = 0; index < raw.length(); index++) {
+            char ch = raw.charAt(index);
+            if (ch == '\u200B' || ch == '\u200C' || ch == '\u200D' || ch == '\uFEFF') continue;
+            if (ch == '\u00A0' || ch == '\u3000') {
+                out.append(' ');
+            } else {
+                out.append(ch);
+            }
+        }
+        return out.toString().trim();
+    }
+
+    private static String compactWhitespace(String raw) {
+        String normalized = normalizePresentation(raw);
+        if (normalized.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(normalized.length());
+        boolean previousSpace = false;
+        for (int index = 0; index < normalized.length(); index++) {
+            char ch = normalized.charAt(index);
+            if (Character.isWhitespace(ch)) {
+                if (!previousSpace) {
+                    out.append(' ');
+                    previousSpace = true;
+                }
+            } else {
+                out.append(ch);
+                previousSpace = false;
+            }
+        }
+        return out.toString().trim();
+    }
+
+    private static boolean hasNonWhitespace(String value) {
+        for (int index = 0; index < value.length(); index++) {
+            if (!Character.isWhitespace(value.charAt(index))) return true;
+        }
+        return false;
+    }
+
+    private static boolean isAsciiToken(String value) {
+        for (int index = 0; index < value.length(); index++) {
+            if (value.charAt(index) > 0x7F) return false;
+        }
+        return true;
+    }
+
+    private static StatusSemantic nonNull(StatusSemantic value) {
+        return value == null ? StatusSemantic.UNKNOWN : value;
+    }
+
+    private static String cleanJson(String value) {
+        return value == null || value.trim().isEmpty() ? "[]" : value;
+    }
+}

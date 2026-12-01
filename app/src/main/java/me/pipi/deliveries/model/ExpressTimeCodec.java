@@ -116,6 +116,11 @@ public final class ExpressTimeCodec {
         return value < 100_000_000_000L ? value * 1000L : value;
     }
 
+    /** Parses serialized provider timeline text without accepting an epoch-looking String. */
+    public static long parseTrackTime(String raw) {
+        return Math.max(0L, parse(raw));
+    }
+
     public static long parse(String raw) {
         String value = raw == null ? "" : raw.trim();
         int length = value.length();

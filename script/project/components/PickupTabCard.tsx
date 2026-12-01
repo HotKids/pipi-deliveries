@@ -190,81 +190,100 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
 }) {
   const [appearance, setAppearance] = useState(0);
   const [atlas, setAtlas] = useState(playback ? cachedArtworkAtlas(playback.path) : undefined);
+  const [playbackScheduled, setPlaybackScheduled] = useState(false);
   const [playbackReady, setPlaybackReady] = useState(false);
   const [canvasHandedOff, setCanvasHandedOff] = useState(false);
   const hasAppeared = useRef(false);
-  const visible = useRef(playOnMount);
+  const mounted = useRef(true);
+  const playbackReadyRef = useRef(false);
+  playbackReadyRef.current = playbackReady;
   const startTimer = useRef<number | undefined>(undefined);
   const playbackGeneration = useRef(0);
   const cancelPlaybackStart = () => {
     playbackGeneration.current += 1;
     if (startTimer.current !== undefined) clearTimeout(startTimer.current);
     startTimer.current = undefined;
+    if (mounted.current) setPlaybackScheduled(false);
   };
   function startPlayback(immediate = false) {
     if (!playback) return;
     if (startTimer.current !== undefined) {
       if (!immediate) return;
       cancelPlaybackStart();
+    } else if (!immediate && playbackReadyRef.current) {
+      return;
     }
     const generation = ++playbackGeneration.current;
     const begin = () => {
       startTimer.current = undefined;
-      if (!visible.current || generation !== playbackGeneration.current) return;
+      if (!mounted.current || generation !== playbackGeneration.current) return;
       const activate = (loadedAtlas: UIImage | null) => {
-        if (!visible.current || generation !== playbackGeneration.current) return;
+        if (!mounted.current || generation !== playbackGeneration.current) return;
         setAtlas(loadedAtlas);
-        if (!loadedAtlas) return;
+        setPlaybackScheduled(false);
+        if (!loadedAtlas) {
+          setPlaybackReady(false);
+          return;
+        }
         setCanvasHandedOff(false);
         if (hasAppeared.current) setAppearance((visit) => visit + 1);
         hasAppeared.current = true;
+        playbackReadyRef.current = true;
         setPlaybackReady(true);
       };
       const warm = cachedArtworkAtlas(playback.path);
       if (warm !== undefined) activate(warm);
-      else void loadArtworkAtlas(playback.path).then(activate);
+      else {
+        setPlaybackScheduled(true);
+        void loadArtworkAtlas(playback.path).then(activate);
+      }
     };
     if (immediate) begin();
-    else startTimer.current = setTimeout(begin, PLAYBACK_START_DELAY_MS);
+    else {
+      setPlaybackScheduled(true);
+      startTimer.current = setTimeout(begin, PLAYBACK_START_DELAY_MS);
+    }
   }
   useEffect(() => {
-    if (playOnMount) visible.current = true;
+    mounted.current = true;
     return () => {
-      visible.current = false;
+      mounted.current = false;
       cancelPlaybackStart();
     };
-  }, [playOnMount]);
+  }, []);
   useEffect(() => {
     if (!autoPlay || !playback) {
       cancelPlaybackStart();
+      playbackReadyRef.current = false;
       setPlaybackReady(false);
       setCanvasHandedOff(false);
       return;
     }
-    if (visible.current) startPlayback();
+    startPlayback();
   }, [autoPlay, playback?.path]);
   useEffect(() => {
-    if (replayRequest > 0 && visible.current) startPlayback(true);
+    if (replayRequest > 0) startPlayback(true);
   }, [replayRequest]);
   const logo = bundledImage(logoAsset) ?? null;
   const showCanvas = Boolean(playbackReady && atlas && playback);
   const keepStaticUnderlay = !showCanvas || !canvasHandedOff;
   const still = keepStaticUnderlay ? bundledImage(baseAsset) : undefined;
-  const showStaticSticker = Boolean(logo && (!autoPlay || !playback || atlas === null));
+  const showStaticSticker = Boolean(logo && !showCanvas && (!playbackScheduled || atlas === null));
+  const handleAppear = !playOnMount ? () => {
+    if (autoPlay && playback) startPlayback();
+  } : undefined;
+  const handleDisappear = !playOnMount ? () => {
+    cancelPlaybackStart();
+    if (playback) {
+      playbackReadyRef.current = false;
+      setPlaybackReady(false);
+      setCanvasHandedOff(false);
+    }
+  } : undefined;
   return (
     <ZStack alignment="topLeading" frame={{ width: ART_WIDTH, height: ART_HEIGHT }}
-      onAppear={!playOnMount ? () => {
-        visible.current = true;
-        if (autoPlay && playback) startPlayback();
-      } : undefined}
-      onDisappear={!playOnMount ? () => {
-        visible.current = false;
-        cancelPlaybackStart();
-        if (playback) {
-          setPlaybackReady(false);
-          setCanvasHandedOff(false);
-        }
-      } : undefined}>
+      onAppear={handleAppear}
+      onDisappear={handleDisappear}>
       {keepStaticUnderlay ? (
         <ZStack alignment="topLeading">
           {still ? <Image image={still} resizable scaleToFit frame={{ width: ART_WIDTH, height: ART_HEIGHT }} /> : null}

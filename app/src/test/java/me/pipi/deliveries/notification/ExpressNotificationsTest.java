@@ -200,15 +200,21 @@ public final class ExpressNotificationsTest {
                 ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "v6_query", "",
                         "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"meizu\",\"logsiticsStatus\":\"SIGN\",\"status\":\"DELIVERING\"}]", t1)));
 
-        // 3. stateNum on a node is NOT a Pipi node field; v5 reads logisticsStatus (101..111) or empty-code structured description.
+        // 3. stateNum on a node is NOT a Pipi node field; v5 reads logisticsStatus (101..111) and falls back to structured description (Pipi StatusSemantic.fromXiaomi parity, P12-6).
         assertFalse("unscoped stateNum node field removed for Pipi parity",
                 ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
                         "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"stateNum\":\"107\"}]", t1)));
         assertTrue(ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
                 "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"logisticsStatus\":\"107\"}]", t1)));
-        assertFalse("non-empty unrecognized v5 logisticsStatus must not fall back to description",
+        assertTrue("unrecognized v5 logisticsStatus falls back to exact structured description like Pipi",
                 ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
                         "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"logisticsStatus\":\"999\",\"logisticsStatusDesc\":\"已签收\"}]", t1)));
+        assertFalse("ftime/logisticsGmtModified without time are NOT node event times in shared Pipi reader",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
+                        "[{\"ftime\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"logisticsStatus\":\"107\"}]", t1)));
+        assertTrue("Samsung JD ILLEGAL STATUS + 评价赢京豆 resolves from StatusLabelRulesJson v3JD",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("v3", "", "JD",
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"评价赢京豆\",\"logisticsStatus\":\"ILLEGAL STATUS\",\"logisticsStatusDesc\":\"评价赢京豆\"}]", t1)));
 
         // 4. Kuaidi100 event statusCode (3, 301..304): ONLY on _pipiStatusSource=kuaidi100, never on H5 or untagged manual rows.
         for (String code : new String[]{"3", "301", "302", "303", "304"}) {

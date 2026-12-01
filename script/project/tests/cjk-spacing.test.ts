@@ -20,7 +20,7 @@ type SpacingCase = Readonly<{
 }>;
 
 const fixture = JSON.parse(
-  readFileSync(new URL("../../../../tools/cjk_spacing_cases.json", import.meta.url), "utf8"),
+  readFileSync(new URL("./fixtures/cjk-spacing-cases.v1.json", import.meta.url), "utf8"),
 ) as { schemaVersion: number; cases: readonly SpacingCase[] };
 
 test("§6.11: formatCjkSpacing passes all 27 shared cjk_spacing_cases.json cases (including Extension B) and is idempotent", () => {
@@ -189,6 +189,139 @@ test("I11-6: carrier comparisons and stored pendingNotifications keep raw unspac
     await scheduleShipmentNotification(reconciled.pendingNotifications![0]!, Date.now() + 5_000);
     assert.equal(scheduledPayloads.length, 1);
     assert.equal(scheduledPayloads[0]?.title, "同城 1 号速递 1234 · 派送中");
+    assert.equal(scheduledPayloads[0]?.body, "快件已到达 B2 站派送中");
+  } finally {
+    if (prevNotification === undefined) delete (globalThis as Record<string, unknown>).Notification;
+    else Object.assign(globalThis, { Notification: prevNotification });
+    if (prevData === undefined) delete (globalThis as Record<string, unknown>).Data;
+    else Object.assign(globalThis, { Data: prevData });
+    if (prevScript === undefined) delete (globalThis as Record<string, unknown>).Script;
+    else Object.assign(globalThis, { Script: prevScript });
+  }
+});
+
+test("I12-4: 0.9.53-persisted pending notifications with already CJK-spaced carrier labels (e.g. 快递 100) deduplicate cleanly on upgrade to 0.9.55", async () => {
+  const t0 = Date.UTC(2026, 11, 1, 8, 0, 0);
+  const makeRow = (semantic: "TRANSIT" | "DELIVERY", detail: string, eventAtMs: number): Shipment => {
+    const timeline = {
+      provider: "v6_query" as const,
+      structuredStatus: true,
+      complete: true,
+      waybill: "KD9900005678",
+      courierCode: "kuaidi100",
+      companyName: "快递100",
+      semantic,
+      statusEventAtMs: eventAtMs,
+      latestTimeText: "2026-12-01 16:00:00",
+      latestDetail: detail,
+      tracks: [{ timeText: "2026-12-01 16:00:00", timeMs: eventAtMs, detail, statusCode: semantic, raw: {} }],
+      successAtMs: eventAtMs,
+    };
+    return {
+      identity: {
+        id: "waybill:KD9900005678",
+        waybill: "KD9900005678",
+        courierCode: "kuaidi100",
+        rawCourierCode: "kuaidi100",
+        companyName: "快递100",
+        manuallyAdded: true,
+        createdAtMs: t0 - 60_000,
+      },
+      timeline,
+      manualTimelines: [timeline],
+      updatedAtMs: eventAtMs,
+    };
+  };
+
+  const initial = saveState({ ...emptyState(), shipments: [makeRow("TRANSIT", "快件已到达A1分拨中心", t0)] }, t0);
+  const transitRow = initial.shipments[0]!;
+  const deliveryPkg = {
+    ...transitRow.timeline,
+    semantic: "DELIVERY" as const,
+    latestDetail: "快件已到达B2站派送中",
+    statusEventAtMs: t0 + 60_000,
+    tracks: [{ timeText: "2026-12-01 16:01:00", timeMs: t0 + 60_000, detail: "快件已到达B2站派送中", statusCode: "DELIVERY", raw: {} }],
+  };
+  const deliveryRow: Shipment = {
+    ...transitRow,
+    timeline: deliveryPkg,
+    manualTimelines: [deliveryPkg],
+    updatedAtMs: t0 + 60_000,
+  };
+
+  const generated = shipmentNotificationEvent(transitRow, deliveryRow);
+  assert.ok(generated);
+  assert.equal(generated.title, "快递100 5678 · 派送中");
+
+  // Simulate 0.9.53 persisted pending notification where title ("快递 100") and body ("B2 站") were stored CJK-spaced:
+  const pendingFrom0953: ShipmentNotificationEvent = {
+    id: "legacy-0953-spaced-pending-id",
+    batchId: "batch-0953",
+    shipmentId: deliveryRow.identity.id,
+    semantic: "DELIVERY",
+    title: "快递 100 5678 · 派送中",
+    body: "快件已到达 B2 站派送中",
+    iconName: generated.iconName,
+  };
+  const previous0953State = {
+    ...emptyState(),
+    revision: 8,
+    updatedAtMs: t0 + 60_000,
+    shipments: [deliveryRow],
+    pendingNotifications: [pendingFrom0953],
+  };
+
+  const reconciled = withSharedFileTransaction(() =>
+    saveState(
+      { ...previous0953State, shipments: [deliveryRow] },
+      t0 + 61_000,
+      {
+        notifyChanges: true,
+        context: {
+          batchId: "batch-0953",
+          previousById: new Map([[transitRow.identity.id, transitRow]]),
+        },
+      },
+      previous0953State,
+    ),
+  );
+
+  assert.equal(reconciled.pendingNotifications?.length, 1, "0.9.53 spaced pending notification is not duplicated");
+  assert.equal(
+    reconciled.pendingNotifications?.[0]?.id,
+    "legacy-0953-spaced-pending-id",
+    "0.9.53 spaced pending notification matches cleanly and preserves its original event id",
+  );
+  assert.equal(
+    reconciled.pendingNotifications?.[0]?.title,
+    "快递100 5678 · 派送中",
+    "reconciled pending notification normalizes persisted title to raw unspaced carrier name",
+  );
+  assert.equal(
+    reconciled.pendingNotifications?.[0]?.body,
+    "快件已到达B2站派送中",
+    "reconciled pending notification normalizes persisted body to raw text",
+  );
+
+  // Scheduling still applies CJK spacing once (idempotent) at the native notification boundary:
+  const scheduledPayloads: Array<{ title?: string; body?: string }> = [];
+  const prevNotification = (globalThis as Record<string, unknown>).Notification;
+  const prevData = (globalThis as Record<string, unknown>).Data;
+  const prevScript = (globalThis as Record<string, unknown>).Script;
+  Object.assign(globalThis, {
+    Notification: {
+      schedule: async (req: { title?: string; body?: string }) => {
+        scheduledPayloads.push(req);
+        return true;
+      },
+    },
+    Data: { fromFile: () => null },
+    Script: { directory: "/synthetic", name: "Pipi", createRunSingleURLScheme: () => "scripting://pipi" },
+  });
+  try {
+    await scheduleShipmentNotification(reconciled.pendingNotifications![0]!, Date.now() + 5_000);
+    assert.equal(scheduledPayloads.length, 1);
+    assert.equal(scheduledPayloads[0]?.title, "快递 100 5678 · 派送中");
     assert.equal(scheduledPayloads[0]?.body, "快件已到达 B2 站派送中");
   } finally {
     if (prevNotification === undefined) delete (globalThis as Record<string, unknown>).Notification;
