@@ -8,9 +8,9 @@
  */
 
 const CJK_TO_ASCII_ALNUM_RE =
-  /([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])([A-Za-z0-9])/g
+  /([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u{20000}-\u{323af}])([A-Za-z0-9])/gu
 const ASCII_ALNUM_TO_CJK_RE =
-  /([A-Za-z0-9])([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff])/g
+  /([A-Za-z0-9])([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u{20000}-\u{323af}])/gu
 
 export function formatCjkSpacing(text: string | null | undefined): string {
   if (!text || text.length < 2) return text ?? ""

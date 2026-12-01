@@ -130,6 +130,7 @@ export interface PickupRuntime {
   readonly ttlSeconds: number
   readonly genericBrandId: string
   readonly genericBrandName: string
+  readonly genericNameByCategory: Readonly<Record<string, string>>
   readonly brands: readonly PickupBrandRule[]
   readonly brandsById: ReadonlyMap<string, PickupBrandRule>
   readonly appRules: readonly PickupAppRule[]
@@ -203,6 +204,7 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
   const unknownBrand = objectField(root, "unknownBrandDefaults")
   const genericBrandId = stringAt(unknownBrand, "genericId")
   const genericBrandName = stringAt(unknownBrand, "genericName")
+  const genericNameByCategory = genericNameMap(unknownBrand)
 
   const brands = arrayAt(root, "brands").map((entry, index) => {
     const brand = objectAt(entry, `brands[${index}]`)
@@ -263,7 +265,7 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
   const falsePositiveGuards = stringsAt(
     objectField(root, "brandFalsePositiveGuards"),
     "labels",
-  )
+  ).sort((left, right) => right.length - left.length)
 
   const codeBrandRules: PickupCodeBrandRule[] = []
   arrayAt(objectField(root, "brandFromCode"), "rules").forEach((entry, index) => {
@@ -324,6 +326,7 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
     ttlSeconds,
     genericBrandId,
     genericBrandName,
+    genericNameByCategory,
     brands,
     brandsById,
     appRules,
@@ -468,6 +471,18 @@ function categoryKeywordMap(unknownBrand: JsonObject): ReadonlyMap<string, reado
     ["tea", stringsAt(source, "tea")],
     ["catering", stringsAt(source, "catering")],
   ])
+}
+
+function genericNameMap(unknownBrand: JsonObject): Readonly<Record<string, string>> {
+  const raw = unknownBrand.genericNameByCategory
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return Object.freeze({})
+  const result: Record<string, string> = {}
+  for (const [key, value] of Object.entries(raw as JsonObject)) {
+    const category = key.trim()
+    const name = optionalString(value)
+    if (category && name) result[category] = name
+  }
+  return Object.freeze(result)
 }
 
 function wordMap(source: unknown, brands: ReadonlyMap<string, PickupBrandRule>): ReadonlyMap<string, string> {

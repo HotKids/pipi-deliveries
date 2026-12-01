@@ -1399,7 +1399,14 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
       visionResult: "throw",
       qrCodeValue: "a1234567AA0=",
     });
-    assert.equal(ruixingThrowWithQrOnly.savedObservations.length, 0, "A2: Ruixing without local OCR lines does not bypass local pickup parser");
+    assert.equal(ruixingThrowWithQrOnly.savedObservations.length, 0, "A2: Ruixing when Vision throws does not bypass local pickup parser");
+
+    const ruixingEmptyWithQr = await runShortcutOnline({
+      onlineFields: { brand: "瑞幸咖啡", pickupCode: "949", merchantName: "万丰海岸城店", productName: "生椰拿铁" },
+      visionResult: "empty",
+      qrCodeValue: "a1234567AA0=",
+    });
+    assert.equal(ruixingEmptyWithQr.savedObservations.length, 0, "A2: Ruixing when Vision returns 0 lines does not bypass local pickup parser");
 
     const ruixingValidLocalAndQr = await runShortcutOnline({
       onlineFields: { brand: "瑞幸咖啡", pickupCode: "949", merchantName: "万丰海岸城店", productName: "生椰拿铁" },

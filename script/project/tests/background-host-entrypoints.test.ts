@@ -449,6 +449,7 @@ function screenshotRuntime(mode: "new" | "known" | "partial" | "phone" | "empty"
       target: { shipmentId: shipment.identity.id, waybill: track, waybillGeneration: 0 },
       code: screenshotLookup.pickup!.code, location: "示例驿站",
     },
+    canonicalCarrierName: () => "中通快递",
     carrierDisplayName: () => "中通快递",
     saveRecognizedShipmentPickup: (_shipment: unknown, lookup: ParcelLookup) => {
       assert.equal(lookup.pickup?.code, expectedLookup.pickup?.code);

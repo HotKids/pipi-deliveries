@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "id": "unbranded_coffee_geisha",
+      "code": "E2040",
+      "product": "瑰夏COMBO",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "unbranded_coffee_latte",
+      "code": "A2040",
+      "product": "生椰拿铁",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "unbranded_tea_fruit",
+      "code": "A2041",
+      "product": "满杯百香果茶",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "奶茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "unbranded_tea_oolong",
+      "code": "A2042",
+      "product": "白桃乌龙",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "奶茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "unbranded_catering_generic",
+      "code": "A2043",
+      "product": "香辣鸡腿堡",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "取餐码",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "keyword_peets_pifenqun",
+      "code": "T6011",
+      "product": "意式红心苹果美式",
+      "context": "订单详情\n取餐码\n备餐中\n加入皮粉群 领饮品买一赠一劵",
+      "expectedBrandId": "peetscoffee",
+      "expectedBrandName": "Peets",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "loyalty_chabaidao_pandacoin",
+      "code": "A2044",
+      "product": "杨枝甘露",
+      "context": "订单详情\n取餐码\n备餐中\n熊猫币",
+      "expectedBrandId": "chabaidao",
+      "expectedBrandName": "茶百道",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "keyword_chagee",
+      "code": "A2045",
+      "product": "伯牙绝弦",
+      "context": "订单详情\n取餐码\n备餐中\n霸王茶姬",
+      "expectedBrandId": "bawangchaji",
+      "expectedBrandName": "霸王茶姬",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "guard_false_positive_sixicha",
+      "code": "A2046",
+      "product": "白桃乌龙",
+      "context": "订单详情\n取餐码\n备餐中\n四喜茶",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "奶茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "guard_false_positive_quchashan",
+      "code": "A2047",
+      "product": "香辣鸡腿堡",
+      "context": "订单详情\n取餐码\n备餐中\n来去茶山上",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "取餐码",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "guard_false_positive_yongxingshuo",
+      "code": "A2048",
+      "product": "美式咖啡",
+      "context": "订单详情\n取餐码\n备餐中\n用星说 星巴克",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    }
+  ]
+}

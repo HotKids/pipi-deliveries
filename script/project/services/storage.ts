@@ -7,6 +7,7 @@
  * - **跨端对等文件**：Pipi `ExpressRepository.java`、Lite `ExpressRepository.java`、Bot `pipi-bot/bot/business_records.py`。
  */
 import { Path } from "scripting";
+import { formatCjkSpacing } from "./cjk-spacing";
 import { statusProjectionFields } from "./worker-status";
 import { replayPendingShipmentNotifications } from "./notifications";
 import { sharedCommitSequence, sharedData, sharedStateText, publishSharedData, withSharedFileTransaction, SharedCommitConflict, prefetchSharedStateFiles, type PrefetchedStateFiles } from "./shared-file-transaction";
@@ -3633,9 +3634,13 @@ function saveStateAndPrune(
         // Only retain this round's still-pending obligation; never recreate it.
         events.push(...(next.pendingNotifications || []).filter((pending) =>
           pending.batchId === context.batchId && pending.shipmentId === shipment.identity.id
-        ).map((pending) => pending.title === event.title && pending.body === event.body &&
+        ).map((pending) =>
+          (pending.title === event.title || formatCjkSpacing(pending.title) === formatCjkSpacing(event.title)) &&
+            (pending.body === event.body || formatCjkSpacing(pending.body) === formatCjkSpacing(event.body)) &&
             pending.semantic === event.semantic && pending.iconName === event.iconName
-          ? pending
+          ? (pending.title === event.title && pending.body === event.body
+            ? pending
+            : { ...pending, title: event.title, body: event.body })
           : { ...pending, ...event, id: checksum({ revision: next.revision, event }) })
           .map((pending) => withCarrierHold(pending, hold)));
         if (!hold) freshEventShipmentIds.add(shipment.identity.id);

@@ -572,6 +572,16 @@ export function resetJdEstimateCooldownsForTests(): void {
   jdOrderEstimateAttempts.clear();
 }
 
+export function isJdOrderEstimateCoolingDown(orderId: string, generation: string, now = Date.now()): boolean {
+  if (!orderId) return false;
+  const prevAttempt = jdOrderEstimateAttempts.get(orderId);
+  return Boolean(
+    prevAttempt &&
+    prevAttempt.generation === generation &&
+    now - prevAttempt.atMs < JD_ESTIMATE_ORDER_COOLDOWN_MS,
+  );
+}
+
 export function missingJdDeliveryEstimate(shipment: Shipment, now = Date.now()): boolean {
   if (!deliveryEstimateApplies(shipment)) return false;
   const identityEstimate = (shipment.identity as { deliveryEstimate?: unknown }).deliveryEstimate;
@@ -922,18 +932,19 @@ export async function fetchJdParcels(
           ? associatedWaybill && missingEstimate.has(associatedWaybill)
           : missingEstimate.size > 0 && activeState,
       );
-      const prevAttempt = jdOrderEstimateAttempts.get(order);
       const estimateCooledDown =
         Boolean(options?.bypassEstimateCooldown) ||
-        !prevAttempt ||
-        prevAttempt.generation !== session.generation ||
-        Date.now() - prevAttempt.atMs >= JD_ESTIMATE_ORDER_COOLDOWN_MS;
+        !isJdOrderEstimateCoolingDown(order, session.generation, Date.now());
+      const effectiveNeedsTitle = needsTitle && estimateCooledDown;
       const needsEstimate =
         wantsEstimate &&
         estimateDetailReads < JD_ESTIMATE_READS_PER_ROUND_CAP &&
         estimateCooledDown;
-      if (!needsTitle && !needsWaitingCode && !needsEstimate) continue;
-      const estimateOnly = needsEstimate && !needsTitle && !needsWaitingCode;
+      if (!effectiveNeedsTitle && !needsWaitingCode && !needsEstimate) continue;
+      const estimateOnly = needsEstimate && !effectiveNeedsTitle && !needsWaitingCode;
+      if (!needsWaitingCode) {
+        jdOrderEstimateAttempts.set(order, { generation: session.generation, atMs: Date.now() });
+      }
       if (estimateOnly) {
         estimateDetailReads += 1;
       }
@@ -952,9 +963,6 @@ export async function fetchJdParcels(
       });
       const waybill = normalizeWaybill(cleanScalarText(match.waybill));
       if (!waybill) continue;
-      if (estimateOnly) {
-        jdOrderEstimateAttempts.set(order, { generation: session.generation, atMs: Date.now() });
-      }
       completedDetailOrders.add(order);
       const parcelTitle = associated && associatedWaybill === waybill && !title ? productTitle(match.title) : "";
       const parcelEstimate = missingEstimate.has(waybill) ? resolveJdParcelEstimate(match, Date.now()) : "";

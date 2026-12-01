@@ -118,11 +118,13 @@ function chinaDay(time: number): number {
 const ESTIMATE_WEEKDAY_PART = "(?:\\s*[（(]?(?:周|星期)[一二三四五六日天][)）]?)?";
 const ESTIMATE_NON_DATE_UNIT_PART =
   "(?:天|日|小时|时|点|分钟|分|秒|周|个?工作日|个?自然日)";
+const ESTIMATE_NON_DATE_UNIT_NO_RI =
+  "(?:天|小时|时|点|分钟|分|秒|周|个?工作日|个?自然日)";
 const ESTIMATE_DAY_RE = new RegExp(
   `(?<rel>今天|今日|明天|明日|次日|后天|今(?=\\s*[-~～至到—–])|(?<=[-~～至到—–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
     `|(?<![:\\d])(?:(?<ryr>\\d{4})\\s*[年/-]\\s*)?(?<rmo>\\d{1,2})\\s*月\\s*(?<rd1>\\d{1,2})\\s*[日号]?${ESTIMATE_WEEKDAY_PART}\\s*[-~～至到—–]\\s*(?<rd2>\\d{1,2})\\s*[日号]${ESTIMATE_WEEKDAY_PART}` +
-    `|(?<![:\\d])(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d]))(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
-    `|(?<![:\\d])(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_PART})|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_PART})|\\.(?<pd>\\d{1,2})(?![:\\d.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})`,
+    `|(?<![:\\d])(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d])(?:\\s*[日号])?)(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
+    `|(?<![:\\d])(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})`,
   "g",
 );
 const ESTIMATE_UNDATED_BEFORE_RE =
@@ -180,12 +182,12 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
     const arrival = resolveMonthDay(groups.yyr, Number(groups.ymo), Number(groups.yd1 || groups.yd2), observed);
     return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
   }
-  const arrival = resolveMonthDay(
-    undefined,
-    Number(groups.mo),
-    Number(groups.md || groups.sd || groups.dd || groups.pd),
-    observed,
-  );
+  const month = Number(groups.mo);
+  const date = Number(groups.md || groups.sd || groups.dd || groups.pd);
+  if (groups.dd && groups.dri && month >= 1 && month <= 7 && date >= 1 && date <= 7 && month < date) {
+    return null;
+  }
+  const arrival = resolveMonthDay(undefined, month, date, observed);
   return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
 }
 

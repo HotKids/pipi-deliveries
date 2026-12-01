@@ -92,9 +92,9 @@ public final class ExpressNotificationsTest {
                 deliveringParcel, deliveringOrder));
         assertFalse(ExpressNotifications.shouldPostStatusChange(deliveringParcel, deliveringOrder));
 
-        ExpressItem signedParcel = parcel(StatusSemantic.COMPLETED, "INTERFACE5", "CaiNiao", "",
+        ExpressItem signedParcel = structuredParcel(StatusSemantic.COMPLETED, "INTERFACE5", "CaiNiao", "",
                 "您的快件已签收，签收人：家门口", 1_789_560_318_000L);
-        ExpressItem signedOrder = parcel(StatusSemantic.COMPLETED, "I5-JD", "JingDong", "YT1234567897051",
+        ExpressItem signedOrder = structuredParcel(StatusSemantic.COMPLETED, "I5-JD", "JingDong", "YT1234567897051",
                 "您的包裹已送货上门，放至家门口", 1_789_819_522_000L);
         assertTrue(ExpressNotifications.isFrozenSigned(signedParcel));
         assertTrue(ExpressNotifications.isFrozenSigned(signedParcel, signedOrder));
@@ -107,7 +107,7 @@ public final class ExpressNotificationsTest {
         // COMPLETED -> DANGER / WAITING_PICKUP / DELIVERY must notify normally!
         for (StatusSemantic next : new StatusSemantic[]{
                 StatusSemantic.DANGER, StatusSemantic.WAITING_PICKUP, StatusSemantic.DELIVERY}) {
-            ExpressItem transitioned = parcel(next, "I5-JD", "JingDong", "YT1234567897051",
+            ExpressItem transitioned = structuredParcel(next, "I5-JD", "JingDong", "YT1234567897051",
                     "包裹状态更新：" + next.label, 1_789_819_522_000L);
             assertFalse(ExpressNotifications.isFrozenSigned(signedParcel, transitioned));
             assertTrue("Expected COMPLETED -> " + next + " to notify via shouldPostUpdate",
@@ -116,14 +116,13 @@ public final class ExpressNotificationsTest {
                     ExpressNotifications.shouldPostStatusChange(signedParcel, transitioned));
         }
 
-        // L10-1: Prose-inferred account-order completion stored in Lite writes "已签收" into
-        // statusDescription (ExpressQueryResult:159, ExpressRepository:5755) while structured status
-        // is absent — it must NOT freeze!
-        ExpressItem proseAccountCompleted = new ExpressItem(
-                9L, "", "3630448013820579", "YTO", "圆通速递", StatusSemantic.COMPLETED,
-                StatusSemantic.COMPLETED.label, "您的订单已签收", "2026-09-19 19:00:00", "[]", "", "I5-JD", "",
-                1_789_560_318_000L, 1_789_560_318_000L, "I5-JD", "", "v5", "",
-                false, "YT1234567897051", "圆通速递", "[]", "JingDong");
+        // L10-1 + L11-1: parcel() does NOT default to structured; prose-inferred account-order
+        // completion stored in Lite writes "已签收" into statusDescription (ExpressQueryResult:159,
+        // ExpressRepository:5755) while structured status is absent — it must NOT freeze!
+        ExpressItem proseAccountCompleted = parcel(StatusSemantic.COMPLETED, "I5-JD", "JingDong",
+                "YT1234567897051", "您的订单已签收", 1_789_560_318_000L);
+        assertFalse(proseAccountCompleted.sourceStatusStructured);
+        assertFalse(proseAccountCompleted.statusStructured);
         assertEquals("已签收", proseAccountCompleted.statusDescription);
         assertFalse(ExpressNotifications.hasStructuredCompletedStatus(proseAccountCompleted));
         assertFalse(ExpressNotifications.isFrozenSigned(proseAccountCompleted));
@@ -168,8 +167,93 @@ public final class ExpressNotificationsTest {
         return new ExpressItem(1L, "", waybill, "YTO", "圆通速递", semantic, semantic.label, detail,
                 "2026-09-19 20:05:22", "[]", "", owner, "", eventAt, eventAt, owner, "", "v5", "",
                 false, projectedWaybill, projectedWaybill.isEmpty() ? "" : "圆通速递", "[]",
-                sourceProvider)
-                .withSourceStatusStructured(semantic != StatusSemantic.UNKNOWN);
+                sourceProvider);
+    }
+
+    private static ExpressItem structuredParcel(StatusSemantic semantic, String owner,
+            String sourceProvider, String projectedWaybill, String detail, long eventAt) {
+        return parcel(semantic, owner, sourceProvider, projectedWaybill, detail, eventAt)
+                .withSourceStatusStructured(true);
+    }
+
+    @Test
+    public void rawTimelineNodeStructuredCompletionMatchesPipiRules() throws Exception {
+        long t1 = 1_789_819_000_000L;
+        // 1. JT H5: timed jtStatusLabel in jt_h5 counts; untimed, missing label, or newer non-signed does not.
+        assertTrue(ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "jt_h5", "",
+                "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"快件已签收\",\"_pipiStatusSource\":\"jt_h5\",\"jtStatusLabel\":\"已签收\"}]", t1)));
+        assertFalse("untimed JT node cannot freeze", ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "jt_h5", "",
+                "[{\"time\":\"\",\"context\":\"快件已签收\",\"_pipiStatusSource\":\"jt_h5\",\"jtStatusLabel\":\"已签收\"}]", t1)));
+        assertFalse("jt_h5 node without jtStatusLabel must not fall through to statusCode/desc",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "jt_h5", "",
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"快件已签收\",\"_pipiStatusSource\":\"jt_h5\",\"logisticsStatusDesc\":\"已签收\",\"statusCode\":\"3\"}]", t1)));
+
+        // 2. Meizu Online (meizu / v6_query / meizu_picker): coarse enum counts; description-only, statusCode-only, conflict, or customs FAILED->TRANSIT does not.
+        for (String tag : new String[]{"meizu", "v6_query", "meizu_picker", "v6_picker"}) {
+            assertTrue("tag=" + tag, ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "v6_query", "",
+                    "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"" + tag + "\",\"logsiticsStatus\":\"SIGN\"}]", t1)));
+        }
+        assertFalse("Meizu description-only is not structured evidence",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "v6_query", "",
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"meizu\",\"logisticsStatusDesc\":\"已签收\",\"statusCode\":\"3\"}]", t1)));
+        assertFalse("Meizu conflicting coarse fields resolve to UNKNOWN",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "v6_query", "",
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"meizu\",\"logsiticsStatus\":\"SIGN\",\"status\":\"DELIVERING\"}]", t1)));
+
+        // 3. stateNum on a node is NOT a Pipi node field; v5 reads logisticsStatus (101..111) or empty-code structured description.
+        assertFalse("unscoped stateNum node field removed for Pipi parity",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"stateNum\":\"107\"}]", t1)));
+        assertTrue(ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
+                "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"logisticsStatus\":\"107\"}]", t1)));
+        assertFalse("non-empty unrecognized v5 logisticsStatus must not fall back to description",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"logisticsStatus\":\"999\",\"logisticsStatusDesc\":\"已签收\"}]", t1)));
+
+        // 4. Kuaidi100 event statusCode (3, 301..304): ONLY on _pipiStatusSource=kuaidi100, never on H5 or untagged manual rows.
+        for (String code : new String[]{"3", "301", "302", "303", "304"}) {
+            assertTrue("k100 code=" + code, ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "kuaidi100", "",
+                    "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"签收\",\"_pipiStatusSource\":\"kuaidi100\",\"statusCode\":\"" + code + "\"}]", t1)));
+        }
+        for (String nonK100Api : new String[]{"", "k100_h5", "web", "jingdong_h5"}) {
+            String srcField = nonK100Api.isEmpty() ? "" : ",\"_pipiStatusSource\":\"" + nonK100Api + "\"";
+            assertFalse("non-API source=" + nonK100Api,
+                    ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", nonK100Api, "",
+                            "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"签收\",\"statusCode\":\"3\"" + srcField + "}]", t1)));
+        }
+
+        // 5. OPPO JD cancelled-SIGN tuple is CANCELLED, never COMPLETED.
+        assertFalse(ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("v2", "", "JD",
+                "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"订单取消完成\",\"_pipiStatusSource\":\"v2\",\"logisticsStatus\":\"SIGN\",\"logisticsStatusDesc\":\"已签收\"}]", t1)));
+
+        // 6. Ordering & ties: chronological array finds newest COMPLETED; newer prose-only node does not hide earlier structured COMPLETED;
+        //    newer structured DELIVERY overrides earlier COMPLETED; same-second conflicting tie fails closed.
+        assertTrue("chronological array selects newest timed structured node",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
+                        "[{\"time\":\"2026-09-19 09:00:00\",\"context\":\"已下单\",\"_pipiStatusSource\":\"v5\",\"logisticsStatus\":\"101\"},"
+                                + "{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"v5\",\"logisticsStatus\":\"107\"}]", t1)));
+        assertTrue("newer prose-only node does not mask structured COMPLETED",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
+                        "[{\"time\":\"2026-09-19 20:05:00\",\"context\":\"感谢使用圆通速递\",\"_pipiStatusSource\":\"v5\"},"
+                                + "{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"v5\",\"logisticsStatus\":\"107\"}]", t1)));
+        assertFalse("newer structured DELIVERY supersedes earlier COMPLETED",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"v5\",\"logisticsStatus\":\"107\"},"
+                                + "{\"time\":\"2026-09-19 21:00:00\",\"context\":\"再次派送\",\"_pipiStatusSource\":\"v5\",\"logisticsStatus\":\"105\"}]", t1)));
+        assertFalse("same-second conflicting tie fails closed",
+                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"v5\",\"logisticsStatus\":\"107\"},"
+                                + "{\"time\":\"2026-09-19 20:00:00\",\"context\":\"派送中\",\"_pipiStatusSource\":\"v5\",\"logisticsStatus\":\"105\"}]", t1)));
+    }
+
+    private static ExpressItem rawNodeItem(String owner, String manualProvider, String sourceProvider,
+            String tracksJson, long eventAt) {
+        return new ExpressItem(77L, "", "YT1234567897051", "YTO", "圆通速递",
+                StatusSemantic.COMPLETED, StatusSemantic.COMPLETED.label, "快件已签收",
+                "2026-09-19 20:00:00", tracksJson, "", owner, "", eventAt, eventAt,
+                owner, "", "", "", false, "", "", "[]", sourceProvider,
+                "MANUAL".equals(owner), manualProvider, manualProvider.isEmpty() ? 0L : eventAt,
+                StatusSemantic.COMPLETED, me.pipi.deliveries.model.CarrierNormalization.NONE, 0L);
     }
 
     /** 上一版没有事件时间时，同状态的全量重写不是新事件（Fold7 2026-09-05 15:30 六票已签收件）。 */

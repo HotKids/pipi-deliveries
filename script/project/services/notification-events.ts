@@ -1,5 +1,5 @@
 import type { Shipment, ShipmentNotificationEvent, StatusSemantic } from "../models";
-import { carrierDisplayName, courierIconName } from "./carrier-presentation";
+import { canonicalCarrierName, courierIconName } from "./carrier-presentation";
 import {
   normalizedProjectedWaybill,
   shipmentPresentationStatus,
@@ -20,7 +20,7 @@ function notificationTitle(shipment: Shipment): string {
     ? `${suffix} · ${presentation.text}`
     : presentation.text;
   // 跨端对齐裁决 #35: an empty carrier reads 「快递」 in the title (display only).
-  return `${carrierDisplayName(shipment.identity.companyName)} ${meta}`.trim();
+  return `${canonicalCarrierName(shipment.identity.companyName)} ${meta}`.trim();
 }
 
 /**

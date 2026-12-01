@@ -37,6 +37,8 @@ import {
 } from "../services/platform-accounts";
 import {
   STATION_IDENTITY_CHOICES,
+  STATION_IDENTITY_FOOTER_TEXT,
+  STATION_IDENTITY_SECTION_TITLE,
   onStationIdentitySettingsChanged,
   readStationIdentitySettings,
   setStationIdentityEnabled,
@@ -484,10 +486,10 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
         />
       </Section>
       <Section
-        header={<Text>管理身份码</Text>}
+        header={<Text>{STATION_IDENTITY_SECTION_TITLE}</Text>}
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            关闭后，身份码按钮不再显示对应驿站；都关闭时，快递页「待取」筛选显示查询按钮，「待取」页不显示身份码按钮。
+            {STATION_IDENTITY_FOOTER_TEXT}
           </Text>
         }
       >

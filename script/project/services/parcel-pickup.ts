@@ -1,6 +1,6 @@
 import type { ParcelHandoffRecord, PickupArtworkChoice, PickupArtworkChoices, PickupCodeRecord, PickupPlatform, Shipment } from "../models";
 import { formatCjkSpacing } from "./cjk-spacing";
-import { carrierDisplayName, courierIconName } from "./carrier-presentation";
+import { canonicalCarrierName, courierIconName } from "./carrier-presentation";
 import { parcelArtworkCarrierUnmatched } from "./carrier-gate";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { normalizeWaybill, shipmentPresentationStatus, waybillSuffix } from "./status";
@@ -263,7 +263,7 @@ export function parcelActivityContent(shipment: Shipment): ParcelActivityContent
   if (!waybill || waybill !== displayWaybill(shipment) || pickup.waybillGeneration !== waybillGeneration) {
     return null;
   }
-  const carrier = carrierDisplayName(shipment.identity.companyName);
+  const carrier = canonicalCarrierName(shipment.identity.companyName);
   const unknownCarrier = parcelArtworkCarrierUnmatched(shipment);
   const carrierIcon = unknownCarrier ? "default" : courierIconName(shipment.identity.courierCode, shipment.identity.companyName);
   return {

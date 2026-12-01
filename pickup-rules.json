@@ -3892,7 +3892,12 @@
       "notificationFallbackColor": "#2D2D30"
     },
     "genericId": "pickup",
-    "genericName": "取餐码"
+    "genericName": "取餐码",
+    "genericNameByCategory": {
+      "coffee": "咖啡",
+      "tea": "奶茶",
+      "catering": "取餐码"
+    }
   },
   "hotColdKeywords": {
     "_algorithm": "① 先从规格文本中剥离商品名（含全半角括号、®™变体及剥掉末尾括号规格后缀后的商品名主干）与 ingredient_strip 配料/品类词（含冰/冻字但不表温度）② 再将 cold/hot 关键字按长度降序在剩余规格文本中匹配并消费已命中片段（使「常温」命中冷饮后不再误触子串「温」）③ 冷热同时命中或均未命中 → 判未知（数据不记冷热，不回退看商品名；卡片与通知按 defaultTemperature 默认画冷杯）",

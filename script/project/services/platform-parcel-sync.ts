@@ -9,7 +9,7 @@ import { CAINIAO_LIST_PARAMETERS, CAINIAO_RECIPIENT_LIST,
   fetchPddBoundPhoneTails, PlatformWireError, readCainiao, readCainiaoProfileNickname, readCainiaoSenderAppointments, readPdd } from "./platform-wire";
 import { cainiaoHandoffId, cainiaoHandoffs, cainiaoRecipientParcels, pddPickupParcels, pddTimelineFromTraces, type PlatformParcel } from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening, supportsCabinetOpening } from "./fengchao-account";
-import { fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, missingJdDeliveryEstimate } from "./platform-web-parcels";
+import { fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, isJdOrderEstimateCoolingDown, missingJdDeliveryEstimate } from "./platform-web-parcels";
 import { deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel } from "./platform-parcel-merge";
 import { projectionSceneActive } from "./projection-viewport";
 import { displayWaybill, selectShipmentTimeline } from "./shipment-policy";
@@ -89,6 +89,22 @@ export type PlatformSyncProgress = (platform: ExpressPlatform, running: boolean,
 type PlatformRefreshIssue = { platform: ExpressPlatform; reason: "expired" | "partial" | "failed" };
 type PlatformRefreshResult = { succeeded: number; failed: number; added: number; issues: PlatformRefreshIssue[] };
 
+function jdOrderIdFor(shipment: Shipment, allShipments: readonly Shipment[]): string {
+  if (shipment.identity.sourceProvider?.toLowerCase() === "jingdong") {
+    const directOrder = shipment.identity.accountOrder
+      ? (shipment.identity.orderId || shipment.identity.sourceId || "").trim()
+      : (shipment.identity.orderId || "").trim();
+    if (directOrder) return directOrder;
+  }
+  for (const attached of attachedProjectedOrders(allShipments, shipment)) {
+    if (attached.identity.accountOrder && attached.identity.sourceProvider?.toLowerCase() === "jingdong") {
+      const orderId = (attached.identity.orderId || attached.identity.sourceId || "").trim();
+      if (orderId) return orderId;
+    }
+  }
+  return "";
+}
+
 function jdOrderIdentityKey(shipment: Shipment, allShipments: readonly Shipment[]): string {
   if (shipment.identity.sourceProvider?.toLowerCase() === "jingdong") {
     const directOrder = shipment.identity.accountOrder
@@ -119,14 +135,86 @@ function sourceObservedKeysFor(
   allShipments: readonly Shipment[],
 ): string[] {
   if (platform === "jingdong") {
-    const idKey = jdOrderIdentityKey(shipment, allShipments);
-    const out = [`source:${idKey}`];
-    if (deliveryEstimateApplies(shipment)) {
-      out.push(`estimate:${idKey}`);
-    }
-    return out;
+    return [`source:${jdOrderIdentityKey(shipment, allShipments)}`];
   }
   return [`source:${shipmentLifecycleKey(shipment)}`];
+}
+
+function migrateJdObservedKeys(
+  keys: ReadonlySet<string>,
+  allShipments: readonly Shipment[],
+): { keys: Set<string>; migrated: boolean } {
+  let hasLegacy = false;
+  for (const key of keys) {
+    if (key.startsWith("source:[") || key.startsWith("estimate:")) {
+      hasLegacy = true;
+      break;
+    }
+  }
+  if (!hasLegacy) return { keys: new Set(keys), migrated: false };
+
+  const legacyIdCreated = new Map<string, Set<string>>();
+  for (const key of keys) {
+    if (!key.startsWith("source:[")) continue;
+    const rest = key.slice("source:".length);
+    const bracketClose = rest.lastIndexOf("]:");
+    const tupleText = bracketClose >= 0 ? rest.slice(0, bracketClose + 1) : rest;
+    try {
+      const parsed = JSON.parse(tupleText) as unknown;
+      if (Array.isArray(parsed) && typeof parsed[0] === "string" && typeof parsed[1] === "number") {
+        const pairKey = JSON.stringify([parsed[0], parsed[1]]);
+        let bucket = legacyIdCreated.get(pairKey);
+        if (!bucket) {
+          bucket = new Set<string>();
+          legacyIdCreated.set(pairKey, bucket);
+        }
+        bucket.add(key);
+      }
+    } catch {
+      /* ignore malformed legacy entry */
+    }
+  }
+
+  const next = new Set<string>();
+  let migrated = false;
+  for (const key of keys) {
+    if (key.startsWith("estimate:")) {
+      migrated = true;
+      continue;
+    }
+    next.add(key);
+  }
+
+  for (const shipment of allShipments) {
+    const attachedJd = attachedProjectedOrders(allShipments, shipment).filter(
+      (row) => row.identity.accountOrder && row.identity.sourceProvider?.toLowerCase() === "jingdong",
+    );
+    const isJd = shipment.identity.sourceProvider?.toLowerCase() === "jingdong" || attachedJd.length > 0;
+    if (!isJd) continue;
+
+    const candidates = [shipment, ...attachedJd];
+    let matchedLegacy = false;
+    for (const candidate of candidates) {
+      const exactLegacy = `source:${shipmentLifecycleKey(candidate)}:${normalizeWaybill(displayWaybill(candidate))}`;
+      if (next.has(exactLegacy)) {
+        next.delete(exactLegacy);
+        matchedLegacy = true;
+      }
+      const pairKey = JSON.stringify([candidate.identity.id, candidate.identity.createdAtMs]);
+      const matchedKeys = legacyIdCreated.get(pairKey);
+      if (matchedKeys) {
+        for (const legacyKey of matchedKeys) next.delete(legacyKey);
+        matchedLegacy = true;
+      }
+    }
+    if (matchedLegacy) {
+      const canonical = `source:${jdOrderIdentityKey(shipment, allShipments)}`;
+      next.add(canonical);
+      migrated = true;
+    }
+  }
+
+  return { keys: next, migrated };
 }
 
 function commitObservedKeys(
@@ -178,6 +266,13 @@ function scopeFor(
 ): ReadScope {
   const now = Date.now();
   let last = readObservedRows(platform);
+  if (platform === "jingdong" && last?.generation === session.generation) {
+    const migrated = migrateJdObservedKeys(last.keys, allShipments);
+    if (migrated.migrated) {
+      writeObservedRows(platform, session.generation, migrated.keys);
+      last = { generation: session.generation, keys: migrated.keys };
+    }
+  }
   if (!last && session.syncedAtMs) {
     const seeded = new Set<string>();
     for (const shipment of visible) {
@@ -200,6 +295,7 @@ function scopeFor(
   const keys = new Set<string>();
   const pickupKeys: string[] = [];
   const sourceKeysByShipment = new Map<Shipment, readonly string[]>();
+  const coolingDownJdShipments = new Set<Shipment>();
   let waiting = false;
   let jdMissingEstimate = false;
   for (const shipment of visible) {
@@ -215,8 +311,14 @@ function scopeFor(
       const shipmentKeys = sourceObservedKeysFor(platform, shipment, allShipments);
       for (const key of shipmentKeys) keys.add(key);
       sourceKeysByShipment.set(shipment, shipmentKeys);
-      if (platform === "jingdong" && deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now)) {
-        jdMissingEstimate = true;
+      if (platform === "jingdong") {
+        const coolingDown =
+          mode !== "manual" &&
+          isJdOrderEstimateCoolingDown(jdOrderIdFor(shipment, allShipments), session.generation, now);
+        if (coolingDown) coolingDownJdShipments.add(shipment);
+        if (!coolingDown && deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now)) {
+          jdMissingEstimate = true;
+        }
       }
     }
   }
@@ -231,8 +333,16 @@ function scopeFor(
     row.id.startsWith("cn-station:") && !row.completedAtMs);
   const recipients = mode === "manual" || waiting && (mode === "pull" || newKeys.some((key) => key.startsWith("pickup:"))) ||
     Boolean(standalone && (mode === "pull" || due));
-  const regular = mode === "manual" || due && (platform !== "pinduoduo" || hour >= 7 && hour < 23) ||
-    platform === "jingdong" && (newKeys.some((key) => key.startsWith("source:") || key.startsWith("estimate:")) || (mode === "pull" && jdMissingEstimate));
+  const hasReadyNewJdSource =
+    platform === "jingdong" &&
+    [...sourceKeysByShipment.entries()].some(
+      ([shipment, shipmentKeys]) =>
+        !coolingDownJdShipments.has(shipment) && shipmentKeys.some((key) => newKeySet.has(key)),
+    );
+  const regular =
+    mode === "manual" ||
+    (due && (platform !== "pinduoduo" || (hour >= 7 && hour < 23))) ||
+    (platform === "jingdong" && (hasReadyNewJdSource || (mode === "pull" && jdMissingEstimate)));
   const jdEstimateShipments = platform !== "jingdong"
     ? []
     : mode === "pull" || mode === "manual"

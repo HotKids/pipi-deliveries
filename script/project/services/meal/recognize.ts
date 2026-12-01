@@ -3,6 +3,7 @@ import { visionBoundingBoxToOcrBlock, type VisionBoundingBox } from "./ocr-geome
 import {
   cleanMerchant,
   contentBrand,
+  genericBrandNameForText,
   normalizePickupText,
   onlineBrand,
   parseLuckinDraft,
@@ -64,12 +65,10 @@ function resolveRedemptionBrand(
   candidates?: readonly Candidate[],
 ) {
   const rawBrand = model ? modelText(model, "brand", 256) : "";
-  const code = model ? modelText(model, "pickupCode", 256) : "";
   const product = model ? modelText(model, "productName") : "";
-  const spec = model ? modelText(model, "productSpec") : "";
   const merchant = model ? modelText(model, "merchantName") : "";
   if (model) {
-    const explicit = onlineBrand(runtime, rawBrand, code, product, spec);
+    const explicit = onlineBrand(runtime, rawBrand);
     if (explicit) return explicit.redemption ? explicit : undefined;
   }
   const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
@@ -121,13 +120,7 @@ export function onlineMealRequiresQR(
   ) {
     return true;
   }
-  const brand = onlineBrand(
-    rules.parsed,
-    modelText(fields, "brand", 256),
-    modelText(fields, "pickupCode", 256),
-    modelText(fields, "productName"),
-    modelText(fields, "productSpec"),
-  );
+  const brand = onlineBrand(rules.parsed, modelText(fields, "brand", 256));
   return brand?.id === "ruixing";
 }
 
@@ -143,10 +136,11 @@ export function mealFromModel(
   const merchant = modelText(fields, "merchantName");
   const product = modelText(fields, "productName");
   const spec = modelText(fields, "productSpec");
-  const brand = onlineBrand(rules.parsed, name, code, product, spec)
+  const brand = onlineBrand(rules.parsed, name)
     ?? (!name ? resolveRedemptionBrand(rules.parsed, fields, candidates) : undefined);
   const payload: MealPayload = {
-    brandId: brand?.id ?? rules.parsed.genericBrandId, brandName: brand?.name ?? (name || rules.parsed.genericBrandName),
+    brandId: brand?.id ?? rules.parsed.genericBrandId,
+    brandName: brand?.name ?? (name || genericBrandNameForText(rules.parsed, product, spec)),
     code, merchantName: chineseParentheses(cleanMerchant(merchant, rules.parsed)),
     productName: productTitle(product), createdAt: capturedAt, expiresAt: capturedAt + rules.parsed.ttlSeconds * 1000,
     ...onlineMetadata(fields),
@@ -252,13 +246,7 @@ export function recognizeMealText(
       };
     }
   }
-  const allowLuckinDraft = !model || onlineBrand(
-    rules.parsed,
-    modelText(model, "brand", 256),
-    modelText(model, "pickupCode", 256),
-    modelText(model, "productName"),
-    modelText(model, "productSpec"),
-  )?.id === "ruixing";
+  const allowLuckinDraft = !model || onlineBrand(rules.parsed, modelText(model, "brand", 256))?.id === "ruixing";
   const draft = allowLuckinDraft ? parseLuckinDraft(input, rules.parsed) : undefined;
   return { meals: [], ...(draft ? { draft: observation(draft, true) } : {}) };
 }

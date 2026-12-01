@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import { installSharedFileMock } from "./shared-file-mock";
 import { createPickupRuntime } from "../services/meal/pickup-runtime";
-import { parsePickupCredentials } from "../services/meal/pickup-parser";
+import { parsePickupCredentials, onlineBrand } from "../services/meal/pickup-parser";
 import { chineseParentheses, mealFromModel, onlineMealRequiresQR, recognizeMealText } from "../services/meal/recognize";
 import { decodeMealQRs } from "../services/meal/qr";
 import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
@@ -510,8 +510,78 @@ const oct9GeishaCandidates = candidates([
 const oct9Geisha = recognizeMealText(oct9GeishaCandidates, width, height, now, [], rules);
 assert.equal(oct9Geisha.meals.length, 1);
 assert.equal(oct9Geisha.meals[0]?.payload.brandId, "pickup", "brandless E2040 coffee sample resolves to unknown brand");
+assert.equal(oct9Geisha.meals[0]?.payload.brandName, "咖啡", "B11-1: brandless coffee sample resolves generic category name 咖啡");
 assert.notEqual(oct9Geisha.meals[0]?.payload.brandId, "peetscoffee");
 assert.equal(oct9Geisha.meals[0]?.payload.code, "E2040");
 assert.match(oct9Geisha.meals[0]?.artwork.artworkAsset ?? "", /^aod_static_coffee_/);
+
+// B11-1 + I11-1 + I11-7: Shared meal brand & category parity fixture (all 11 cases) + online unbranded category naming
+const brandParityFixture = JSON.parse(
+  readFileSync(new URL("./fixtures/meal-brand-parity.v1.json", import.meta.url), "utf8"),
+) as {
+  schemaVersion: number;
+  cases: readonly {
+    id: string;
+    code: string;
+    product: string;
+    context: string;
+    expectedBrandId: string;
+    expectedBrandName: string;
+    expectedCategory: string;
+  }[];
+};
+assert.equal(brandParityFixture.schemaVersion, 1);
+assert.equal(brandParityFixture.cases.length, 11);
+for (const entry of brandParityFixture.cases) {
+  const rows: [string, number, number?, number?][] = [];
+  let y = 40;
+  for (const line of entry.context.split("\n")) {
+    rows.push([line, y]);
+    if (line === "取餐码") {
+      y += 50;
+      rows.push([entry.code, y]);
+    }
+    y += 50;
+  }
+  rows.push([entry.product, y + 40, 180, 620], ["¥18", y + 40, 920, 1040]);
+  const recognized = recognizeMealText(candidates(rows), width, height, now, [], rules);
+  assert.equal(recognized.meals.length, 1, `parity case ${entry.id}: expected 1 meal`);
+  const meal = recognized.meals[0]!;
+  assert.equal(meal.payload.brandId, entry.expectedBrandId, `parity case ${entry.id}: brandId`);
+  assert.equal(meal.payload.brandName, entry.expectedBrandName, `parity case ${entry.id}: brandName`);
+  assert.equal(meal.artwork.category, entry.expectedCategory, `parity case ${entry.id}: category`);
+}
+
+// I11-7: onlineBrand has no hardcoded peetscoffee code fallback when brand name is empty
+assert.equal(onlineBrand(rules.parsed, ""), undefined);
+assert.equal(onlineBrand(rules.parsed, "   "), undefined);
+
+// B11-1 + P11-2: online mealFromModel resolves genericNameByCategory from productName first (never falling back to spec when productName is non-empty)
+const onlineUnbrandedCoffee = mealFromModel({ brand: "", pickupCode: "E2040", productName: "瑰夏COMBO" }, now, rules)!;
+assert.equal(onlineUnbrandedCoffee.payload.brandId, "pickup");
+assert.equal(onlineUnbrandedCoffee.payload.brandName, "咖啡");
+assert.equal(onlineUnbrandedCoffee.artwork.category, "coffee");
+
+const onlineUnbrandedTea = mealFromModel({ brand: null, pickupCode: "A2041", productName: "满杯百香果茶" }, now, rules)!;
+assert.equal(onlineUnbrandedTea.payload.brandId, "pickup");
+assert.equal(onlineUnbrandedTea.payload.brandName, "奶茶");
+assert.equal(onlineUnbrandedTea.artwork.category, "tea");
+
+const onlineCateringNoSpecLeak = mealFromModel(
+  { brand: "", pickupCode: "A2043", productName: "香辣鸡腿堡", productSpec: "附赠拿铁风味酱" },
+  now,
+  rules,
+)!;
+assert.equal(onlineCateringNoSpecLeak.payload.brandId, "pickup");
+assert.equal(onlineCateringNoSpecLeak.payload.brandName, "取餐码");
+assert.equal(onlineCateringNoSpecLeak.artwork.category, "catering");
+
+const onlineEmptyProductUsesSpec = mealFromModel(
+  { brand: "", pickupCode: "A2050", productName: "", productSpec: "大杯/少冰/拿铁" },
+  now,
+  rules,
+)!;
+assert.equal(onlineEmptyProductUsesSpec.payload.brandName, "咖啡");
+assert.equal(onlineEmptyProductUsesSpec.artwork.category, "coffee");
 
 console.log("Meal pickup, QR, local outbox and cloud recovery tests passed");

@@ -75,6 +75,7 @@ const {
 } = await import("../services/platform-parcel-sync.ts");
 const {
   clearPlatformLogin,
+  notePlatformSync,
   platformSession,
   savePlatformLogin,
 } = await import("../services/platform-accounts.ts");
@@ -109,7 +110,8 @@ const {
   saveState,
   setShipmentNote,
 } = await import("../services/storage.ts");
-const { listHeadline, shipmentPresentationStatus, statusTextTint } = await import("../services/status.ts");
+const { shipmentLifecycleKey } = await import("../services/shipment-lifecycle.ts");
+const { listHeadline, normalizeWaybill, shipmentPresentationStatus, statusTextTint } = await import("../services/status.ts");
 const { selectForegroundPickupCardsProjection, selectForegroundShipmentsProjection } = await import("../services/ui-state.ts");
 
 const OWNER_ID = "a".repeat(64);
@@ -510,7 +512,7 @@ test("I6-7 / I9-8 (§9.1): routine 4-hour background sync skips JD logistics pag
 
     // 5) Manual pull-to-refresh ("pull") fetches ETA for the remaining missing-ETA rows (up to 4 per round)
     detailVisits = 0;
-    clock += 6 * 3_600_000 + 60_000;
+    clock += 11 * 60_000;
     await refreshPlatformParcels(() => {}, "pull", "jingdong");
     assert.equal(detailVisits, 4, "manual pull-to-refresh fetches JD logistics page ETA for up to 4 missing-ETA rows");
     const firstUpdated = loadState().shipments.find((s) => s.identity.projectedWaybill === initialRows[0]!.identity.projectedWaybill)!;
@@ -577,6 +579,7 @@ test("I10-5: JD observed rows key by order ID across waybill projection/reuse, a
   let orderListFail = true;
   let detailFail = true;
   let currentWaybill = "JD7700000000901";
+  let orderListVisits = 0;
   let detailVisits = 0;
 
   Object.assign(globalThis, {
@@ -635,6 +638,7 @@ test("I10-5: JD observed rows key by order ID across waybill projection/reuse, a
         clock += 250;
         if (script.startsWith("window.__pipiDeliveriesPreviousJDPage = true")) return true;
         if (this.url.includes("orderlist")) {
+          orderListVisits += 1;
           if (orderListFail) return { state: "unavailable" };
           return { state: "ok", orders: [{ orderId: jdOrder, title: "示例京东订单商品", state: "运输中" }] };
         }
@@ -651,20 +655,36 @@ test("I10-5: JD observed rows key by order ID across waybill projection/reuse, a
     assert.equal(failList.failed, 1);
     assert.equal(detailVisits, 0);
 
-    // 2) Detail-page failure must NOT mark the JD order observed either
+    // 2) Detail-page failure records 10-minute cooldown before read while NOT marking the JD order observed
     orderListFail = false;
+    orderListVisits = 0;
     clock += 30_000;
     await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(orderListVisits, 1);
     assert.equal(detailVisits, 1, "detail page attempted once and failed");
 
-    // 3) Next observe round retries because detail read had not succeeded yet; now it succeeds and marks observed
+    // 3) I11-2: 10-minute cooldown blocks immediate 30s observe AND pull re-opens (no order-list or detail-page spam)
     detailFail = false;
+    orderListVisits = 0;
     detailVisits = 0;
-    clock += 30_000;
-    await refreshPlatformParcels(() => {}, "observe", "jingdong");
-    assert.equal(detailVisits, 1, "unmarked failed row is retried and succeeds on next observe round");
+    for (let round = 0; round < 3; round += 1) {
+      clock += 30_000;
+      await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    }
+    for (let round = 0; round < 3; round += 1) {
+      clock += 30_000;
+      await refreshPlatformParcels(() => {}, "pull", "jingdong");
+    }
+    assert.equal(orderListVisits, 0, "I11-2: 10-minute cooldown prevents re-reading JD order list every 30s");
+    assert.equal(detailVisits, 0, "I11-2: 10-minute cooldown prevents re-opening failed JD detail page within 10 minutes");
 
-    // 4) Waybill projection change AND waybill reuse on the same JD order do NOT trigger routine detail scrapes
+    // 4) After 10+ minutes, cooldown expires and the unmarked failed row IS retried on observe, succeeds, and marks observed
+    clock += 10 * 60_000;
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(orderListVisits, 1);
+    assert.equal(detailVisits, 1, "unmarked failed row retries after 10-minute cooldown expires and succeeds");
+
+    // 5) Waybill projection change AND waybill reuse on the same JD order do NOT trigger routine detail scrapes
     currentWaybill = "SF1234567890901";
     saveState({ ...loadState(), shipments: [changedWaybill] }, clock);
     detailVisits = 0;
@@ -679,6 +699,139 @@ test("I10-5: JD observed rows key by order ID across waybill projection/reuse, a
   } finally {
     const session = platformSession("jingdong");
     if (session) clearPlatformLogin("jingdong", session.generation);
+    globalThis.WebViewController = originalController;
+    registerProjectionViewportHost(null);
+  }
+});
+
+test("I11-3: legacy 0.9.52 persisted JD seen-keys migrate cleanly with 0 spurious re-reads, and existing JD rows turning TRANSIT do not count as new parcels", async () => {
+  resetEnv();
+  const makeLegacyJdRow = (idx: number, semantic: "ORDERED" | "TRANSIT" = "TRANSIT") => {
+    const wb = `JD770000000080${idx}`;
+    const ord = `290000000080${idx}`;
+    return makeManualShipment(wb, {
+      identity: {
+        id: `interface5:jd:${wb}`,
+        sourceOwner: "account:13800001234",
+        sourceId: ord,
+        orderId: ord,
+        accountOrder: true,
+        projectedWaybill: wb,
+        sourceProvider: "jingdong",
+        courierCode: "jd",
+        rawCourierCode: "jd",
+        companyName: "京东快递",
+        manuallyAdded: false,
+      },
+      timeline: {
+        waybill: wb,
+        courierCode: "jd",
+        companyName: "京东快递",
+        semantic,
+        latestDetail: semantic === "ORDERED" ? "您提交了订单，请等待系统确认" : "快件在途",
+      },
+      platformFields: {
+        waybill: wb,
+        waybillGeneration: 0,
+        title: { text: `旧版升级商品${idx}`, source: "jingdong" },
+      },
+    });
+  };
+
+  const rows = [1, 2, 3, 4, 5, 6].map((idx) => makeLegacyJdRow(idx, "TRANSIT"));
+  saveState({ ...emptyState(), shipments: rows }, clock);
+  savePlatformLogin("jingdong", "", { kind: "web", cookies: JD_COOKIES }, "synthetic_pin", "示例昵称");
+  const session = platformSession("jingdong")!;
+
+  // Simulate exact 0.9.52 persisted observed keys (`source:[id,createdAtMs,reuseAtMs]:WAYBILL`)
+  const legacy0952Keys = rows.map(
+    (row) => `source:${shipmentLifecycleKey(row)}:${normalizeWaybill(row.identity.projectedWaybill || "")}`,
+  );
+  Storage.set(
+    "pipi.deliveries.platform.observed.v1.jingdong",
+    JSON.stringify({ generation: session.generation, keys: legacy0952Keys }),
+    { shared: true },
+  );
+  // Mark session synced recently so 4-hour regular discovery is not due yet
+  notePlatformSync("jingdong", session.generation, clock);
+
+  const originalController = globalThis.WebViewController;
+  let orderListVisits = 0;
+  let detailVisits = 0;
+  let activeOrders = rows.map((row, idx) => ({
+    orderId: row.identity.orderId!,
+    title: `旧版升级商品${idx + 1}`,
+    state: "运输中",
+  }));
+
+  Object.assign(globalThis, {
+    WebViewController: class {
+      url = "";
+      async setCookie() { return true; }
+      async getAllCookies() { return JD_COOKIES; }
+      async addUserScript() { return "jd-forecast-hook"; }
+      async loadURL(url: string) {
+        this.url = url;
+        if (url.includes("deal_wuliu")) detailVisits += 1;
+        return true;
+      }
+      async evaluateJavaScript(script: string) {
+        clock += 250;
+        if (script.startsWith("window.__pipiDeliveriesPreviousJDPage = true")) return true;
+        if (this.url.includes("orderlist")) {
+          orderListVisits += 1;
+          return { state: "ok", orders: activeOrders };
+        }
+        return { state: "ok", waybill: "JD7700000000801" };
+      }
+      dispose() {}
+    },
+  });
+  registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
+  try {
+    // 1) Upgrading from 0.9.52 triggers 0 order-list visits and 0 detail scrapes across all 6 existing in-transit JD rows!
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(orderListVisits, 0, "I11-3: 0.9.52 seen-keys migrate without triggering spurious JD order-list read");
+    assert.equal(detailVisits, 0, "I11-3: 0.9.52 seen-keys migrate without triggering spurious JD detail scrapes");
+
+    const migratedStored = JSON.parse(
+      Storage.get<string>("pipi.deliveries.platform.observed.v1.jingdong", { shared: true }) || "{}",
+    ) as { keys: string[] };
+    assert.equal(migratedStored.keys.length, 6);
+    for (const row of rows) {
+      assert.ok(
+        migratedStored.keys.includes(`source:jd-order:account:13800001234:${row.identity.orderId}`),
+        `migrated canonical key for ${row.identity.orderId}`,
+      );
+    }
+    assert.ok(migratedStored.keys.every((k) => !k.startsWith("estimate:") && !k.startsWith("source:[")));
+
+    // 2) An ORDERED JD row observed before shipping does NOT count as a new parcel when its status later turns TRANSIT
+    const orderedRow = makeLegacyJdRow(7, "ORDERED");
+    activeOrders = [...activeOrders, { orderId: orderedRow.identity.orderId!, title: "旧版升级商品7", state: "待发货" }];
+    saveState({ ...loadState(), shipments: [...rows, orderedRow] }, clock);
+    clock += 30_000;
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(orderListVisits, 1, "new ORDERED JD row observed once on initial discovery");
+    assert.equal(detailVisits, 0, "ORDERED row does not scrape logistics page");
+
+    const transitRow = makeLegacyJdRow(7, "TRANSIT");
+    assert.equal(
+      platformObservationSignature([orderedRow]),
+      platformObservationSignature([transitRow]),
+      "I11-3: no estimate: key — ORDERED -> TRANSIT keeps identical observation signature",
+    );
+    activeOrders = [...activeOrders.slice(0, 6), { orderId: transitRow.identity.orderId!, title: "旧版升级商品7", state: "运输中" }];
+    saveState({ ...loadState(), shipments: [...rows, transitRow] }, clock);
+    orderListVisits = 0;
+    detailVisits = 0;
+    clock += 30_000;
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(orderListVisits, 0, "I11-3: existing JD row turning TRANSIT does not trigger automatic order-list read");
+    assert.equal(detailVisits, 0, "I11-3: existing JD row turning TRANSIT does not trigger automatic detail scrape");
+  } finally {
+    const active = platformSession("jingdong");
+    if (active) clearPlatformLogin("jingdong", active.generation);
     globalThis.WebViewController = originalController;
     registerProjectionViewportHost(null);
   }

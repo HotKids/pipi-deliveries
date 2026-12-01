@@ -59,9 +59,13 @@ export const EMPTY_CARRIER_DISPLAY_NAME = "快递";
  * 2026-10-08 用户决定 #9（「显示和写入都先查表」）：名字能在内置表里查到时显示表内的可见名（如上游的「邮政快递包裹」显示为
  * 「邮政快递」）；查不到的名字或原始码照旧原样显示，空的显示「快递」。
  */
-export function carrierDisplayName(companyName: string | null | undefined): string {
+export function canonicalCarrierName(companyName: string | null | undefined): string {
   const name = String(companyName || "").trim();
-  return formatCjkSpacing((name && resolveCarrierName(name)?.displayName) || name || EMPTY_CARRIER_DISPLAY_NAME);
+  return (name && resolveCarrierName(name)?.displayName) || name || EMPTY_CARRIER_DISPLAY_NAME;
+}
+
+export function carrierDisplayName(companyName: string | null | undefined): string {
+  return formatCjkSpacing(canonicalCarrierName(companyName));
 }
 
 /**

@@ -127,7 +127,7 @@ export function parsePickupCredentials(
     }
     return {
       brandId: candidateBrand?.id ?? runtime.genericBrandId,
-      brandName: candidateBrand?.name ?? runtime.genericBrandName,
+      brandName: candidateBrand?.name ?? genericBrandNameForText(runtime, productName, text),
       code,
       productName,
       merchantName,
@@ -187,14 +187,11 @@ export function parseLuckinDraft(input: PickupParseInput, runtime: PickupRuntime
   }
 }
 
-export function onlineBrand(runtime: PickupRuntime, name: string, code: string, product: string, spec: string) {
+export function onlineBrand(runtime: PickupRuntime, name: string) {
   const expected = name.trim()
-  if (expected) return runtime.brands.find(brand => containsIgnoreCase(brand.name, expected) ||
+  if (!expected) return undefined
+  return runtime.brands.find(brand => containsIgnoreCase(brand.name, expected) ||
     [brand.id, ...brand.keywords, ...brand.miniLabels].some(value => value.toLowerCase() === expected.toLowerCase()))
-  const category = categoryFromText(runtime, product + "\n" + spec)
-  const peets = runtime.codeBrandRules.find(rule => rule.brandId === "peetscoffee" &&
-    codeBrandRuleMatches(rule, code.toUpperCase(), product, spec, category))
-  return peets ? runtime.brandsById.get(peets.brandId) : undefined
 }
 
 export function normalizePickupText(value: string): string {
@@ -263,13 +260,13 @@ function identifyBrand(
   text: string,
   barcodes: readonly string[],
 ): PickupBrandRule | undefined {
-  const hostMatch = positiveHostBrand(runtime, host)
-  if (hostMatch) return hostMatch
   for (const barcode of barcodes) {
     const match = runtime.brands.find((brand) => brand.qrPattern?.matches(barcode))
     if (match) return match
   }
-  return contentBrand(runtime, text)
+  const visible = contentBrand(runtime, text)
+  if (visible) return visible
+  return positiveHostBrand(runtime, host)
 }
 
 function positiveHostBrand(
@@ -308,31 +305,42 @@ export function contentBrand(runtime: PickupRuntime, text: string): PickupBrandR
 
   let masked = text
   for (const guard of runtime.falsePositiveGuards) masked = masked.split(guard).join("")
-  for (const [label, brandId] of runtime.miniLabelToBrand) {
-    if (containsIgnoreCase(masked, label)) {
-      match = runtime.brandsById.get(brandId)
-      if (match) return match
-    }
-  }
-  for (const [name, brandId] of runtime.brandNameToBrand) {
-    if (containsIgnoreCase(masked, name)) {
-      match = runtime.brandsById.get(brandId)
-      if (match) return match
-    }
-  }
   let bestBrand: PickupBrandRule | undefined
   let bestLength = 0
   for (const brand of runtime.brands) {
     for (const rawKeyword of [...brand.keywords, brand.name]) {
       const candidate = rawKeyword.trim()
-      if (candidate && masked.includes(candidate) && candidate.length > bestLength) {
+      if (
+        candidate &&
+        !runtime.productCueWords.has(candidate) &&
+        masked.includes(candidate) &&
+        candidate.length > bestLength
+      ) {
         bestBrand = brand
         bestLength = candidate.length
       }
     }
   }
+  for (const [label, brandId] of runtime.miniLabelToBrand) {
+    if (label.length > bestLength && containsIgnoreCase(masked, label)) {
+      const candidateBrand = runtime.brandsById.get(brandId)
+      if (candidateBrand) {
+        bestBrand = candidateBrand
+        bestLength = label.length
+      }
+    }
+  }
+  for (const [name, brandId] of runtime.brandNameToBrand) {
+    if (name.length > bestLength && containsIgnoreCase(masked, name)) {
+      const candidateBrand = runtime.brandsById.get(brandId)
+      if (candidateBrand) {
+        bestBrand = candidateBrand
+        bestLength = name.length
+      }
+    }
+  }
   if (bestBrand) return bestBrand
-  return brandFromWords(runtime, text, runtime.productCueWords)
+  return brandFromWords(runtime, masked, runtime.productCueWords)
 }
 
 function brandFromWords(
@@ -1224,6 +1232,11 @@ function codeBrandRuleMatches(
     && (!rule.requiredProduct || rule.requiredProduct.finds(product))
     && (!rule.requiredText || rule.requiredText.finds(text))
     && (!rule.forbiddenText || !rule.forbiddenText.finds(text))
+}
+
+export function genericBrandNameForText(runtime: PickupRuntime, productName: string, extraText = ""): string {
+  const category = categoryFromText(runtime, productName.trim() || extraText.trim())
+  return runtime.genericNameByCategory[category] ?? runtime.genericBrandName
 }
 
 function categoryFromText(runtime: PickupRuntime, text: string): string {

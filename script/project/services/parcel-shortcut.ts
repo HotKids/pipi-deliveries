@@ -1,7 +1,7 @@
 import { Notification, Path, Script } from "scripting";
 import type { AppState, Shipment } from "../models";
 import { backgroundHostBootstrap } from "./background-refresh";
-import { carrierDisplayName } from "./carrier-presentation";
+import { canonicalCarrierName } from "./carrier-presentation";
 import { formatCjkSpacing } from "./cjk-spacing";
 import { deadlineAfter } from "./deadline";
 import { EXPRESS_TOAST_COPY } from "./express-toast-copy";
@@ -250,7 +250,7 @@ async function notifyScreenShipment(
   if (target && card && pickup) {
     const { iconName } = shipmentNotificationPresentation(shipment);
     const message = await notifyScreenPickupSaved({
-      name: carrierDisplayName(shipment.identity.companyName), code: card.code,
+      name: canonicalCarrierName(shipment.identity.companyName), code: card.code,
       details: [shipment.note, card.location, latest?.detail],
       iconPath: iconName ? `couriers/${iconName}.png` : undefined,
       parameters: { shipment: shipment.identity.id },
