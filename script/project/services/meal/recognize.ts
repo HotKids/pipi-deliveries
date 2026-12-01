@@ -68,7 +68,7 @@ function resolveRedemptionBrand(
   const product = model ? modelText(model, "productName") : "";
   const merchant = model ? modelText(model, "merchantName") : "";
   if (model) {
-    const explicit = onlineBrand(runtime, rawBrand);
+    const explicit = onlineBrand(runtime, rawBrand, false);
     if (explicit) return explicit.redemption ? explicit : undefined;
   }
   const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
@@ -79,12 +79,45 @@ function resolveRedemptionBrand(
   const stripped = lines
     .filter(line => !identity.redemption?.username?.matches(line.trim()))
     .join("\n");
-  const detected = contentBrand(runtime, stripped);
+  const detected = contentBrand(runtime, stripped, false);
   if (detected) return detected.redemption ? detected : undefined;
-  if (rawBrand && !identity.keywords.some(keyword => stripped.includes(keyword))) {
+  const isWeakExplicit = Boolean(rawBrand && onlineBrand(runtime, rawBrand, true));
+  if (rawBrand && !isWeakExplicit && !identity.keywords.some(keyword => stripped.includes(keyword))) {
     return undefined;
   }
   return identity;
+}
+
+function resolveOnlineBrand(
+  runtime: MealRules["parsed"],
+  fields: Record<string, unknown>,
+  candidates?: readonly Candidate[],
+) {
+  const rawBrand = modelText(fields, "brand", 256);
+  const strongExplicit = onlineBrand(runtime, rawBrand, false);
+  if (strongExplicit) return strongExplicit;
+  const weakExplicit = onlineBrand(runtime, rawBrand, true);
+  if (weakExplicit) {
+    const merchant = modelText(fields, "merchantName");
+    const product = modelText(fields, "productName");
+    const spec = modelText(fields, "productSpec");
+    const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
+    const contextLines = [merchant, product, spec]
+      .map(normalizePickupText)
+      .concat(candidateLines)
+      .filter(Boolean);
+    if (contextLines.length) {
+      const identity = redemptionIdentity(runtime, [normalizePickupText(rawBrand), ...contextLines].join("\n"));
+      const stripped = (identity?.redemption?.username
+        ? contextLines.filter(line => !identity.redemption?.username?.matches(line.trim()))
+        : contextLines
+      ).join("\n");
+      const strongContext = contentBrand(runtime, stripped, false);
+      if (strongContext) return strongContext;
+    }
+    return resolveRedemptionBrand(runtime, fields, candidates) ?? weakExplicit;
+  }
+  return !rawBrand ? resolveRedemptionBrand(runtime, fields, candidates) : undefined;
 }
 
 function hasRedemptionBrandCues(
@@ -120,7 +153,7 @@ export function onlineMealRequiresQR(
   ) {
     return true;
   }
-  const brand = onlineBrand(rules.parsed, modelText(fields, "brand", 256));
+  const brand = resolveOnlineBrand(rules.parsed, fields, candidates);
   return brand?.id === "ruixing";
 }
 
@@ -136,8 +169,7 @@ export function mealFromModel(
   const merchant = modelText(fields, "merchantName");
   const product = modelText(fields, "productName");
   const spec = modelText(fields, "productSpec");
-  const brand = onlineBrand(rules.parsed, name)
-    ?? (!name ? resolveRedemptionBrand(rules.parsed, fields, candidates) : undefined);
+  const brand = resolveOnlineBrand(rules.parsed, fields, candidates);
   const payload: MealPayload = {
     brandId: brand?.id ?? rules.parsed.genericBrandId,
     brandName: brand?.name ?? (name || genericBrandNameForText(rules.parsed, product, spec)),
@@ -246,7 +278,7 @@ export function recognizeMealText(
       };
     }
   }
-  const allowLuckinDraft = !model || onlineBrand(rules.parsed, modelText(model, "brand", 256))?.id === "ruixing";
+  const allowLuckinDraft = !model || resolveOnlineBrand(rules.parsed, model, candidates)?.id === "ruixing";
   const draft = allowLuckinDraft ? parseLuckinDraft(input, rules.parsed) : undefined;
   return { meals: [], ...(draft ? { draft: observation(draft, true) } : {}) };
 }

@@ -149,20 +149,32 @@ function prepareArtwork(content: ParcelActivityContent): void {
   FileManager.createDirectorySync(root, true);
   const { mark, sticker, meal, mealWatch, mealSticker } = parcelCardArtwork(content);
   const sources = [
-    { path: "parcel-activity/box.png", name: "box.png" },
-    { path: `parcel-activity/${PARCEL_LOCK_SCREEN_BOX}`, name: PARCEL_LOCK_SCREEN_BOX },
-    mark,
-    sticker,
-    meal,
-    mealWatch,
-    mealSticker,
-  ];
-  for (const file of sources) {
+    { kind: "box", file: { path: "parcel-activity/box.png", name: "box.png" } },
+    { kind: "lockScreenBox", file: { path: `parcel-activity/${PARCEL_LOCK_SCREEN_BOX}`, name: PARCEL_LOCK_SCREEN_BOX } },
+    { kind: "mark", file: mark },
+    { kind: "sticker", file: sticker },
+    { kind: "meal", file: meal },
+    { kind: "mealWatch", file: mealWatch },
+    { kind: "mealSticker", file: mealSticker },
+  ] as const;
+  for (const { kind, file } of sources) {
     if (!file) continue;
     const destination = Path.join(root, file.name);
+    if (kind === "mealWatch") {
+      try {
+        if (FileManager.existsSync(destination) && FileManager.isFileSync(destination)) continue;
+        const source = Path.join(Script.directory, "assets", file.path);
+        if (!FileManager.isFileSync(source)) continue;
+        FileManager.createDirectorySync(root, true);
+        FileManager.copyFileSync(source, destination);
+      } catch {
+        continue;
+      }
+      continue;
+    }
     if (FileManager.existsSync(destination) && FileManager.isFileSync(destination)) continue;
     const source = Path.join(Script.directory, "assets", file.path);
-    if (content.kind === "meal" && file === mark && !FileManager.isFileSync(source)) continue;
+    if (content.kind === "meal" && kind === "mark" && !FileManager.isFileSync(source)) continue;
     FileManager.copyFileSync(source, destination);
   }
 }

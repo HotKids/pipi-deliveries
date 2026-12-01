@@ -26,8 +26,8 @@ function chinaNoonMs(dateText: string): number {
   return parsed;
 }
 
-test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 33 shared parity cases", () => {
-  assert.equal(fixture.cases.length, 33);
+test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1 + [L-2]: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 34 shared parity cases", () => {
+  assert.equal(fixture.cases.length, 34);
   for (const entry of fixture.cases) {
     const observedAt = chinaNoonMs(entry.observedDate);
     const now = chinaNoonMs(entry.nowDate);
@@ -45,7 +45,7 @@ test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1: displayDeliveryEst
   }
 });
 
-test("M13-1: conditional post-comma or 未送达 clauses are never extracted or rendered as delivery forecasts", () => {
+test("M13-1 + [L-2]: conditional post-comma or 未送达/未到达/未抵达 clauses are never extracted or rendered as delivery forecasts", () => {
   const nov30 = chinaNoonMs("2026-11-30");
   for (const conditional of [
     "预计3天送达，如12月1日前未送达请联系客服",
@@ -54,8 +54,14 @@ test("M13-1: conditional post-comma or 未送达 clauses are never extracted or 
     "预计3天送达，若12月1日前送达算准时",
     "预计3天送达，超过12月1日送达包退",
     "预计3天送达，超过12月1日送达",
+    "预计3天送达，超过预计12月1日送达包退",
     "预计3天送达，12月1日前未送达必赔",
+    "预计3天送达，12月1日前未到达必赔",
+    "预计3天送达，12月1日前未抵达必赔",
     "预计12月1日前未送达",
+    "预计12月1日前未到达",
+    "预计12月1日前未抵达",
+    "预计明天到达，如12月1日前未送达请联系客服",
   ]) {
     assert.equal(normalizeParcelDeliveryEstimate(conditional, nov30), "", `normalize ${conditional}`);
     assert.equal(displayDeliveryEstimate(conditional, nov30, nov30), "", `display ${conditional}`);
@@ -64,6 +70,39 @@ test("M13-1: conditional post-comma or 未送达 clauses are never extracted or 
     normalizeParcelDeliveryEstimate("预计明天送达，如12月1日前未送达请联系客服", nov30),
     "预计明天送达",
     "a valid primary forecast before a conditional clause still extracts only the primary forecast",
+  );
+  assert.equal(
+    normalizeParcelDeliveryEstimate("预计明天送达，12月1日前未到达必赔", nov30),
+    "预计明天送达",
+  );
+});
+
+test("[L-2]: comma-separated multi-预计 evaluates subsequent 预计...送达 when an earlier match is hidden and never joins two 预计 clauses as a compound", () => {
+  const nov30 = chinaNoonMs("2026-11-30");
+  assert.equal(
+    normalizeParcelDeliveryEstimate("预计3天送达，预计12月1日送达", nov30),
+    "预计12月1日送达",
+  );
+  assert.equal(
+    displayDeliveryEstimate("预计3天送达，预计12月1日送达", nov30, nov30),
+    "预计明天送达",
+  );
+  assert.equal(
+    normalizeParcelDeliveryEstimate("商品运输中，预计2小时内送达，预计12月2日送达", nov30),
+    "预计12月2日送达",
+  );
+  assert.equal(
+    displayDeliveryEstimate("预计2小时内送达,预计12月2日送达", nov30, nov30),
+    "预计后天送达",
+  );
+  // When the first 预计 clause is already valid, it wins without merging the second 预计 clause
+  assert.equal(
+    normalizeParcelDeliveryEstimate("预计12月1日送达，预计12月2日送达", nov30),
+    "预计12月1日送达",
+  );
+  assert.equal(
+    displayDeliveryEstimate("预计12月1日送达，预计12月2日送达", nov30, nov30),
+    "预计明天送达",
   );
 });
 

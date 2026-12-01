@@ -198,18 +198,24 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
 }
 
 const CONDITIONAL_ESTIMATE_CLAUSE_RE = /^\s*(?:如|若|超过)/u;
+const NEGATED_ARRIVAL_RE = /未(?:送达|到达|抵达)/u;
+const PRIMARY_ESTIMATE_SINGLE_RE = /^预计[^，,。；;\r\n"<>]{1,40}?送达$/u;
+const COMPOUND_ESTIMATE_SINGLE_RE = /^预计[^，,。；;\r\n"<>]{1,40}?送达[，,]([^，,。；;\r\n"<>]{1,50}?送达)$/u;
+const MULTI_YUJI_SEQUENCE_RE = /^预计[^，,。；;\r\n"<>]{1,40}?送达(?:[，,]\s*预计[^，,。；;\r\n"<>]{1,40}?送达)+$/u;
+const PRIMARY_ESTIMATE_SCAN_RE = /预计[^，,。；;\r\n"<>]{1,40}?送达/gu;
+const COMPOUND_FOLLOWUP_PREFIX_RE = /^[，,]([^，,。；;\r\n"<>]{1,50}?送达)/u;
 
 function hasConditionalEstimateClause(text: string): boolean {
-  if (text.includes("未送达")) return true;
+  if (NEGATED_ARRIVAL_RE.test(text)) return true;
   return text.split(/[，,]/).slice(1).some((clause) => CONDITIONAL_ESTIMATE_CLAUSE_RE.test(clause));
 }
 
-export function displayDeliveryEstimate(rawText: string, capturedAt: number, now = Date.now()): string {
-  const text = rawText.replace(/。$/, "");
+function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: number): string {
+  const compoundMatch = PRIMARY_ESTIMATE_SINGLE_RE.test(text) ? null : COMPOUND_ESTIMATE_SINGLE_RE.exec(text);
   if (
     capturedAt <= 0 ||
     capturedAt > now ||
-    !/^预计[^\r\n"<>。；;]{1,70}?送达$/.test(text) ||
+    (!PRIMARY_ESTIMATE_SINGLE_RE.test(text) && (!compoundMatch || compoundMatch[1]!.includes("预计"))) ||
     hasConditionalEstimateClause(text)
   ) {
     return "";
@@ -263,12 +269,46 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
   return formatCjkSpacing(beforeDay + dateLabel + trimmedAfter);
 }
 
+export function displayDeliveryEstimate(rawText: string, capturedAt: number, now = Date.now()): string {
+  const text = rawText.replace(/。$/, "");
+  if (capturedAt <= 0 || capturedAt > now || hasConditionalEstimateClause(text)) {
+    return "";
+  }
+  if (MULTI_YUJI_SEQUENCE_RE.test(text)) {
+    for (const clause of text.split(/[，,]/)) {
+      const rendered = displaySingleOrCompoundEstimate(clause.trim(), capturedAt, now);
+      if (rendered) return rendered;
+    }
+    return "";
+  }
+  return displaySingleOrCompoundEstimate(text, capturedAt, now);
+}
+
 export function normalizeParcelDeliveryEstimate(raw: unknown, now = Date.now()): string {
   const cleaned = cleanScalarText(raw);
-  const first = cleaned.match(/预计[^\r\n"<>。；;]{1,70}?送达/)?.[0] || "";
-  if (first && displayDeliveryEstimate(first, now, now)) return first;
-  const compound = cleaned.match(/预计[^\r\n"<>。；;]{1,70}?送达[，,][^\r\n"<>。；;]{1,50}?送达/)?.[0] || "";
-  return compound && displayDeliveryEstimate(compound, now, now) ? compound : "";
+  if (!cleaned) return "";
+  for (const match of cleaned.matchAll(PRIMARY_ESTIMATE_SCAN_RE)) {
+    const start = match.index ?? 0;
+    const primary = match[0];
+    const end = start + primary.length;
+    const beforeBoundary = cleaned.slice(0, start).split(/[，,。；;\r\n]/).pop() ?? "";
+    const afterBoundary = cleaned.slice(end).split(/[，,。；;\r\n]/, 1)[0] ?? "";
+    if (CONDITIONAL_ESTIMATE_CLAUSE_RE.test(beforeBoundary) || NEGATED_ARRIVAL_RE.test(beforeBoundary + primary + afterBoundary)) {
+      continue;
+    }
+    if (displaySingleOrCompoundEstimate(primary, now, now)) return primary;
+    const tail = cleaned.slice(end);
+    const followup = COMPOUND_FOLLOWUP_PREFIX_RE.exec(tail);
+    const rest = followup?.[1] ?? "";
+    if (rest && !rest.includes("预计") && !CONDITIONAL_ESTIMATE_CLAUSE_RE.test(rest)) {
+      const nextAfter = tail.slice(followup![0].length).split(/[，,。；;\r\n]/, 1)[0] ?? "";
+      if (!NEGATED_ARRIVAL_RE.test(rest + nextAfter)) {
+        const compound = primary + followup![0];
+        if (displaySingleOrCompoundEstimate(compound, now, now)) return compound;
+      }
+    }
+  }
+  return "";
 }
 
 export function deliveryForecast(raw: unknown, now: number): string {

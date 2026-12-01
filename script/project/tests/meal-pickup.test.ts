@@ -600,6 +600,128 @@ assert.equal(contentBrand(rules.parsed, "金拱门\n喜茶")?.id, "maidanglao", 
 assert.equal(onlineBrand(rules.parsed, ""), undefined);
 assert.equal(onlineBrand(rules.parsed, "   "), undefined);
 
+// [L-1]: Online LLM weakBrandKeywords parity + Stage ①/②/④ weak-word filtering
+assert.equal(onlineBrand(rules.parsed, "UNCLE", false), undefined);
+assert.equal(onlineBrand(rules.parsed, "UNCLE", true)?.id, "qiudashu");
+assert.equal(onlineBrand(rules.parsed, "JPG", false), undefined);
+assert.equal(onlineBrand(rules.parsed, "JPG", true)?.id, "jpgcoffee");
+assert.equal(onlineBrand(rules.parsed, "photo.JPG", false), undefined);
+assert.equal(onlineBrand(rules.parsed, "photo.JPG", true)?.id, "jpgcoffee");
+assert.equal(onlineBrand(rules.parsed, "JPG Coffee", false)?.id, "jpgcoffee");
+assert.equal(onlineBrand(rules.parsed, "丘大叔", false)?.id, "qiudashu");
+assert.equal(onlineBrand(rules.parsed, "四喜茶", true), undefined);
+
+// Online brand: "UNCLE" + page/merchant/product text containing "霸王茶姬" -> bawangchaji
+const onlineUncleWithChageeOcr = recognizeMealText(
+  candidates([
+    ["霸王茶姬", 40],
+    ["取餐码 A018", 140],
+    ["伯牙绝弦", 260],
+  ]),
+  width,
+  height,
+  now,
+  [],
+  rules,
+  { brand: "UNCLE", pickupCode: "A018", productName: "伯牙绝弦" },
+).meals[0];
+assert.equal(onlineUncleWithChageeOcr?.payload.brandId, "bawangchaji");
+assert.equal(onlineUncleWithChageeOcr?.payload.brandName, "霸王茶姬");
+assert.equal(
+  mealFromModel(
+    { brand: "UNCLE", pickupCode: "A018", merchantName: "霸王茶姬海岸城店", productName: "伯牙绝弦" },
+    now,
+    rules,
+  )?.payload.brandId,
+  "bawangchaji",
+);
+assert.equal(
+  mealFromModel(
+    { brand: "UNCLE", pickupCode: "A019", productName: "茉莉初雪" },
+    now,
+    rules,
+  )?.payload.brandId,
+  "naixue",
+  "Tier ④ productCueWords in productName outrank weak online brand UNCLE",
+);
+
+// Online brand: "UNCLE" with no other brand -> qiudashu
+const onlineUncleStandalone = recognizeMealText(
+  candidates([
+    ["取餐码 A2050", 140],
+    ["鸭屎香柠檬茶", 260],
+  ]),
+  width,
+  height,
+  now,
+  [],
+  rules,
+  { brand: "UNCLE", pickupCode: "A2050", productName: "鸭屎香柠檬茶" },
+).meals[0];
+assert.equal(onlineUncleStandalone?.payload.brandId, "qiudashu");
+assert.equal(onlineUncleStandalone?.payload.brandName, "丘大叔");
+assert.equal(
+  mealFromModel({ brand: "UNCLE", pickupCode: "A2050", productName: "鸭屎香柠檬茶" }, now, rules)?.payload.brandId,
+  "qiudashu",
+);
+
+// Online brand: "photo.JPG" with no other brand -> jpgcoffee; with "瑞幸" -> ruixing (requires QR)
+const onlinePhotoJpgStandalone = mealFromModel(
+  { brand: "photo.JPG", pickupCode: "A2052", productName: "美式咖啡" },
+  now,
+  rules,
+);
+assert.equal(onlinePhotoJpgStandalone?.payload.brandId, "jpgcoffee");
+assert.equal(onlinePhotoJpgStandalone?.payload.brandName, "JPG");
+assert.equal(
+  onlineMealRequiresQR(
+    { brand: "photo.JPG", pickupCode: "949", productName: "生椰拿铁" },
+    rules,
+    modal,
+  ),
+  true,
+  "weak online brand photo.JPG yields to 瑞幸咖啡 on page and enforces Luckin QR check",
+);
+assert.equal(
+  recognizeMealText(
+    modal,
+    width,
+    height,
+    now,
+    ["a1234567AA0="],
+    rules,
+    { brand: "photo.JPG", pickupCode: "949", productName: "生椰拿铁" },
+  ).meals[0]?.payload.brandId,
+  "ruixing",
+);
+assert.equal(
+  mealFromModel(
+    { brand: "JPG Coffee", pickupCode: "S101", merchantName: "瑞幸旁门店", productName: "美式" },
+    now,
+    rules,
+  )?.payload.brandId,
+  "jpgcoffee",
+  "strong explicit online brand JPG Coffee is never overridden",
+);
+
+// Stage ①/②/④ weak-word filtering in contentBrand defers any weak word in trademark/loyalty/productCue maps to Stage ⑤
+{
+  const rawObj = raw as Record<string, Record<string, unknown>>;
+  const customPack = {
+    ...rawObj,
+    weakBrandKeywords: {
+      words: ["冰旋", "熊猫币", "茉莉初雪", "UNCLE"],
+    },
+  };
+  const customParsed = createPickupRuntime(customPack);
+  assert.equal(contentBrand(customParsed, "冰旋\n喜茶")?.id, "xicha", "weak trademark word yields to strong brand");
+  assert.equal(contentBrand(customParsed, "熊猫币\n喜茶")?.id, "xicha", "weak loyalty word yields to strong brand");
+  assert.equal(contentBrand(customParsed, "茉莉初雪\n喜茶")?.id, "xicha", "weak productCue word yields to strong brand");
+  assert.equal(contentBrand(customParsed, "冰旋")?.id, "quchashan", "weak trademark word still matches in Stage ⑤ when standalone");
+  assert.equal(contentBrand(customParsed, "熊猫币")?.id, "chabaidao", "weak loyalty word still matches in Stage ⑤ when standalone");
+  assert.equal(contentBrand(customParsed, "茉莉初雪")?.id, "naixue", "weak productCue word still matches in Stage ⑤ when standalone");
+}
+
 // B11-1 + P11-2: online mealFromModel resolves genericNameByCategory from productName first (never falling back to spec when productName is non-empty)
 const onlineUnbrandedCoffee = mealFromModel({ brand: "", pickupCode: "E2040", productName: "瑰夏COMBO" }, now, rules)!;
 assert.equal(onlineUnbrandedCoffee.payload.brandId, "pickup");

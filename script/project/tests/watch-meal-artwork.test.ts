@@ -331,3 +331,310 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
   assert.equal(Boolean(inApp.sharesSmartStack), false);
   assert.deepEqual(inApp.artworkImage, { filePath: bundleCup }, "待取 tab keeps 300×351 bundled cup");
 });
+
+test("[L-3]: missing -watch.png on disk never aborts prepareArtwork, LiveActivity.start still executes once, and Watch card falls back to fork.knife", async () => {
+  const rawRules = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
+  const starbucksStyle = resolvePickupVisualStyle(rawRules, {
+    brandId: "xingbake",
+    productName: "太妃榛果拿铁",
+    evidenceText: "热",
+  });
+  const serviceSource = ["parcel-activity-action", "parcel-live-activity"]
+    .map((name) =>
+      stripTypeScriptTypes(readFileSync(new URL(`../services/${name}.ts`, import.meta.url), "utf8"), { mode: "transform" })
+        .replace(/^import[\s\S]*?;\n/gm, "")
+        .replace(/^export /gm, ""),
+    )
+    .join("\n");
+
+  const copied = new Map<string, string>();
+  let session: unknown = null;
+  let owner: symbol | undefined;
+  let startCalls = 0;
+  const starbucksMeal: ParcelActivityContent = {
+    kind: "meal",
+    target: { mealScope: "watch-scope", mealId: "meal-missing-watch" },
+    title: "太妃榛果拿铁",
+    location: "海岸城店",
+    code: "96.笑一个吧",
+    mealCompactCode: "96",
+    mealBrandId: "xingbake",
+    mealStyle: starbucksStyle,
+    capturedAtMs: 1_000,
+    expiresAtMs: 61_000,
+  };
+
+  const host = runInNewContext(
+    `${serviceSource}\n({ startAllParcelActivities });`,
+    {
+      Path: { join: (...parts: string[]) => parts.join("/") },
+      Script: { directory: "/bundle" },
+      UUID: { string: () => "watch-link-missing" },
+      Date: { now: () => 2_000 },
+      FileManager: {
+        appGroupDocumentsDirectory: "/app-group",
+        createDirectorySync: () => {},
+        existsSync: (dest: string) => copied.has(dest),
+        isFileSync: (path: string) =>
+          path.startsWith("/app-group/") ? copied.has(path) : !path.endsWith("-watch.png"),
+        copyFileSync: (src: string, dest: string) => {
+          if (src.endsWith("-watch.png")) {
+            throw new Error(`ENOENT: unexpected copy attempt on absent ${src}`);
+          }
+          copied.set(dest, src);
+        },
+      },
+      Storage: {
+        get: () => session,
+        set: (_k: string, val: unknown) => {
+          session = val;
+          return true;
+        },
+        remove: () => {
+          session = null;
+        },
+      },
+      LiveActivity: {
+        areActivitiesEnabled: async () => true,
+        getAllActivities: async () => [],
+        getActivityState: async () => "active",
+        from: async () => null,
+      },
+      PipiParcelActivity: () => ({
+        activityId: "act-missing-watch",
+        start: async () => {
+          startCalls += 1;
+          return true;
+        },
+        end: async () => true,
+      }),
+      PARCEL_ACTIVITY_ART: "art",
+      PARCEL_LOCK_SCREEN_BOX,
+      PARCEL_ACTIVITY_PREVIEW,
+      parcelCardArtwork,
+      activePickupCards: () => [],
+      activeMealCards: () => [starbucksMeal],
+      parcelCardKey: () => "watch-scope:meal-missing-watch",
+      loadState: () => ({ revision: 0, shipments: [], pickupCodeRecords: [] }),
+      peekStateRevision: () => 0,
+      stateLoadFailure: () => false,
+      visibleShipments: () => [],
+      acquireDurableRefreshLease: () => {
+        if (owner) return null;
+        const token = Symbol("lease");
+        owner = token;
+        return {
+          isCurrent: () => owner === token,
+          release: () => {
+            if (owner === token) owner = undefined;
+          },
+        };
+      },
+      pauseWhileActive: async () => {},
+      writeDiagnostic: () => {},
+      beginDiagnosticOperation: () => () => {},
+    },
+  ) as { startAllParcelActivities: () => Promise<void> };
+
+  await host.startAllParcelActivities();
+  assert.equal(startCalls, 1, "LiveActivity.start executes once even when -watch.png is absent on disk");
+  assert.equal(
+    copied.get("/app-group/art/aod_static_coffee_xingbake_hot.png"),
+    "/bundle/assets/meal-pickup/aod_static_coffee_xingbake_hot.png",
+  );
+  assert.equal(
+    copied.get("/app-group/art/xingbake.png"),
+    "/bundle/assets/meal-pickup/xingbake.png",
+    "mealSticker after mealWatch still stages cleanly",
+  );
+  assert.equal(copied.has("/app-group/art/aod_static_coffee_xingbake_hot-watch.png"), false);
+
+  // Verify ParcelLiveActivityCard against the resulting App Group files falls back to fork.knife on Watch
+  const cardSource = readFileSync(new URL("../components/ParcelLiveActivityCard.tsx", import.meta.url), "utf8");
+  const constBlockStart = cardSource.indexOf("export const PIPI_CARD = {");
+  const helperEnd = cardSource.indexOf("export type ParcelLiveActivityCardProps");
+  const fnStart = cardSource.indexOf("export function ParcelLiveActivityCard(");
+  const preJsxEnd = cardSource.indexOf("  const dividerDots = (");
+  const watchVarsStart = cardSource.indexOf("  const watchScale = ");
+  const smartStackJsxStart = cardSource.indexOf("  const smartStack = (");
+  const executableSource = stripTypeScriptTypes(
+    `${cardSource.slice(constBlockStart, helperEnd).replace(/^export /gm, "")}\n` +
+      `${cardSource.slice(fnStart, preJsxEnd).replace(/^export /gm, "")}\n` +
+      `${cardSource.slice(watchVarsStart, smartStackJsxStart)}\n` +
+      `  return { artworkImage, watchArtworkImage, artworkSymbol };\n}`,
+    { mode: "transform" },
+  );
+  const evaluateCard = Function(
+    "MEAL_ARTWORK_TOKENS",
+    "PARCEL_LOCK_SCREEN_BOX",
+    "PICKUP_CARD_FOREGROUND",
+    "legibleCodeOnDark",
+    "parcelCardArtwork",
+    "pickupCardAppearance",
+    "pickupCardPalette",
+    "rgbLuminance",
+    "parcelPickupShortCode",
+    "parcelPickupSubtitle",
+    "Script",
+    "FileManager",
+    "UIImage",
+    "gradient",
+    `${executableSource}\nreturn ParcelLiveActivityCard;`,
+  )(
+    MEAL_ARTWORK_TOKENS,
+    PARCEL_LOCK_SCREEN_BOX,
+    PICKUP_CARD_FOREGROUND,
+    legibleCodeOnDark,
+    parcelCardArtwork,
+    pickupCardAppearance,
+    pickupCardPalette,
+    rgbLuminance,
+    parcelPickupShortCode,
+    parcelPickupSubtitle,
+    { directory: "/bundle" },
+    { isFileSync: (path: string) => copied.has(path) },
+    { fromFile: (path: string) => (copied.has(path) ? { uiImage: path } : null) },
+    (_kind: string, spec: unknown) => spec,
+  ) as (props: { data: ParcelActivityContent; imageRoot: string; width: number; lockScreen: boolean }) => {
+    artworkImage: { filePath?: string } | undefined;
+    watchArtworkImage: { filePath?: string } | undefined;
+    artworkSymbol: string;
+  };
+  const rendered = evaluateCard({ data: starbucksMeal, imageRoot: "/app-group/art", width: 365, lockScreen: true });
+  assert.deepEqual(rendered.artworkImage, { filePath: "/app-group/art/aod_static_coffee_xingbake_hot.png" });
+  assert.equal(rendered.watchArtworkImage, undefined);
+  assert.equal(rendered.artworkSymbol, "fork.knife");
+});
+
+test("[L-3]: copyFileSync throwing specifically on -watch.png never blocks iPhone LiveActivity.start or update", async () => {
+  const rawRules = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
+  const starbucksStyle = resolvePickupVisualStyle(rawRules, {
+    brandId: "xingbake",
+    productName: "太妃榛果拿铁",
+    evidenceText: "热",
+  });
+  const serviceSource = ["parcel-activity-action", "parcel-live-activity"]
+    .map((name) =>
+      stripTypeScriptTypes(readFileSync(new URL(`../services/${name}.ts`, import.meta.url), "utf8"), { mode: "transform" })
+        .replace(/^import[\s\S]*?;\n/gm, "")
+        .replace(/^export /gm, ""),
+    )
+    .join("\n");
+
+  const copied = new Map<string, string>();
+  let session: unknown = null;
+  let owner: symbol | undefined;
+  let startCalls = 0;
+  let updateCalls = 0;
+  let watchCopyAttempts = 0;
+  const starbucksMeal: ParcelActivityContent = {
+    kind: "meal",
+    target: { mealScope: "watch-scope", mealId: "meal-copy-throw" },
+    title: "太妃榛果拿铁",
+    location: "海岸城店",
+    code: "96.笑一个吧",
+    mealCompactCode: "96",
+    mealBrandId: "xingbake",
+    mealStyle: starbucksStyle,
+    capturedAtMs: 1_000,
+    expiresAtMs: 61_000,
+  };
+
+  const host = runInNewContext(
+    `${serviceSource}\n({ startAllParcelActivities, setParcelLockScreenStyle });`,
+    {
+      Path: { join: (...parts: string[]) => parts.join("/") },
+      Script: { directory: "/bundle" },
+      UUID: { string: () => "watch-link-throw" },
+      Date: { now: () => 2_000 },
+      FileManager: {
+        appGroupDocumentsDirectory: "/app-group",
+        createDirectorySync: () => {},
+        existsSync: (dest: string) => copied.has(dest),
+        isFileSync: (path: string) => (path.startsWith("/app-group/") ? copied.has(path) : true),
+        copyFileSync: (src: string, dest: string) => {
+          if (src.endsWith("-watch.png") || dest.endsWith("-watch.png")) {
+            watchCopyAttempts += 1;
+            throw new Error("EIO: simulated -watch.png copy failure");
+          }
+          copied.set(dest, src);
+        },
+      },
+      Storage: {
+        get: () => session,
+        set: (_k: string, val: unknown) => {
+          session = val;
+          return true;
+        },
+        remove: () => {
+          session = null;
+        },
+      },
+      LiveActivity: {
+        areActivitiesEnabled: async () => true,
+        getAllActivities: async () => [{ id: "act-copy-throw", state: "active" }],
+        getActivityState: async () => "active",
+        from: async () => ({
+          update: async () => {
+            updateCalls += 1;
+            return true;
+          },
+        }),
+      },
+      PipiParcelActivity: () => ({
+        activityId: "act-copy-throw",
+        start: async () => {
+          startCalls += 1;
+          return true;
+        },
+        end: async () => true,
+      }),
+      PARCEL_ACTIVITY_ART: "art",
+      PARCEL_LOCK_SCREEN_BOX,
+      PARCEL_ACTIVITY_PREVIEW,
+      parcelCardArtwork,
+      activePickupCards: () => [],
+      activeMealCards: () => [starbucksMeal],
+      parcelCardKey: () => "watch-scope:meal-copy-throw",
+      loadState: () => ({ revision: 0, shipments: [], pickupCodeRecords: [] }),
+      peekStateRevision: () => 0,
+      stateLoadFailure: () => false,
+      visibleShipments: () => [],
+      acquireDurableRefreshLease: () => {
+        if (owner) return null;
+        const token = Symbol("lease");
+        owner = token;
+        return {
+          isCurrent: () => owner === token,
+          release: () => {
+            if (owner === token) owner = undefined;
+          },
+        };
+      },
+      pauseWhileActive: async () => {},
+      writeDiagnostic: () => {},
+      beginDiagnosticOperation: () => () => {},
+      diagnosticErrorDetails: () => ({}),
+    },
+  ) as {
+    startAllParcelActivities: () => Promise<void>;
+    setParcelLockScreenStyle: (style: ParcelLockScreenStyle) => Promise<void>;
+  };
+
+  await host.startAllParcelActivities();
+  assert.equal(watchCopyAttempts, 1);
+  assert.equal(startCalls, 1, "LiveActivity.start executes once even when copying -watch.png throws");
+  assert.equal(
+    copied.get("/app-group/art/aod_static_coffee_xingbake_hot.png"),
+    "/bundle/assets/meal-pickup/aod_static_coffee_xingbake_hot.png",
+  );
+  assert.equal(
+    copied.get("/app-group/art/xingbake.png"),
+    "/bundle/assets/meal-pickup/xingbake.png",
+    "subsequent mealSticker copy still completes after -watch.png throws",
+  );
+
+  await host.setParcelLockScreenStyle("black");
+  assert.equal(watchCopyAttempts, 2);
+  assert.equal(updateCalls, 1, "LiveActivity.update executes once even when copying -watch.png throws");
+});

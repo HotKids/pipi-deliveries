@@ -136,7 +136,24 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
               const isGenericUnnamedBrand = Boolean(
                 rules.parsed && !rawBrand && meal.payload.brandId === rules.parsed.genericBrandId,
               );
-              if (isRedemptionBrand) {
+              const brandRule = rawBrand ? rules.parsed?.brandsById?.get(meal.payload.brandId) : undefined;
+              const weakSet = rules.parsed?.weakBrandKeywords;
+              const lowerRaw = rawBrand.toLowerCase();
+              const isStrongRawBrand = Boolean(
+                brandRule &&
+                  ((!weakSet?.has(brandRule.name.trim().toLowerCase()) &&
+                    brandRule.name.toLowerCase().includes(lowerRaw)) ||
+                    [brandRule.id, ...brandRule.keywords, ...brandRule.miniLabels].some(
+                      alias => !weakSet?.has(alias.trim().toLowerCase()) && alias.toLowerCase() === lowerRaw,
+                    )),
+              );
+              const isWeakOnlyOnlineBrand = Boolean(
+                brandRule &&
+                  !isStrongRawBrand &&
+                  mealFromModel({ brand: rawBrand, pickupCode: meal.payload.code }, capturedAtMs, rules)?.payload.brandId ===
+                    meal.payload.brandId,
+              );
+              if (isRedemptionBrand || isWeakOnlyOnlineBrand) {
                 onlineQR = result.fields;
               } else if (isGenericUnnamedBrand) {
                 onlineQR = result.fields;

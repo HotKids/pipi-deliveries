@@ -179,7 +179,7 @@ const CAPTURE_JD_FORECASTS = `(() => {
   function addEstimate(raw) {
     const clipped = beforeRecommendations(raw);
     if (!clipped || !clipped.includes('预计') || !clipped.includes('送达')) return;
-    for (const item of clipped.matchAll(/预计[^\\r\\n"<>。；;]{1,70}?送达/g)) {
+    for (const item of clipped.matchAll(/预计[^，,。；;\\r\\n"<>]{1,40}?送达(?:[，,](?!\\s*(?:如|若|超过)|[^，,。；;\\r\\n"<>]*(?:预计|未送达|未到达|未抵达))[^，,。；;\\r\\n"<>]{1,50}?送达)?/g)) {
       const text = item[0].trim();
       if (text && !output.includes(text) && output.length < 32) output.push(text);
     }
@@ -371,7 +371,7 @@ function readJdParcel(order: string) {
     const estimates = new Set();
     const collectEstimates = raw => {
       if (typeof raw !== 'string' || !raw) return;
-      for (const match of raw.matchAll(/预计[^\r\n"<>。；;]{1,70}?送达/g)) {
+      for (const match of raw.matchAll(/预计[^，,。；;\r\n"<>]{1,40}?送达(?:[，,](?!\s*(?:如|若|超过)|[^，,。；;\r\n"<>]*(?:预计|未送达|未到达|未抵达))[^，,。；;\r\n"<>]{1,50}?送达)?/g)) {
         estimates.add(match[0].trim());
       }
     };

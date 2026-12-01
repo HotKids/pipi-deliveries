@@ -187,11 +187,25 @@ export function parseLuckinDraft(input: PickupParseInput, runtime: PickupRuntime
   }
 }
 
-export function onlineBrand(runtime: PickupRuntime, name: string) {
+export function onlineBrand(
+  runtime: PickupRuntime,
+  name: string,
+  includeWeak = true,
+): PickupBrandRule | undefined {
   const expected = name.trim()
   if (!expected) return undefined
-  return runtime.brands.find(brand => containsIgnoreCase(brand.name, expected) ||
-    [brand.id, ...brand.keywords, ...brand.miniLabels].some(value => value.toLowerCase() === expected.toLowerCase()))
+  const lower = expected.toLowerCase()
+  const isWeak = (value: string) => runtime.weakBrandKeywords.has(value.trim().toLowerCase())
+  if (!includeWeak && isWeak(expected)) return undefined
+  const direct = runtime.brands.find(brand =>
+    ((includeWeak || !isWeak(brand.name)) && containsIgnoreCase(brand.name, expected)) ||
+    [brand.id, ...brand.keywords, ...brand.miniLabels].some(value =>
+      (includeWeak || !isWeak(value)) && value.toLowerCase() === lower))
+  if (direct) return direct
+  if (!includeWeak) return undefined
+  const normalized = normalizePickupText(expected)
+  const weakFromName = contentBrand(runtime, normalized, true)
+  return weakFromName && !contentBrand(runtime, normalized, false) ? weakFromName : undefined
 }
 
 export function normalizePickupText(value: string): string {
@@ -344,16 +358,19 @@ export function isUnmaskedHit(runtime: PickupRuntime, text: string, candidate: s
   return hasUnmaskedHit(lowerText, collectGuardSpans(lowerText, runtime.falsePositiveGuards), trimmed)
 }
 
-export function contentBrand(runtime: PickupRuntime, text: string): PickupBrandRule | undefined {
+export function contentBrand(
+  runtime: PickupRuntime,
+  text: string,
+  includeWeak = true,
+): PickupBrandRule | undefined {
   const lowerText = text.toLowerCase()
   const guardSpans = collectGuardSpans(lowerText, runtime.falsePositiveGuards)
-
-  let match = brandFromWords(runtime, lowerText, guardSpans, runtime.trademarkWords)
-  if (match) return match
-  match = brandFromWords(runtime, lowerText, guardSpans, runtime.loyaltyWords)
-  if (match) return match
-
   const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(candidate.trim().toLowerCase())
+
+  let match = brandFromWords(runtime, lowerText, guardSpans, runtime.trademarkWords, isWeak, false)
+  if (match) return match
+  match = brandFromWords(runtime, lowerText, guardSpans, runtime.loyaltyWords, isWeak, false)
+  if (match) return match
 
   const matchTierCandidates = (weak: boolean): PickupBrandRule | undefined => {
     let bestBrand: PickupBrandRule | undefined
@@ -380,16 +397,23 @@ export function contentBrand(runtime: PickupRuntime, text: string): PickupBrandR
     for (const [name, brandId] of runtime.brandNameToBrand) {
       consider(name, runtime.brandsById.get(brandId))
     }
+    if (weak) {
+      for (const wordMap of [runtime.trademarkWords, runtime.loyaltyWords, runtime.productCueWords]) {
+        for (const [rawWord, brandId] of wordMap) {
+          consider(rawWord, runtime.brandsById.get(brandId))
+        }
+      }
+    }
     return bestBrand
   }
 
   match = matchTierCandidates(false)
   if (match) return match
 
-  match = brandFromWords(runtime, lowerText, guardSpans, runtime.productCueWords)
+  match = brandFromWords(runtime, lowerText, guardSpans, runtime.productCueWords, isWeak, false)
   if (match) return match
 
-  return matchTierCandidates(true)
+  return includeWeak ? matchTierCandidates(true) : undefined
 }
 
 function brandFromWords(
@@ -397,12 +421,14 @@ function brandFromWords(
   lowerText: string,
   guardSpans: readonly GuardSpan[],
   words: ReadonlyMap<string, string>,
+  isWeak: (candidate: string) => boolean,
+  weak: boolean,
 ): PickupBrandRule | undefined {
   let bestBrand: PickupBrandRule | undefined
   let bestLength = 0
   for (const [rawWord, brandId] of words) {
     const candidate = rawWord.trim()
-    if (!candidate || candidate.length <= bestLength) continue
+    if (!candidate || isWeak(candidate) !== weak || candidate.length <= bestLength) continue
     if (!hasUnmaskedHit(lowerText, guardSpans, candidate)) continue
     const brand = runtime.brandsById.get(brandId)
     if (brand) {
