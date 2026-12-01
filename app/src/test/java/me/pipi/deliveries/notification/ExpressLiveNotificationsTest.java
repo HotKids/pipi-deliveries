@@ -263,11 +263,11 @@ public class ExpressLiveNotificationsTest {
         // 3. Waiting with remark: Line 2 appends " · <备注>", Line 3 shows "🚚  <最新轨迹>"!
         ExpressItem codedWithNote = new ExpressItem(
                 12L, "", "YT0000008899", "YTO", "圆通速递", StatusSemantic.WAITING_PICKUP,
-                "待取件", "包裹已送达驿站", "2026-11-28 11:00:00", codedTracks, "猫粮", "INTERFACE5", "");
+                "待取件", "包裹已送达A2驿站", "2026-11-28 11:00:00", codedTracks, "猫粮5kg", "INTERFACE5", "");
         ExpressLivePresentation noteSpec = ExpressLivePresentation.from(
                 List.of(codedWithNote), true, true, false);
-        assertEquals("📦  圆通速递 8899 · 猫粮", noteSpec.summary);
-        assertEquals("🚚  包裹已送达驿站", noteSpec.detail);
+        assertEquals("📦  圆通速递 8899 · 猫粮 5kg", noteSpec.summary);
+        assertEquals("🚚  包裹已送达 A2 驿站", noteSpec.detail);
 
         // 4. Unprojected JD order without real waybill: uses order tail 4 in live Line 2 while
         // keeping collapsed Lock Screen Now Bar secondary ("京东购物") unchanged!

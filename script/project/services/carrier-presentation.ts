@@ -1,4 +1,5 @@
 import type { ColorStringHex } from "scripting";
+import { formatCjkSpacing } from "./cjk-spacing";
 import {
   normalizeCarrierCode,
   resolveCarrierCpCode,
@@ -60,7 +61,7 @@ export const EMPTY_CARRIER_DISPLAY_NAME = "快递";
  */
 export function carrierDisplayName(companyName: string | null | undefined): string {
   const name = String(companyName || "").trim();
-  return (name && resolveCarrierName(name)?.displayName) || name || EMPTY_CARRIER_DISPLAY_NAME;
+  return formatCjkSpacing((name && resolveCarrierName(name)?.displayName) || name || EMPTY_CARRIER_DISPLAY_NAME);
 }
 
 /**

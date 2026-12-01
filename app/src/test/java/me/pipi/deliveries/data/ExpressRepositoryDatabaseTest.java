@@ -1830,10 +1830,11 @@ public final class ExpressRepositoryDatabaseTest {
     }
 
     @Test
-    public void frozenJingDongRowNeverNotifiesAgain() {
+    public void frozenJingDongRowNeverNotifiesAgain() throws Exception {
         String phone = "13900000305";
         repository.bindPhoneLocally(phone, "interface5");
         String signedAt = relativeTime(-60L * 60L * 1000L);
+        long signedEpoch = ExpressSourcePolicy.parseEventTime(signedAt);
         repository.saveInterface5OrderSummary(new ExpressQueryResult(
                 "JDORDER000305", "JD", "京东购物", StatusSemantic.TRANSIT,
                 relativeTime(-2L * 60L * 60L * 1000L), "订单运输中", "[]",
@@ -1841,12 +1842,27 @@ public final class ExpressRepositoryDatabaseTest {
         ExpressItem order = repository.findByWaybill("JDORDER000305", "interface5");
         assertNotNull(order);
         assertFalse(me.pipi.deliveries.notification.ExpressNotifications.isFrozenJingDong(order));
-        // Freeze requires the real waybill's carrier signature, not order completion. That record
+
+        // L10-1: A persisted prose-inferred signed row writes "已签收" into logisticsStatusDesc,
+        // yet has no structured evidence and must NOT freeze!
+        repository.saveInterface5(new ExpressQueryResult(
+                "JD0256719000304", "JD", "京东快递", StatusSemantic.COMPLETED,
+                signedAt, "快件已签收", timedTracks(signedAt, "快件已签收"),
+                "", phone, "interface5", "", "", "JingDong"), phone);
+        ExpressItem proseSigned = repository.findByWaybill("JD0256719000304", "interface5");
+        assertNotNull(proseSigned);
+        assertEquals("已签收", proseSigned.statusDescription);
+        assertFalse(me.pipi.deliveries.notification.ExpressNotifications.isFrozenSigned(proseSigned));
+        assertFalse(me.pipi.deliveries.notification.ExpressNotifications.isFrozenJingDong(proseSigned));
+
+        // Freeze requires the real waybill's structured carrier signature, not order completion. That record
         // holds the number first; the order projected onto it is attached (ownership plan T2).
         repository.saveInterface5(new ExpressQueryResult(
                 "JD0256719000305", "JD", "京东快递", StatusSemantic.COMPLETED,
-                signedAt, "快件已签收", timedTracks(signedAt, "快件已签收"),
-                "", phone, "interface5", "", "", "JingDong"), phone);
+                signedEpoch, signedAt, "快件已签收", timedTracks(signedAt, "快件已签收"),
+                "", phone, "interface5", "", "", "JingDong")
+                .withWorkerStatus(workerStatus(StatusSemantic.COMPLETED, "已签收", 0, signedEpoch)),
+                phone);
         assertTrue(repository.saveOrderProjection(
                 order, "interface5", "JD0256719000305", "京东快递"));
         ExpressItem frozen = repository.findByWaybill("JD0256719000305", "interface5");
@@ -1861,8 +1877,11 @@ public final class ExpressRepositoryDatabaseTest {
                 timedTracks(laterSignedAt, "本人签收"), "", "interface5", "",
                 frozen.statusEventTime + 60_000L, frozen.updatedAt + 60_000L,
                 "interface5", "", "interface5", "",
-                true, "", "", "[]", "JingDong");
+                true, "", "", "[]", "JingDong")
+                .withSourceStatusStructured(true);
         ExpressItem transit = insertOrder("JDORDER000306", "13900000306");
+        assertTrue(me.pipi.deliveries.notification.ExpressNotifications.shouldPostUpdate(
+                proseSigned, newerSigned));
         assertFalse(me.pipi.deliveries.notification.ExpressNotifications.shouldPostUpdate(
                 frozen, newerSigned));
         assertTrue(me.pipi.deliveries.notification.ExpressNotifications.shouldPostUpdate(

@@ -151,8 +151,8 @@ assert.match(searchSheet, /autoFocusSearch=\{props\.autoFocusSearch\}/,
   "only the existing focus and shortcut entry points should open the keyboard automatically");
 assert.match(homeSource, /navigationDestination=\{\{\s*isPresented: Boolean\(selected \|\| identity\)/,
   "the main navigation destination presents shipment details or the shared station identity destination");
-assert.match(homeSource, /titleAction=\{filter === "pickup" \? \(\s*<IdentityCodeButton onOpen=\{openIdentity\} \/>\s*\) : \(\s*<TabFloatingActionButton title="查询" symbol="magnifyingglass" action=\{\(\) => searchPresented\.setValue\(true\)\} \/>\s*\)\}/,
-  "switching the express list filter to 待取 replaces the 查询 FAB with the shared 身份码 FAB");
+assert.match(homeSource, /titleAction=\{filter === "pickup" && hasEnabledStationIdentity\(stationIdentitySettings\) \? \(\s*<IdentityCodeButton onOpen=\{openIdentity\} settings=\{stationIdentitySettings\} \/>\s*\) : \(\s*<TabFloatingActionButton title="查询" symbol="magnifyingglass" action=\{\(\) => searchPresented\.setValue\(true\)\} \/>\s*\)\}/,
+  "switching the express list filter to 待取 replaces the 查询 FAB with the shared 身份码 FAB when at least one station switch is enabled");
 const filterBar = homeSource.slice(
   homeSource.indexOf("function ShipmentFilterBar"),
   homeSource.indexOf("function shipmentFilter"),
@@ -208,7 +208,7 @@ const shipmentRowSource = await readFile(resolve(projectDir, "components/Shipmen
 assert.doesNotMatch(shipmentRowSource, /暂无物流(?:信息|动态)/);
 assert.match(shipmentRowSource, /const headline = listHeadline\(item\.timeline\)/);
 assert.match(shipmentRowSource, /formatListTime\(headline\.timeText\)/);
-assert.match(shipmentRowSource, /\{headline \? \(\s*<Text[\s\S]*?\{headline\.detail\}\s*<\/Text>\s*\) : null\}/);
+assert.match(shipmentRowSource, /\{headline \? \(\s*<Text[\s\S]*?\{formatCjkSpacing\(headline\.detail\)\}\s*<\/Text>\s*\) : null\}/);
 
 const realTrack: TrackNode = { timeMs: 1_000, timeText: "10:00", detail: "快件已揽收", statusCode: "", raw: {} };
 const timeline = {

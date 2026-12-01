@@ -30,51 +30,86 @@ import { DetailPage, prefetchShipmentDetailEntry } from "./DetailPage";
 import { PlatformWebLogin } from "./PlatformAccountPages";
 import { IDENTITY_CODE_TITLES, StationIdentityMark, StationIdentityPage } from "./StationIdentityPage";
 import { pickupCabinetActions } from "../services/platform-parcel-sync";
-
-const IDENTITY_CHOICES = [
-  { platform: "cainiao", title: "菜鸟驿站" },
-  { platform: "pinduoduo", title: "多多驿站" },
-] as const;
+import {
+  hasEnabledStationIdentity,
+  onStationIdentitySettingsChanged,
+  readStationIdentitySettings,
+  resolveStationIdentityFabBehavior,
+  triggerStationIdentityFabAction,
+  type StationIdentitySettings,
+} from "../services/station-identity-settings";
 
 export type PickupIdentityDestination =
   | { platform: IdentityPlatform; route: "local" }
   | { platform: IdentityPlatform; route: "login"; generation: string };
 
-export function IdentityCodeButton({ onOpen }: {
+export function useStationIdentitySettings(): StationIdentitySettings {
+  const [settings, setSettings] = useState(readStationIdentitySettings);
+  useEffect(() => {
+    setSettings(readStationIdentitySettings());
+    const unsubscribe = onStationIdentitySettingsChanged(setSettings);
+    const observe = (phase: "active" | "inactive" | "background") => {
+      if (phase === "active") setSettings(readStationIdentitySettings());
+    };
+    AppEvents.scenePhase.addListener(observe);
+    return () => {
+      unsubscribe();
+      AppEvents.scenePhase.removeListener(observe);
+    };
+  }, []);
+  return settings;
+}
+
+export function IdentityCodeButton({ onOpen, settings: providedSettings }: {
   onOpen: (platform: IdentityPlatform) => void;
+  settings?: StationIdentitySettings;
 }) {
+  const subscribedSettings = useStationIdentitySettings();
+  const behavior = resolveStationIdentityFabBehavior(providedSettings ?? subscribedSettings);
   const [showPicker, setShowPicker] = useState(false);
+  useEffect(() => {
+    if (behavior.mode !== "picker" && showPicker) setShowPicker(false);
+  }, [behavior.mode, showPicker]);
   return (
     <FloatingActions
-      items={[
+      items={behavior.mode === "none" ? [] : [
         {
           symbol: "person.text.rectangle",
           label: "身份码",
-          title: "身份码",
+          title: behavior.title,
           anchorPad: 44,
-          action: () => setShowPicker(!showPicker),
-          popover: {
-            isPresented: showPicker,
-            onChanged: setShowPicker,
-            arrowEdge: "bottom",
-            presentationCompactAdaptation: "popover",
-            content: (
-              <VStack alignment="leading" spacing={0} padding={6} fixedSize={{ horizontal: true, vertical: true }}>
-                {IDENTITY_CHOICES.flatMap(({ platform, title }, index) => [
-                  ...(index > 0 ? [<Divider key={`${platform}-divider`} />] : []),
-                  <Button key={platform} buttonStyle="plain" contentShape="rect" action={() => {
-                    setShowPicker(false);
-                    onOpen(platform);
-                  }}>
-                    <HStack spacing={10} padding={{ horizontal: 10, vertical: 9 }}>
-                      <StationIdentityMark asset={platform} />
-                      <Text font={17} foregroundStyle="label" fixedSize={{ horizontal: true, vertical: true }}>{title}</Text>
-                    </HStack>
-                  </Button>,
-                ])}
-              </VStack>
-            ),
+          action: () => {
+            triggerStationIdentityFabAction(
+              providedSettings ?? subscribedSettings,
+              showPicker,
+              setShowPicker,
+              onOpen,
+            );
           },
+          ...(behavior.mode === "picker" ? {
+            popover: {
+              isPresented: showPicker,
+              onChanged: setShowPicker,
+              arrowEdge: "bottom",
+              presentationCompactAdaptation: "popover",
+              content: (
+                <VStack alignment="leading" spacing={0} padding={6} fixedSize={{ horizontal: true, vertical: true }}>
+                  {behavior.choices.flatMap(({ platform, title }, index) => [
+                    ...(index > 0 ? [<Divider key={`${platform}-divider`} />] : []),
+                    <Button key={platform} buttonStyle="plain" contentShape="rect" action={() => {
+                      setShowPicker(false);
+                      onOpen(platform);
+                    }}>
+                      <HStack spacing={10} padding={{ horizontal: 10, vertical: 9 }}>
+                        <StationIdentityMark asset={platform} />
+                        <Text font={17} foregroundStyle="label" fixedSize={{ horizontal: true, vertical: true }}>{title}</Text>
+                      </HStack>
+                    </Button>,
+                  ])}
+                </VStack>
+              ),
+            },
+          } : {}),
         },
       ]}
     />
@@ -284,6 +319,7 @@ export function PickupPage({
   const [mealQr, setMealQr] = useState<MealQRCodeTarget | null>(activityMealQRCode ?? null);
   const [detailTarget, setDetailTarget] = useState<ParcelActivityTarget | undefined>(undefined);
   const { identity, setIdentity, clearIdentity, openIdentity } = useStationIdentityNavigation(showNotice);
+  const stationIdentitySettings = useStationIdentitySettings();
   const [visible, setVisible] = useState(false);
   const [animationReady, setAnimationReady] = useState(false);
   const animationGateRef = useRef<ReturnType<typeof createPickupAnimationGate> | null>(null);
@@ -473,7 +509,9 @@ export function PickupPage({
         }}
       >
         <RootTabList title={PICKUP_TAB_TITLE} onClose={() => dismiss()} bottomInset={TAB_FAB_SCROLL_INSET}
-          titleAction={<IdentityCodeButton onOpen={openIdentity} />}
+          titleAction={hasEnabledStationIdentity(stationIdentitySettings)
+            ? <IdentityCodeButton onOpen={openIdentity} settings={stationIdentitySettings} />
+            : undefined}
           refresh={onRefresh}
           emptyState={!sections.length ? <EmptyTabState pickup={emptyArtwork} /> : undefined}>
           {sections.map(({ key, label, items, preview }, sectionIndex) => (

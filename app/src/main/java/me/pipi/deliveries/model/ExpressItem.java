@@ -3,6 +3,7 @@ package me.pipi.deliveries.model;
 import me.pipi.deliveries.R;
 import me.pipi.deliveries.data.CarrierRegistry;
 import me.pipi.deliveries.data.ExpressStatusLabels;
+import me.pipi.deliveries.util.CjkSpacing;
 
 /** Immutable shipment record projected from the local server_express table. */
 public final class ExpressItem {
@@ -65,6 +66,8 @@ public final class ExpressItem {
      * v5_query takeover changes the presented status, never this.
      */
     public final boolean sourceStatusStructured;
+    /** Whether {@link #semantic} is backed by structured provider/Worker evidence (L10-1). */
+    public final boolean statusStructured;
 
     public ExpressItem(
             long rowId,
@@ -409,9 +412,30 @@ public final class ExpressItem {
             StatusSemantic sourceSemantic, CarrierNormalization carrierNormalization,
             long signedRetainedAt, String senderPhone, long listOriginAtMs, boolean sender,
             boolean sourceStatusStructured, HeadlineDisplay headlineDisplay) {
+        this(rowId, phone, waybill, courierCode, companyName, semantic, statusDescription, latestDetail,
+                latestTime, tracksJson, remark, source, detailUrl, statusEventTime, updatedAt, stateOwner,
+                routeOwner, routeInterface, routeCredential, routeCredentialAvailable, projectedWaybill,
+                projectedCompanyName, projectedTracksJson, sourceProvider, manuallyAdded,
+                manualTimelineProvider, manualTimelineSuccessAt, sourceSemantic, carrierNormalization,
+                signedRetainedAt, senderPhone, listOriginAtMs, sender, sourceStatusStructured,
+                sourceStatusStructured && semantic == sourceSemantic, headlineDisplay);
+    }
+
+    private ExpressItem(long rowId, String phone, String waybill, String courierCode,
+            String companyName, StatusSemantic semantic, String statusDescription,
+            String latestDetail, String latestTime, String tracksJson, String remark,
+            String source, String detailUrl, long statusEventTime, long updatedAt,
+            String stateOwner, String routeOwner, String routeInterface, String routeCredential,
+            boolean routeCredentialAvailable, String projectedWaybill, String projectedCompanyName,
+            String projectedTracksJson, String sourceProvider, boolean manuallyAdded,
+            String manualTimelineProvider, long manualTimelineSuccessAt,
+            StatusSemantic sourceSemantic, CarrierNormalization carrierNormalization,
+            long signedRetainedAt, String senderPhone, long listOriginAtMs, boolean sender,
+            boolean sourceStatusStructured, boolean statusStructured, HeadlineDisplay headlineDisplay) {
         this.headlineDisplay = headlineDisplay;
         this.rowId = rowId;
         this.sourceStatusStructured = sourceStatusStructured;
+        this.statusStructured = statusStructured;
         this.phone = clean(phone);
         this.waybill = clean(waybill);
         this.courierCode = clean(courierCode);
@@ -456,7 +480,9 @@ public final class ExpressItem {
                 routeInterface, routeCredential, routeCredentialAvailable, projectedWaybill,
                 projectedCompanyName, projectedTracksJson, sourceProvider,
                 manuallyAdded, manualTimelineProvider, manualTimelineSuccessAt,
-                sourceSemantic, carrierNormalization, value).withDisplayHint(headlineDisplay);
+                sourceSemantic, carrierNormalization, value,
+                senderPhone, listOriginAtMs, sender, sourceStatusStructured, statusStructured,
+                headlineDisplay);
     }
 
     /**
@@ -506,10 +532,10 @@ public final class ExpressItem {
         return carrierLabel(displayCompany());
     }
 
-    /** 跨端对齐裁决 #35: an empty carrier position reads 快递. */
+    /** 跨端对齐裁决 #35: an empty carrier position reads 快递; §6.11 spaces CJK-ASCII labels for display. */
     public static String carrierLabel(String company) {
         String value = company == null ? "" : company.trim();
-        return value.isEmpty() ? "快递" : value;
+        return value.isEmpty() ? "快递" : CjkSpacing.format(value);
     }
 
     private String matchedCompany() {
@@ -585,7 +611,7 @@ public final class ExpressItem {
                 routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
                 projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
                 manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, listOriginAtMs, sender, sourceStatusStructured, hint);
+                senderPhone, listOriginAtMs, sender, sourceStatusStructured, statusStructured, hint);
     }
 
     public String headlineDisplay() {
@@ -602,7 +628,7 @@ public final class ExpressItem {
                 routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
                 projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
                 manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, listOriginAtMs, sender, sourceStatusStructured, null);
+                senderPhone, listOriginAtMs, sender, sourceStatusStructured, statusStructured, null);
     }
 
     /** Display projection only; persisted status and completion evidence stay in the owning row. */
@@ -613,7 +639,8 @@ public final class ExpressItem {
                 routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
                 projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
                 manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, listOriginAtMs, sender, sourceStatusStructured, headlineDisplay);
+                senderPhone, listOriginAtMs, sender, sourceStatusStructured,
+                sourceStatusStructured && displayStatus == sourceSemantic, headlineDisplay);
     }
 
     public ExpressItem withAccountListMetadata(String senderPhone, long originAtMs) {
@@ -627,19 +654,32 @@ public final class ExpressItem {
                 routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
                 projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
                 manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, originAtMs, sender, sourceStatusStructured, headlineDisplay);
+                senderPhone, originAtMs, sender, sourceStatusStructured, statusStructured, headlineDisplay);
     }
 
     /** Carries the feed's own structured status flag onto a projected copy (audit L8). */
     public ExpressItem withSourceStatusStructured(boolean value) {
-        if (sourceStatusStructured == value) return this;
+        boolean nextStatusStructured = statusStructured || (value && semantic == sourceSemantic);
+        if (sourceStatusStructured == value && statusStructured == nextStatusStructured) return this;
         return new ExpressItem(rowId, phone, waybill, courierCode, companyName, semantic,
                 statusDescription, latestDetail, latestTime, tracksJson, remark, source,
                 detailUrl, statusEventTime, updatedAt, stateOwner, routeOwner, routeInterface,
                 routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
                 projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
                 manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, listOriginAtMs, sender, value, headlineDisplay);
+                senderPhone, listOriginAtMs, sender, value, nextStatusStructured, headlineDisplay);
+    }
+
+    /** Marks whether the presented {@link #semantic} is backed by structured status evidence (L10-1). */
+    public ExpressItem withStatusStructured(boolean value) {
+        if (statusStructured == value) return this;
+        return new ExpressItem(rowId, phone, waybill, courierCode, companyName, semantic,
+                statusDescription, latestDetail, latestTime, tracksJson, remark, source,
+                detailUrl, statusEventTime, updatedAt, stateOwner, routeOwner, routeInterface,
+                routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
+                projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
+                manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
+                senderPhone, listOriginAtMs, sender, sourceStatusStructured, value, headlineDisplay);
     }
 
     public String displayWaybill() {

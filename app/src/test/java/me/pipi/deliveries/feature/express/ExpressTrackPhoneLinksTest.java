@@ -30,5 +30,18 @@ public final class ExpressTrackPhoneLinksTest {
         Intent intent = Shadows.shadowOf(activity).getNextStartedActivity();
         assertEquals(Intent.ACTION_DIAL, intent.getAction());
         assertEquals("tel:19900002250", intent.getDataString());
+
+        String spaced = me.pipi.deliveries.util.CjkSpacing.format(
+                "派件员张师傅19900002250正在派送，客服95338");
+        assertEquals("派件员张师傅 19900002250 正在派送，客服 95338", spaced);
+        TextView spacedView = new TextView(activity);
+        spacedView.setText(spaced);
+        ExpressTrackPhoneLinks.apply(spacedView, 0xff1e85e5);
+        ClickableSpan[] spacedLinks = ((Spanned) spacedView.getText())
+                .getSpans(0, spaced.length(), ClickableSpan.class);
+        assertEquals(2, spacedLinks.length);
+        spacedLinks[0].onClick(spacedView);
+        Intent spacedIntent = Shadows.shadowOf(activity).getNextStartedActivity();
+        assertEquals("tel:19900002250", spacedIntent.getDataString());
     }
 }

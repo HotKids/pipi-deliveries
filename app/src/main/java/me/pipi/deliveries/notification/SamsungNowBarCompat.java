@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import me.pipi.deliveries.util.ColorMath;
+import me.pipi.deliveries.util.CjkSpacing;
 
 /**
  * Samsung Now Bar visual hints layered on the standard promoted notification.
@@ -196,8 +197,8 @@ public final class SamsungNowBarCompat {
                                          int color) {
         if (!applyStandardVisuals(context, builder, smallIcon, color)) return false;
         Bundle extras = new Bundle();
-        String cleanPrimary = stripNowBarEmoji(primary);
-        String cleanSecondary = stripNowBarEmoji(secondary);
+        String cleanPrimary = CjkSpacing.format(stripNowBarEmoji(primary));
+        String cleanSecondary = CjkSpacing.format(stripNowBarEmoji(secondary));
         if (!cleanPrimary.isEmpty()) {
             extras.putCharSequence("android.ongoingActivityNoti.nowbarPrimaryInfo", cleanPrimary);
         }
@@ -281,8 +282,8 @@ public final class SamsungNowBarCompat {
                                                CharSequence nowbarSecondary) {
         Notification candidate = enhanced.clone();
         Bundle extras = candidate.extras;
-        String cleanPrimary = stripNowBarEmoji(nowbarPrimary);
-        String cleanSecondary = stripNowBarEmoji(nowbarSecondary);
+        String cleanPrimary = CjkSpacing.format(stripNowBarEmoji(nowbarPrimary));
+        String cleanSecondary = CjkSpacing.format(stripNowBarEmoji(nowbarSecondary));
         extras.putInt("android.ongoingActivityNoti.style", 1);
         extras.putCharSequence("android.ongoingActivityNoti.nowbarPrimaryInfo", cleanPrimary);
         extras.putCharSequence("android.ongoingActivityNoti.nowbarSecondaryInfo", cleanSecondary);

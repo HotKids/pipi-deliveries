@@ -16,6 +16,7 @@ import me.pipi.deliveries.feature.express.ExpressDetailActivity;
 import me.pipi.deliveries.feature.express.ExpressStatusColors;
 import me.pipi.deliveries.model.ExpressItem;
 import me.pipi.deliveries.model.StatusSemantic;
+import me.pipi.deliveries.util.CjkSpacing;
 
 /** One derived live notification; shipment records remain owned by the repository. */
 public final class ExpressLiveNotifications {
@@ -143,7 +144,7 @@ public final class ExpressLiveNotifications {
         String waybill = primary.displayWaybill() == null ? "" : primary.displayWaybill().trim();
         if (waybill.isEmpty()) return company;
         String tail = waybill.length() <= 4 ? waybill : waybill.substring(waybill.length() - 4);
-        return company + " " + tail;
+        return CjkSpacing.format(company + " " + tail);
     }
 
     private static Notification.Builder builder(Context context, ExpressLivePresentation spec) {

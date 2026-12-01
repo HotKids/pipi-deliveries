@@ -45,6 +45,10 @@ function mountHandlers(source: string, name: string, props: any, exports: string
     diagnosticErrorDetails: () => ({}),
     writeDiagnostic: () => {},
     errorMessage: (_error: unknown, fallback: string) => fallback,
+    SAVE_FAILED_TOAST: "保存失败，请稍后重试",
+    readStationIdentitySettings: () => ({ cainiao: true, pinduoduo: true }),
+    onStationIdentitySettingsChanged: () => () => {},
+    setStationIdentityEnabled: (_platform: string, enabled: boolean) => ({ cainiao: enabled, pinduoduo: true }),
     useState(initial: any) {
       const at = index++;
       if (!(at in hookValues)) hookValues[at] = typeof initial === "function" ? initial() : initial;
@@ -197,6 +201,10 @@ const manager = mountHandlers(managerHandlers, "PhoneManagerPage", {
   onBind: () => new Promise<void>((finish) => { managerBindings.push({ finish }); }),
 }, "add, openSamsung, changeBindingPresentation, bind, bindingDestination, notice, samsungState", {
   EXPRESS_TOAST_COPY: { phoneBound: "bound" },
+  SAVE_FAILED_TOAST: "保存失败，请稍后重试",
+  readStationIdentitySettings: () => ({ cainiao: true, pinduoduo: true }),
+  onStationIdentitySettingsChanged: () => () => {},
+  setStationIdentityEnabled: (_platform: string, enabled: boolean) => ({ cainiao: enabled, pinduoduo: true }),
 });
 assert.equal(manager.render().samsungState, "offline");
 manager.render().add();

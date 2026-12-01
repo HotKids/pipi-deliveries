@@ -8296,7 +8296,8 @@ public final class ExpressRepository {
                 owner.projectedWaybill, owner.projectedCompanyName, owner.projectedTracksJson,
                 owner.sourceProvider, owner.manuallyAdded,
                 owner.manualTimelineProvider, owner.manualTimelineSuccessAt, owner.sourceSemantic,
-                owner.carrierNormalization, owner.signedRetainedAt);
+                owner.carrierNormalization, owner.signedRetainedAt)
+                .withStatusStructured(takeStatus || owner.statusStructured);
         // Retained account presentation has no node enums; read them only from its own account packet.
         return new TimelineProjection(presented, takeActivity
                 ? headlineNode(presented, cleanJdTimeline(headlinePacket, owner), false) : projection.headline);
@@ -8355,7 +8356,8 @@ public final class ExpressRepository {
                 owner.projectedWaybill, owner.projectedCompanyName, owner.projectedTracksJson,
                 owner.sourceProvider, owner.manuallyAdded,
                 owner.manualTimelineProvider, owner.manualTimelineSuccessAt, owner.sourceSemantic,
-                owner.carrierNormalization, owner.signedRetainedAt);
+                owner.carrierNormalization, owner.signedRetainedAt)
+                .withStatusStructured(true);
         return new TimelineProjection(presented, headline
                 ? headlineNode(presented, shown, false) : projection.headline);
     }
@@ -8886,7 +8888,8 @@ public final class ExpressRepository {
                 unheld.manualTimelineProvider, unheld.manualTimelineSuccessAt,
                 unheld.sourceSemantic, unheld.carrierNormalization, unheld.signedRetainedAt)
                 .withAccountListMetadata(unheld.senderPhone, unheld.listOriginAtMs, unheld.sender)
-                .withSourceStatusStructured(unheld.sourceStatusStructured);
+                .withSourceStatusStructured(unheld.sourceStatusStructured)
+                .withStatusStructured(baseline.workerStatus != null && baseline.workerStatus.structured);
     }
 
     private List<ExpressQueryResult> ownedCainiaoRealPackages(
@@ -9287,7 +9290,8 @@ public final class ExpressRepository {
                 owner.projectedWaybill, owner.projectedCompanyName, owner.projectedTracksJson,
                 owner.sourceProvider, owner.manuallyAdded,
                 authority.provider, authority.successAt, owner.sourceSemantic,
-                owner.carrierNormalization, owner.signedRetainedAt);
+                owner.carrierNormalization, owner.signedRetainedAt)
+                .withStatusStructured(takeStructuredStatus || owner.statusStructured);
         return new TimelineProjection(presented, headlineNode(presented, headlinePacket, false));
     }
 
@@ -9425,7 +9429,8 @@ public final class ExpressRepository {
                 owner.projectedWaybill, owner.projectedCompanyName, owner.projectedTracksJson,
                 owner.sourceProvider, owner.manuallyAdded, owner.manualTimelineProvider,
                 owner.manualTimelineSuccessAt, owner.sourceSemantic,
-                owner.carrierNormalization, owner.signedRetainedAt);
+                owner.carrierNormalization, owner.signedRetainedAt)
+                .withStatusStructured(true);
     }
 
     private static ExpressTimeline.Track latestTimedTrack(ExpressQueryResult result) {

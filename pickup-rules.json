@@ -1345,7 +1345,8 @@
         "皮爷",
         "PEETS",
         "Peet's Coffee",
-        "Peets"
+        "Peets",
+        "皮粉群"
       ],
       "hostPackages": [
         "com.tencent.mm"
@@ -3534,7 +3535,7 @@
       "且品类推定为 coffee（有咖啡词或来自咖啡类宿主）"
     ],
     "_confidence": "低于 label/关键词匹配 —— 命中后结果标 brandInferredFrom=codePrefix，配色/杯型可以用，但别拿它去写回订单归属之类的强判断",
-    "_note": "仅在品牌名、小程序名、二维码等品牌证据均未命中时启用。GC/P/M 是咖啡类前缀；S 在咖啡页中由“取餐门店”分流 Blue Bottle 与 JPG；Q 仅在页面含“茶”时兜底去茶山；T 仍要求取单号与椰子商品三信号。",
+    "_note": "仅在品牌名、小程序名、二维码等品牌证据均未命中时启用。GC/P/M 是咖啡类前缀（皮爷 E 前缀兜底已按用户 2026-11-30 原话「取餐码前缀 E 这个不对了 我刚给你发的截图是 T 呢」「皮爷先 A 吧」移除，改由关键词含「皮粉群」及小程序名识别）；S 在咖啡页中由“取餐门店”分流 Blue Bottle 与 JPG；Q 仅在页面含“茶”时兜底去茶山；T 仍要求取单号与椰子商品三信号。",
     "_conflict_S_resolved": "★ S 前缀冲突（JPG vs 蓝瓶 S7160）**已由用户判据解决**：**页面有「取餐门店」四字 → 蓝瓶 Blue Bottle**（其订单页用『取餐门店』做门店区块标题，实拍 S7160 命中；截图完整时左上角还有蓝瓶 logo）；**无「取餐门店」→ JPG**（商品图杯套上一般有 JPG 字标）。不再需要「二次证据否则 null」的降级。",
     "_precedence": "① 商标词（brandTrademarkWords，一票定案） > ② 页面品牌关键词（过 brandFalsePositiveGuards 护栏后） > ③ 码前缀+页面词门（本表） > ④ 商品图 logo（productImageLogoCue，端上图像能力）。",
     "rules": [
@@ -3571,14 +3572,6 @@
         "regex": "^M\\d{3,6}$",
         "_sample": "M647（实拍，SOE 美式）",
         "requiredCategory": "coffee"
-      },
-      {
-        "prefix": "E",
-        "brandId": "peetscoffee",
-        "brandName": "Peets",
-        "regex": "^E.+$",
-        "requiredCategory": "coffee",
-        "_source": "User-authorized 2026-10-09: E-prefixed selected pickup codes identify Peets only when coffee evidence exists and no brand is already known; 瑰夏 is coffee evidence. User quote: 没有明显品牌名咖啡店取餐码为 E 开头应该是皮爷 还有瑰夏是咖啡. Photograph text is a real fixture; test geometry remains synthetic."
       },
       {
         "prefix": "S",

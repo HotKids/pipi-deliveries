@@ -320,6 +320,18 @@ export function contentBrand(runtime: PickupRuntime, text: string): PickupBrandR
       if (match) return match
     }
   }
+  let bestBrand: PickupBrandRule | undefined
+  let bestLength = 0
+  for (const brand of runtime.brands) {
+    for (const rawKeyword of [...brand.keywords, brand.name]) {
+      const candidate = rawKeyword.trim()
+      if (candidate && masked.includes(candidate) && candidate.length > bestLength) {
+        bestBrand = brand
+        bestLength = candidate.length
+      }
+    }
+  }
+  if (bestBrand) return bestBrand
   return brandFromWords(runtime, text, runtime.productCueWords)
 }
 

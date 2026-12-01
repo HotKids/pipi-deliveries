@@ -1,4 +1,5 @@
 import { EXPRESS_TOAST_COPY } from "../services/express-toast-copy";
+import { formatCjkSpacing } from "../services/cjk-spacing";
 import {
   Button,
   HStack,
@@ -8,6 +9,7 @@ import {
   Section,
   Spacer,
   Text,
+  Toggle,
   VStack,
   useEffect,
   useRef,
@@ -21,16 +23,24 @@ import { SCRIPT_BINDING_SOURCE } from "../services/script-source";
 import {
   errorMessage,
   refreshSummaryToast,
+  SAVE_FAILED_TOAST,
   transientToast,
 } from "../services/ui-feedback";
 import { PhoneBindingPage } from "./PhoneBindingPage";
 import { SettingsRowIcon } from "../components/SettingsRowIcon";
 import { PlatformIcon, presentPlatformLogin } from "./PlatformAccountPages";
 import { SamsungAssistantPage } from "./SamsungAssistantPage";
+import { StationIdentityMark } from "./StationIdentityPage";
 import {
   accountStatus, clearPlatformLogin, onPlatformAccountsChanged, platformAccountSubtitle, PLATFORM_NAMES, PLATFORM_SOURCES,
-  type AccountStatus, type ExpressPlatform,
+  type AccountStatus, type ExpressPlatform, type IdentityPlatform,
 } from "../services/platform-accounts";
+import {
+  STATION_IDENTITY_CHOICES,
+  onStationIdentitySettingsChanged,
+  readStationIdentitySettings,
+  setStationIdentityEnabled,
+} from "../services/station-identity-settings";
 import type { PlatformSyncProgress } from "../services/platform-parcel-sync";
 import { existingEnhancementIdentity, EnhancementIdentityMissing } from "../services/enhanced-account";
 import { EnhancementUnbindUnavailable } from "../services/enhancement-unsubscribe";
@@ -75,6 +85,7 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
   const [syncingPlatforms, setSyncingPlatforms] = useState<readonly ExpressPlatform[]>([]);
   const [sendingPlatforms, setSendingPlatforms] = useState<readonly ExpressPlatform[]>([]);
   const [cloudSyncAvailable, setCloudSyncAvailable] = useState(false);
+  const [stationIdentity, setStationIdentity] = useState(readStationIdentitySettings);
   const mountedRef = useRef(true);
   const actionInFlightRef = useRef(false);
   const bindingGenerationRef = useRef(0);
@@ -128,6 +139,8 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
       unsubscribe();
     };
   }, [visible]);
+
+  useEffect(() => onStationIdentitySettingsChanged(setStationIdentity), []);
 
   useEffect(() => () => { mountedRef.current = false; }, []);
 
@@ -312,6 +325,14 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
     }, "账号操作失败，请稍后重试");
   }
 
+  function toggleStationIdentity(platform: IdentityPlatform, enabled: boolean) {
+    try {
+      setStationIdentity(setStationIdentityEnabled(platform, enabled));
+    } catch {
+      setNotice(SAVE_FAILED_TOAST);
+    }
+  }
+
   const samsungState: AccountStatus["state"] = !hasEnhancement ? "offline" : enhancementNotice ? "expired" : "active";
   const samsungSubtitle = unsubscribeNotice ? "退订待确认" :
     samsungState === "active" ? `已验证 ${samsungCount} 个手机号` : "";
@@ -320,7 +341,10 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
     <List
       navigationTitle="管理账号"
       navigationBarTitleDisplayMode="inline"
-      onAppear={() => setVisible(true)}
+      onAppear={() => {
+        setVisible(true);
+        setStationIdentity(readStationIdentitySettings());
+      }}
       onDisappear={() => setVisible(false)}
       refreshable={refresh}
       toast={transientToast(notice, setNotice)}
@@ -459,6 +483,28 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
           onTap={openSamsung}
         />
       </Section>
+      <Section
+        header={<Text>管理身份码</Text>}
+        footer={
+          <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
+            关闭后，身份码按钮不再显示对应驿站；都关闭时，快递页「待取」筛选显示查询按钮，「待取」页不显示身份码按钮。
+          </Text>
+        }
+      >
+        {STATION_IDENTITY_CHOICES.map(({ platform, title }) => (
+          <Toggle
+            key={platform}
+            value={stationIdentity[platform]}
+            onChanged={(enabled) => toggleStationIdentity(platform, enabled)}
+            toggleStyle="switch"
+          >
+            <HStack spacing={12} padding={{ vertical: 4 }}>
+              <StationIdentityMark asset={platform} size={ACCOUNT_ICON_SIZE} />
+              <Text font="body">{title}</Text>
+            </HStack>
+          </Toggle>
+        ))}
+      </Section>
     </List>
   );
 }
@@ -491,9 +537,9 @@ function PlatformAccountRow({ platform, title, subtitle, state, syncing, sending
           <PlatformIcon platform={platform} size={ACCOUNT_ICON_SIZE} />
         )}
         <VStack alignment="leading" spacing={3}>
-          <Text font="body" fontWeight="medium" foregroundStyle="label">{title}</Text>
+          <Text font="body" fontWeight="medium" foregroundStyle="label">{formatCjkSpacing(title)}</Text>
           {subtitle || copy.subtitle ? (
-            <Text font="footnote" lineSpacing={2} foregroundStyle="secondaryLabel">{subtitle || copy.subtitle}</Text>
+            <Text font="footnote" lineSpacing={2} foregroundStyle="secondaryLabel">{formatCjkSpacing(subtitle || copy.subtitle)}</Text>
           ) : null}
         </VStack>
         <Spacer />

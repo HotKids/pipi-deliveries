@@ -446,4 +446,72 @@ for (const [label, [light, dark]] of Object.entries(PARCEL_STATUS_CAPSULE_TONES)
   assert.ok(computeLuminance(0xff000000 + dark) <= MAX_CAPSULE_LUMINANCE, `dark capsule ${label}`);
 }
 
+// §6.7: Real Peet's T6011 Vision OCR screenshot sample ("加入皮粉群 领饮品买一赠一劵") -> peetscoffee, T6011, 上海百联世纪B1店, 意式红心苹果美式 (¥33 beats ¥0 蜂蜜柠檬气泡美式)
+const peetsT6011Candidates = ([
+  [0.031, 0.016, 0.081, 0.112, "14:04"],
+  [0.029, 0.018, 0.688, 0.082, "33分"],
+  [0.029, 0.018, 0.801, 0.123, "：！！！56"],
+  [0.078, 0.019, 0.419, 0.158, "订单详情"],
+  [0.152, 0.018, 0.325, 0.353, "有任何问题，请联系我们～"],
+  [0.183, 0.036, 0.360, 0.274, "T6011"],
+  [0.181, 0.013, 0.666, 0.079, "取餐码"],
+  [0.304, 0.013, 0.142, 0.085, "已支付"],
+  [0.304, 0.013, 0.350, 0.085, "已接单"],
+  [0.304, 0.013, 0.562, 0.082, "备餐中"],
+  [0.304, 0.013, 0.773, 0.082, "已元成"],
+  [0.353, 0.019, 0.246, 0.136, "去评价"],
+  [0.353, 0.019, 0.615, 0.117, "开发票"],
+  [0.459, 0.019, 0.085, 0.312, "上海百联世纪B1店"],
+  [0.492, 0.015, 0.085, 0.710, "上海市上海市浦东新区上海市浦东新区张杨路982号B1"],
+  [0.513, 0.015, 0.085, 0.256, "层G59-B01-1-007"],
+  [0.471, 0.016, 0.849, 0.035, "C"],
+  [0.603, 0.021, 0.101, 0.530, "加入皮粉群 领饮品买一赠一劵"],
+  [0.629, 0.015, 0.101, 0.527, "为您提供咖啡知识分享/丰富的活动"],
+  [0.654, 0.015, 0.262, 0.356, "扫码添加店长进入本店社群▶"],
+  [0.735, 0.021, 0.243, 0.171, "我的等级"],
+  [0.776, 0.015, 0.243, 0.233, "成长值：442/1000"],
+  [0.737, 0.019, 0.804, 0.101, "227"],
+  [0.762, 0.010, 0.871, 0.038, "三食"],
+  [0.774, 0.015, 0.798, 0.110, "我的积分"],
+  [0.830, 0.016, 0.082, 0.309, "本单加33成长值，加33积分"],
+  [0.891, 0.018, 0.246, 0.287, "意式红心苹果美式"],
+  [0.918, 0.018, 0.262, 0.498, "［标杯（约350ml），少冰，含气泡，大航海"],
+  [0.938, 0.016, 0.265, 0.123, "家，半糖］"],
+  [0.976, 0.018, 0.265, 0.268, "蜂蜜柠檬气泡美式"],
+  [0.894, 0.016, 0.836, 0.079, "¥33"],
+  [0.929, 0.012, 0.877, 0.041, "x1"],
+  [0.978, 0.016, 0.858, 0.060, "¥0"],
+] as const).map(([topNorm, hNorm, xNorm, wNorm, content]) => ({
+  content,
+  boundingBox: { x: xNorm, y: Math.max(0, 1 - topNorm - hNorm), width: wNorm, height: hNorm },
+}));
+const peetsT6011 = recognizeMealText(peetsT6011Candidates, 1179, 2556, now, [], rules);
+assert.equal(peetsT6011.meals.length, 1);
+assert.equal(peetsT6011.meals[0]?.payload.brandId, "peetscoffee");
+assert.equal(peetsT6011.meals[0]?.payload.code, "T6011");
+assert.equal(peetsT6011.meals[0]?.payload.merchantName, "上海百联世纪B1店");
+assert.equal(peetsT6011.meals[0]?.payload.productName, "意式红心苹果美式");
+assert.equal(peetsT6011.meals[0]?.payload.drinkTemperature, "cold");
+
+// §6.7: Oct 9 brandless coffee sample E2040 ("瑰夏COMBO") resolves to unknown-brand coffee shop (NOT peetscoffee)
+const oct9GeishaCandidates = candidates([
+  ["订单详情", 40, 480, 680],
+  ["E2040", 140, 420, 720],
+  ["取餐码", 140, 760, 860],
+  ["已支付 已接单 备餐中 已完成", 240, 120, 1020],
+  ["去评价", 300, 260, 420],
+  ["开发票", 300, 720, 880],
+  ["深圳怀德万象汇", 410, 80, 420],
+  ["瑰夏COMBO · 堂食限定", 540, 180, 620],
+  ["¥46", 540, 920, 1040],
+  ["[瑰夏(美式、拿铁)、可露丽]", 595, 180, 720],
+  ["x1", 595, 960, 1040],
+]);
+const oct9Geisha = recognizeMealText(oct9GeishaCandidates, width, height, now, [], rules);
+assert.equal(oct9Geisha.meals.length, 1);
+assert.equal(oct9Geisha.meals[0]?.payload.brandId, "pickup", "brandless E2040 coffee sample resolves to unknown brand");
+assert.notEqual(oct9Geisha.meals[0]?.payload.brandId, "peetscoffee");
+assert.equal(oct9Geisha.meals[0]?.payload.code, "E2040");
+assert.match(oct9Geisha.meals[0]?.artwork.artworkAsset ?? "", /^aod_static_coffee_/);
+
 console.log("Meal pickup, QR, local outbox and cloud recovery tests passed");

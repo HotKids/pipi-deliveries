@@ -1,5 +1,6 @@
 import { GeometryReader, HStack, Image, QRImage, Rectangle, Text, VStack, ZStack, type VirtualNode } from "scripting";
 import { bundledImage } from "./bundled-image";
+import { formatCjkSpacing } from "../services/cjk-spacing";
 import { PICKUP_CARD_SPACING } from "../services/parcel-card-appearance";
 
 const CAPTION_ROOM = 64;
@@ -32,7 +33,7 @@ export function ScanCodeNumber({ value, prominent }: { value: string; prominent?
 }
 
 export function ScanCodeShrinkHint({ text = "点击可缩小", prominent }: { text?: string; prominent?: boolean }) {
-  return <Text font={prominent ? "footnote" : 12} foregroundStyle="secondaryLabel">{text}</Text>;
+  return <Text font={prominent ? "footnote" : 12} foregroundStyle="secondaryLabel">{formatCjkSpacing(text)}</Text>;
 }
 
 function ScanCodeCaption({ number, footer, hint, prominent }: {
@@ -67,7 +68,7 @@ export function ExpandedQRCode({ data, title, titleLogo, number, footer, hint, h
         <HStack spacing={8}>
           {logo ? <Image image={logo} renderingMode="original" resizable scaleToFit
             frame={{ width: 24, height: 24 }} clipShape="circle" accessibilityHidden /> : null}
-          <Text font="title3" fontWeight="semibold" foregroundStyle="label">{title}</Text>
+          <Text font="title3" fontWeight="semibold" foregroundStyle="label">{formatCjkSpacing(title)}</Text>
         </HStack>
       ) : null}
       {width !== undefined && width > 0 ? header?.(width) : null}

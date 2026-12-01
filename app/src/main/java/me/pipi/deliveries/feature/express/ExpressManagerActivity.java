@@ -27,6 +27,7 @@ import me.pipi.deliveries.background.ExpressScheduler;
 import me.pipi.deliveries.data.ExpressRepository;
 import me.pipi.deliveries.network.ExpressAccountSource;
 import me.pipi.deliveries.notification.ExpressLiveNotifications;
+import me.pipi.deliveries.util.CjkSpacing;
 import me.pipi.deliveries.widget.ExpressWidgetProvider;
 
 import java.util.ArrayList;
@@ -149,8 +150,8 @@ public final class ExpressManagerActivity extends AppCompatActivity {
             selected = ExpressAccountSource.toggle(storageContext);
         } catch (RuntimeException failure) {
             String reason = failure.getMessage();
-            String message = reason == null || reason.isEmpty()
-                    ? "无法切换接口，请稍后重试" : reason;
+            String message = CjkSpacing.format(reason == null || reason.isEmpty()
+                    ? "无法切换接口，请稍后重试" : reason);
             Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
             return;
         }
@@ -158,9 +159,9 @@ public final class ExpressManagerActivity extends AppCompatActivity {
         reloadPhones();
         ExpressWidgetProvider.refreshAll(this);
         ExpressScheduler.requestNow(this);
-        Toast.makeText(this, getString(
+        Toast.makeText(this, CjkSpacing.format(getString(
                 R.string.account_source_switched,
-                ExpressAccountSource.displayName(selected)),
+                ExpressAccountSource.displayName(selected))),
                 Toast.LENGTH_SHORT).show();
     }
 

@@ -6,6 +6,7 @@ import java.util.List;
 
 import me.pipi.deliveries.model.ExpressItem;
 import me.pipi.deliveries.model.StatusSemantic;
+import me.pipi.deliveries.util.CjkSpacing;
 
 /** Pure presentation policy shared by the express widgets. */
 public final class ExpressWidgetPresentation {
@@ -67,7 +68,7 @@ public final class ExpressWidgetPresentation {
      * unprojected order, 待派送 for that subtype — never a widget-only copy.
      */
     static String statusText(ExpressItem item) {
-        return item.displayStatus();
+        return CjkSpacing.format(item.displayStatus());
     }
 
     public static List<ExpressItem> sorted(List<ExpressItem> items) {
@@ -91,15 +92,16 @@ public final class ExpressWidgetPresentation {
 
     static String rowTitle(ExpressItem item) {
         String suffix = suffix(item.displayWaybill());
+        String status = CjkSpacing.format(item.displayStatus());
         String meta = suffix.isEmpty()
-                ? item.displayStatus() : suffix + " · " + item.displayStatus();
-        return item.displayCarrierLabel() + " " + meta;
+                ? status : CjkSpacing.format(suffix + " · " + status);
+        return CjkSpacing.format(item.displayCarrierLabel() + " " + meta);
     }
 
     static String rowIdentity(ExpressItem item) {
         String suffix = suffix(item.displayWaybill());
         return suffix.isEmpty() ? item.displayCarrierLabel()
-                : item.displayCarrierLabel() + " " + suffix;
+                : CjkSpacing.format(item.displayCarrierLabel() + " " + suffix);
     }
 
     private static int rank(StatusSemantic semantic) {

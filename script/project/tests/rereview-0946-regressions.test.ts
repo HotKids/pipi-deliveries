@@ -69,7 +69,10 @@ const {
   missingJdDeliveryEstimate,
   resetJdEstimateCooldownsForTests,
 } = await import("../services/platform-web-parcels.ts");
-const { refreshPlatformParcels } = await import("../services/platform-parcel-sync.ts");
+const {
+  platformObservationSignature,
+  refreshPlatformParcels,
+} = await import("../services/platform-parcel-sync.ts");
 const {
   clearPlatformLogin,
   platformSession,
@@ -224,7 +227,7 @@ test("Task 2: JD 派送中/等待收货 estimated delivery time capture, normali
   resetEnv();
   assert.equal(normalizeParcelDeliveryEstimate("预计今天15:00-21:00送达", clock), "预计今天15:00-21:00送达");
   assert.equal(normalizeParcelDeliveryEstimate("预计11月28日21:00前送达", clock), "预计11月28日21:00前送达");
-  assert.equal(displayDeliveryEstimate("预计今天15:00-21:00送达", clock - 60_000, clock), "预计今天15:00-21:00送达");
+  assert.equal(displayDeliveryEstimate("预计今天15:00-21:00送达", clock - 60_000, clock), "预计今天 15:00-21:00 送达");
   assert.equal(displayDeliveryEstimate("预计今天15:00-21:00送达", clock - 2 * DAY, clock), "");
 
   const jdWaybill = "JD7700000000101";
@@ -341,7 +344,7 @@ test("Task 2: JD 派送中/等待收货 estimated delivery time capture, normali
     assert.equal(syncRes.failed, 0);
     assert.equal(detailVisits, 1, "JD detail page is visited even when title is already populated because ETA is missing");
     const updated = loadState().shipments[0];
-    assert.equal(displayedPlatformFields(updated, clock).estimate, "预计今天15:00-21:00送达");
+    assert.equal(displayedPlatformFields(updated, clock).estimate, "预计今天 15:00-21:00 送达");
   } finally {
     const session = platformSession("jingdong");
     if (session) clearPlatformLogin("jingdong", session.generation);
@@ -472,20 +475,27 @@ test("I6-7 / I9-8 (§9.1): routine 4-hour background sync skips JD logistics pag
   });
   registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
   try {
-    // 1) Initial observation of newly discovered rows checks up to 4 (no ETA returned yet)
+    // 1) Initial observation of 6 newly discovered rows checks up to 4 (no ETA returned yet); rows 5-6 remain unobserved
     await refreshPlatformParcels(() => {}, "observe", "jingdong");
     assert.equal(orderListVisits, 1);
     assert.equal(detailVisits, 4, "newly discovered in-transit rows cap at 4 per round");
 
-    // 2) Routine 4-hour background sync: all 6 rows are STILL missing ETA, yet 0 logistics pages are scraped!
+    // 2) Next round picks up ONLY the 2 overflow rows (5-6) that were not yet observed in round 1
+    detailVisits = 0;
+    clock += 30_000;
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(orderListVisits, 2);
+    assert.equal(detailVisits, 2, "I10-5: cap-overflow rows 5-6 were not pre-marked observed and are fetched on next round");
+
+    // 3) Routine 4-hour background sync: all 6 rows are now observed and STILL missing ETA, so 0 logistics pages are scraped!
     detailVisits = 0;
     emitForecast = true;
     clock += 4 * 3_600_000 + 60_000;
     await refreshPlatformParcels(() => {}, "observe", "jingdong");
-    assert.equal(orderListVisits, 2, "routine 4-hour background sync still reads JD order list");
-    assert.equal(detailVisits, 0, "I6-7 / I9-8: routine 4-hour background sync NEVER scrapes JD logistics pages for missing ETA");
+    assert.equal(orderListVisits, 3, "routine 4-hour background sync still reads JD order list");
+    assert.equal(detailVisits, 0, "I6-7 / I9-8: routine 4-hour background sync NEVER scrapes JD logistics pages for already-observed rows");
 
-    // 3) Newly discovered 7th in-transit JD parcel triggers ETA fetch for ONLY that new parcel!
+    // 4) Newly discovered 7th in-transit JD parcel triggers ETA fetch for ONLY that new parcel!
     const seventhRow = makeJdRow(7);
     activeOrders = [
       ...activeOrders,
@@ -496,15 +506,176 @@ test("I6-7 / I9-8 (§9.1): routine 4-hour background sync skips JD logistics pag
     await refreshPlatformParcels(() => {}, "observe", "jingdong");
     assert.equal(detailVisits, 1, "newly discovered 7th in-transit JD parcel fetches ETA without scraping older rows");
     const seventhUpdated = loadState().shipments.find((s) => s.identity.projectedWaybill === seventhRow.identity.projectedWaybill)!;
-    assert.equal(displayedPlatformFields(seventhUpdated, clock).estimate, "预计明天18:00前送达");
+    assert.equal(displayedPlatformFields(seventhUpdated, clock).estimate, "预计明天 18:00 前送达");
 
-    // 4) Manual pull-to-refresh ("pull") fetches ETA for the remaining missing-ETA rows (up to 4 per round)
+    // 5) Manual pull-to-refresh ("pull") fetches ETA for the remaining missing-ETA rows (up to 4 per round)
     detailVisits = 0;
-    clock += 11 * 60_000;
+    clock += 6 * 3_600_000 + 60_000;
     await refreshPlatformParcels(() => {}, "pull", "jingdong");
     assert.equal(detailVisits, 4, "manual pull-to-refresh fetches JD logistics page ETA for up to 4 missing-ETA rows");
     const firstUpdated = loadState().shipments.find((s) => s.identity.projectedWaybill === initialRows[0]!.identity.projectedWaybill)!;
-    assert.equal(displayedPlatformFields(firstUpdated, clock).estimate, "预计明天18:00前送达");
+    assert.equal(displayedPlatformFields(firstUpdated, clock).estimate, "预计明天 18:00 前送达");
+  } finally {
+    const session = platformSession("jingdong");
+    if (session) clearPlatformLogin("jingdong", session.generation);
+    globalThis.WebViewController = originalController;
+    registerProjectionViewportHost(null);
+  }
+});
+
+test("I10-5: JD observed rows key by order ID across waybill projection/reuse, and failed rounds never pre-mark rows observed", async () => {
+  resetEnv();
+  const jdOrder = "2900000000901";
+  const makeOrderShipment = (waybill: string, reuseAtMs = 0) =>
+    makeManualShipment(waybill, {
+      identity: {
+        id: `interface5:jd:${waybill}`,
+        sourceOwner: "account:13800001234",
+        sourceId: jdOrder,
+        orderId: jdOrder,
+        accountOrder: true,
+        projectedWaybill: waybill,
+        sourceProvider: "jingdong",
+        courierCode: "jd",
+        rawCourierCode: "jd",
+        companyName: "京东快递",
+        manuallyAdded: false,
+      },
+      waybillReuseAtMs: reuseAtMs || undefined,
+      timeline: {
+        waybill,
+        courierCode: "jd",
+        companyName: "京东快递",
+        semantic: "TRANSIT",
+        latestDetail: "快件在途",
+      },
+      platformFields: {
+        waybill,
+        waybillGeneration: reuseAtMs,
+        title: { text: "示例京东订单商品", source: "jingdong" },
+      },
+    });
+
+  const initial = makeOrderShipment("JD7700000000901");
+  const changedWaybill = makeOrderShipment("SF1234567890901");
+  const reusedWaybill = makeOrderShipment("SF1234567890901", clock + 5_000);
+  assert.equal(
+    platformObservationSignature([initial]),
+    platformObservationSignature([changedWaybill]),
+    "JD observation signature keys by order ID rather than displayed waybill",
+  );
+  assert.equal(
+    platformObservationSignature([initial]),
+    platformObservationSignature([reusedWaybill]),
+    "JD observation signature remains stable across waybillReuseAtMs changes on the same JD order",
+  );
+
+  saveState({ ...emptyState(), shipments: [initial] }, clock);
+  savePlatformLogin("jingdong", "", { kind: "web", cookies: JD_COOKIES }, "synthetic_pin", "示例昵称");
+
+  const originalController = globalThis.WebViewController;
+  let orderListFail = true;
+  let detailFail = true;
+  let currentWaybill = "JD7700000000901";
+  let detailVisits = 0;
+
+  Object.assign(globalThis, {
+    WebViewController: class {
+      injected = "";
+      url = "";
+      sandbox: Record<string, unknown> = {};
+      async setCookie() { return true; }
+      async getAllCookies() { return JD_COOKIES; }
+      async addUserScript(opts: { source: string }) {
+        this.injected = opts.source;
+        return "jd-forecast-hook";
+      }
+      async loadURL(url: string) {
+        this.url = url;
+        const parsed = new URL(url);
+        if (parsed.pathname.includes("deal_wuliu")) {
+          detailVisits += 1;
+          if (detailFail) {
+            this.sandbox = {
+              URL,
+              URLSearchParams,
+              location: parsed,
+              document: { title: "加载失败", body: { innerText: "" }, querySelector: () => null, querySelectorAll: () => [] },
+            };
+            this.sandbox.window = this.sandbox;
+            this.sandbox.top = this.sandbox;
+            return true;
+          }
+          this.sandbox = {
+            URL,
+            URLSearchParams,
+            location: parsed,
+            document: {
+              title: "订单跟踪",
+              body: { innerText: `运单号：${currentWaybill}\n京东快递`, querySelectorAll: () => [] },
+              querySelector: (sel: string) =>
+                sel.includes("Summary-module")
+                  ? { querySelectorAll: (s: string) => (s.includes("data-copy-cont") ? [{ getAttribute: () => currentWaybill }] : []) }
+                  : null,
+              querySelectorAll: () => [],
+            },
+            XMLHttpRequest: class { open() {} send() {} addEventListener() {} },
+            fetch: async () => ({
+              ok: true,
+              url: "https://api.m.jd.com/client.action?functionId=orderTrackBusiness",
+              clone: () => ({ text: async () => JSON.stringify({ body: { waybillCode: currentWaybill } }) }),
+            }),
+          };
+          this.sandbox.window = this.sandbox;
+          this.sandbox.top = this.sandbox;
+        }
+        return true;
+      }
+      async evaluateJavaScript(script: string) {
+        clock += 250;
+        if (script.startsWith("window.__pipiDeliveriesPreviousJDPage = true")) return true;
+        if (this.url.includes("orderlist")) {
+          if (orderListFail) return { state: "unavailable" };
+          return { state: "ok", orders: [{ orderId: jdOrder, title: "示例京东订单商品", state: "运输中" }] };
+        }
+        if (detailFail) return { state: "unavailable" };
+        return runInNewContext(`(function(){${script}})()`, this.sandbox);
+      }
+      dispose() {}
+    },
+  });
+  registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
+  try {
+    // 1) Order-list failure must NOT pre-mark the JD order observed
+    const failList = await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(failList.failed, 1);
+    assert.equal(detailVisits, 0);
+
+    // 2) Detail-page failure must NOT mark the JD order observed either
+    orderListFail = false;
+    clock += 30_000;
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(detailVisits, 1, "detail page attempted once and failed");
+
+    // 3) Next observe round retries because detail read had not succeeded yet; now it succeeds and marks observed
+    detailFail = false;
+    detailVisits = 0;
+    clock += 30_000;
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(detailVisits, 1, "unmarked failed row is retried and succeeds on next observe round");
+
+    // 4) Waybill projection change AND waybill reuse on the same JD order do NOT trigger routine detail scrapes
+    currentWaybill = "SF1234567890901";
+    saveState({ ...loadState(), shipments: [changedWaybill] }, clock);
+    detailVisits = 0;
+    clock += 30_000;
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(detailVisits, 0, "changing displayed/projected waybill on same JD order does not re-trigger observe scrape");
+
+    saveState({ ...loadState(), shipments: [reusedWaybill] }, clock);
+    clock += 4 * 3_600_000 + 60_000;
+    await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(detailVisits, 0, "waybill reuse on same JD order does not re-trigger routine observe scrape");
   } finally {
     const session = platformSession("jingdong");
     if (session) clearPlatformLogin("jingdong", session.generation);

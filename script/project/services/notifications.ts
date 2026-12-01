@@ -1,5 +1,6 @@
 import { Notification, Script } from "scripting";
 import type { AppState, ShipmentNotificationEvent } from "../models";
+import { formatCjkSpacing } from "./cjk-spacing";
 import { loadNotificationStatuses, notificationEnabled } from "./notification-preferences";
 import {
   acknowledgeShipmentNotificationsSnapshot,
@@ -22,8 +23,8 @@ export async function scheduleShipmentNotification(
   event: Omit<ShipmentNotificationEvent, "id">, deadlineAtMs: number,
 ): Promise<boolean> {
   const request = {
-    title: event.title,
-    body: event.body,
+    title: formatCjkSpacing(event.title),
+    body: formatCjkSpacing(event.body),
     iconImageData: event.iconName
       ? Data.fromFile(`${Script.directory}/assets/couriers/${event.iconName}.png`)
       : null,

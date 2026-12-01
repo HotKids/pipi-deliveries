@@ -193,6 +193,10 @@ function manager(options: { cloud: boolean; activeCainiao: boolean; cloudRefresh
     existingEnhancementIdentity: () => null,
     EnhancementIdentityMissing: class { message = "missing"; },
     EXPRESS_TOAST_COPY: { refreshFailed: "刷新失败" },
+    SAVE_FAILED_TOAST: "保存失败，请稍后重试",
+    readStationIdentitySettings: () => ({ cainiao: true, pinduoduo: true }),
+    onStationIdentitySettingsChanged: () => () => {},
+    setStationIdentityEnabled: (_platform: string, enabled: boolean) => ({ cainiao: enabled, pinduoduo: true }),
     errorMessage: (_error: unknown, fallback: string) => fallback,
     writeDiagnostic: () => {},
   });

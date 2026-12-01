@@ -38,7 +38,9 @@ import { saveRecognizedShipmentPickup, stateLoadFailure } from "../services/stor
 import type { ParcelLookup } from "../services/parcel-code-ocr";
 import { attachedProjectedOrders } from "../services/waybill-ownership";
 import { DetailPage, prefetchShipmentDetailEntry } from "./DetailPage";
-import { IdentityCodeButton, StationIdentityDestination, useStationIdentityNavigation } from "./PickupPage";
+import { IdentityCodeButton, StationIdentityDestination, useStationIdentityNavigation, useStationIdentitySettings } from "./PickupPage";
+import { formatCjkSpacing } from "../services/cjk-spacing";
+import { hasEnabledStationIdentity } from "../services/station-identity-settings";
 import {
   consumeShipmentNavigationTarget,
   manualPreviewNavigationTarget,
@@ -186,6 +188,7 @@ export function HomePage(props: {
     setNotice,
     () => searchPresented.setValue(false),
   );
+  const stationIdentitySettings = useStationIdentitySettings();
   const handledNavigationRef = useRef<number | undefined>(undefined);
   const [accessKeyNoticeKind, setAccessKeyNoticeKind] = useState(accessKeyReminder);
   // Closing a notice hides that kind for this page; a different notice still appears.
@@ -654,8 +657,8 @@ export function HomePage(props: {
           onClose={() => dismiss()}
           refresh={refresh} bottomInset={TAB_FAB_SCROLL_INSET}
           onListScrollSettled={onListScrollSettled}
-          titleAction={filter === "pickup" ? (
-            <IdentityCodeButton onOpen={openIdentity} />
+          titleAction={filter === "pickup" && hasEnabledStationIdentity(stationIdentitySettings) ? (
+            <IdentityCodeButton onOpen={openIdentity} settings={stationIdentitySettings} />
           ) : (
             <TabFloatingActionButton title="查询" symbol="magnifyingglass" action={() => searchPresented.setValue(true)} />
           )}
@@ -1004,7 +1007,7 @@ function HomeSearchBar(props: {
               frame={{ minWidth: 48, height: 44, alignment: "trailing" }}
               contentShape="rect"
             >
-              {detectedCarrier.companyName}
+              {formatCjkSpacing(detectedCarrier.companyName)}
             </Text>
           </Button>
         ) : querying ? (

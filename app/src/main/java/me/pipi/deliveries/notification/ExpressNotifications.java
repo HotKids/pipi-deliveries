@@ -13,12 +13,14 @@ import android.graphics.drawable.Icon;
 import android.os.Build;
 
 import me.pipi.deliveries.R;
+import me.pipi.deliveries.data.TimelineSlot;
 import me.pipi.deliveries.feature.express.ExpressDetailActivity;
 import me.pipi.deliveries.feature.express.ExpressStatusColors;
 import me.pipi.deliveries.model.ExpressItem;
 import me.pipi.deliveries.model.ExpressTimeCodec;
 import me.pipi.deliveries.model.ExpressTimeline;
 import me.pipi.deliveries.model.StatusSemantic;
+import me.pipi.deliveries.util.CjkSpacing;
 
 /** Status notification renderer using only local vector and courier resources. */
 public final class ExpressNotifications {
@@ -113,7 +115,8 @@ public final class ExpressNotifications {
                 context, (int) (item.rowId & 0x7fffffff), open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String rawDetail = ExpressTimeline.displayHeadline(item);
-        String detail = rawDetail == null || rawDetail.trim().isEmpty() ? "物流状态已更新" : rawDetail;
+        String detail = CjkSpacing.format(
+                rawDetail == null || rawDetail.trim().isEmpty() ? "物流状态已更新" : rawDetail);
         Notification.Builder builder = new Notification.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_local_shipping)
                 .setColorized(false)
@@ -154,10 +157,10 @@ public final class ExpressNotifications {
         if (previous == null || current == null) return false;
         if (isFrozenSigned(previous, current)) return false;
         return shouldPostUpdate(
-                previous.semantic, notificationTitle(previous),
+                previous.semantic, rawNotificationTitle(previous),
                 ExpressTimeline.displayHeadline(previous),
                 eventTime(previous),
-                current.semantic, notificationTitle(current),
+                current.semantic, rawNotificationTitle(current),
                 ExpressTimeline.displayHeadline(current),
                 eventTime(current));
     }
@@ -195,10 +198,11 @@ public final class ExpressNotifications {
         if (projection != null) {
             return projection.semantic == StatusSemantic.COMPLETED && projection.structured;
         }
-        if (item.sourceStatusStructured && item.sourceSemantic == StatusSemantic.COMPLETED) {
-            return true;
-        }
-        if (StatusSemantic.fromStored("", item.statusDescription) == StatusSemantic.COMPLETED) {
+        // L10-1: Lite writes semantic.label ("已签收") into statusDescription even for prose-inferred
+        // parcels (ExpressQueryResult:159, ExpressRepository:5755), so statusDescription is NEVER
+        // treated as structured completion evidence.
+        if (item.statusStructured
+                || (item.sourceStatusStructured && item.sourceSemantic == StatusSemantic.COMPLETED)) {
             return true;
         }
         return hasRawStructuredCompletedNode(item.tracksJson);
@@ -216,13 +220,26 @@ public final class ExpressNotifications {
                 if (node != null) {
                     return node.semantic == StatusSemantic.COMPLETED && node.structured;
                 }
-                String code = row.optString("logisticsStatus", "");
-                String desc = row.optString("logisticsStatusDesc", "");
+                if (ExpressTimeline.hasJtStatusLabel(row)) {
+                    return StatusSemantic.fromJtLabel(row.optString("jtStatusLabel"))
+                            == StatusSemantic.COMPLETED;
+                }
+                if (TimelineSlot.V6_QUERY.equals(
+                        TimelineSlot.normalize(row.optString("_pipiStatusSource", "")))) {
+                    return StatusSemantic.meizuNodeSemantic(row) == StatusSemantic.COMPLETED;
+                }
+                String stateNum = row.optString("stateNum", "").trim();
+                if (!stateNum.isEmpty()) {
+                    return StatusSemantic.fromAccountState(stateNum, "") == StatusSemantic.COMPLETED;
+                }
+                String code = row.optString("logisticsStatus", "").trim();
+                String desc = row.optString("logisticsStatusDesc", "").trim();
                 if (!code.isEmpty() || !desc.isEmpty()) {
                     return StatusSemantic.fromStored(code, desc) == StatusSemantic.COMPLETED;
                 }
                 if (row.has("statusCode")) {
-                    return "3".equals(row.optString("statusCode", "").trim());
+                    return StatusSemantic.fromKuaidi100EventCode(
+                            String.valueOf(row.opt("statusCode"))) == StatusSemantic.COMPLETED;
                 }
                 return false;
             }
@@ -281,13 +298,19 @@ public final class ExpressNotifications {
     }
 
     static String notificationTitle(ExpressItem item) {
+        return CjkSpacing.format(rawNotificationTitle(item));
+    }
+
+    private static String rawNotificationTitle(ExpressItem item) {
         if (item == null) return "";
         String number = item.displayWaybill();
         String suffix = number.length() <= 4
                 ? number : number.substring(number.length() - 4);
         String meta = suffix.isEmpty()
                 ? item.displayStatus() : suffix + " · " + item.displayStatus();
-        return item.displayCarrierLabel() + " " + meta;
+        String company = item.displayCompany();
+        String carrier = company == null || company.trim().isEmpty() ? "快递" : company.trim();
+        return carrier + " " + meta;
     }
 
     static CharSequence breakableText(String value) {

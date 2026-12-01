@@ -406,6 +406,7 @@ function stageText(value: string): string {
     jd_sync_order_cards: "解析京东订单卡片",
     jd_sync_detail: "读取京东物流详情",
     jd_sync_save: "保存京东同步结果",
+    station_identity: "身份码设置",
     station_identity_entry: "打开身份码",
     query: "查询",
     sender: "寄件",
@@ -1460,6 +1461,14 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
           : "日志复制失败，请稍后重试",
       );
     } else if (action === "clear") {
+      await drainAppDiagnostics();
+      const latestItems = await readDiagnosticsSnapshot();
+      setSnapshotLoaded(true);
+      showItems(latestItems);
+      if (!latestItems.length) {
+        setNotice("暂无日志");
+        return;
+      }
       const confirmed = await Dialog.confirm({
         title: "清空诊断日志",
         message: "清空后无法恢复。是否继续？",

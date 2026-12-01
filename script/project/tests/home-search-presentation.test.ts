@@ -34,7 +34,7 @@ assert.match(
 );
 assert.match(
   homeSource,
-  /onChanged=\{\(value\) => \{[\s\S]*?scheduleCarrierDetection\(value\)[\s\S]*?\{detectedCarrier \? \([\s\S]*?<Button[\s\S]*?\{detectedCarrier\.companyName\}/,
+  /onChanged=\{\(value\) => \{[\s\S]*?scheduleCarrierDetection\(value\)[\s\S]*?\{detectedCarrier \? \([\s\S]*?<Button[\s\S]*?\{formatCjkSpacing\(detectedCarrier\.companyName\)\}/,
   "typing must automatically resolve a carrier and expose it as the query action",
 );
 assert.match(

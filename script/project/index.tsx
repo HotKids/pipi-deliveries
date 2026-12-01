@@ -252,8 +252,8 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
     return projected;
   }, [state, watchAccessRevision]);
   const platformObservationKey = useMemo(
-    () => state ? platformObservationSignature(shipments, state.pickupCodeRecords) : "",
-    [hasState, shipments, state?.pickupCodeRecords],
+    () => state ? platformObservationSignature(shipments, state.pickupCodeRecords, state.shipments) : "",
+    [hasState, shipments, state?.pickupCodeRecords, state?.shipments],
   );
   const pickupCards = useMemo(() => [...mealCards, ...activePickupCards(shipments, state?.pickupCodeRecords, state?.pickupArtworkChoices)],
     [shipments, state?.pickupCodeRecords, state?.pickupArtworkChoices, mealCards]);

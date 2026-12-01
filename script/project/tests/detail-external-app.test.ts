@@ -159,14 +159,14 @@ const manual = {
 } as Shipment;
 const manualUrl = kuaidi100MiniProgramURL(displayWaybill(manual));
 for (const result of [true, false, new Error("synthetic native failure")]) {
-  const test = scenario(result, false, "快递100", { shipment: manual, persisted: true, current: [manual] });
+  const test = scenario(result, false, "快递 100", { shipment: manual, persisted: true, current: [manual] });
   const first = test.run();
   await test.run();
   await first;
   assert.deepEqual(test.opened, [manualUrl], "one direct launch must not query account credentials or duplicate taps");
   assert.equal(test.requestCount(), 0);
   assert.deepEqual(test.busy, [true, false]);
-  assert.deepEqual(test.notices, result === true ? [] : ["无法打开快递100小程序，请稍后重试"]);
+  assert.deepEqual(test.notices, result === true ? [] : ["无法打开快递 100 小程序，请稍后重试"]);
   assert.ok(!JSON.stringify(test.diagnostics).includes("://"));
   assert.ok(!JSON.stringify(test.diagnostics).includes("JD000000000162"));
 }
@@ -237,7 +237,7 @@ assert.deepEqual(presentation(manual, true, "pinduoduo://fixture", true, manualU
 
 const projectedManual = { ...manual, identity: { ...manual.identity,
   sourceId: "SYNTHETIC_OWNER", projectedWaybill: "JD000000000164" } };
-const projected = scenario(true, false, "快递100", {
+const projected = scenario(true, false, "快递 100", {
   shipment: projectedManual, persisted: true, current: [projectedManual],
 });
 await projected.run();
@@ -251,7 +251,7 @@ for (const options of [
   { persisted: true, current: [{ ...manual, identity: { ...manual.identity, manuallyAdded: false } }] },
   { persisted: true, current: [{ ...manual, timeline: { ...manual.timeline, waybill: "JD000000000163" } }] },
 ]) {
-  const stale = scenario(true, false, "快递100", { shipment: manual, ...options });
+  const stale = scenario(true, false, "快递 100", { shipment: manual, ...options });
   await stale.run();
   assert.deepEqual(stale.opened, []);
   assert.equal(stale.requestCount(), 0);
@@ -259,10 +259,10 @@ for (const options of [
   assert.deepEqual(stale.busy, [true, false]);
 }
 
-const stateFailure = scenario(true, false, "快递100", { shipment: manual, persisted: true, loadFailure: true });
+const stateFailure = scenario(true, false, "快递 100", { shipment: manual, persisted: true, loadFailure: true });
 await stateFailure.run();
 assert.deepEqual(stateFailure.opened, []);
-assert.deepEqual(stateFailure.notices, ["打开快递100失败，请稍后重试"]);
+assert.deepEqual(stateFailure.notices, ["打开快递 100 失败，请稍后重试"]);
 assert.deepEqual(stateFailure.busy, [true, false]);
 
 const sfShipment = {
@@ -278,8 +278,8 @@ const sfMiniProgram = kuaidi100MiniProgramURL(displayWaybill(sfShipment));
 for (const [results, expected, notice] of [
   [[true], [sfNative], []],
   [[false, true], [sfNative, sfMiniProgram], []],
-  [[false, false], [sfNative, sfMiniProgram], ["无法打开快递100小程序，请稍后重试"]],
-  [[false, new Error("synthetic WeChat open error")], [sfNative, sfMiniProgram], ["无法打开快递100小程序，请稍后重试"]],
+  [[false, false], [sfNative, sfMiniProgram], ["无法打开快递 100 小程序，请稍后重试"]],
+  [[false, new Error("synthetic WeChat open error")], [sfNative, sfMiniProgram], ["无法打开快递 100 小程序，请稍后重试"]],
   [[new Error("synthetic SF open error")], [sfNative], ["打开顺丰失败，请稍后重试"]],
 ] as const) {
   const attempt = scenario([...results], false, "顺丰", { shipment: sfShipment, states: [sfState] });
@@ -333,7 +333,7 @@ const otherAccount = {
   accountRecord: { waybill: "JT000000000162", companyCode: "HTKY", provider: "OtherAccount", phone: "13800138000" },
 } as Shipment;
 const otherBinding: AccountBinding = { source: "interface5", phone: "13800138000", boundAtMs: 5 };
-const accountDirect = scenario(true, false, "快递100", {
+const accountDirect = scenario(true, false, "快递 100", {
   shipment: otherAccount, persisted: true, current: [otherAccount], binding: otherBinding,
 });
 accountDirect.resolveRoute("");
@@ -356,13 +356,13 @@ assert.equal(accountVisibility({ persistedShipment: true, accountBinding: undefi
 assert.equal(accountVisibility({ persistedShipment: true, accountBinding: { ...otherBinding, boundAtMs: 6 } }), "");
 
 for (const result of [false, new Error("synthetic WeChat failure")]) {
-  const unavailable = scenario(result, false, "快递100", {
+  const unavailable = scenario(result, false, "快递 100", {
     shipment: otherAccount, persisted: true, current: [otherAccount], binding: otherBinding,
   });
   await unavailable.run();
   assert.equal(unavailable.opened.length, 1);
   assert.equal(unavailable.requestCount(), 0);
-  assert.deepEqual(unavailable.notices, ["无法打开快递100小程序，请稍后重试"]);
+  assert.deepEqual(unavailable.notices, ["无法打开快递 100 小程序，请稍后重试"]);
   assert.deepEqual(unavailable.busy, [true, false]);
 }
 for (const options of [
@@ -376,14 +376,14 @@ for (const options of [
     accountRecord: { ...otherAccount.accountRecord!, provider: "CaiNiao" } }] },
   { persisted: true, current: [{ ...otherAccount, accountRecord: { ...otherAccount.accountRecord!, phone: "13900139000" } }] },
 ]) {
-  const stale = scenario(true, false, "快递100", { shipment: otherAccount, binding: otherBinding, ...options });
+  const stale = scenario(true, false, "快递 100", { shipment: otherAccount, binding: otherBinding, ...options });
   await stale.run();
   assert.deepEqual(stale.opened, []);
   assert.equal(stale.requestCount(), 0);
   assert.deepEqual(stale.notices, ["快递信息已更新，请重新打开详情"]);
 }
 for (const bindings of [[], [{ ...otherBinding, boundAtMs: 6 }]]) {
-  const stale = scenario(true, false, "快递100", {
+  const stale = scenario(true, false, "快递 100", {
     shipment: otherAccount, persisted: true, binding: otherBinding,
     states: [{ shipments: [otherAccount], bindings }],
   });

@@ -829,7 +829,7 @@ export async function fetchJdParcels(
   const jdOrders = new Map<string, Shipment>();
   const allRows = options?.allShipments ?? shipments;
   for (const shipment of shipments) {
-    if (shipment.identity.accountOrder && shipment.identity.sourceProvider?.toLowerCase() === "jingdong") {
+    if ((shipment.identity.accountOrder || shipment.identity.orderId) && shipment.identity.sourceProvider?.toLowerCase() === "jingdong") {
       const id = shipment.identity.orderId || shipment.identity.sourceId;
       if (id) jdOrders.set(id, shipment);
     }
@@ -893,6 +893,22 @@ export async function fetchJdParcels(
         }
       }
     }
+    const pendingDetailOrders = new Set<string>();
+    const completedDetailOrders = new Set<string>();
+    for (const { row, order, associated, title } of orders) {
+      const activeState = /待收货|待取件|等待收货|配送中|派送中|运输中/.test(cleanScalarText(row.state));
+      const associatedWaybill = associated ? normalizeWaybill(displayWaybill(associated)) : "";
+      const needsTitle = Boolean(associated && !title);
+      const needsWaitingCode = Boolean(associatedWaybill ? waiting.has(associatedWaybill) : waiting.size > 0 && activeState);
+      const wantsEstimate = Boolean(
+        associated
+          ? associatedWaybill && missingEstimate.has(associatedWaybill)
+          : missingEstimate.size > 0 && activeState,
+      );
+      if (associated && (needsTitle || needsWaitingCode || wantsEstimate)) {
+        pendingDetailOrders.add(order);
+      }
+    }
     const parcels: PlatformParcel[] = [];
     let estimateDetailReads = 0;
     for (const { row, order, associated, title } of orders) {
@@ -917,8 +933,8 @@ export async function fetchJdParcels(
         estimateDetailReads < JD_ESTIMATE_READS_PER_ROUND_CAP &&
         estimateCooledDown;
       if (!needsTitle && !needsWaitingCode && !needsEstimate) continue;
-      if (needsEstimate && !needsTitle && !needsWaitingCode) {
-        jdOrderEstimateAttempts.set(order, { generation: session.generation, atMs: Date.now() });
+      const estimateOnly = needsEstimate && !needsTitle && !needsWaitingCode;
+      if (estimateOnly) {
         estimateDetailReads += 1;
       }
       const url = jdParcelURL(order, row.skuId, row.shopId);
@@ -936,6 +952,10 @@ export async function fetchJdParcels(
       });
       const waybill = normalizeWaybill(cleanScalarText(match.waybill));
       if (!waybill) continue;
+      if (estimateOnly) {
+        jdOrderEstimateAttempts.set(order, { generation: session.generation, atMs: Date.now() });
+      }
+      completedDetailOrders.add(order);
       const parcelTitle = associated && associatedWaybill === waybill && !title ? productTitle(match.title) : "";
       const parcelEstimate = missingEstimate.has(waybill) ? resolveJdParcelEstimate(match, Date.now()) : "";
       const code = waiting.has(waybill) ? platformPickupCode(match.code, waybill) : "";
@@ -951,7 +971,14 @@ export async function fetchJdParcels(
         if (parcelEstimate) missingEstimate.delete(waybill);
       }
     }
-    return { parcels };
+    const uncompletedShipments = new Set<Shipment>();
+    for (const order of pendingDetailOrders) {
+      if (!completedDetailOrders.has(order)) {
+        const associated = jdOrders.get(order);
+        if (associated) uncompletedShipments.add(associated);
+      }
+    }
+    return { parcels, uncompletedShipments };
   });
 }
 

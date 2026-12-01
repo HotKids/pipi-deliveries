@@ -30,6 +30,7 @@ import me.pipi.deliveries.feature.express.ExpressStatusColors;
 import me.pipi.deliveries.data.ExpressRepository;
 import me.pipi.deliveries.model.ExpressItem;
 import me.pipi.deliveries.network.ExpressAccountSource;
+import me.pipi.deliveries.util.CjkSpacing;
 
 /** Original compact widget plus Pipi's three-row wide widget. */
 public class ExpressWidgetProvider extends AppWidgetProvider {
@@ -141,9 +142,9 @@ public class ExpressWidgetProvider extends AppWidgetProvider {
                         item.displayIconResource());
                 views.setTextViewText(R.id.widget_compact_company,
                         ExpressWidgetPresentation.rowIdentity(item));
-                String detail = item.latestDetail.isEmpty()
+                String detail = CjkSpacing.format(item.latestDetail.isEmpty()
                         ? context.getString(R.string.widget_no_logistics_detail)
-                        : ExpressTimeline.displayHeadline(item);
+                        : ExpressTimeline.displayHeadline(item));
                 views.setTextViewText(R.id.widget_compact_detail, detail);
                 // 只有一行时整行居中，两行及以上仍然左对齐——与 Pipi compact 同一条规则
                 // （Pipi ExpressWidgetProvider.scaleCompact；用户定 2026-09-06）。
@@ -286,7 +287,8 @@ public class ExpressWidgetProvider extends AppWidgetProvider {
         views.setTextViewTextSize(WIDE_DETAIL_IDS[index], TypedValue.COMPLEX_UNIT_SP,
                 mediumLayout.detailTextSizeSp);
         views.setInt(WIDE_DETAIL_IDS[index], "setMaxLines", rowLayout.detailMaxLines);
-        views.setTextViewText(WIDE_DETAIL_IDS[index], ExpressTimeline.displayHeadline(item));
+        views.setTextViewText(WIDE_DETAIL_IDS[index],
+                CjkSpacing.format(ExpressTimeline.displayHeadline(item)));
         views.setViewVisibility(WIDE_DETAIL_IDS[index],
                 item.latestDetail.isEmpty() ? View.GONE : View.VISIBLE);
         boolean expandedDetail = rowLayout.detailMaxLines > 1 && !item.latestDetail.isEmpty();

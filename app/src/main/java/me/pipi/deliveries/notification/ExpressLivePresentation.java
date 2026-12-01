@@ -8,6 +8,7 @@ import me.pipi.deliveries.feature.express.ExpressStatusColors;
 import me.pipi.deliveries.model.ExpressItem;
 import me.pipi.deliveries.model.ExpressTimeline;
 import me.pipi.deliveries.model.StatusSemantic;
+import me.pipi.deliveries.util.CjkSpacing;
 import me.pipi.deliveries.widget.ExpressWidgetPresentation;
 
 /**
@@ -24,9 +25,10 @@ final class ExpressLivePresentation {
 
     private ExpressLivePresentation(ExpressItem primary, String label, int count, boolean dark) {
         this.primary = primary;
-        labelLength = label.length();
-        title = label + " " + count + " 件";
-        capsule = label + " " + count;
+        String formattedLabel = CjkSpacing.format(label);
+        labelLength = formattedLabel.length();
+        title = CjkSpacing.format(formattedLabel + " " + count + " 件");
+        capsule = CjkSpacing.format(formattedLabel + " " + count);
         boolean waiting = primary.semantic == StatusSemantic.WAITING_PICKUP;
         smallIcon = waiting ? R.drawable.ic_live_package : R.drawable.ic_live_delivery;
         accent = ExpressStatusColors.capsule(primary.semantic, label, dark);
@@ -35,14 +37,14 @@ final class ExpressLivePresentation {
         String rawWaybill = primary.displayWaybill();
         String waybill = rawWaybill == null ? "" : rawWaybill.trim();
         String suffix = waybill.length() <= 4 ? waybill : waybill.substring(waybill.length() - 4);
-        String reference = suffix.isEmpty() ? company : company + " " + suffix;
+        String reference = CjkSpacing.format(suffix.isEmpty() ? company : company + " " + suffix);
 
         String note = primary.remark == null ? "" : primary.remark.trim();
         summary = note.isEmpty()
                 ? PACKAGE_PREFIX + reference
-                : PACKAGE_PREFIX + reference + " · " + note;
+                : PACKAGE_PREFIX + CjkSpacing.format(reference + " · " + note);
 
-        String headline = ExpressTimeline.displayHeadline(primary);
+        String headline = CjkSpacing.format(ExpressTimeline.displayHeadline(primary));
         detail = headline.isEmpty() ? "" : TRUCK_PREFIX + headline;
     }
 

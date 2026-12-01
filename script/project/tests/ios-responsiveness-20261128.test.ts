@@ -283,6 +283,62 @@ installSharedFileMock(memory);
   assert.equal(readCalls, 1, "I9-9: readDiagnosticsSnapshot runs after selecting 复制日志");
   assert.equal(shownItemsCount, 1, "selecting 复制日志 updates displayed entries from persisted disk snapshot");
   assert.equal(copiedPayload, "summary:1\nbody:1");
+
+  // I10-6: selecting 清空日志 with 0 logs shows "暂无日志" directly without opening Dialog.confirm,
+  // while selecting 清空日志 when logs exist opens Dialog.confirm and clears on confirmation.
+  let sheetSelection = 2; // 清空日志
+  let snapshotEntries: unknown[] = [];
+  let confirmCalls = 0;
+  let clearCalls = 0;
+  const notices: string[] = [];
+  const clearScope = {
+    ...actionScope,
+    drainAppDiagnostics: async () => {
+      drainCalls += 1;
+    },
+    readDiagnosticsSnapshot: async () => {
+      readCalls += 1;
+      return snapshotEntries;
+    },
+    clearDiagnostics: () => {
+      clearCalls += 1;
+    },
+    Dialog: {
+      actionSheet: async (opts: { actions: Array<{ label: string; destructive?: boolean }> }) => {
+        drainsBeforeSheet = drainCalls;
+        readsBeforeSheet = readCalls;
+        capturedSheetActions = opts.actions;
+        return sheetSelection;
+      },
+      confirm: async () => {
+        confirmCalls += 1;
+        return true;
+      },
+    },
+    setNotice: (msg: string) => {
+      notices.push(msg);
+    },
+  };
+  const invokeClearFlow = Function(
+    ...Object.keys(clearScope),
+    `${actionBlock}\nreturn actions;`,
+  )(...Object.values(clearScope)) as () => Promise<void>;
+
+  drainCalls = 0;
+  readCalls = 0;
+  await invokeClearFlow();
+  assert.equal(drainsBeforeSheet, 0, "I10-6 + I9-9: menu still opens immediately with 0 drains before sheet");
+  assert.equal(readsBeforeSheet, 0, "I10-6 + I9-9: menu still opens immediately with 0 disk reads before sheet");
+  assert.equal(confirmCalls, 0, "I10-6: empty log skips pointless confirmation dialog");
+  assert.equal(clearCalls, 0);
+  assert.deepEqual(notices, ["暂无日志"]);
+
+  notices.length = 0;
+  snapshotEntries = [diskWidgetEntry];
+  await invokeClearFlow();
+  assert.equal(confirmCalls, 1, "I10-6: non-empty log still prompts for confirmation before clearing");
+  assert.equal(clearCalls, 1);
+  assert.deepEqual(notices, ["日志已清空"]);
 }
 
 // ============================================================================

@@ -1,5 +1,6 @@
 import { Script, Widget } from "scripting";
 import type { AppState, WidgetSnapshot } from "./models";
+import { formatCjkSpacing } from "./services/cjk-spacing";
 import { loadState, loadWidgetSnapshot, peekStateRevision, refreshDueWatchShipments, visibleShipments } from "./services/storage";
 import { retireCompletedParcelActivities } from "./services/parcel-live-activity";
 import { buildWidgetSnapshot } from "./services/status";
@@ -37,6 +38,19 @@ import {
 } from "./services/logger";
 import { backgroundHostBootstrap, backgroundRefreshOptions } from "./services/background-refresh";
 
+function formatWidgetSnapshotForDisplay(raw: WidgetSnapshot): WidgetSnapshot {
+  return {
+    ...raw,
+    headline: raw.headline ? { ...raw.headline, label: formatCjkSpacing(raw.headline.label) } : null,
+    rows: raw.rows.map((row) => ({
+      ...row,
+      statusLabel: formatCjkSpacing(row.statusLabel),
+      latestDetail: formatCjkSpacing(row.latestDetail),
+      ...(row.note ? { note: formatCjkSpacing(row.note) } : {}),
+    })),
+  };
+}
+
 function widgetContent(refreshedState?: AppState | null, preparedSnapshot?: WidgetSnapshot) {
   const kind = widgetPresentationKind(String(Widget.family || ""));
   if (kind === "unsupported") {
@@ -56,7 +70,7 @@ function widgetContent(refreshedState?: AppState | null, preparedSnapshot?: Widg
         : loadWidgetSnapshot(now);
     });
     if (!snapshotResult.ok) throw new Error("widget state unavailable");
-    const snapshot = snapshotResult.value;
+    const snapshot = formatWidgetSnapshotForDisplay(snapshotResult.value);
     const displaySize = Widget.displaySize;
     const openSearchURL = Script.createRunSingleURLScheme(Script.name, {
       focus: "search",

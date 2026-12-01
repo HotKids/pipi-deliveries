@@ -116,33 +116,47 @@ public final class ExpressNotificationsTest {
                     ExpressNotifications.shouldPostStatusChange(signedParcel, transitioned));
         }
 
-        // Prose-inferred account-order completion (unstructured, blank statusDescription) is NOT frozen!
+        // L10-1: Prose-inferred account-order completion stored in Lite writes "已签收" into
+        // statusDescription (ExpressQueryResult:159, ExpressRepository:5755) while structured status
+        // is absent — it must NOT freeze!
         ExpressItem proseAccountCompleted = new ExpressItem(
                 9L, "", "3630448013820579", "YTO", "圆通速递", StatusSemantic.COMPLETED,
-                "", "您的订单已签收", "2026-09-19 19:00:00", "[]", "", "I5-JD", "",
+                StatusSemantic.COMPLETED.label, "您的订单已签收", "2026-09-19 19:00:00", "[]", "", "I5-JD", "",
                 1_789_560_318_000L, 1_789_560_318_000L, "I5-JD", "", "v5", "",
                 false, "YT1234567897051", "圆通速递", "[]", "JingDong");
+        assertEquals("已签收", proseAccountCompleted.statusDescription);
+        assertFalse(ExpressNotifications.hasStructuredCompletedStatus(proseAccountCompleted));
         assertFalse(ExpressNotifications.isFrozenSigned(proseAccountCompleted));
         assertTrue(ExpressNotifications.shouldPostUpdate(proseAccountCompleted, signedOrder));
 
-        // P9-3 + P9-4: Prose-inferred ordinary parcel completion (non-account order without
-        // WorkerStatusProjection, sourceStatusStructured, statusDescription, or raw status enum)
-        // must ALSO NOT freeze (final fallback is false, never true), and JD behaves identically
-        // to other carriers!
+        // L10-1 + P9-3 + P9-4: Prose-inferred ordinary parcel completion stored in Lite ALSO has
+        // statusDescription = "已签收" without WorkerStatusProjection, sourceStatusStructured,
+        // statusStructured, or raw status enum — it must NOT freeze, while structured signed DOES freeze!
         ExpressItem proseParcelCompleted = new ExpressItem(
                 10L, "", "SF1234567890", "SF", "顺丰速运", StatusSemantic.COMPLETED,
-                "", "已签收，感谢使用顺丰", "2026-09-19 19:00:00",
+                StatusSemantic.COMPLETED.label, "已签收，感谢使用顺丰", "2026-09-19 19:00:00",
                 "[{\"time\":\"2026-09-19 19:00:00\",\"context\":\"已签收，感谢使用顺丰\"}]",
                 "", "MANUAL", "", 1_789_560_318_000L, 1_789_560_318_000L,
                 "MANUAL", "", "", "", false, "", "", "", "");
+        assertEquals("已签收", proseParcelCompleted.statusDescription);
         assertFalse(ExpressNotifications.hasStructuredCompletedStatus(proseParcelCompleted));
         assertFalse(ExpressNotifications.isFrozenSigned(proseParcelCompleted));
         ExpressItem sfStructuredSignedLater = new ExpressItem(
                 10L, "", "SF1234567890", "SF", "顺丰速运", StatusSemantic.COMPLETED,
                 StatusSemantic.COMPLETED.label, "本人签收", "2026-09-19 20:05:22",
                 "[]", "", "MANUAL", "", 1_789_819_522_000L, 1_789_819_522_000L,
-                "MANUAL", "", "", "", false, "", "", "", "");
+                "MANUAL", "", "", "", false, "", "", "", "")
+                .withSourceStatusStructured(true);
+        assertTrue(ExpressNotifications.hasStructuredCompletedStatus(sfStructuredSignedLater));
+        assertTrue(ExpressNotifications.isFrozenSigned(sfStructuredSignedLater));
         assertTrue(ExpressNotifications.shouldPostUpdate(proseParcelCompleted, sfStructuredSignedLater));
+        ExpressItem sfStructuredSignedRewrite = new ExpressItem(
+                10L, "", "SF1234567890", "SF", "顺丰速运", StatusSemantic.COMPLETED,
+                StatusSemantic.COMPLETED.label, "门卫代签收", "2026-09-19 20:10:00",
+                "[]", "", "MANUAL", "", 1_789_819_800_000L, 1_789_819_800_000L,
+                "MANUAL", "", "", "", false, "", "", "", "")
+                .withSourceStatusStructured(true);
+        assertFalse(ExpressNotifications.shouldPostUpdate(sfStructuredSignedLater, sfStructuredSignedRewrite));
 
         assertFalse(ExpressNotifications.shouldPostStatusChange(null, signedOrder));
         assertFalse(ExpressNotifications.shouldPostStatusChange(signedParcel, null));
@@ -154,7 +168,8 @@ public final class ExpressNotificationsTest {
         return new ExpressItem(1L, "", waybill, "YTO", "圆通速递", semantic, semantic.label, detail,
                 "2026-09-19 20:05:22", "[]", "", owner, "", eventAt, eventAt, owner, "", "v5", "",
                 false, projectedWaybill, projectedWaybill.isEmpty() ? "" : "圆通速递", "[]",
-                sourceProvider);
+                sourceProvider)
+                .withSourceStatusStructured(semantic != StatusSemantic.UNKNOWN);
     }
 
     /** 上一版没有事件时间时，同状态的全量重写不是新事件（Fold7 2026-09-05 15:30 六票已签收件）。 */
@@ -202,5 +217,27 @@ public final class ExpressNotificationsTest {
         org.junit.Assert.assertNotNull(posted);
         assertEquals("物流状态已更新",
                 posted.extras.getCharSequence(Notification.EXTRA_TEXT).toString());
+    }
+
+    @Test
+    public void postedNotificationAppliesCjkSpacingAtDisplayExit() {
+        Context context = RuntimeEnvironment.getApplication();
+        Shadows.shadowOf((Application) context)
+                .grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        manager.cancelAll();
+        ExpressItem item = new ExpressItem(43L, "", "3630448013820579", "", "",
+                StatusSemantic.TRANSIT, StatusSemantic.TRANSIT.label,
+                "预计11月30日09:00-21:00送达至A2柜", "2026-11-29 10:00:00", "[]", "", "I5-JD", "",
+                1_795_000_000_000L, 1_795_000_000_000L, "I5-JD", "", "v5", "",
+                false, "EM123456789CN", "邮政EMSExpress", "[]", "JingDong");
+        assertTrue(ExpressNotifications.post(context, item));
+        Notification posted = Shadows.shadowOf(manager).getNotification((int) (43L & 0x7fffffff));
+        org.junit.Assert.assertNotNull(posted);
+        assertEquals("邮政 EMSExpress 89CN · 运输中",
+                posted.extras.getCharSequence(Notification.EXTRA_TITLE).toString());
+        assertEquals("预计 11 月 30 日 09:00-21:00 送达至 A2 柜",
+                posted.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+                        .replace("\u200B", ""));
     }
 }

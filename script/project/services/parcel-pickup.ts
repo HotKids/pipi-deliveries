@@ -1,4 +1,5 @@
 import type { ParcelHandoffRecord, PickupArtworkChoice, PickupArtworkChoices, PickupCodeRecord, PickupPlatform, Shipment } from "../models";
+import { formatCjkSpacing } from "./cjk-spacing";
 import { carrierDisplayName, courierIconName } from "./carrier-presentation";
 import { parcelArtworkCarrierUnmatched } from "./carrier-gate";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
@@ -112,7 +113,7 @@ export function pickupDateSections(
       const weekday = "日一二三四五六"[day.getUTCDay()];
       return {
         key, items, preview: previewing && key === today,
-        label: `${day.getUTCFullYear()}年${day.getUTCMonth() + 1}月${day.getUTCDate()}日 周${weekday}`,
+        label: `${day.getUTCFullYear()} 年 ${day.getUTCMonth() + 1} 月 ${day.getUTCDate()} 日 周${weekday}`,
       };
     });
 }
@@ -159,7 +160,8 @@ export function parcelActivityCompactText(
     const trimmedCode = data.code.trim();
     const code = trimmedCode === "待核销" ? "" : trimmedCode;
     const savedCompact = data.mealCompactCode?.trim();
-    return savedCompact || mealCompactCode({ brandId: data.mealBrandId, code, productName: data.title });
+    const rawCompact = savedCompact || mealCompactCode({ brandId: data.mealBrandId, code, productName: data.title });
+    return code ? rawCompact : formatCjkSpacing(rawCompact);
   }
   const code = parcelPickupShortCode(data.code);
   return code && Array.from(code).length <= 8 ? code : data.kind === "handoff" ? "待寄件" : "待取件";

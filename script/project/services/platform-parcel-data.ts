@@ -1,4 +1,5 @@
 import type { ParcelHandoffRecord, PddParcelImport, TimelinePackage, TrackNode } from "../models";
+import { formatCjkSpacing } from "./cjk-spacing";
 import { platformPickupCode } from "./fengchao-account";
 import { trustedPlatformPage, type ExpressPlatform } from "./platform-accounts";
 import { sha256Hex } from "./scripting-data";
@@ -116,18 +117,16 @@ function chinaDay(time: number): number {
 
 const ESTIMATE_WEEKDAY_PART = "(?:\\s*[（(]?(?:周|星期)[一二三四五六日天][)）]?)?";
 const ESTIMATE_NON_DATE_UNIT_PART =
-  "(?:天|日\\s*内|小时|时|点|分钟|分|秒|周|个?工作日|个?自然日)";
+  "(?:天|日|小时|时|点|分钟|分|秒|周|个?工作日|个?自然日)";
 const ESTIMATE_DAY_RE = new RegExp(
-  `(?<rel>今天|今日|明天|明日|次日|后天)` +
+  `(?<rel>今天|今日|明天|明日|次日|后天|今(?=\\s*[-~～至到—–])|(?<=[-~～至到—–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
     `|(?<![:\\d])(?:(?<ryr>\\d{4})\\s*[年/-]\\s*)?(?<rmo>\\d{1,2})\\s*月\\s*(?<rd1>\\d{1,2})\\s*[日号]?${ESTIMATE_WEEKDAY_PART}\\s*[-~～至到—–]\\s*(?<rd2>\\d{1,2})\\s*[日号]${ESTIMATE_WEEKDAY_PART}` +
     `|(?<![:\\d])(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d]))(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
     `|(?<![:\\d])(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_PART})|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_PART})|\\.(?<pd>\\d{1,2})(?![:\\d.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})`,
   "g",
 );
 const ESTIMATE_UNDATED_BEFORE_RE =
-  /^预计\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上|今[天日]|今晚|今夜)?\s*(?:(?:[01]?\d|2[0-4])(?::[0-5]\d|[点时](?:[0-5]\d分?|半)?)|中午|傍晚|午夜|凌晨)\s*前送达$/;
-const ESTIMATE_TIME_RANGE_RE =
-  /(?<!\d)(?:[01]?\d|2[0-4])(?::[0-5]\d|[点时](?:[0-5]\d分?|半)?)\s*[-~～至到—–]\s*(?:(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜间)?\s*)(?:[01]?\d|2[0-4])(?::[0-5]\d|[点时](?:[0-5]\d分?|半)?)/;
+  /^预计\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上|今[天日]|今晚|今夜)?\s*(?:(?:[01]?\d|2[0-4])(?::[0-5]\d|\s*[点时](?:\s*[0-5]\d\s*分?|\s*半)?)|中午|傍晚|午夜|凌晨)\s*前送达$/;
 
 function resolveMonthDay(yearRaw: string | undefined, month: number, date: number, observed: number): number | null {
   let year = Number(yearRaw) || new Date(observed).getUTCFullYear();
@@ -160,7 +159,7 @@ type EstimateDayToken = Readonly<{
 function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDayToken | null {
   const groups = day.groups ?? {};
   if (groups.rel) {
-    const offset = groups.rel === "明天" || groups.rel === "明日" || groups.rel === "次日"
+    const offset = groups.rel === "明天" || groups.rel === "明日" || groups.rel === "次日" || groups.rel === "明"
       ? 1
       : groups.rel === "后天"
         ? 2
@@ -198,7 +197,7 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
   const matches = Array.from(text.matchAll(ESTIMATE_DAY_RE));
   if (!matches.length) {
     if (ESTIMATE_UNDATED_BEFORE_RE.test(text) && observed >= today && observed <= observed + 60 * DAY) {
-      return text;
+      return formatCjkSpacing(text);
     }
     return "";
   }
@@ -213,35 +212,32 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
   if (arrival < today || arrival > observed + 60 * DAY) return "";
   const { match: day } = lastValid;
   const afterDay = text.slice((day.index ?? 0) + day[0].length);
-  const isRangeOrQualified =
-    totalDates >= 2 ||
-    afterDay.includes("前") ||
-    ESTIMATE_TIME_RANGE_RE.test(afterDay);
+  const isRangeOrQualified = totalDates >= 2 || afterDay.includes("前");
   if (isRangeOrQualified) {
-    if (observed === today) return text;
+    if (observed === today) return formatCjkSpacing(text);
     const relativeTokens = validMatches.filter((token) => token.isRelative);
-    if (!relativeTokens.length) return text;
-    const anyPastRelative = relativeTokens.some((token) => token.arrivals[0]! < today);
+    if (!relativeTokens.length) return formatCjkSpacing(text);
     let rewritten = "";
     let cursor = 0;
     for (const token of relativeTokens) {
       const start = token.match.index ?? 0;
-      const end = start + token.match[0].length;
+      const relWord = token.match.groups?.rel ?? token.match[0];
+      const end = start + relWord.length;
       const tokenArrival = token.arrivals[0]!;
-      const replacement = anyPastRelative
-        ? formatMonthDayLabel(tokenArrival)
-        : formatRelativeOrMonthDayLabel(tokenArrival, today);
+      const replacement = formatRelativeOrMonthDayLabel(tokenArrival, today);
       rewritten += text.slice(cursor, start) + replacement;
       cursor = end;
     }
-    return rewritten + text.slice(cursor);
+    return formatCjkSpacing(rewritten + text.slice(cursor));
   }
   const diffDays = Math.round((arrival - today) / DAY);
   if (diffDays > 2 && !lastValid.isRelative) {
-    return text;
+    return formatCjkSpacing(text);
   }
   const dateLabel = formatRelativeOrMonthDayLabel(arrival, today);
-  return text.slice(0, day.index) + dateLabel + afterDay;
+  const beforeDay = text.slice(0, day.index).replace(/\s+$/u, "");
+  const trimmedAfter = afterDay.replace(/^\s+/u, "");
+  return formatCjkSpacing(beforeDay + dateLabel + trimmedAfter);
 }
 
 export function normalizeParcelDeliveryEstimate(raw: unknown, now = Date.now()): string {

@@ -14,6 +14,7 @@ import {
 import { formatListTime } from "../services/time-presentation";
 import { CourierIcon } from "./CourierIcon";
 import { carrierDisplayName } from "../services/carrier-presentation";
+import { formatCjkSpacing } from "../services/cjk-spacing";
 import { SenderBadge } from "./SenderBadge";
 
 /**
@@ -96,7 +97,7 @@ export function ShipmentRow(props: {
               foregroundStyle={statusTextTint(presentationStatus.semantic, { label: presentationStatus.text })}
               lineLimit={1}
             >
-              {withShipmentNote(presentationStatus.text, item)}
+              {formatCjkSpacing(withShipmentNote(presentationStatus.text, item))}
             </Text>
             {item.identity.sender === true ? (
               <SenderBadge semantic={presentationStatus.semantic} label={presentationStatus.text} />
@@ -120,7 +121,7 @@ export function ShipmentRow(props: {
         </HStack>
         {headline ? (
           <Text font="subheadline" lineSpacing={2} foregroundStyle="secondaryLabel" lineLimit={2}>
-            {headline.detail}
+            {formatCjkSpacing(headline.detail)}
           </Text>
         ) : null}
       </VStack>

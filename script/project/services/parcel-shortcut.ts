@@ -2,6 +2,7 @@ import { Notification, Path, Script } from "scripting";
 import type { AppState, Shipment } from "../models";
 import { backgroundHostBootstrap } from "./background-refresh";
 import { carrierDisplayName } from "./carrier-presentation";
+import { formatCjkSpacing } from "./cjk-spacing";
 import { deadlineAfter } from "./deadline";
 import { EXPRESS_TOAST_COPY } from "./express-toast-copy";
 import { needsManualPhoneTail } from "./jt-h5";
@@ -208,10 +209,11 @@ async function sendScreenNotification(send: (deadlineAtMs: number) => Promise<bo
 }
 
 export function scheduleScreenShortcutStatus(message: string, phoneTailDraft?: string): Promise<boolean> {
+  const formatted = formatCjkSpacing(message);
   // After recognition resumes in the background intent, only the native notification request can run without a script timer.
   return sendScreenNotification(() => Notification.schedule({
     title: "截屏识别",
-    body: message,
+    body: formatted,
     tapAction: "none",
     ...(phoneTailDraft ? { customUI: true, userInfo: { screenShortcutDraft: phoneTailDraft } } : {}),
   }));
@@ -219,15 +221,16 @@ export function scheduleScreenShortcutStatus(message: string, phoneTailDraft?: s
 
 export async function notifyScreenShortcutStatus(message: string, phoneTailDraft?: string): Promise<string> {
   await scheduleScreenShortcutStatus(message, phoneTailDraft);
-  return message;
+  return formatCjkSpacing(message);
 }
 
 export async function notifyScreenPickupSaved({ name, code, details, iconPath, parameters }: {
   name?: string; code?: string; details: readonly (string | undefined)[]; iconPath?: string;
   parameters: Record<string, string>;
 }): Promise<string> {
-  const title = [["已添加", name?.trim()].filter(Boolean).join(" "), code?.trim()].filter(Boolean).join(" · ");
-  const body = details.map(value => value?.trim()).filter(Boolean).join("\n");
+  const formattedName = name?.trim() ? formatCjkSpacing(name.trim()) : "";
+  const title = [["已添加", formattedName].filter(Boolean).join(" "), code?.trim()].filter(Boolean).join(" · ");
+  const body = details.map(value => value?.trim() ? formatCjkSpacing(value.trim()) : "").filter(Boolean).join("\n");
   await sendScreenNotification(() => Notification.schedule({
     title,
     body,
@@ -260,7 +263,7 @@ async function notifyScreenShipment(
   const title = added ? `已添加 ${event.title}` : event.title;
   const body = latest.detail;
   await sendScreenNotification(deadlineAtMs => scheduleShipmentNotification({ ...event, title, body }, deadlineAtMs));
-  return `${title}\n${body}`;
+  return `${formatCjkSpacing(title)}\n${formatCjkSpacing(body)}`;
 }
 
 export async function submitScreenShortcut(lookup: ParcelLookup, presentPickup: PresentPickup): Promise<string> {

@@ -1123,11 +1123,20 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
       onlineFields: Record<string, unknown>;
       visionResult: "empty" | "throw" | readonly [string, number][];
       qrCodeValue?: string;
+      pixelImage?: { width: number; height: number; scale: number; toPixels?: () => { width: number; height: number; data: Uint8Array } };
     }) => {
       const savedObservations: Array<{ payload: { code?: string; qrPayload?: string; productName?: string; brandId: string } }> = [];
       let exitMessage = "";
+      let nativeQrCalls = 0;
       const prevQr = (globalThis as Record<string, unknown>).QRCode;
-      Object.assign(globalThis, { QRCode: { parseImage: async () => opts.qrCodeValue ?? "" } });
+      Object.assign(globalThis, {
+        QRCode: {
+          parseImage: async () => {
+            nativeQrCalls += 1;
+            return opts.qrCodeValue ?? "";
+          },
+        },
+      });
       try {
         await runInNewContext(intentSource, {
         Date,
@@ -1155,7 +1164,7 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
         Script: { exit: (v: string) => { exitMessage = v; } },
         Device: { safeAreaInsets: { top: 0 } },
         UIImage: {
-          fromFile: () => ({
+          fromFile: () => opts.pixelImage ?? ({
             width: 400,
             height: 800,
             scale: 1,
@@ -1212,7 +1221,7 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
         if (prevQr === undefined) delete (globalThis as Record<string, unknown>).QRCode;
         else Object.assign(globalThis, { QRCode: prevQr });
       }
-      return { savedObservations, exitMessage };
+      return { savedObservations, exitMessage, nativeQrCalls };
     };
 
     const mcdShortcut = await runShortcutOnline({
@@ -1302,35 +1311,111 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
     assert.equal(mealFromModel({ brand: "麦当劳", pickupCode: "   ", productName: "巨无霸套餐" }, NOW, rules), null);
     assert.equal(mealFromModel({ brand: "麦当劳", pickupCode: "待取餐", productName: "巨无霸套餐" }, NOW, rules)?.payload.code, "待取餐");
 
-    // I9-3 (§9.6 #4): when online QR brand (Ruixing / explicit redemption) has a decoded QR on the image,
-    // Vision throwing/timing out OR returning 0 text lines still saves with the QR!
-    const ruixingThrowWithQr = await runShortcutOnline({
-      onlineFields: { brand: "瑞幸咖啡", pickupCode: "949", merchantName: "万丰海岸城店", productName: "生椰拿铁" },
-      visionResult: "throw",
-      qrCodeValue: "a1234567AA0=",
-    });
-    assert.equal(ruixingThrowWithQr.savedObservations.length, 1, "I9-3a: online Ruixing + QR saves when Vision throws");
-    assert.equal(ruixingThrowWithQr.savedObservations[0]?.payload.brandId, "ruixing");
-    assert.equal(ruixingThrowWithQr.savedObservations[0]?.payload.code, "949");
-    assert.equal(ruixingThrowWithQr.savedObservations[0]?.payload.qrPayload, "a1234567AA0=");
-
-    const ruixingEmptyWithQr = await runShortcutOnline({
-      onlineFields: { brand: "瑞幸咖啡", pickupCode: "949", merchantName: "万丰海岸城店", productName: "生椰拿铁" },
-      visionResult: "empty",
-      qrCodeValue: "a1234567AA0=",
-    });
-    assert.equal(ruixingEmptyWithQr.savedObservations.length, 1, "I9-3b: online Ruixing + QR saves when Vision returns 0 lines");
-    assert.equal(ruixingEmptyWithQr.savedObservations[0]?.payload.brandId, "ruixing");
-    assert.equal(ruixingEmptyWithQr.savedObservations[0]?.payload.qrPayload, "a1234567AA0=");
+    // I9-3 + I10-4 (Owner Ruling A2):
+    // 1) When local Vision OCR throws while online explicit redemption + single jsQR succeeded, pipeline continues and saves;
+    // 2) No unauthorized Luckin code-free QR branch when local parsing produced nothing;
+    // 3) No bidirectional QR fallback between readMealQRs (jsQR) and QRCode.parseImage (native).
+    const qrGrid = `
+00000000000000000000000
+01111111010001010000010
+01000001000100010000110
+01011101010101001101010
+01011101000100010000100
+01011101011010111101110
+01000001001011100111000
+01111111000110110110010
+00000000010010100110100
+01101001011101011000010
+01111110001000010111100
+01101101011101000100010
+01000010010100011001100
+01010101000110000100100
+00000000001011000000000
+01111111010101011111110
+01000001001001010000010
+01011101011001010111010
+01011101000111010111010
+01011101000100010111010
+01000001010110010000010
+01111111001000011111110
+00000000000000000000000
+`.trim().split("\n");
+    const qrWidth = 200, qrHeight = 200, qrScale = 5, qrMargin = 16;
+    const qrRgba = new Uint8Array(qrWidth * qrHeight * 4).fill(255);
+    for (const [y, row] of qrGrid.entries()) {
+      for (const [x, bit] of [...row].entries()) {
+        if (bit !== "1") continue;
+        for (let dy = 0; dy < qrScale; dy++) {
+          for (let dx = 0; dx < qrScale; dx++) {
+            const pixel = ((y * qrScale + qrMargin + dy) * qrWidth + x * qrScale + qrMargin + dx) * 4;
+            qrRgba.fill(0, pixel, pixel + 3);
+          }
+        }
+      }
+    }
+    let toPixelsCalls = 0;
+    const pixelQrImage = {
+      width: qrWidth,
+      height: qrHeight,
+      scale: 1,
+      toPixels: () => {
+        toPixelsCalls += 1;
+        return { width: qrWidth, height: qrHeight, data: qrRgba };
+      },
+    };
 
     const chayanThrowWithQr = await runShortcutOnline({
       onlineFields: { brand: "茶颜悦色", pickupCode: "", merchantName: "中电软件园D3店", productName: "幽兰拿铁", status: "待扫码核销" },
       visionResult: "throw",
+      pixelImage: pixelQrImage,
+    });
+    assert.equal(chayanThrowWithQr.savedObservations.length, 1, "I9-3 + A2: online Chayan redemption + jsQR saves when Vision throws");
+    assert.equal(chayanThrowWithQr.savedObservations[0]?.payload.brandId, "chayanyuese");
+    assert.equal(chayanThrowWithQr.savedObservations[0]?.payload.qrPayload, "00-SYNTH-A");
+    assert.equal(chayanThrowWithQr.nativeQrCalls, 0, "A2: explicit redemption does NOT cross-fallback to QRCode.parseImage");
+
+    // Explicit redemption with empty jsQR does NOT fall back to native single-result QRCode.parseImage
+    const chayanEmptyJsQr = await runShortcutOnline({
+      onlineFields: { brand: "茶颜悦色", pickupCode: "", merchantName: "中电软件园D3店", productName: "幽兰拿铁", status: "待扫码核销" },
+      visionResult: "throw",
       qrCodeValue: "SYNTHETIC-CHAYAN-QR",
     });
-    assert.equal(chayanThrowWithQr.savedObservations.length, 1, "I9-3: online Chayan redemption + QR saves when Vision throws");
-    assert.equal(chayanThrowWithQr.savedObservations[0]?.payload.brandId, "chayanyuese");
-    assert.equal(chayanThrowWithQr.savedObservations[0]?.payload.qrPayload, "SYNTHETIC-CHAYAN-QR");
+    assert.equal(chayanEmptyJsQr.nativeQrCalls, 0, "A2: explicit redemption never falls back to single-result native QR");
+    assert.equal(chayanEmptyJsQr.savedObservations.length, 0);
+
+    // Non-redemption Ruixing with empty native QR does NOT run synchronous jsQR pixel passes, and Vision throwing does NOT invent a code-free record
+    toPixelsCalls = 0;
+    const ruixingThrowNoLocal = await runShortcutOnline({
+      onlineFields: { brand: "瑞幸咖啡", pickupCode: "", merchantName: "万丰海岸城店", productName: "生椰拿铁" },
+      visionResult: "throw",
+      qrCodeValue: "",
+      pixelImage: pixelQrImage,
+    });
+    assert.equal(toPixelsCalls, 0, "A2: non-redemption page never runs synchronous jsQR when native QR finds nothing");
+    assert.equal(ruixingThrowNoLocal.savedObservations.length, 0, "A2: no unauthorized code-free Luckin QR record when local parsing produced nothing");
+
+    const ruixingThrowWithQrOnly = await runShortcutOnline({
+      onlineFields: { brand: "瑞幸咖啡", pickupCode: "949", merchantName: "万丰海岸城店", productName: "生椰拿铁" },
+      visionResult: "throw",
+      qrCodeValue: "a1234567AA0=",
+    });
+    assert.equal(ruixingThrowWithQrOnly.savedObservations.length, 0, "A2: Ruixing without local OCR lines does not bypass local pickup parser");
+
+    const ruixingValidLocalAndQr = await runShortcutOnline({
+      onlineFields: { brand: "瑞幸咖啡", pickupCode: "949", merchantName: "万丰海岸城店", productName: "生椰拿铁" },
+      visionResult: [
+        ["瑞幸咖啡", 80],
+        ["取餐码", 140],
+        ["949", 190],
+        ["万丰海岸城店", 280],
+        ["生椰拿铁", 360],
+      ],
+      qrCodeValue: "a1234567AA0=",
+    });
+    assert.equal(ruixingValidLocalAndQr.savedObservations.length, 1);
+    assert.equal(ruixingValidLocalAndQr.savedObservations[0]?.payload.brandId, "ruixing");
+    assert.equal(ruixingValidLocalAndQr.savedObservations[0]?.payload.code, "949");
+    assert.equal(ruixingValidLocalAndQr.savedObservations[0]?.payload.qrPayload, "a1234567AA0=");
   } finally {
     if (prevQRCode === undefined) delete (globalThis as Record<string, unknown>).QRCode;
     else Object.assign(globalThis, { QRCode: prevQRCode });
@@ -1766,8 +1851,8 @@ test("I6-5: CAPTURE_JD_FORECASTS recognizes POST body functionId on fetch/XHR an
     const updated = loadState().shipments[0]!;
     assert.equal(
       displayedPlatformFields(updated, clock).estimate,
-      "预计11月29日14:00-18:00送达",
-      "I6-5 & E4: POST body functionId with snapshot/address keys captures unique date+time-window estimate verbatim while blocking ad/hot/recommend",
+      "预计明天 14:00-18:00 送达",
+      "I6-5 & §6.1: POST body functionId with snapshot/address keys captures unique date+time-window estimate and rewrites within-2-days date to 明天 with CJK spacing",
     );
   } finally {
     const session = platformSession("jingdong");

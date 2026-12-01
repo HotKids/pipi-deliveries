@@ -19,6 +19,7 @@ import me.pipi.deliveries.data.ExpressRepository;
 import me.pipi.deliveries.network.ExpressAccountSource;
 import me.pipi.deliveries.network.ExpressDiscoveryClient;
 import me.pipi.deliveries.network.ExpressSubscriptionClient;
+import me.pipi.deliveries.util.CjkSpacing;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -198,7 +199,7 @@ public final class ExpressLoginActivity extends AppCompatActivity {
 
     /** 验证码发送失败走 toast（AGENTS §11 三端统一）：上游给了原因就显示原因，否则用统一兜底文案。 */
     private void toastFailure(Throwable failure, String fallback) {
-        String message = userMessage(failure, fallback);
+        String message = CjkSpacing.format(userMessage(failure, fallback));
         runOnUiThread(() -> {
             if (!isFinishing() && !isDestroyed()) {
                 Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
@@ -231,7 +232,7 @@ public final class ExpressLoginActivity extends AppCompatActivity {
     }
 
     private void showError(String message) {
-        error.setText(message);
+        error.setText(CjkSpacing.format(message));
         error.setVisibility(View.VISIBLE);
     }
 }

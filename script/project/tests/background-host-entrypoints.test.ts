@@ -7,6 +7,7 @@ import { normalizeRecognizedPickupCode, recognizeParcelCodes, type ParcelLookup 
 import { isParcelWaybill, parcelImageRows, parcelTextRows } from "../services/parcel-waybill-ocr";
 import { listHeadline, normalizeWaybill } from "../services/status";
 import { EXPRESS_TOAST_COPY } from "../services/express-toast-copy";
+import { formatCjkSpacing } from "../services/cjk-spacing";
 import { independentPickupContent, PLATFORM_ACCOUNT_NAMES } from "../services/parcel-pickup";
 import { parcelCardArtwork } from "../services/parcel-card-appearance";
 import { SCREEN_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_VERSION } from "../services/shortcut-capture";
@@ -491,6 +492,7 @@ function screenshotRuntime(mode: "new" | "known" | "partial" | "phone" | "empty"
     waitForRefresh: () => { throw new Error("The background intent cannot create a timer after recognition"); },
     needsManualPhoneTail: (error: { needsPhoneTail?: boolean }) => error.needsPhoneTail === true,
     manualQueryFailureToast: () => EXPRESS_TOAST_COPY.manualQueryFailed,
+    formatCjkSpacing,
     UUID: { string: () => "aaaaaaaa-aaaa-4aaa-8aaa-000000000001" },
     FileManager: {
       appGroupDocumentsDirectory: "/synthetic",

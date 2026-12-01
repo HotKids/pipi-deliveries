@@ -123,13 +123,13 @@ assert.equal(parcelPickupSubtitle(datedHandoff!).symbol, "calendar.circle.fill")
 assert.deepEqual(pickupDateSections([PARCEL_ACTIVITY_PREVIEW, datedHandoff!], true, "", exampleDay)
   .map(({ label, preview, items }) => [label, preview, items.length]),
 [
-  ["2026年11月18日 周三", true, 1],
-  ["2026年11月19日 周四", false, 1],
+  ["2026 年 11 月 18 日 周三", true, 1],
+  ["2026 年 11 月 19 日 周四", false, 1],
 ]);
 assert.equal(pickupDateSections([PARCEL_ACTIVITY_PREVIEW, datedHandoff!], false, "synthetic-dated", exampleDay)[0].key,
   "2026-11-19", "an explicitly requested record stays at the top");
 assert.deepEqual(pickupDateSections([], false, "", exampleDay), []);
-assert.equal(pickupDateSections([], true, "", exampleDay)[0].label, "2026年11月18日 周三");
+assert.equal(pickupDateSections([], true, "", exampleDay)[0].label, "2026 年 11 月 18 日 周三");
 
 const number = "TEST81234567";
 assert.equal(recognizeParcelWaybill("订单编号：TEST91234567 复制\n运单号：" + number), number);
@@ -948,7 +948,7 @@ const watchCardSource = activityCardSource.slice(activityCardSource.indexOf("con
 assert.match(watchCardSource, /padding=\{\{ trailing: SMART_STACK_TRAILING_INSET \}\}/);
 assert.match(watchCardSource, /<ZStack frame=\{watchArtFrame\} scaleEffect=\{SMART_STACK_ART_WIDTH \/ SMART_STACK_ART_COLUMN_WIDTH\}>/,
   "the Smart Stack centers the enlarged box without the iPhone artwork offset");
-assert.ok(/\{data\.title\}<\/Text>\s*<HStack spacing=\{0\} frame=\{\{ minHeight: SMART_STACK_ROW_GAP, maxHeight: SMART_STACK_ROW_GAP, maxWidth: "infinity" \}\}[\s\S]*?\{dividerDots\(watchContentWidth, 1\)\}[\s\S]*?<Text font=\{SMART_STACK_CODE_FONT\}/.test(watchCardSource),
+assert.ok(/\{formatCjkSpacing\(data\.title\)\}<\/Text>\s*<HStack spacing=\{0\} frame=\{\{ minHeight: SMART_STACK_ROW_GAP, maxHeight: SMART_STACK_ROW_GAP, maxWidth: "infinity" \}\}[\s\S]*?\{dividerDots\(watchContentWidth, 1\)\}[\s\S]*?<Text font=\{SMART_STACK_CODE_FONT\}/.test(watchCardSource),
   "the Smart Stack uses its compact row gap around the dotted divider");
 assert.match(watchCardSource, /offset=\{\{ x: 0, y: SMART_STACK_DIVIDER_INK_OFFSET \}\}/,
   "the Smart Stack positions the divider between visible letters and digits");
@@ -1138,7 +1138,7 @@ for (const source of [homeSource, pickupSource, settingsSource]) {
   assert.doesNotMatch(source, /navigationBarVisibility="hidden"|<List\b|<RootPageTitle\b|<RootPageCloseButton\b|listStyle=/);
 }
 assert.match(homeSource, /<RootTabList\b[^>]*\btitle="快递"/);
-assert.match(pickupSource, /<RootTabList title=\{PICKUP_TAB_TITLE\} onClose=\{\(\) => dismiss\(\)\} bottomInset=\{TAB_FAB_SCROLL_INSET\}\s+titleAction=\{<IdentityCodeButton onOpen=\{openIdentity\} \/>\}\s+refresh=\{onRefresh\}\s+emptyState=\{!sections\.length \? <EmptyTabState pickup=\{emptyArtwork\} \/> : undefined\}>/);
+assert.match(pickupSource, /<RootTabList title=\{PICKUP_TAB_TITLE\} onClose=\{\(\) => dismiss\(\)\} bottomInset=\{TAB_FAB_SCROLL_INSET\}\s+titleAction=\{hasEnabledStationIdentity\(stationIdentitySettings\)\s*\?\s*<IdentityCodeButton onOpen=\{openIdentity\} settings=\{stationIdentitySettings\} \/>\s*:\s*undefined\}\s+refresh=\{onRefresh\}\s+emptyState=\{!sections\.length \? <EmptyTabState pickup=\{emptyArtwork\} \/> : undefined\}>/);
 assert.match(settingsSource, /<RootTabList title="设置" onClose=\{\(\) => dismiss\(\)\}>/);
 assert.doesNotMatch(pickupSource + settingsSource, /safeAreaInset=\{\{ top:|rootPageScroll|headerCollapsed/);
 assert.doesNotMatch(pickupSource + settingsSource, /navigationTitle="(设置|待取|取件)"|navigationTitle=\{PICKUP_TAB_TITLE\}/);

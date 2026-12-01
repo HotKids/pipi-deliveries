@@ -18,6 +18,7 @@ import {
   type ScrollPhase,
 } from "scripting";
 import { accountExternalAppName, fetchAccountExternalAppRoutes } from "../services/account-sync";
+import { formatCjkSpacing } from "../services/cjk-spacing";
 import { accountKuaidi100URL, kuaidi100MiniProgramURL, shunfengKuaidi100FallbackURL } from "../services/kuaidi100-app-link";
 import { trackPhoneText } from "../services/track-phone-links";
 import { internationalShipment } from "../services/international-records";
@@ -107,7 +108,7 @@ import {
 const MANUAL_QUERY_IN_FLIGHT_TEXT = "查询中";
 const EMPTY_ATTACHED_ORDERS: readonly Shipment[] = [];
 const DETAIL_SOURCES: Readonly<Record<string, readonly [string, string] | undefined>> = {
-  kuaidi100: ["快递100", "sources/kuaidi100.png"],
+  kuaidi100: ["快递 100", "sources/kuaidi100.png"],
   pinduoduo: ["拼多多", "platform-accounts/pinduoduo.png"],
   cainiao: ["菜鸟", "sources/cainiao.png"],
   jingdong: ["京东", "couriers/jdshopping.png"],
@@ -339,7 +340,7 @@ export function DetailPage(props: {
       value = await Dialog.prompt({
         title: "编辑商品名",
         message: "清空后恢复平台提供的商品名。",
-        defaultValue: platformFields.title || "",
+        defaultValue: (typeof rawPlatformFields !== "undefined" ? rawPlatformFields.title : platformFields.title) || "",
         placeholder: "请输入商品名",
         cancelLabel: "取消",
         confirmLabel: "保存",
@@ -595,12 +596,13 @@ export function DetailPage(props: {
   const manualExternalAppURL = props.persistedShipment && shipment.identity.manuallyAdded
     ? kuaidi100MiniProgramURL(displayWaybill(shipment)) : "";
   const externalAppName = syncedInternational ? "" : pddExternalAppURL || pddOrigin ? "拼多多" :
-    manualExternalAppURL || accountExternalAppURL ? "快递100" : accountExternalAppName(shipment);
+    manualExternalAppURL || accountExternalAppURL ? "快递 100" : accountExternalAppName(shipment);
   const source = pddOrigin ? "pinduoduo" : shipment.identity.manuallyAdded ? "kuaidi100" :
     String(shipment.identity.sourceProvider || "").toLowerCase();
   const detailSource = syncedInternational ? undefined : DETAIL_SOURCES[source];
   const detailSourceIcon = detailSource && bundledImage(detailSource[1]);
-  const platformFields = displayedPlatformFields(shipment, Date.now(), cloudDetails?.metadata);
+  const rawPlatformFields = displayedPlatformFields(shipment, Date.now(), cloudDetails?.metadata);
+  const platformFields = { ...rawPlatformFields, title: formatCjkSpacing(rawPlatformFields.title) };
   const cloudImageProp = useMemo(
     () => cloudCredential && platformFields.productImageURL
       ? { url: platformFields.productImageURL, scope: cloudCredential.scope } : undefined,
@@ -613,7 +615,7 @@ export function DetailPage(props: {
     ...(shipment.identity.courierCode ? { carrierCode: shipment.identity.courierCode.trim().toUpperCase() } : {}),
     ...(shipment.identity.sourceProvider ? { sourceProvider: shipment.identity.sourceProvider.trim().toLowerCase() } : {}),
   }), [shipment, waybill]);
-  const note = shipment.note?.trim();
+  const note = shipment.note?.trim() ? formatCjkSpacing(shipment.note.trim()) : undefined;
   const showParcelInfo = Boolean(platformFields.estimate || platformFields.title || note);
   const productNameMenu = props.persistedShipment ? {
     menuItems: <Button title="编辑商品名" action={() => void editProductName()} />,
@@ -1013,7 +1015,7 @@ export function DetailPage(props: {
           directKind = "pinduoduo";
           directURL = pddExternalAppURL;
         }
-      } else if (externalAppName === "快递100") {
+      } else if (externalAppName === "快递 100") {
         const currentState = loadState();
         const current = currentState.shipments.find((item) => item.identity.id === shipment.identity.id);
         directURL = shipment.identity.manuallyAdded
@@ -1104,16 +1106,18 @@ export function DetailPage(props: {
           sourceProvider: current.identity.sourceProvider,
         }, opened ? "info" : "warning");
         if (!opened && !controller.signal.aborted)
-          setNotice("无法打开快递100小程序，请稍后重试");
+          setNotice("无法打开快递 100 小程序，请稍后重试");
         return;
       }
       setNotice(externalAppName === "菜鸟"
         ? "打开失败，请确认已安装菜鸟、淘宝或支付宝"
         : targets.some((target) => target.kind === "kuaidi100")
-        ? "无法打开快递100小程序，请稍后重试"
+        ? "无法打开快递 100 小程序，请稍后重试"
         : `无法打开${externalAppName}，请确认已安装该应用`);
     } catch {
-      if (!controller.signal.aborted) setNotice(`打开${externalAppName}失败，请稍后重试`);
+      if (!controller.signal.aborted) {
+        setNotice(externalAppName === "快递 100" ? "打开快递 100 失败，请稍后重试" : `打开${externalAppName}失败，请稍后重试`);
+      }
     } finally {
       if (externalAppAbortRef.current === controller) {
         externalAppAbortRef.current = null;
@@ -1169,7 +1173,7 @@ export function DetailPage(props: {
                 foregroundStyle={statusColor}
                 lineLimit={1}
               >
-                {statusText}
+                {formatCjkSpacing(statusText)}
               </Text>
               {shipment.identity.sender === true ? (
                 <SenderBadge semantic={presentationStatus.semantic} label={presentationStatus.text} />
@@ -1242,7 +1246,7 @@ export function DetailPage(props: {
               });
             }}>
             <Text font={15} fontWeight="semibold" monospacedDigit>取件码 {pickup.code}</Text>
-            {pickup.location ? <Text font={13} foregroundStyle="secondaryLabel">{pickup.location}</Text> : null}
+            {pickup.location ? <Text font={13} foregroundStyle="secondaryLabel">{formatCjkSpacing(pickup.location)}</Text> : null}
           </VStack>
         </Section>
       ) : null}
@@ -1308,7 +1312,7 @@ export function DetailPage(props: {
                   lineSpacing={3}
                   foregroundStyle={index === 0 ? "label" : "secondaryLabel"}
                   frame={{ maxWidth: "infinity", alignment: "leading" }}
-                  styledText={trackPhoneText(trackDisplayDetail(detailTimeline.provider, track),
+                  styledText={trackPhoneText(formatCjkSpacing(trackDisplayDetail(detailTimeline.provider, track)),
                     (phone) => { void dialPhone(phone); })}
                 />
               </HStack>

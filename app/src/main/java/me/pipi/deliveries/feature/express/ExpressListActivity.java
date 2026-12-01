@@ -66,6 +66,7 @@ import me.pipi.deliveries.network.ExpressAccountSource;
 import me.pipi.deliveries.network.ExpressDiscoveryClient;
 import me.pipi.deliveries.network.ExpressQueryCancellation;
 import me.pipi.deliveries.network.ExpressLog;
+import me.pipi.deliveries.util.CjkSpacing;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -754,7 +755,7 @@ public final class ExpressListActivity extends AppCompatActivity {
     }
 
     private void updateCarrierSuffix(String company) {
-        String value = company == null ? "" : company.trim();
+        String value = company == null ? "" : CjkSpacing.format(company.trim());
         boolean recognized = !value.isEmpty();
         queryContainer.setSuffixText(recognized ? value : "");
         queryContainer.setSuffixTextColor(ColorStateList.valueOf(MaterialColors.getColor(
@@ -1086,15 +1087,16 @@ public final class ExpressListActivity extends AppCompatActivity {
             }
             ExpressItem item = getItem(position);
             holder.icon.setImageResource(item.displayIconResource());
-            holder.title.setText(item.displayStatus());
+            holder.title.setText(CjkSpacing.format(item.displayStatus()));
             holder.title.setTextColor(ExpressStatusColors.accent(holder.title.getContext(), item));
             ExpressSenderBadge.apply(holder.sender, item.sender, item.semantic, item.displayStatus());
-            holder.time.setText(me.pipi.deliveries.model.ExpressTimeCodec.formatListTime(item.latestTime));
+            holder.time.setText(CjkSpacing.format(
+                    me.pipi.deliveries.model.ExpressTimeCodec.formatListTime(item.latestTime)));
             holder.time.setVisibility(item.latestTime.isEmpty() ? View.GONE : View.VISIBLE);
-            holder.waybill.setText(getString(
+            holder.waybill.setText(CjkSpacing.format(getString(
                     R.string.express_company_waybill,
-                    item.displayCarrierLabel(), item.displayWaybill()));
-            holder.detail.setText(ExpressTimeline.displayHeadline(item));
+                    item.displayCarrierLabel(), item.displayWaybill())));
+            holder.detail.setText(CjkSpacing.format(ExpressTimeline.displayHeadline(item)));
             holder.detail.setVisibility(item.latestDetail.isEmpty() ? View.GONE : View.VISIBLE);
             holder.deleteButton.setOnClickListener(view -> confirmDelete(item));
             convertView.setOnClickListener(view -> startActivity(

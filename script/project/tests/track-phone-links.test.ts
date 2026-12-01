@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { TrackNode } from "../models";
+import { formatCjkSpacing } from "../services/cjk-spacing";
 import { trackDisplayDetail } from "../services/status";
 import { trackPhoneText } from "../services/track-phone-links";
 
@@ -16,7 +17,7 @@ assert.deepEqual(trackPhoneText("无电话：138****8000，单号JD13800138000",
 const page = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
 assert.deepEqual(trackPhoneText(text).content, [text], "a text without a dial action keeps the original trace");
 // 2026-11-20 review, part 3 rule 3: international parcels dial their scan numbers like any other parcel.
-assert.match(page, /styledText=\{trackPhoneText\(trackDisplayDetail\(detailTimeline\.provider, track\),\s*\(phone\) => \{ void dialPhone\(phone\); \}\)\}/);
+assert.match(page, /styledText=\{trackPhoneText\(formatCjkSpacing\(trackDisplayDetail\(detailTimeline\.provider, track\)\),\s*\(phone\) => \{ void dialPhone\(phone\); \}\)\}/);
 assert.doesNotMatch(page, /syncedInternational \? undefined : \(phone\)/);
 assert.match(page, /Safari.openURL\(`tel:\$\{phone\}`\)/);
 assert.match(page, /async function dialPhone\(phone: string\) \{[\s\S]*?Safari.openURL\(`tel:\$\{phone\}`\)/);
@@ -69,4 +70,15 @@ test("non-JT phone links ignore JT display metadata and keep the original full t
   assert.equal(styled.content.map((part) => typeof part === "string" ? part : part.content).join(""), jtTrack.detail);
   for (const part of styled.content) if (typeof part !== "string") part.onTapGesture();
   assert.deepEqual(dialed, ["13800138000"]);
+});
+
+test("§6.11: DetailPage trackPhoneText after formatCjkSpacing spaces Han-ASCII boundaries while dialing clean phone digits", () => {
+  const dialed: string[] = [];
+  const rawTrace = "派件员张三13800138000正在为您派件，网点电话0755-12345678请保持畅通";
+  const formatted = formatCjkSpacing(rawTrace);
+  assert.equal(formatted, "派件员张三 13800138000 正在为您派件，网点电话 0755-12345678 请保持畅通");
+  const styled = trackPhoneText(formatted, (phone) => dialed.push(phone));
+  assert.equal(styled.content.map((part) => typeof part === "string" ? part : part.content).join(""), formatted);
+  for (const part of styled.content) if (typeof part !== "string") part.onTapGesture();
+  assert.deepEqual(dialed, ["13800138000", "075512345678"]);
 });

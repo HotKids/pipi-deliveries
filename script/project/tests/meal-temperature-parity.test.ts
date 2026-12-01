@@ -23,9 +23,9 @@ const rawRules = JSON.parse(
   readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"),
 ) as { hotColdKeywords: unknown };
 
-test("I8-4 / P9-2 / I9-6: all 26 meal temperature parity cases match byte-for-byte against pickup-rules.json hotColdKeywords", () => {
+test("I8-4 / P9-2 / I9-6 / §6.6: all 27 meal temperature parity cases match byte-for-byte against pickup-rules.json hotColdKeywords", () => {
   assert.equal(fixture.schemaVersion, 1);
-  assert.equal(fixture.cases.length, 26);
+  assert.equal(fixture.cases.length, 27);
 
   for (const item of fixture.cases) {
     const actual = recognizeMealTemperature(rawRules.hotColdKeywords, item.product, item.spec);

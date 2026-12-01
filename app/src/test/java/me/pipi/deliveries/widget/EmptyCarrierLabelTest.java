@@ -31,6 +31,7 @@ public final class EmptyCarrierLabelTest {
                 "", "", "[]", "");
         assertEquals("MMKD 9071", ExpressWidgetPresentation.rowIdentity(rawCode));
         assertEquals("京东购物", ExpressItem.carrierLabel("京东购物"));
+        assertEquals("邮政 EMS", ExpressItem.carrierLabel("邮政EMS"));
         assertEquals("快递", ExpressItem.carrierLabel(" "));
         assertEquals("快递", ExpressItem.carrierLabel(null));
     }

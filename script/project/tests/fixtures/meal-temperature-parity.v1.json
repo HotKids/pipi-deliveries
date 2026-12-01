@@ -57,9 +57,9 @@
     },
     {
       "id": 10,
-      "product": "烟火易冷（大杯）",
-      "spec": "烟火易冷 大杯 热",
-      "expected": "hot"
+      "product": "",
+      "spec": "烟火易冷 热",
+      "expected": ""
     },
     {
       "id": 11,
@@ -153,6 +153,12 @@
     },
     {
       "id": 26,
+      "product": "烟火易冷（大杯）",
+      "spec": "烟火易冷 大杯 热",
+      "expected": "hot"
+    },
+    {
+      "id": 27,
       "product": "热拿铁",
       "spec": "大杯 标准糖",
       "expected": "",

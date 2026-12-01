@@ -80,6 +80,7 @@ import me.pipi.deliveries.network.ExpressQueryCancellation;
 import me.pipi.deliveries.network.ExpressSubscriptionClient;
 import me.pipi.deliveries.network.ManualQueryCoordinator;
 import me.pipi.deliveries.network.ManualQueryRoutingPolicy;
+import me.pipi.deliveries.util.CjkSpacing;
 
 /** Renders cached timeline authorities and performs only user-triggered detail enrichment. */
 public final class ExpressDetailActivity extends AppCompatActivity {
@@ -1864,21 +1865,21 @@ public final class ExpressDetailActivity extends AppCompatActivity {
     private void renderHeader(
             String courierCode, String company, String waybill,
             String status, StatusSemantic semantic) {
-        statusView.setText(status);
+        statusView.setText(CjkSpacing.format(status));
         statusView.setTextColor(ExpressStatusColors.accent(semantic, status,
                 ExpressStatusColors.isNight(statusView.getContext())));
         ExpressSenderBadge.apply(findViewById(R.id.detail_sender),
                 item != null && item.sender, semantic, status);
         // 跨端对齐裁决 #35：承运商为空时统一写「快递」；热线仍按原来的承运商名查。
-        waybillView.setText(getString(R.string.express_company_waybill,
-                ExpressItem.carrierLabel(company), waybill));
+        waybillView.setText(CjkSpacing.format(getString(R.string.express_company_waybill,
+                ExpressItem.carrierLabel(company), waybill)));
         waybillView.setOnClickListener(view -> copyWaybill(waybill));
         ViewCompat.replaceAccessibilityAction(waybillView,
                 AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
                 getString(R.string.copy_waybill), null);
         String hotline = CarrierRegistry.hotline(courierCode, company);
         hotlineRow.setVisibility(hotline.isEmpty() ? View.GONE : View.VISIBLE);
-        hotlineView.setText(hotline);
+        hotlineView.setText(CjkSpacing.format(hotline));
         hotlineView.setTextColor(BLUE);
         hotlineView.setOnClickListener(hotline.isEmpty() ? null : view -> {
             try {
@@ -2008,15 +2009,15 @@ public final class ExpressDetailActivity extends AppCompatActivity {
                         ? clock.substring(separator + 1, separator + 6)
                         : clock.substring(separator + 1);
             }
-            time.setText(clock);
+            time.setText(CjkSpacing.format(clock));
             time.setTextColor(latest ? primary : secondary);
-            day.setText(date);
+            day.setText(CjkSpacing.format(date));
             day.setTextColor(secondary);
             topLine.setVisibility(latest ? View.GONE : View.VISIBLE);
             dot.update(latest, last);
             if (!java.util.Objects.equals(boundDetail, track.displayDetail)) {
                 boundDetail = track.displayDetail;
-                detail.setText(track.displayDetail);
+                detail.setText(CjkSpacing.format(track.displayDetail));
                 ExpressTrackPhoneLinks.apply(detail, BLUE);
             }
             detail.setTextColor(latest ? primary : secondary);
@@ -2042,10 +2043,10 @@ public final class ExpressDetailActivity extends AppCompatActivity {
         LinearLayout timeColumn = new LinearLayout(this);
         timeColumn.setOrientation(LinearLayout.VERTICAL);
         timeColumn.setGravity(Gravity.START);
-        TextView time = textView(clock, 15f, latest ? primary : secondary);
+        TextView time = textView(CjkSpacing.format(clock), 15f, latest ? primary : secondary);
         time.setIncludeFontPadding(false);
         timeColumn.addView(time);
-        TextView day = textView(date, 10.5f, secondary);
+        TextView day = textView(CjkSpacing.format(date), 10.5f, secondary);
         day.setPadding(0, dp(2), 0, 0);
         timeColumn.addView(day);
         row.addView(timeColumn, new LinearLayout.LayoutParams(
@@ -2062,7 +2063,7 @@ public final class ExpressDetailActivity extends AppCompatActivity {
         indicator.addView(dot, dotParams);
         row.addView(indicator, new LinearLayout.LayoutParams(
                 dp(28), ViewGroup.LayoutParams.MATCH_PARENT));
-        TextView detail = textView(track.displayDetail, 15.5f, latest ? primary : secondary);
+        TextView detail = textView(CjkSpacing.format(track.displayDetail), 15.5f, latest ? primary : secondary);
         ExpressTrackPhoneLinks.apply(detail, BLUE);
         detail.setLineSpacing(0, 1.15f);
         detail.setPadding(dp(10), 0, 0, dp(22));

@@ -1,3 +1,4 @@
+import { formatCjkSpacing } from "./cjk-spacing";
 import { EXPRESS_TOAST_COPY } from "./express-toast-copy";
 import { OperationTimeoutError } from "./deadline";
 import { ShipmentLifecycleChangedError } from "./shipment-lifecycle";
@@ -30,12 +31,13 @@ export function transientToast(
   message: string,
   setMessage: (message: string | ((current: string) => string)) => void,
 ) {
+  const formatted = formatCjkSpacing(message);
   return {
-    isPresented: Boolean(message),
+    isPresented: Boolean(formatted),
     onChanged: (isPresented: boolean) => {
       if (!isPresented) setMessage((current) => current === message ? "" : current);
     },
-    message,
+    message: formatted,
     duration: 2,
     position: "bottom" as const,
   };

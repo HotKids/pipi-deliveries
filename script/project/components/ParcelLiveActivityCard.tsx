@@ -5,6 +5,7 @@ import {
   type ParcelLockScreenStyle,
 } from "../services/parcel-card-appearance";
 import { rgbLuminance } from "../services/status";
+import { formatCjkSpacing } from "../services/cjk-spacing";
 import { parcelPickupShortCode, parcelPickupSubtitle, type ParcelActivityContent } from "../services/parcel-pickup";
 import { MEAL_ARTWORK_TOKENS } from "./pickup-card-tokens.generated";
 
@@ -213,7 +214,7 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
     <Text font={card.titleFont * scale} fontWeight="semibold" foregroundStyle={titleColor} lineLimit={1}
       minScaleFactor={fitsHost ? 0.7 : undefined}
       frame={expanded ? undefined : { ...slot(card.titleHeight, card.titleFont * 0.7), alignment: "leading" }}
-      layoutPriority={lockScreen ? 1 : undefined} clipped={!expanded && fitsHost}>{data.title}</Text>
+      layoutPriority={lockScreen ? 1 : undefined} clipped={!expanded && fitsHost}>{formatCjkSpacing(data.title)}</Text>
   );
   const subtitleRow = (
     <HStack spacing={card.iconGap * scale}
@@ -223,7 +224,7 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
           frame={{ width: card.locationIcon * scale, height: card.locationIcon * scale }} />
         <Text font={card.locationFont * scale} fontWeight="medium"
           minScaleFactor={fitsHost ? 0.75 : undefined}
-          foregroundStyle={locationColor} lineLimit={1}>{subtitle.text}</Text>
+          foregroundStyle={locationColor} lineLimit={1}>{formatCjkSpacing(subtitle.text)}</Text>
       </> : null}
     </HStack>
   );
@@ -407,7 +408,7 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
       <VStack alignment="leading" spacing={0}
         frame={{ minWidth: 0, maxWidth: "infinity", alignment: "leading" }}
         offset={{ x: 0, y: (SMART_STACK_ROW_GAP - card.iconGap) / 2 }}>
-        <Text font={16} fontWeight="bold" foregroundStyle={PICKUP_CARD_FOREGROUND.titleColor} lineLimit={1} minScaleFactor={0.7}>{data.title}</Text>
+        <Text font={16} fontWeight="bold" foregroundStyle={PICKUP_CARD_FOREGROUND.titleColor} lineLimit={1} minScaleFactor={0.7}>{formatCjkSpacing(data.title)}</Text>
         <HStack spacing={0} frame={{ minHeight: SMART_STACK_ROW_GAP, maxHeight: SMART_STACK_ROW_GAP, maxWidth: "infinity" }}
           offset={{ x: 0, y: SMART_STACK_DIVIDER_INK_OFFSET }}>
           {dividerDots(watchContentWidth, 1)}

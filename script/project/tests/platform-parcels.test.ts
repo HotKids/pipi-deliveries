@@ -287,9 +287,9 @@ test("ETA keeps the first observation and disappears after the expected day or p
   assert.equal(displayDeliveryEstimate("预计9月8日送达", NOW, NOW), "预计今天送达");
   assert.equal(displayDeliveryEstimate("预计9月9日送达", NOW, NOW), "预计明天送达");
   assert.equal(displayDeliveryEstimate("预计9月10日送达", NOW, NOW), "预计后天送达");
-  assert.equal(displayDeliveryEstimate("预计9月8日15:00-21:00送达", NOW, NOW), "预计9月8日15:00-21:00送达");
-  assert.equal(displayDeliveryEstimate("预计9月9日09:00-12:00送达", NOW, NOW), "预计9月9日09:00-12:00送达");
-  assert.equal(displayDeliveryEstimate("预计9月10日15:00-21:00送达", NOW, NOW), "预计9月10日15:00-21:00送达");
+  assert.equal(displayDeliveryEstimate("预计9月8日15:00-21:00送达", NOW, NOW), "预计今天 15:00-21:00 送达");
+  assert.equal(displayDeliveryEstimate("预计9月9日09:00-12:00送达", NOW, NOW), "预计明天 09:00-12:00 送达");
+  assert.equal(displayDeliveryEstimate("预计9月10日15:00-21:00送达", NOW, NOW), "预计后天 15:00-21:00 送达");
   assert.equal(displayDeliveryEstimate("预计后天送达", NOW, NOW), "预计后天送达");
   assert.equal(displayDeliveryEstimate("预计后天送达", NOW, NOW + 86_400_000), "预计明天送达");
   assert.equal(displayDeliveryEstimate("预计次日送达", NOW, NOW), "预计明天送达");
@@ -297,52 +297,53 @@ test("ETA keeps the first observation and disappears after the expected day or p
   assert.equal(displayDeliveryEstimate("预计次日送达", NOW, NOW + 2 * 86_400_000), "");
   const nov28 = Date.UTC(2026, 10, 28, 4);
   const nov29 = nov28 + 86_400_000;
-  assert.equal(displayDeliveryEstimate("预计11月28日-11月29日送达", nov28, nov28), "预计11月28日-11月29日送达");
-  assert.equal(displayDeliveryEstimate("预计11月28日-11月29日送达", nov28, nov29), "预计11月28日-11月29日送达");
+  assert.equal(displayDeliveryEstimate("预计11月28日-11月29日送达", nov28, nov28), "预计 11 月 28 日-11 月 29 日送达");
+  assert.equal(displayDeliveryEstimate("预计11月28日-11月29日送达", nov28, nov29), "预计 11 月 28 日-11 月 29 日送达");
   assert.equal(displayDeliveryEstimate("预计11月28日-11月29日送达", nov28, nov28 + 2 * 86_400_000), "");
-  assert.equal(displayDeliveryEstimate("预计11月28日-29日送达", nov28, nov28), "预计11月28日-29日送达");
-  assert.equal(displayDeliveryEstimate("预计11月28日-29日送达", nov28, nov29), "预计11月28日-29日送达");
+  assert.equal(displayDeliveryEstimate("预计11月28日-29日送达", nov28, nov28), "预计 11 月 28 日-29 日送达");
+  assert.equal(displayDeliveryEstimate("预计11月28日-29日送达", nov28, nov29), "预计 11 月 28 日-29 日送达");
   assert.equal(displayDeliveryEstimate("预计11月28日-29日送达", nov28, nov28 + 2 * 86_400_000), "");
-  assert.equal(displayDeliveryEstimate("预计11月28-29日送达", nov28, nov28), "预计11月28-29日送达");
-  assert.equal(displayDeliveryEstimate("预计11/28-11/29送达", nov28, nov28), "预计11/28-11/29送达");
-  assert.equal(displayDeliveryEstimate("预计11月28日至30日送达", nov28, nov28), "预计11月28日至30日送达");
-  assert.equal(displayDeliveryEstimate("预计11月28日至30日送达", nov28, nov28 + 2 * 86_400_000), "预计11月28日至30日送达");
+  assert.equal(displayDeliveryEstimate("预计11月28-29日送达", nov28, nov28), "预计 11 月 28-29 日送达");
+  assert.equal(displayDeliveryEstimate("预计11/28-11/29送达", nov28, nov28), "预计 11/28-11/29 送达");
+  assert.equal(displayDeliveryEstimate("预计11月28日至30日送达", nov28, nov28), "预计 11 月 28 日至 30 日送达");
+  assert.equal(displayDeliveryEstimate("预计11月28日至30日送达", nov28, nov28 + 2 * 86_400_000), "预计 11 月 28 日至 30 日送达");
   assert.equal(displayDeliveryEstimate("预计11月28日至30日送达", nov28, nov28 + 3 * 86_400_000), "");
-  // E1: relative words in ranges and 前 advance on subsequent days
+  // §6.1: relative words in ranges and 前 advance endpoint-by-endpoint on subsequent days
   assert.equal(displayDeliveryEstimate("预计今天-明天送达", nov28, nov28), "预计今天-明天送达");
-  assert.equal(displayDeliveryEstimate("预计今天-明天送达", nov28, nov29), "预计11月28日-11月29日送达");
+  assert.equal(displayDeliveryEstimate("预计今天-明天送达", nov28, nov29), "预计 11 月 28 日-今天送达");
   assert.equal(displayDeliveryEstimate("预计今天-明天送达", nov28, nov28 + 2 * 86_400_000), "");
   assert.equal(displayDeliveryEstimate("预计明天-后天送达", nov28, nov29), "预计今天-明天送达");
-  assert.equal(displayDeliveryEstimate("预计明天18:00前送达", nov28, nov28), "预计明天18:00前送达");
-  assert.equal(displayDeliveryEstimate("预计明天18:00前送达", nov28, nov29), "预计今天18:00前送达");
+  assert.equal(displayDeliveryEstimate("预计明天18:00前送达", nov28, nov28), "预计明天 18:00 前送达");
+  assert.equal(displayDeliveryEstimate("预计明天18:00前送达", nov28, nov29), "预计今天 18:00 前送达");
   assert.equal(displayDeliveryEstimate("预计明天前送达", nov28, nov28), "预计明天前送达");
   assert.equal(displayDeliveryEstimate("预计明天前送达", nov28, nov29), "预计今天前送达");
-  assert.equal(displayDeliveryEstimate("预计明天15:00-21:00送达", nov28, nov29), "预计今天15:00-21:00送达");
-  assert.equal(displayDeliveryEstimate("预计11月29日24:00前送达", nov28, nov28), "预计11月29日24:00前送达");
-  assert.equal(displayDeliveryEstimate("预计11月29日（周六）24:00前送达", nov28, nov28), "预计11月29日（周六）24:00前送达");
-  assert.equal(displayDeliveryEstimate("预计11月29日前送达", nov28, nov28), "预计11月29日前送达");
-  assert.equal(displayDeliveryEstimate("预计11月29日 18:00前送达", nov28, nov28), "预计11月29日 18:00前送达");
-  assert.equal(displayDeliveryEstimate("预计11月29日中午前送达", nov28, nov28), "预计11月29日中午前送达");
+  assert.equal(displayDeliveryEstimate("预计明天15:00-21:00送达", nov28, nov29), "预计今天 15:00-21:00 送达");
+  assert.equal(displayDeliveryEstimate("预计11月29日24:00前送达", nov28, nov28), "预计 11 月 29 日 24:00 前送达");
+  assert.equal(displayDeliveryEstimate("预计11月29日（周六）24:00前送达", nov28, nov28), "预计 11 月 29 日（周六）24:00 前送达");
+  assert.equal(displayDeliveryEstimate("预计11月29日前送达", nov28, nov28), "预计 11 月 29 日前送达");
+  assert.equal(displayDeliveryEstimate("预计11月29日 18:00前送达", nov28, nov28), "预计 11 月 29 日 18:00 前送达");
+  assert.equal(displayDeliveryEstimate("预计11月29日中午前送达", nov28, nov28), "预计 11 月 29 日中午前送达");
   assert.equal(displayDeliveryEstimate("预计中午前送达", nov28, nov28), "预计中午前送达");
   assert.equal(displayDeliveryEstimate("预计中午前送达", nov28, nov29), "");
-  assert.equal(displayDeliveryEstimate("预计11月29日24点前送达", nov28, nov28), "预计11月29日24点前送达");
-  assert.equal(displayDeliveryEstimate("预计24点前送达", nov28, nov28), "预计24点前送达");
-  assert.equal(displayDeliveryEstimate("预计11月29日晚上8点前送达", nov28, nov28), "预计11月29日晚上8点前送达");
-  assert.equal(displayDeliveryEstimate("预计晚上8点前送达", nov28, nov28), "预计晚上8点前送达");
+  assert.equal(displayDeliveryEstimate("预计11月29日24点前送达", nov28, nov28), "预计 11 月 29 日 24 点前送达");
+  assert.equal(displayDeliveryEstimate("预计24点前送达", nov28, nov28), "预计 24 点前送达");
+  assert.equal(displayDeliveryEstimate("预计11月29日晚上8点前送达", nov28, nov28), "预计 11 月 29 日晚上 8 点前送达");
+  assert.equal(displayDeliveryEstimate("预计晚上8点前送达", nov28, nov28), "预计晚上 8 点前送达");
   assert.equal(displayDeliveryEstimate("预计11月29日前送达", nov28, nov28 + 2 * 86_400_000), "");
-  // E2: day-count / duration ranges never parse as calendar dates
+  // §6.1 + I10-7: day-count / duration ranges never parse as calendar dates
   assert.equal(displayDeliveryEstimate("预计1-2天送达", nov28, nov28), "");
+  assert.equal(displayDeliveryEstimate("预计1-2日送达", nov28, nov28), "");
   assert.equal(displayDeliveryEstimate("预计1-3个工作日送达", nov28, nov28), "");
   assert.equal(displayDeliveryEstimate("预计3-5小时送达", nov28, nov28), "");
-  // E3: ordinary single dates >2 days out keep year/weekday/slash verbatim
-  assert.equal(displayDeliveryEstimate("预计12月2日（周三）送达", nov29, nov29), "预计12月2日（周三）送达");
-  assert.equal(displayDeliveryEstimate("预计2026年12月5日送达", nov29, nov29), "预计2026年12月5日送达");
-  assert.equal(displayDeliveryEstimate("预计12/3送达", nov29, nov29), "预计12/3送达");
-  // E4: single date + time window treated as range and kept verbatim
-  assert.equal(displayDeliveryEstimate("预计11月30日（周一）09:00-15:00送达", nov29, nov29), "预计11月30日（周一）09:00-15:00送达");
-  assert.equal(displayDeliveryEstimate("预计12月1日（周二）09:00-15:00送达", nov28, nov28), "预计12月1日（周二）09:00-15:00送达");
-  assert.equal(displayDeliveryEstimate("预计2026年12月1日(周二)09:00-15:00送达", nov28, nov28), "预计2026年12月1日(周二)09:00-15:00送达");
-  assert.equal(displayDeliveryEstimate("预计9月11日送达", NOW, NOW), "预计9月11日送达");
+  // §6.1: ordinary single dates >2 days out keep year/weekday/slash formatted via formatCjkSpacing
+  assert.equal(displayDeliveryEstimate("预计12月2日（周三）送达", nov29, nov29), "预计 12 月 2 日（周三）送达");
+  assert.equal(displayDeliveryEstimate("预计2026年12月5日送达", nov29, nov29), "预计 2026 年 12 月 5 日送达");
+  assert.equal(displayDeliveryEstimate("预计12/3送达", nov29, nov29), "预计 12/3 送达");
+  // §6.1: single date within 0..2 days + time window rewrites date to 今天/明天/后天, strips weekday, preserves time window
+  assert.equal(displayDeliveryEstimate("预计11月30日（周一）09:00-15:00送达", nov29, nov29), "预计明天 09:00-15:00 送达");
+  assert.equal(displayDeliveryEstimate("预计12月1日（周二）09:00-15:00送达", nov28, nov28), "预计 12 月 1 日（周二）09:00-15:00 送达");
+  assert.equal(displayDeliveryEstimate("预计2026年12月1日(周二)09:00-15:00送达", nov28, nov28), "预计 2026 年 12 月 1 日(周二)09:00-15:00 送达");
+  assert.equal(displayDeliveryEstimate("预计9月11日送达", NOW, NOW), "预计 9 月 11 日送达");
   assert.equal(displayDeliveryEstimate("预计明天送达", NOW, NOW + 2 * 86_400_000), "");
   assert.equal(displayedPlatformFields({ ...repeated, timeline: shipment().timeline }, NOW).estimate, "");
 });

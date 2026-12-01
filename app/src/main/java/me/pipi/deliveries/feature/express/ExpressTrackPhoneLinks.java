@@ -20,6 +20,9 @@ final class ExpressTrackPhoneLinks {
 
     static void apply(TextView view, int color) {
         SpannableString text = new SpannableString(view.getText());
+        for (ClickableSpan existing : text.getSpans(0, text.length(), ClickableSpan.class)) {
+            text.removeSpan(existing);
+        }
         Matcher matches = PHONE.matcher(text);
         while (matches.find()) {
             String phone = matches.group().replaceAll("[- ]", "");
