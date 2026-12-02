@@ -380,6 +380,7 @@ async function run() {
       if (watch) latest = watch;
     }
     await Promise.all([
+      // Pull cloud parcel updates, then supplement cloud-imported parcels still lacking tracks (120s Shortcut host allows paid recognition).
       typeof synchronizeParcelCloudRecords === "function" && typeof mealCredentialScope === "function" && mealCredentialScope()
         ? (async () => {
             await synchronizeParcelCloudRecords(5_000).catch(() => undefined);

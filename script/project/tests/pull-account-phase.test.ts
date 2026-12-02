@@ -138,28 +138,33 @@ test("a pull restores a missing Cainiao headline even when the list status and e
   assert.ok(before.timeline.statusEventAtMs);
   assert.equal(before.timeline.latestDetail, "");
   assert.equal(before.timeline.latestTimeText, "");
-  let detailRequests = 0;
+  const queriedWaybills: string[] = [];
   globalThis.fetch = (async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname;
     if (path === "/api/express/carriers") return { ok: false, status: 503, text: async () => "offline" };
     if (path === "/api/cloud-records/pdd-shipments") return json({ ok: true, parcels: [], nextAfter: null });
     if (path === "/api/express/accounts/sync") return json({ code: 0, data: { expressList: [picked] } });
     assert.equal(path, "/api/express/timeline/source");
-    detailRequests++;
     const request = JSON.parse(String(init.body));
     assert.equal(request.interface, "v5");
     assert.equal(request.mode, "detail");
-    assert.equal(request.record.waybill, picked.mailNo);
-    return json({ code: 0, data: { ...picked, details: [{ time: OLD, desc: headline }] } });
+    queriedWaybills.push(request.record.waybill);
+    return json({ code: 0, data: { ...picked, mailNo: request.record.waybill, details: [{ time: OLD, desc: headline }] } });
   }) as typeof fetch;
   const { completion } = await refreshAllShipmentsForPull("interface5", { accountOrderProjection: false });
   await completion;
-  assert.equal(detailRequests, 1, "only the account item returned by this list refresh is queried");
+  assert.deepEqual(
+    queriedWaybills.sort(),
+    [picked.mailNo, absent.mailNo].sort(),
+    "4.1 #3 (AGENTS.md §9): both the observed row and the active omitted Cainiao row lacking a headline are supplemented",
+  );
   const after = loadState(NOW).shipments.find(row => row.identity.id === shipmentId);
   assert.equal(after?.timeline.semantic, "PICKED");
   assert.equal(after?.timeline.latestDetail, headline);
   assert.equal(after?.timeline.latestTimeText, OLD);
   assert.equal(after?.timeline.statusEventAtMs, before.timeline.statusEventAtMs);
+  const afterAbsent = loadState(NOW).shipments.find(row => row.identity.sourceId === absent.mailNo);
+  assert.equal(afterAbsent?.timeline.latestDetail, headline);
 });
 
 test("a pull whose account phase failed is answered with that failure", async () => {
@@ -255,8 +260,8 @@ test("a real same-state pickup observation fills a new row even when the feed su
   assert.equal(cainiaoHasTrajectoryGap(reloaded, NOW), true);
 });
 
-for (const [nodeStatus, recovers] of [[103, true], [104, false], [undefined, false]] as const) {
-  test(`a detail without a packet status recovers the first headline only from a matching dated node (${nodeStatus})`, async () => {
+for (const [nodeStatus, recovers] of [[103, true], [104, true], [undefined, true]] as const) {
+  test(`4.1 #2: a detail without a packet status recovers the first headline while keeping newer structured status (${nodeStatus})`, async () => {
     const feed = { ...record, stateNum: 103,
       details: [{ time: NEW, desc: "快递状态已更新，点击查看>>" }] };
     seed(feed);

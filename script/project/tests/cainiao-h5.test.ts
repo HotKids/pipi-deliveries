@@ -3,7 +3,9 @@ import {
   CAINIAO_H5_ASSET_BASELINE_VERSION,
   brandChainJavaScript,
   clearRememberedCainiaoH5BrandCodes,
+  forgetRememberedCainiaoH5BrandCode,
   isJtFamilyCainiaoBrand,
+  rememberCainiaoH5BrandCode,
   rememberedCainiaoH5BrandCode,
   scrapeCainiaoH5Timeline,
   trustedCainiaoH5Route,
@@ -830,6 +832,135 @@ assert.equal(blockedEvaluationDiagnostics, 1);
   );
   assert.deepEqual(miscOrder, ["JT", "HTKY"]);
   clearRememberedCainiaoH5BrandCodes();
+
+  // I-5: non-JT parcel (e.g. ZTO/STO) passes through untouched without brand-chain wrapping
+  assert.equal(isJtFamilyCainiaoBrand("ZTO", "https://page.cainiao.com/guoguo/app-myexpress-taobao/ld.html?mailNo=SYNTHZTO0001001&cpCode=ZTO"), false);
+  assert.equal(isJtFamilyCainiaoBrand("STO", "https://page.cainiao.com/guoguo/app-myexpress-taobao/ld.html?mailNo=SYNTHSTO0001002&cpCode=STO"), false);
+  const nonJtSeen: Array<{ brandCode?: string; mailNo?: string }> = [];
+  const nonJtWindow: Record<string, unknown> = {
+    location: { href: "https://page.cainiao.com/guoguo/app-myexpress-taobao/ld.html?mailNo=SYNTHZTO0001001&cpCode=ZTO" },
+  };
+  Object.assign(globalThis, { window: nonJtWindow });
+  new Function(brandChainJavaScript())();
+  nonJtWindow.lib = {
+    mtop: {
+      request(opts: { api: string; data: { brandCode?: string; mailNo?: string } }) {
+        nonJtSeen.push({ ...opts.data });
+        return Promise.resolve({ ret: ["SUCCESS::调用成功"], data: { passthrough: true, detailViewList: [] } });
+      },
+    },
+  };
+  const nonJtRes = await (nonJtWindow.lib as { mtop: { request: (opts: unknown) => Promise<{ data?: { passthrough?: boolean } }> } }).mtop.request({
+    api: "mtop.cainiao.ld.detail.h5.mailNo.resCode.get",
+    data: { mailNo: "SYNTHZTO0001001", brandCode: "ZTO" },
+  });
+  assert.equal(nonJtRes.data?.passthrough, true);
+  assert.deepEqual(nonJtSeen, [{ mailNo: "SYNTHZTO0001001", brandCode: "ZTO" }], "ZTO parcel passes through untouched without JT/HTKY rewriting");
+
+  // I-6: MutationObserver disconnects immediately once window.lib.mtop.request is wrapped
+  let observerConnected = false;
+  let observerDisconnectedCalls = 0;
+  let observerCallback: (() => void) | null = null;
+  class FakeMutationObserver {
+    constructor(cb: () => void) {
+      observerCallback = cb;
+    }
+    observe() {
+      observerConnected = true;
+    }
+    disconnect() {
+      observerDisconnectedCalls += 1;
+      observerConnected = false;
+    }
+  }
+  const obsWindow: Record<string, unknown> = {
+    location: { href: jtRoute },
+  };
+  const fakeDoc = {
+    documentElement: {},
+    addEventListener() {},
+  };
+  Object.assign(globalThis, {
+    window: obsWindow,
+    document: fakeDoc,
+    MutationObserver: FakeMutationObserver,
+  });
+  new Function(brandChainJavaScript())();
+  assert.equal(observerConnected, true, "MutationObserver observes before mtop.request exists");
+  assert.equal(observerDisconnectedCalls, 0);
+  obsWindow.lib = { mtop: { request: () => Promise.resolve({}) } };
+  if (observerCallback) (observerCallback as () => void)();
+  assert.equal(
+    Boolean((obsWindow.lib as { mtop: { request: { __pipiBrandChainWrapped?: boolean } } }).mtop.request.__pipiBrandChainWrapped),
+    true,
+  );
+  assert.equal(observerConnected, false);
+  assert.ok(observerDisconnectedCalls >= 1, "MutationObserver.disconnect() must be called immediately once wrapped");
+  delete (globalThis as Record<string, unknown>).document;
+  delete (globalThis as Record<string, unknown>).MutationObserver;
+
+  // P-13: unified errorMessage + 滑块 risk-control markers and transitList track key
+  const p13Order: string[] = [];
+  const p13Window: Record<string, unknown> = {
+    location: { href: jtRoute },
+  };
+  Object.assign(globalThis, { window: p13Window });
+  new Function(brandChainJavaScript())();
+  let p13Mode: "slider_error_message" | "transit_list" = "slider_error_message";
+  p13Window.lib = {
+    mtop: {
+      request(opts: { api: string; data: { brandCode: string; mailNo: string } }) {
+        p13Order.push(opts.data.brandCode);
+        if (p13Mode === "slider_error_message") {
+          return Promise.resolve({
+            ret: ["FAIL_BIZ::需要验证"],
+            errorMessage: "请拖动滑块完成安全验证",
+            data: {},
+          });
+        }
+        if (opts.data.brandCode === "JT") {
+          return Promise.resolve({
+            ret: ["SUCCESS::调用成功"],
+            data: {
+              detailInfoList: [
+                {
+                  mailNo: jtWaybill,
+                  detailList: [],
+                  transitList: [{ time: "2026-12-02 10:00:00", message: "快件已到达中转站" }],
+                },
+              ],
+            },
+          });
+        }
+        return Promise.reject(new Error("should not retry HTKY after transitList hit"));
+      },
+    },
+  };
+  const p13Mtop = (p13Window.lib as { mtop: { request: (opts: unknown) => Promise<{ errorMessage?: string }> } }).mtop;
+  const sliderRes = await p13Mtop.request({
+    api: "mtop.cainiao.ld.detail.h5.mailNo.resCode.get",
+    data: { mailNo: jtWaybill, brandCode: "JT" },
+  });
+  assert.deepEqual(p13Order, ["JT"], "P-13: errorMessage containing 滑块 stops immediately without retrying HTKY");
+  assert.ok(sliderRes.errorMessage?.includes("滑块"));
+
+  p13Order.length = 0;
+  p13Mode = "transit_list";
+  await p13Mtop.request({
+    api: "mtop.cainiao.ld.detail.h5.mailNo.resCode.get",
+    data: { mailNo: jtWaybill, brandCode: "JT" },
+  });
+  assert.deepEqual(p13Order, ["JT"], "P-13: non-empty transitList counts as hit even when detailList is empty");
+
+  // I-4: forgetRememberedCainiaoH5BrandCode + storage single-row delete, waybill reuse, manual re-add, and clear-all-data
+  rememberCainiaoH5BrandCode("JT0000000044111", "HTKY");
+  rememberCainiaoH5BrandCode("JT0000000044222", "JT");
+  assert.equal(rememberedCainiaoH5BrandCode("JT0000000044111"), "HTKY");
+  forgetRememberedCainiaoH5BrandCode("JT0000000044111");
+  assert.equal(rememberedCainiaoH5BrandCode("JT0000000044111"), "", "forgetRememberedCainiaoH5BrandCode removes only target waybill");
+  assert.equal(rememberedCainiaoH5BrandCode("JT0000000044222"), "JT");
+  clearRememberedCainiaoH5BrandCodes();
+  assert.equal(rememberedCainiaoH5BrandCode("JT0000000044222"), "");
 }
 
 console.log("Cainiao H5 timeline tests passed");

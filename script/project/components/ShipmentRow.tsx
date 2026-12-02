@@ -38,9 +38,15 @@ export function ShipmentRow(props: {
   const item = props.shipment;
   const presentationStatus = useMemo(() => shipmentPresentationStatus(item), [item]);
   const headline = listHeadline(item.timeline);
+  const statusEventTimeText = typeof item.timeline.statusEventAtMs === "number" &&
+      Number.isFinite(item.timeline.statusEventAtMs) &&
+      item.timeline.statusEventAtMs > 0
+    ? new Date(item.timeline.statusEventAtMs).toISOString()
+    : "";
+  const fallbackEventTime = statusEventTimeText || item.timeline.latestTimeText;
   const eventTime = useMemo(
-    () => (headline ? formatListTime(headline.timeText) : ""),
-    [headline?.timeText],
+    () => (headline?.timeText ? formatListTime(headline.timeText) : fallbackEventTime ? formatListTime(fallbackEventTime) : ""),
+    [headline?.timeText, fallbackEventTime],
   );
 
   return (

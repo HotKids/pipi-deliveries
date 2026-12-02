@@ -7,6 +7,7 @@
  * - **跨端对等文件**：Pipi `ExpressRepository.java`、Lite `ExpressRepository.java`、Bot `pipi-bot/bot/business_records.py`。
  */
 import { Path } from "scripting";
+import { clearRememberedCainiaoH5BrandCodes, forgetRememberedCainiaoH5BrandCode } from "./cainiao-h5";
 import { formatCjkSpacing } from "./cjk-spacing";
 import { statusProjectionFields } from "./worker-status";
 import { replayPendingShipmentNotifications } from "./notifications";
@@ -3719,6 +3720,45 @@ function saveStateAndPrune(
       reusedNumberRows,
       now,
     );
+  }
+  if (
+    previous.shipments.length > 0 &&
+    stored.state.shipments.length === 0 &&
+    stored.state.pendingQueries.length === 0 &&
+    stored.state.bindings.length === 0
+  ) {
+    clearRememberedCainiaoH5BrandCodes();
+  } else {
+    const activeWaybills = new Set<string>();
+    for (const shipment of stored.state.shipments) {
+      const shown = normalizeWaybill(displayWaybill(shipment));
+      const rawId = normalizeWaybill(shipment.identity.sourceId);
+      if (shown) activeWaybills.add(shown);
+      if (rawId) activeWaybills.add(rawId);
+    }
+    for (const prev of previous.shipments) {
+      const stillPresent = stored.state.shipments.some((s) => s.identity.id === prev.identity.id);
+      if (!stillPresent) {
+        const shown = normalizeWaybill(displayWaybill(prev));
+        const rawId = normalizeWaybill(prev.identity.sourceId);
+        if (shown && !activeWaybills.has(shown)) forgetRememberedCainiaoH5BrandCode(shown);
+        if (rawId && !activeWaybills.has(rawId)) forgetRememberedCainiaoH5BrandCode(rawId);
+      }
+    }
+    for (const reusedId of reusedNumberRows) {
+      const nextRow = stored.state.shipments.find((s) => s.identity.id === reusedId);
+      const prevRow = previousById.get(reusedId);
+      if (nextRow) forgetRememberedCainiaoH5BrandCode(displayWaybill(nextRow));
+      if (prevRow) forgetRememberedCainiaoH5BrandCode(displayWaybill(prevRow));
+    }
+    const previousOwnedWaybills = new Set(
+      previous.shipments.map((s) => normalizeWaybill(displayWaybill(s))).filter(Boolean),
+    );
+    for (const readdedWaybill of manuallyReaddedWaybills) {
+      if (!previousOwnedWaybills.has(readdedWaybill)) {
+        forgetRememberedCainiaoH5BrandCode(readdedWaybill);
+      }
+    }
   }
   const mirrorsStored = primaryStored && backupStored;
   // D160 (plan step 5, owner 2026-11-21 「删噪声，低价值类保底降到 10（推荐）」): a healthy commit writes no line; a slow

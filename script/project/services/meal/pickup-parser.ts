@@ -190,22 +190,47 @@ export function parseLuckinDraft(input: PickupParseInput, runtime: PickupRuntime
   }
 }
 
+const HORIZONTAL_SPACES_RE = /[ \t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+/gu
+
+function collapseHorizontalSpaces(value: string): string {
+  return value.replace(HORIZONTAL_SPACES_RE, " ").trim()
+}
+
+export function isValidUnlistedBrandName(runtime: PickupRuntime, rawName: string): boolean {
+  const candidate = collapseHorizontalSpaces(normalizePickupText(rawName))
+  if (!candidate) return false
+  const lower = candidate.toLowerCase()
+  return !(
+    runtime.weakBrandKeywords.has(lower) ||
+    runtime.productCueWordsLower.has(lower) ||
+    runtime.onlineBrandMatching.unlistedInvalidBrand.matches(candidate)
+  )
+}
+
 export function onlineBrand(
   runtime: PickupRuntime,
   name: string,
   includeWeak = true,
 ): PickupBrandRule | undefined {
-  const expected = name.trim()
+  const expected = collapseHorizontalSpaces(name)
   if (!expected) return undefined
   const lower = expected.toLowerCase()
-  const isWeak = (value: string) => runtime.weakBrandKeywords.has(value.trim().toLowerCase())
+  const guards = collectGuardSpans(lower, runtime.falsePositiveGuards)
+  if (guards.some(([gStart, gEnd]) => gStart === 0 && gEnd >= lower.length)) return undefined
+  const isWeak = (value: string) => runtime.weakBrandKeywords.has(collapseHorizontalSpaces(value).toLowerCase())
   const expectedIsWeak = isWeak(expected)
   if (!includeWeak && expectedIsWeak) return undefined
-  return runtime.brands.find(brand =>
-    (!isWeak(brand.name) && containsIgnoreCase(brand.name, expected)) ||
-    (includeWeak && expectedIsWeak && brand.name.trim().toLowerCase() === lower) ||
-    [brand.id, ...brand.keywords, ...brand.miniLabels].some(value =>
-      (!isWeak(value) || (includeWeak && expectedIsWeak)) && value.trim().toLowerCase() === lower))
+  return runtime.brands.find(brand => {
+    const brandNameNorm = collapseHorizontalSpaces(brand.name)
+    return (
+      (!isWeak(brandNameNorm) && containsIgnoreCase(brandNameNorm, expected)) ||
+      (includeWeak && expectedIsWeak && brandNameNorm.toLowerCase() === lower) ||
+      [brand.id, ...brand.keywords, ...brand.miniLabels].some(rawValue => {
+        const value = collapseHorizontalSpaces(rawValue)
+        return (!isWeak(value) || (includeWeak && expectedIsWeak)) && value.toLowerCase() === lower
+      })
+    )
+  })
 }
 
 export function normalizePickupText(value: string): string {
@@ -222,7 +247,7 @@ export function normalizePickupText(value: string): string {
     if ((current >= 0x200b && current <= 0x200f) || current === 0xfeff) continue
     normalized += character
   }
-  return normalized.replace(/[ \t]+/gu, " ").trim()
+  return collapseHorizontalSpaces(normalized)
 }
 
 export function clusterPickupRows(blocks: readonly PickupOcrBlock[]): number[][] {
@@ -316,7 +341,7 @@ type GuardSpan = readonly [start: number, end: number, length: number]
 function collectGuardSpans(lowerText: string, guards: readonly string[]): GuardSpan[] {
   const spans: GuardSpan[] = []
   for (const guard of guards) {
-    const lowerGuard = guard.trim().toLowerCase()
+    const lowerGuard = collapseHorizontalSpaces(guard).toLowerCase()
     if (!lowerGuard || lowerGuard.length > lowerText.length) continue
     let from = 0
     while (from <= lowerText.length - lowerGuard.length) {
@@ -334,7 +359,7 @@ function hasUnmaskedHit(
   guardSpans: readonly GuardSpan[],
   candidate: string,
 ): boolean {
-  const lowerCandidate = candidate.toLowerCase()
+  const lowerCandidate = collapseHorizontalSpaces(candidate).toLowerCase()
   if (!lowerCandidate || lowerCandidate.length > lowerText.length) return false
   let from = 0
   while (from <= lowerText.length - lowerCandidate.length) {
@@ -352,9 +377,9 @@ function hasUnmaskedHit(
 }
 
 export function isUnmaskedHit(runtime: PickupRuntime, text: string, candidate: string): boolean {
-  const trimmed = candidate.trim()
+  const trimmed = collapseHorizontalSpaces(candidate)
   if (!trimmed) return false
-  const lowerText = text.toLowerCase()
+  const lowerText = collapseHorizontalSpaces(text).toLowerCase()
   return hasUnmaskedHit(lowerText, collectGuardSpans(lowerText, runtime.falsePositiveGuards), trimmed)
 }
 
@@ -363,9 +388,9 @@ export function contentBrand(
   text: string,
   includeWeak = true,
 ): PickupBrandRule | undefined {
-  const lowerText = text.toLowerCase()
+  const lowerText = collapseHorizontalSpaces(text).toLowerCase()
   const guardSpans = collectGuardSpans(lowerText, runtime.falsePositiveGuards)
-  const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(candidate.trim().toLowerCase())
+  const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(collapseHorizontalSpaces(candidate).toLowerCase())
 
   let match = brandFromWords(runtime, lowerText, guardSpans, runtime.trademarkWords, isWeak, false)
   if (match) return match
@@ -413,9 +438,9 @@ export function weakContentBrand(
   runtime: PickupRuntime,
   text: string,
 ): PickupBrandRule | undefined {
-  const lowerText = text.toLowerCase()
+  const lowerText = collapseHorizontalSpaces(text).toLowerCase()
   const guardSpans = collectGuardSpans(lowerText, runtime.falsePositiveGuards)
-  const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(candidate.trim().toLowerCase())
+  const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(collapseHorizontalSpaces(candidate).toLowerCase())
   return weakContentBrandFromLower(runtime, lowerText, guardSpans, isWeak)
 }
 
@@ -430,18 +455,29 @@ export interface OnlineBrandResolutionInput {
   readonly codeFallback?: (contextText: string) => PickupBrandRule | undefined
 }
 
+interface OnlineTextSlot {
+  readonly field: string
+  readonly text: string
+  readonly lowerText: string
+  readonly guards: readonly GuardSpan[]
+  readonly isMerchant: boolean
+}
+
 export function resolveOnlineTextBrand(
   runtime: PickupRuntime,
   input: OnlineBrandResolutionInput,
 ): PickupBrandRule | undefined {
   const spec = runtime.onlineBrandMatching
   const supplemental = spec.platformSupplementalSources.ios ?? []
+  const rawInputByField: Readonly<Record<string, string>> = {
+    brandName: input.brandName,
+    brandContext: input.brandContext,
+    merchantName: input.merchantName,
+    productName: input.productName,
+    productSpec: input.productSpec,
+  }
   const rawLines = [
-    input.brandName,
-    input.brandContext,
-    input.merchantName,
-    input.productName,
-    input.productSpec,
+    ...spec.structuredFields.map((field) => rawInputByField[field] ?? ""),
     ...(supplemental.includes("candidateLines") ? input.candidateLines : []),
   ].map(normalizePickupText).filter(Boolean)
   const identity = rawLines.length ? redemptionIdentity(runtime, rawLines.join("\n")) : undefined
@@ -456,60 +492,91 @@ export function resolveOnlineTextBrand(
   }
 
   const cleanBrand = stripUsername(input.brandName)
-  const strongExplicit = onlineBrand(runtime, cleanBrand, false)
-  if (strongExplicit) return strongExplicit
   const weakExplicit = onlineBrand(runtime, cleanBrand, true)
+  const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(collapseHorizontalSpaces(candidate).toLowerCase())
 
-  const slotValues: Record<string, string> = {
-    brandName: cleanBrand,
-    brandContext: stripUsername(input.brandContext),
-    merchantName: normalizePickupText(input.merchantName),
-    productName: normalizePickupText(input.productName),
-    productSpec: normalizePickupText(input.productSpec),
+  const makeSlot = (field: string, text: string, isMerchant: boolean): OnlineTextSlot => {
+    const lowerText = text.toLowerCase()
+    return {
+      field,
+      text,
+      lowerText,
+      guards: lowerText ? collectGuardSpans(lowerText, runtime.falsePositiveGuards) : [],
+      isMerchant,
+    }
   }
-  const nonMerchantParts: string[] = []
+
+  const structuredSlots: OnlineTextSlot[] = []
   let merchantText = ""
   for (const field of spec.structuredFields) {
-    const value = slotValues[field] ?? ""
-    if (field === "merchantName") {
-      merchantText = value
-    } else if (value) {
-      nonMerchantParts.push(value)
-    }
-  }
-  if (supplemental.includes("candidateLines")) {
-    for (const line of input.candidateLines) {
-      const cleaned = stripUsername(line)
-      if (cleaned) nonMerchantParts.push(cleaned)
-    }
-  }
-  const nonMerchantText = nonMerchantParts.join("\n")
-  const lowerNonMerchant = nonMerchantText.toLowerCase()
-  const nonMerchantGuards = collectGuardSpans(lowerNonMerchant, runtime.falsePositiveGuards)
-  const lowerMerchant = merchantText.toLowerCase()
-  const merchantGuards = collectGuardSpans(lowerMerchant, runtime.falsePositiveGuards)
-  const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(candidate.trim().toLowerCase())
-
-  if (lowerNonMerchant) {
-    let cueHit = brandFromWords(runtime, lowerNonMerchant, nonMerchantGuards, runtime.trademarkWords, isWeak, false)
-    if (cueHit) return cueHit
-    cueHit = brandFromWords(runtime, lowerNonMerchant, nonMerchantGuards, runtime.loyaltyWords, isWeak, false)
-    if (cueHit) return cueHit
+    const rawValue = rawInputByField[field] ?? ""
+    const isMerchant = field === "merchantName"
+    const cleaned = isMerchant ? normalizePickupText(rawValue) : stripUsername(rawValue)
+    if (isMerchant) merchantText = cleaned
+    structuredSlots.push(makeSlot(field, cleaned, isMerchant))
   }
 
-  const matchTierCandidates = (weakOnly: boolean): PickupBrandRule | undefined => {
+  const supplementalText = supplemental.includes("candidateLines")
+    ? input.candidateLines.map(stripUsername).filter(Boolean).join("\n")
+    : ""
+  const supplementalSlots: OnlineTextSlot[] = supplementalText
+    ? [makeSlot("candidateLines", supplementalText, false)]
+    : []
+  const allSlots: OnlineTextSlot[] = [...structuredSlots, ...supplementalSlots]
+
+  const matchWordTierInSlots = (
+    slots: readonly OnlineTextSlot[],
+    words: ReadonlyMap<string, string>,
+    weakOnly: boolean,
+  ): PickupBrandRule | undefined => {
+    if (!slots.length) return undefined
     let bestBrand: PickupBrandRule | undefined
     let bestLength = 0
+    let bestSlotIdx = Number.POSITIVE_INFINITY
+    for (const [rawWord, brandId] of words) {
+      const candidate = collapseHorizontalSpaces(rawWord)
+      const brand = runtime.brandsById.get(brandId)
+      if (!candidate || !brand || isWeak(candidate) !== weakOnly || candidate.length < bestLength) continue
+      for (let slotIdx = 0; slotIdx < slots.length; slotIdx += 1) {
+        const slot = slots[slotIdx]!
+        if (slot.isMerchant || !slot.lowerText) continue
+        if (hasUnmaskedHit(slot.lowerText, slot.guards, candidate)) {
+          if (candidate.length > bestLength || (candidate.length === bestLength && slotIdx < bestSlotIdx)) {
+            bestBrand = brand
+            bestLength = candidate.length
+            bestSlotIdx = slotIdx
+          }
+          break
+        }
+      }
+    }
+    return bestBrand
+  }
+
+  const matchCandidatesInSlots = (
+    slots: readonly OnlineTextSlot[],
+    weakOnly: boolean,
+  ): PickupBrandRule | undefined => {
+    if (!slots.length) return undefined
+    let bestBrand: PickupBrandRule | undefined
+    let bestLength = 0
+    let bestSlotIdx = Number.POSITIVE_INFINITY
     const consider = (rawCandidate: string, candidateBrand: PickupBrandRule | undefined, allowMerchant: boolean) => {
-      const candidate = rawCandidate.trim()
-      if (!candidate || !candidateBrand || isWeak(candidate) !== weakOnly || candidate.length <= bestLength) return
-      const hitNonMerchant = lowerNonMerchant ? hasUnmaskedHit(lowerNonMerchant, nonMerchantGuards, candidate) : false
-      const hitMerchant = allowMerchant && lowerMerchant
-        && !runtime.nonMerchantCueWordsLower.has(candidate.toLowerCase())
-        && hasUnmaskedHit(lowerMerchant, merchantGuards, candidate)
-      if (hitNonMerchant || hitMerchant) {
-        bestBrand = candidateBrand
-        bestLength = candidate.length
+      const candidate = collapseHorizontalSpaces(rawCandidate)
+      if (!candidate || !candidateBrand || isWeak(candidate) !== weakOnly || candidate.length < bestLength) return
+      const lowerCand = candidate.toLowerCase()
+      for (let slotIdx = 0; slotIdx < slots.length; slotIdx += 1) {
+        const slot = slots[slotIdx]!
+        if (!slot.lowerText) continue
+        if (slot.isMerchant && (!allowMerchant || runtime.nonMerchantCueWordsLower.has(lowerCand))) continue
+        if (hasUnmaskedHit(slot.lowerText, slot.guards, candidate)) {
+          if (candidate.length > bestLength || (candidate.length === bestLength && slotIdx < bestSlotIdx)) {
+            bestBrand = candidateBrand
+            bestLength = candidate.length
+            bestSlotIdx = slotIdx
+          }
+          break
+        }
       }
     }
     for (const brand of runtime.brands) {
@@ -535,43 +602,105 @@ export function resolveOnlineTextBrand(
     return bestBrand
   }
 
-  const strongBrand = matchTierCandidates(false)
-  if (strongBrand) return strongBrand
-
-  if (
-    spec.unlistedNamePreservationFields.includes("brandName")
-    && cleanBrand
-    && !isWeak(cleanBrand)
-    && !runtime.productCueWordsLower.has(cleanBrand.toLowerCase())
-  ) {
-    return undefined
+  for (const step of spec.evaluationSteps) {
+    switch (step) {
+      case "explicit_brand_name": {
+        const strongExplicit = onlineBrand(runtime, cleanBrand, false)
+        if (strongExplicit) return strongExplicit
+        break
+      }
+      case "structured_trademark_words": {
+        const hit = matchWordTierInSlots(structuredSlots, runtime.trademarkWords, false)
+        if (hit) return hit
+        break
+      }
+      case "structured_loyalty_cue_words": {
+        const hit = matchWordTierInSlots(structuredSlots, runtime.loyaltyWords, false)
+        if (hit) return hit
+        break
+      }
+      case "structured_strong_keywords": {
+        const hit = matchCandidatesInSlots(structuredSlots, false)
+        if (hit) return hit
+        break
+      }
+      case "preserve_unlisted_brand_name": {
+        if (
+          spec.unlistedNamePreservationFields.includes("brandName") &&
+          isValidUnlistedBrandName(runtime, cleanBrand)
+        ) {
+          return undefined
+        }
+        break
+      }
+      case "structured_product_cue_words": {
+        const hit = matchWordTierInSlots(structuredSlots, runtime.productCueWords, false)
+        if (hit) return hit
+        break
+      }
+      case "supplemental_trademark_words": {
+        const hit = matchWordTierInSlots(supplementalSlots, runtime.trademarkWords, false)
+        if (hit) return hit
+        break
+      }
+      case "supplemental_loyalty_cue_words": {
+        const hit = matchWordTierInSlots(supplementalSlots, runtime.loyaltyWords, false)
+        if (hit) return hit
+        break
+      }
+      case "supplemental_strong_keywords": {
+        const hit = matchCandidatesInSlots(supplementalSlots, false)
+        if (hit) return hit
+        break
+      }
+      case "supplemental_product_cue_words": {
+        const hit = matchWordTierInSlots(supplementalSlots, runtime.productCueWords, false)
+        if (hit) return hit
+        break
+      }
+      case "platform_redemption_or_host": {
+        const redemptionMatched = input.redemptionFallback?.()
+        if (redemptionMatched) return redemptionMatched
+        break
+      }
+      case "code_prefix_fallback": {
+        if (weakExplicit && input.codeFallback) {
+          const fullContext = allSlots.map((slot) => slot.text).filter(Boolean).join("\n")
+          const codeMatched = input.codeFallback(fullContext)
+          if (codeMatched) return codeMatched
+        }
+        break
+      }
+      case "product_logo_fallback":
+        // Registered only for pipi-bot under platformSupplementalSources (Popup 2 A3).
+        break
+      case "preserve_unlisted_merchant_name": {
+        const cleanedMerchant = cleanMerchant(merchantText, runtime)
+        if (
+          spec.unlistedNamePreservationFields.includes("merchantName") &&
+          !cleanBrand &&
+          cleanedMerchant &&
+          !isWeak(cleanedMerchant) &&
+          !spec.unlistedInvalidBrand.matches(cleanedMerchant)
+        ) {
+          return undefined
+        }
+        break
+      }
+      case "explicit_weak_brand_name": {
+        if (weakExplicit) return weakExplicit
+        break
+      }
+      case "weak_brand_keywords": {
+        const hit = matchCandidatesInSlots(allSlots, true)
+        if (hit) return hit
+        break
+      }
+      default:
+        throw new Error(`Unknown onlineBrandMatching step: ${step}`)
+    }
   }
-
-  if (lowerNonMerchant) {
-    const productCue = brandFromWords(runtime, lowerNonMerchant, nonMerchantGuards, runtime.productCueWords, isWeak, false)
-    if (productCue) return productCue
-  }
-
-  const redemptionMatched = input.redemptionFallback?.()
-  if (redemptionMatched) return redemptionMatched
-
-  if (weakExplicit && input.codeFallback) {
-    const fullContext = [merchantText, nonMerchantText].filter(Boolean).join("\n")
-    const codeMatched = input.codeFallback(fullContext)
-    if (codeMatched) return codeMatched
-  }
-
-  if (
-    spec.unlistedNamePreservationFields.includes("merchantName")
-    && !cleanBrand
-    && merchantText
-    && !isWeak(merchantText)
-  ) {
-    return undefined
-  }
-
-  if (weakExplicit) return weakExplicit
-  return matchTierCandidates(true)
+  return undefined
 }
 
 function weakContentBrandFromLower(

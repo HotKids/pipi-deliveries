@@ -19,10 +19,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
       - name: Run unchanged unit suites with failure diagnostics
         shell: bash
         run: |
+          node --version
           mkdir -p project-data/diagnostics
           telemetry() {
             date -u

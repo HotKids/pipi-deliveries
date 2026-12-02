@@ -6,7 +6,14 @@ import type { ParcelHandoffRecord, PickupCodeRecord, Shipment } from "../models"
 import { MEAL_ARTWORK_TOKENS, PICKUP_STICKER_ENTRANCE } from "../components/pickup-card-tokens.generated";
 import { PICKUP_TAB_TITLE, activePickupCards, applyRecognizedPickup, handoffActivityContent, independentPickupContent, mealCompactCode, nextPickupArtwork, PARCEL_ACTIVITY_PREVIEW, parcelActivityCompactText, parcelActivityContent, parcelCardKey, parcelPickupShortCode, parcelPickupSubtitle, pickupDateSections, withPickupArtwork, type ParcelActivityContent } from "../services/parcel-pickup";
 import { PARCEL_LOCK_SCREEN_BOX, parcelCardArtwork, parcelCardPalette, pickupCardAppearance, pickupCardPalette, type ParcelLockScreenStyle } from "../services/parcel-card-appearance";
-import { resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
+import {
+  clampCapsuleBackgroundHex,
+  contrastRatioArgb,
+  isCapsuleTooCloseToSurface,
+  oklabChroma,
+  oklabDistance,
+  resolvePickupVisualStyle,
+} from "../services/meal/pickup-artwork";
 import { recognizeParcelCodes } from "../services/parcel-code-ocr";
 import { parcelTextRows, recognizeParcelWaybill } from "../services/parcel-waybill-ocr";
 import { MEAL_ARTWORK_FRAME_ENDS } from "../services/meal/artwork-motion.generated";
@@ -89,7 +96,58 @@ const jpgStyle = resolvePickupVisualStyle(mealRules, {
 });
 const jpgPalette = pickupCardPalette({ ...brandedMeal, mealStyle: jpgStyle });
 assert.equal(jpgPalette.code, "#6E261D", "JPG uses Pipi's configured pickup code color");
-assert.equal(jpgPalette.capsule, jpgStyle.buttonColor);
+assert.equal("brandCapsule" in jpgPalette ? jpgPalette.brandCapsule : "", jpgStyle.buttonColor);
+assert.equal(jpgPalette.capsule, "rgba(255,255,255,0.16)", "I19-2: JPG #6E261D on #38232d switches to neutral capsule");
+assert.equal(jpgPalette.capsuleForeground, "#FFFFFF");
+
+// I19-2: Black/dark capsule contrast fallback matrix (identical OKLab + contrast math as Pipi ColorMath.java)
+assert.ok(oklabChroma(0xff000000) < 1e-6);
+assert.ok(oklabDistance(0xff000000, 0xff000000) < 1e-6);
+assert.equal(contrastRatioArgb(0xffffffff, 0xff000000), 21);
+assert.equal(isCapsuleTooCloseToSurface(0xff000000, 0xff38232d), true);
+assert.equal(isCapsuleTooCloseToSurface(0xff41200d, 0xff38232d), true);
+assert.equal(isCapsuleTooCloseToSurface(0xff6e261d, 0xff38232d), true);
+assert.equal(isCapsuleTooCloseToSurface(0xff6e261d, 0xff000000), false);
+assert.equal(isCapsuleTooCloseToSurface(0xff000000, 0xffffffff), false);
+
+for (const [brandId, title, expectedClamped] of [
+  ["xicha", "多肉葡萄", "#000000"],
+  ["manner", "冰美式", "#000000"],
+  ["guming", "超A芝士葡萄", "#000000"],
+  ["unknown-brand-synth", "测试饮品", "#000000"],
+  ["taikechayuan", "招牌奶茶", "#41200D"],
+  ["jpgcoffee", "冷萃", "#6E261D"],
+] as const) {
+  const style = resolvePickupVisualStyle(mealRules, { brandId, productName: title, evidenceText: "" });
+  assert.equal(clampCapsuleBackgroundHex(style.buttonColor), expectedClamped, `expected clamped ${expectedClamped} for ${brandId}`);
+  const pal = pickupCardPalette({ kind: "meal", title, location: "测试店", code: "A001", mealBrandId: brandId, mealStyle: style });
+  assert.equal(pal.capsule, "rgba(255,255,255,0.16)", `I19-2: ${brandId} (${expectedClamped}) switches to neutral capsule on dark card`);
+  assert.equal(pal.capsuleForeground, "#FFFFFF");
+  const islandOrBlack = pickupCardAppearance(pal, "black");
+  const expectedOnBlack = expectedClamped === "#6E261D" ? "#6E261D" : "rgba(255,255,255,0.16)";
+  assert.equal(islandOrBlack.capsule, expectedOnBlack, `I19-2: ${brandId} (${expectedClamped}) resolves to ${expectedOnBlack} on #000000`);
+  assert.equal(islandOrBlack.capsuleForeground, "#FFFFFF");
+  if (expectedClamped === "#000000") {
+    const whiteLock = pickupCardAppearance(pal, "white");
+    assert.equal(whiteLock.capsule, "#000000", `I19-2: ${brandId} #000000 stays crisp #000000 on white lockscreen`);
+    assert.equal(whiteLock.capsuleForeground, "#FFFFFF");
+  }
+}
+
+for (const [brandId, title, expectedClamped] of [
+  ["ruixing", "生椰拿铁", "#0022AA"],
+  ["xingbake", "太妃榛果拿铁", "#00643C"],
+  ["kudi", "生椰拿铁", "#A32439"],
+  ["maidanglao", "巨无霸套餐", "#F0AD00"],
+] as const) {
+  const style = resolvePickupVisualStyle(mealRules, { brandId, productName: title, evidenceText: "" });
+  const pal = pickupCardPalette({ kind: "meal", title, location: "测试店", code: "A002", mealBrandId: brandId, mealStyle: style });
+  assert.equal(pal.capsule.toUpperCase(), expectedClamped, `I19-2: ${brandId} keeps clamped brand color ${expectedClamped} on dark card`);
+  assert.equal(pal.capsuleForeground, "#FFFFFF");
+  const islandOrBlack = pickupCardAppearance(pal, "black");
+  assert.equal(islandOrBlack.capsule.toUpperCase(), expectedClamped, `I19-2: ${brandId} keeps clamped brand color ${expectedClamped} on #000000`);
+  assert.equal(islandOrBlack.capsuleForeground, "#FFFFFF");
+}
 const previewPalette = pickupCardPalette(PARCEL_ACTIVITY_PREVIEW);
 const dynamicAppearance = pickupCardAppearance(previewPalette);
 assert.equal(dynamicAppearance.background, undefined);
@@ -941,7 +999,7 @@ assert.doesNotMatch(activityCardSource, /balancedType|lockScreenPreview/);
 assert.match(activityCardSource, /const SMART_STACK_ART_COLUMN_WIDTH = 58;/);
 assert.match(activityCardSource, /const SMART_STACK_ART_WIDTH = 68;/);
 assert.match(activityCardSource, /const SMART_STACK_ART_GAP = 4\.6;/);
-assert.match(activityCardSource, /const SMART_STACK_ROW_GAP = 11;/);
+assert.match(activityCardSource, /export function computeSmartStackVerticalBands\(/);
 assert.match(activityCardSource, /const SMART_STACK_TRAILING_INSET = 10;/);
 assert.match(activityCardSource, /const SMART_STACK_CODE_FONT = 29;/);
 assert.match(activityCardSource, /const SMART_STACK_CODE_HEIGHT = 32;/);
@@ -949,8 +1007,8 @@ const watchCardSource = activityCardSource.slice(activityCardSource.indexOf("con
 assert.match(watchCardSource, /padding=\{\{ trailing: SMART_STACK_TRAILING_INSET \}\}/);
 assert.match(watchCardSource, /<Rectangle fill="clear" frame=\{\{ width: SMART_STACK_ART_COLUMN_WIDTH, height: watchArtFrame\.height \}\}[\s\S]*?<ZStack frame=\{watchArtFrame\}>/,
   "the Smart Stack centers the native-sized artwork in its layout column without post-raster scaleEffect blur");
-assert.ok(/\{formatCjkSpacing\(data\.title\)\}<\/Text>\s*<HStack spacing=\{0\} frame=\{\{ minHeight: SMART_STACK_ROW_GAP, maxHeight: SMART_STACK_ROW_GAP, maxWidth: "infinity" \}\}[\s\S]*?\{dividerDots\(watchContentWidth, 1\)\}[\s\S]*?<Text font=\{SMART_STACK_CODE_FONT\}/.test(watchCardSource),
-  "the Smart Stack uses its balanced row gap around the dotted divider");
+assert.ok(/\{formatCjkSpacing\(data\.title\)\}<\/Text>\s*<HStack spacing=\{0\} frame=\{\{ minHeight: watchRowGap, maxHeight: watchRowGap, maxWidth: "infinity" \}\}[\s\S]*?\{dividerDots\(watchContentWidth, 1\)\}[\s\S]*?<Text font=\{SMART_STACK_CODE_FONT\}/.test(watchCardSource),
+  "the Smart Stack uses its computed 3:2:2:3 row gap around the dotted divider");
 assert.match(watchCardSource, /offset=\{\{ x: 0, y: watchDividerInkOffset \}\}/,
   "the Smart Stack positions the divider between visible letters and digits");
 assert.match(watchCardSource, /frame=\{\{ minHeight: SMART_STACK_CODE_HEIGHT, alignment: "leading" \}\}/,

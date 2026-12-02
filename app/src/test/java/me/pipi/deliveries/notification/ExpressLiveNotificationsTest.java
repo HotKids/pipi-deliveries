@@ -151,7 +151,8 @@ public class ExpressLiveNotificationsTest {
                 assertTrue(ExpressNotifications.post(context, item(2, StatusSemantic.WAITING_PICKUP)));
                 assertTrue(ExpressLiveNotifications.sync(context, List.of(item(2, StatusSemantic.WAITING_PICKUP))));
                 assertNotNull(Shadows.shadowOf(manager).getNotification(1));
-                assertEquals(3, manager.getActiveNotifications().length);
+                assertNotNull(Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+                assertEquals(4, manager.getActiveNotifications().length);
 
                 assertTrue(ExpressNotifications.post(context, item(1, StatusSemantic.DELIVERY)));
                 assertNull(Shadows.shadowOf(manager).getNotification(1));

@@ -5054,20 +5054,26 @@ public final class ExpressRepository {
             boolean cainiaoV5 = isCainiaoV5Automatic(current);
             ExpressItem cainiaoBefore = null;
             boolean cainiaoAlreadyAligned = false;
+            boolean cainiaoHadRealHeadline = false;
             if (cainiaoV5) {
                 snapshotCainiaoBaselineIfAligned(db, current);
                 VisibleProjectionSidecars beforeSidecars = rowProjectionSidecars(db, current);
                 cainiaoBefore = displayedItemReadOnly(db, current, beforeSidecars);
+                cainiaoHadRealHeadline = cainiaoBefore != null
+                        && !ExpressStatusNormalizer.isHeadlinePlaceholder(
+                                ExpressTimeline.displayHeadline(cainiaoBefore),
+                                cainiaoBefore.semantic);
                 cainiaoAlreadyAligned = !cainiaoHasTrajectoryGap(db, current, beforeSidecars);
                 ExpressItem unheldBefore = unheldAlignedItem(db, current, beforeSidecars);
                 long latestStatusAt = unheldBefore == null ? 0L : unheldBefore.statusEventTime;
                 if (Kuaidi100TimelinePolicy.hasRealTracking(cleanedQuery)) {
                     long incomingNewestAt = Kuaidi100TimelinePolicy.latestTimedEventMillis(cleanedQuery);
-                    if (latestStatusAt > 0L && incomingNewestAt > 0L
+                    if (cainiaoHadRealHeadline
+                            && latestStatusAt > 0L && incomingNewestAt > 0L
                             && incomingNewestAt < latestStatusAt - STATUS_ALIGNMENT_MILLIS) {
                         return false;
                     }
-                    if (cainiaoAlreadyAligned && unheldBefore != null
+                    if (cainiaoHadRealHeadline && cainiaoAlreadyAligned && unheldBefore != null
                             && cleanedQuery.semantic != StatusSemantic.UNKNOWN
                             && cleanedQuery.semantic != unheldBefore.semantic
                             && incomingNewestAt < newestOwnedRealTrackAt(db, current, beforeSidecars)
@@ -5099,12 +5105,30 @@ public final class ExpressRepository {
             if (cainiaoV5) {
                 ExpressItem afterRaw = findManualOwner(db, current.rowId);
                 VisibleProjectionSidecars afterSidecars = rowProjectionSidecars(db, afterRaw);
-                if (cainiaoAlreadyAligned && cainiaoHasTrajectoryGap(db, afterRaw, afterSidecars)) {
+                if (cainiaoHadRealHeadline && cainiaoAlreadyAligned
+                        && cainiaoHasTrajectoryGap(db, afterRaw, afterSidecars)) {
                     return false;
                 }
                 refreshCainiaoBaselineIfAligned(db, afterRaw);
                 ExpressItem cainiaoAfter = displayedItemReadOnly(db, afterRaw);
-                if (cainiaoAlreadyAligned && cainiaoBefore != null && cainiaoAfter != null) {
+                if (!cainiaoHadRealHeadline && cainiaoAfter != null
+                        && cainiaoHasTrajectoryGap(db, afterRaw, afterSidecars)
+                        && !ExpressStatusNormalizer.isHeadlinePlaceholder(
+                                cainiaoAfter.latestDetail, cainiaoAfter.semantic)) {
+                    CainiaoAlignedBaseline existingBaseline = cainiaoAlignedBaseline(db, afterRaw, afterSidecars);
+                    if (existingBaseline != null
+                            && ExpressStatusNormalizer.isHeadlinePlaceholder(
+                                    existingBaseline.latestDetail, existingBaseline.semantic)) {
+                        CainiaoAlignedBaseline upgraded = new CainiaoAlignedBaseline(
+                                existingBaseline.normalizedWaybill, existingBaseline.bindingGeneration,
+                                existingBaseline.semantic, existingBaseline.statusDescription,
+                                existingBaseline.statusEventTime, cainiaoAfter.latestDetail,
+                                cainiaoAfter.latestTime, cainiaoAfter.tracksJson,
+                                existingBaseline.workerStatus);
+                        putLedger(db, afterRaw.rowId, LEDGER_CAINIAO_ALIGNED_BASELINE, upgraded.encode());
+                    }
+                }
+                if (cainiaoHadRealHeadline && cainiaoAlreadyAligned && cainiaoBefore != null && cainiaoAfter != null) {
                     long beforeHeadlineAt = ExpressSourcePolicy.parseEventTime(cainiaoBefore.latestTime);
                     long afterHeadlineAt = ExpressSourcePolicy.parseEventTime(cainiaoAfter.latestTime);
                     if (cainiaoAfter.statusEventTime < cainiaoBefore.statusEventTime
@@ -5526,6 +5550,7 @@ public final class ExpressRepository {
             editor.apply();
         }
         me.pipi.deliveries.network.ExpressApi.forgetCarrierRecognition(context, normalized);
+        me.pipi.deliveries.feature.express.ExpressCainiaoTimelineParser.forgetBrandCode(context, normalized);
     }
 
     /**
@@ -6777,6 +6802,8 @@ public final class ExpressRepository {
     }
 
     public void delete(long rowId) {
+        String deletedWaybill = "";
+        String deletedProjected = "";
         synchronized (this) {
             SQLiteDatabase db = database();
             db.beginTransaction();
@@ -6784,6 +6811,8 @@ public final class ExpressRepository {
                 ExpressItem target = find(rowId);
                 if (target != null) {
                     String normalized = ExpressSourcePolicy.normalizeWaybill(target.waybill);
+                    deletedWaybill = normalized;
+                    deletedProjected = ExpressSourcePolicy.normalizeWaybill(target.projectedWaybill);
                     if (!target.manuallyAdded) rememberAutomaticDeletion(db, target, normalized);
                     deleteWaybillRows(db, normalized, rowId);
                 } else {
@@ -6794,6 +6823,39 @@ public final class ExpressRepository {
                 db.endTransaction();
             }
         }
+        if (!deletedWaybill.isEmpty()) {
+            me.pipi.deliveries.feature.express.ExpressCainiaoTimelineParser.forgetBrandCode(context, deletedWaybill);
+        }
+        if (!deletedProjected.isEmpty()) {
+            me.pipi.deliveries.feature.express.ExpressCainiaoTimelineParser.forgetBrandCode(context, deletedProjected);
+        }
+        publishChange();
+    }
+
+    public synchronized void clearAllData() {
+        SQLiteDatabase db = database();
+        db.beginTransaction();
+        try {
+            db.delete(ExpressDatabase.EXPRESS_TABLE, null, null);
+            db.delete(ExpressDatabase.AUTOMATIC_OWNERSHIP_TABLE, null, null);
+            db.delete(ExpressDatabase.AUTOMATIC_OBSERVATION_TABLE, null, null);
+            db.delete(ExpressDatabase.ACCOUNT_V5_TIMELINE_TABLE, null, null);
+            db.delete(ExpressDatabase.ACCOUNT_V6_TIMELINE_TABLE, null, null);
+            db.delete(ExpressDatabase.KUAIDI100_TIMELINE_TABLE, null, null);
+            db.delete(ExpressDatabase.KUAIDI100_PENDING_TABLE, null, null);
+            db.delete(ExpressDatabase.OWNER_MANUAL_TIMELINE_TABLE, null, null);
+            db.delete(ExpressDatabase.OWNER_MANUAL_ROUTE_TABLE, null, null);
+            db.delete(ExpressDatabase.OWNER_MANUAL_RETRY_TABLE, null, null);
+            db.delete(ExpressDatabase.ROW_LEDGER_TABLE, null, null);
+            db.delete(ExpressDatabase.NOTIFICATION_OUTBOX_TABLE, null, null);
+            db.delete(ExpressDatabase.HELD_ORDER_PROJECTION_TABLE, null, null);
+            db.delete(ExpressDatabase.UNBOUND_ASSOCIATION_TABLE, null, null);
+            db.delete(ExpressDatabase.PHONE_TABLE, null, null);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        me.pipi.deliveries.feature.express.ExpressCainiaoTimelineParser.clearAllRememberedBrandCodes(context);
         publishChange();
     }
 
@@ -8264,6 +8326,7 @@ public final class ExpressRepository {
         query = cleanJdTimeline(query, owner);
         ExpressTimeline.Track latest = latestTimedTrack(query);
         boolean takeActivity = latest != null && (owner.latestDetail.isEmpty()
+                || ExpressStatusNormalizer.isHeadlinePlaceholder(owner.latestDetail, owner.semantic)
                 || sameAccount && ExpressSourcePolicy.parseEventTime(latest.time)
                 > ExpressSourcePolicy.parseEventTime(owner.latestTime));
         WorkerStatusProjection ownerStatus = WorkerStatusProjection.cached(owner.tracksJson);
@@ -9142,6 +9205,23 @@ public final class ExpressRepository {
         db.beginTransaction();
         try {
             if (!rowExists(db, claim.owner.rowId)) return;
+            String effectiveTuple = claim.tupleKey;
+            ExpressItem rawAfter = findManualOwner(db, claim.owner.rowId);
+            if (rawAfter != null && isCainiaoV5Automatic(rawAfter)) {
+                VisibleProjectionSidecars afterSidecars = rowProjectionSidecars(db, rawAfter);
+                if (cainiaoHasTrajectoryGap(db, rawAfter, afterSidecars)) {
+                    ExpressItem unheldAfter = unheldAlignedItem(db, rawAfter, afterSidecars);
+                    if (unheldAfter != null && unheldAfter.semantic != StatusSemantic.CANCELLED) {
+                        ExpressItem displayedAfter = holdCainiaoAlignedBaseline(db, rawAfter, unheldAfter, afterSidecars);
+                        long statusAt = Math.max(0L, unheldAfter.statusEventTime);
+                        long headlineAt = displayedAfter == null ? 0L
+                                : Math.max(0L, ExpressSourcePolicy.parseEventTime(displayedAfter.latestTime));
+                        long detailAt = newestOwnedRealTrackAt(db, rawAfter, afterSidecars);
+                        effectiveTuple = statusAt + "|" + headlineAt + "|" + detailAt
+                                + "|" + unheldAfter.semantic.name();
+                    }
+                }
+            }
             JSONObject schedule = parseSupplementSchedule(
                     ledgerValueReadOnly(db, claim.owner.rowId, LEDGER_CAINIAO_SUPPLEMENT),
                     claim.fingerprint);
@@ -9149,7 +9229,7 @@ public final class ExpressRepository {
                     ? 0 : Math.max(0, schedule.optInt("consecutiveFailures", 0)) + 1;
             long intervalMs = cainiaoSupplementIntervalMs(result, failures);
             schedule.put("fingerprint", claim.fingerprint)
-                    .put("attemptedTuple", claim.tupleKey)
+                    .put("attemptedTuple", effectiveTuple)
                     .put("lastAttemptAtMs", now)
                     .put("lastSuccessAtMs", "success".equals(result)
                             ? now : schedule.optLong("lastSuccessAtMs", 0L))

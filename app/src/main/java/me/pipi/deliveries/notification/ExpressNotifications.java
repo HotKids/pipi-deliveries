@@ -12,11 +12,15 @@ import android.content.pm.PackageManager;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
 
 import me.pipi.deliveries.R;
 import me.pipi.deliveries.data.ExpressStructuredNodeStatus;
 import me.pipi.deliveries.feature.express.ExpressDetailActivity;
+import me.pipi.deliveries.feature.express.ExpressListActivity;
 import me.pipi.deliveries.feature.express.ExpressStatusColors;
 import me.pipi.deliveries.model.ExpressItem;
 import me.pipi.deliveries.model.ExpressTimeCodec;
@@ -28,6 +32,8 @@ import me.pipi.deliveries.util.CjkSpacing;
 /** Status notification renderer using only local vector and courier resources. */
 public final class ExpressNotifications {
     static final String LEGACY_CHANNEL = "express_status";
+    static final String STATUS_GROUP_KEY = "me.pipi.deliveries.express.STATUS_GROUP";
+    static final int STATUS_SUMMARY_ID = 0x43fffffe;
     static final String GROUP_IMPORTANT = "express_important";
     static final String GROUP_REGULAR = "express_regular";
     static final String CHANNEL_PICKED = "express_picked";
@@ -86,10 +92,15 @@ public final class ExpressNotifications {
     static void clearReplacedDeliveryNotifications(Context context) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
+        Set<Integer> cancelledIds = new HashSet<>();
         for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
             if (CHANNEL_DELIVERY.equals(active.getNotification().getChannelId())) {
                 manager.cancel(active.getTag(), active.getId());
+                if (active.getTag() == null) cancelledIds.add(active.getId());
             }
+        }
+        if (!cancelledIds.isEmpty()) {
+            reconcileStatusGroupSummary(context, manager, 0, cancelledIds);
         }
     }
 
@@ -112,10 +123,11 @@ public final class ExpressNotifications {
                 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) return false;
         ensureChannels(context);
+        int notificationId = (int) (item.rowId & 0x7fffffff);
         Intent open = new Intent(context, ExpressDetailActivity.class)
                 .putExtra(ExpressDetailActivity.EXTRA_ROW_ID, item.rowId);
         PendingIntent content = PendingIntent.getActivity(
-                context, (int) (item.rowId & 0x7fffffff), open,
+                context, notificationId, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String rawDetail = ExpressTimeline.displayHeadline(item);
         String detail = CjkSpacing.format(
@@ -130,9 +142,11 @@ public final class ExpressNotifications {
                 .setWhen(item.statusEventTime > 0L ? item.statusEventTime : item.updatedAt)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
+                .setGroup(STATUS_GROUP_KEY)
+                .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
                 .setCategory(Notification.CATEGORY_STATUS);
         int accent = ExpressStatusColors.accent(context, item);
-        if (accent != 0) builder.setColor(accent);
+        if (Build.VERSION.SDK_INT < 37 && accent != 0) builder.setColor(accent);
         int logo = item.displayIconResource();
         if (logo != R.drawable.ic_card_express_cp_default) {
             builder.setLargeIcon(Icon.createWithResource(context, logo));
@@ -140,13 +154,85 @@ public final class ExpressNotifications {
         Notification notification = builder.build();
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) throw new IllegalStateException("Notification service unavailable");
-        manager.notify((int) (item.rowId & 0x7fffffff), notification);
+        manager.notify(notificationId, notification);
+        reconcileStatusGroupSummary(context, manager, notificationId, java.util.Collections.emptySet());
         return true;
     }
 
     public static void cancel(Context context, long rowId) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (manager != null) manager.cancel((int) (rowId & 0x7fffffff));
+        if (manager == null) return;
+        int cancelledId = (int) (rowId & 0x7fffffff);
+        manager.cancel(cancelledId);
+        reconcileStatusGroupSummary(context, manager, 0, java.util.Collections.singleton(cancelledId));
+    }
+
+    private static void reconcileStatusGroupSummary(
+            Context context,
+            NotificationManager manager,
+            int newlyPostedId,
+            Set<Integer> newlyCancelledIds) {
+        if (context == null || manager == null) return;
+        android.service.notification.StatusBarNotification[] active;
+        try {
+            active = manager.getActiveNotifications();
+        } catch (Throwable ignored) {
+            return;
+        }
+        String packageName = context.getPackageName();
+        Set<Integer> activeChildIds = new HashSet<>();
+        boolean summaryActive = false;
+        if (active != null) {
+            for (android.service.notification.StatusBarNotification sbn : active) {
+                if (sbn == null || sbn.getTag() != null
+                        || !Objects.equals(packageName, sbn.getPackageName())) {
+                    continue;
+                }
+                if (sbn.getId() == STATUS_SUMMARY_ID) {
+                    summaryActive = true;
+                    continue;
+                }
+                Notification notification = sbn.getNotification();
+                if (notification != null
+                        && STATUS_GROUP_KEY.equals(notification.getGroup())
+                        && (notification.flags & Notification.FLAG_GROUP_SUMMARY) == 0) {
+                    activeChildIds.add(sbn.getId());
+                }
+            }
+        }
+        if (newlyPostedId != 0) activeChildIds.add(newlyPostedId);
+        if (newlyCancelledIds != null && !newlyCancelledIds.isEmpty()) {
+            activeChildIds.removeAll(newlyCancelledIds);
+        }
+        if (activeChildIds.size() >= 2) {
+            if (summaryActive) return;
+            ensureChannels(context);
+            Intent openList = new Intent(context, ExpressListActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent pending = PendingIntent.getActivity(
+                    context, STATUS_SUMMARY_ID, openList,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            Notification summary = new Notification.Builder(context, CHANNEL_TRANSIT)
+                    .setSmallIcon(R.drawable.ic_local_shipping)
+                    .setColorized(false)
+                    .setGroup(STATUS_GROUP_KEY)
+                    .setGroupSummary(true)
+                    .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .setContentIntent(pending)
+                    .setCategory(Notification.CATEGORY_STATUS)
+                    .build();
+            try {
+                manager.notify(STATUS_SUMMARY_ID, summary);
+            } catch (RuntimeException ignored) {
+            }
+        } else {
+            try {
+                manager.cancel(STATUS_SUMMARY_ID);
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     /**

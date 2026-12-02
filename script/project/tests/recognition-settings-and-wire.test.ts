@@ -36,20 +36,32 @@ const pickup = { brand: "Synthetic", pickupCode: "0123", productName: null, merc
 const result = { pickup, express: null, train: null, flight: null, movie: null };
 const extraction = JSON.stringify(result);
 assert.deepEqual(parseRecognitionResult(extraction), { family: "pickup", fields: pickup });
+// I-10 / Popup 2 A2: brandContext is wired in the pickup schema and optional in json_object responses.
+const pickupWithContext = { ...pickup, brandContext: "喜茶GO\n订单详情" };
+assert.deepEqual(
+  parseRecognitionResult(JSON.stringify({ ...result, pickup: pickupWithContext })),
+  { family: "pickup", fields: pickupWithContext },
+);
 assert.equal(parseRecognitionResult(JSON.stringify({ ...result, pickup: null })), null);
 for (const invalid of [
   extraction.replace('"pickupCode":', '"pickupCode":null,"pickupCode":'),
   extraction.replace('"0123"', '"12**"'),
   JSON.stringify({ ...result, express: { waybill: "TEST12345678", pickupCode: null } }),
   JSON.stringify({ ...result, pickup: { ...pickup, totalAmount: 0.5 } }),
+  JSON.stringify({ ...result, pickup: { ...pickup, brandContext: 123 } }),
   JSON.stringify({ ...result, pickup: { ...pickup, qrPayload: "invented" } }),
 ]) assert.throws(() => parseRecognitionResult(invalid));
+
+const pickupSchemaArm = (recognitionSchema.properties.pickup as { anyOf: Array<{ properties?: Record<string, unknown>; required?: string[] }> }).anyOf[0]!;
+assert.ok(pickupSchemaArm.required?.includes("brandContext"), "I-10: pickup json_schema requests brandContext");
+assert.deepEqual(pickupSchemaArm.properties?.brandContext, { type: ["string", "null"] });
 
 const config = prepareRecognitionConfig(online, "");
 const chat = recognitionRequest(config, "Synthetic prompt", "SYNTHETIC_DATA");
 assert.equal(chat.url, online.baseUrl + "/chat/completions");
 const chatBody = JSON.parse(chat.body);
 assert.equal(chatBody.messages[1].content[0].image_url.url, "data:image/jpeg;base64,SYNTHETIC_DATA");
+assert.match(String(chatBody.messages[0].content), /brandContext/, "I-10: instructions request optional brandContext without PII");
 assert.deepEqual(chatBody.response_format.json_schema.schema, recognitionSchema);
 const responses = JSON.parse(recognitionRequest({ ...config, protocol: "responses" }, "Synthetic prompt", "SYNTHETIC_DATA").body);
 assert.equal(responses.store, false);

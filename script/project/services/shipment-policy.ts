@@ -29,6 +29,7 @@ import {
   containsTimelineStartTrack,
   latestTimelineTrackStatuses,
   latestTimelineTrackSemantic,
+  listHeadline,
   manualTimelineIsComplete,
   isAccountUpdateSummary,
   isNonEventDetail,
@@ -42,6 +43,7 @@ import {
   parseProviderTime,
   selectTimelineAuthority,
   splitJingDongH5Nodes,
+  statusLabel,
   terminalEvidenceAtMs,
   shipmentDetailPresentationStatus,
   shipmentPresentationStatus,
@@ -57,6 +59,7 @@ import {
   withoutJingDongOrderCompletion,
 } from "./status";
 import { incomingStatusAdvances, latestEventEvidence } from "./status";
+import { statusRuleSemantic } from "./status-labels";
 import { EXPRESS_POLICY } from "../contracts/express-policy.generated";
 import {
   newerWaybillReuseGeneration,
@@ -242,18 +245,48 @@ function displayedTimelinePresentation(_shipment: Shipment, value: TimelinePacka
   };
 }
 
+const STATE_TITLE_PLACEHOLDERS = new Set<string>([
+  "取消", "已取消",
+  "问题件", "异常件", "异常", "运输异常",
+  "已下单",
+  "已发货",
+  "揽件", "已揽件", "已揽收",
+  "在途", "运输中",
+  "派件", "派送中",
+  "待取", "待取件", "代取件", "待领取",
+  "签收", "已签收",
+]);
+
+/** A list headline must be a real logistics event, never empty, an update reminder, or a bare state title. */
+export function isHeadlinePlaceholder(detail: string, semantic?: StatusSemantic): boolean {
+  const clean = String(detail || "").replace(/\s+/g, "");
+  if (!clean || isNonEventDetail(clean) || isAccountUpdateSummary(clean)) return true;
+  if (semantic && clean === statusLabel(semantic).replace(/\s+/g, "")) return true;
+  return statusRuleSemantic("structuredDescriptions", clean) !== null || STATE_TITLE_PLACEHOLDERS.has(clean);
+}
+
+export function hasRealShipmentHeadline(shipment: Shipment): boolean {
+  const headline = listHeadline(shipment.timeline);
+  return Boolean(headline && !isHeadlinePlaceholder(headline.detail, shipment.timeline.semantic));
+}
+
 function accountHeadlineReference(shipment: Shipment): TimelinePackage | null {
   if (!hasSourceProvider(shipment, "CaiNiao")) {
     const reference = accountPresentationReference(shipment);
     return reference ? displayedTimelinePresentation(shipment, reference) : null;
   }
-  // A generic feed update may share the query's clock but never its actual event text.
-  return accountPresentationCandidates(shipment)
+  // A generic feed update or bare state-title placeholder may carry a newer summary clock,
+  // but real event prose from v5_query takes the headline whenever available.
+  const candidates = accountPresentationCandidates(shipment)
     .map(candidate => displayedTimelinePresentation(shipment, candidate))
-    .filter(candidate => candidate.latestDetail && !isNonEventDetail(candidate.latestDetail))
-    .reduce<TimelinePackage | null>((latest, candidate) => !latest ||
-      (parseProviderTime(candidate.latestTimeText) || 0) > (parseProviderTime(latest.latestTimeText) || 0)
-      ? candidate : latest, null);
+    .filter(candidate => candidate.latestDetail && !isNonEventDetail(candidate.latestDetail));
+  const realCandidates = candidates.filter(
+    candidate => !isHeadlinePlaceholder(candidate.latestDetail, candidate.semantic),
+  );
+  const pool = realCandidates.length ? realCandidates : candidates;
+  return pool.reduce<TimelinePackage | null>((latest, candidate) => !latest ||
+    (parseProviderTime(candidate.latestTimeText) || 0) > (parseProviderTime(latest.latestTimeText) || 0)
+    ? candidate : latest, null);
 }
 
 const PRE_KDNIAO_TIMELINE_PROVIDERS = new Set<string>([
@@ -892,7 +925,7 @@ function cainiaoPackageSelfAligned(shipment: Shipment, baseline: TimelinePackage
   if (baseline.semantic === "UNKNOWN" || baseline.semantic === "CANCELLED") return false;
   const tracks = timedTracks(baseline.tracks);
   const detailText = String(baseline.latestDetail || "").trim();
-  if (!tracks.length || !detailText || isNonEventDetail(detailText) || isAccountUpdateSummary(detailText)) {
+  if (!tracks.length || !detailText || isHeadlinePlaceholder(detailText, baseline.semantic)) {
     return false;
   }
   const headlineAtMs = cainiaoHeadlineAtMs(shipment, baseline);
@@ -931,7 +964,7 @@ export function cainiaoTimelineMatchesStatus(
   if (!waybill || normalizeWaybill(presented.waybill) !== waybill) return false;
   const tracks = timedTracks(presented.tracks);
   const detailText = String(presented.latestDetail || "").trim();
-  if (!tracks.length || !detailText || isNonEventDetail(detailText) || isAccountUpdateSummary(detailText)) {
+  if (!tracks.length || !detailText || isHeadlinePlaceholder(detailText, presented.semantic)) {
     return false;
   }
   const headlineAtMs = cainiaoHeadlineAtMs(shipment, presented);
@@ -1128,7 +1161,8 @@ function alignmentReading(shipment: Shipment, list: TimelinePackage,
   const detail = newestTrack(list);
   const sf = isShunFengSourceShipment(shipment);
   const nonCoarseMatch = packages.some(timeline => !coarseAlignmentPackage(shipment, timeline) &&
-    timedTracks(timeline.tracks).some(track => sameStateNode(track, list.semantic, statusAtMs)));
+    timedTracks(timeline.tracks).some(track => !isHeadlinePlaceholder(track.detail, list.semantic) &&
+      sameStateNode(track, list.semantic, statusAtMs)));
   return { semantic: list.semantic, trustedTime, packages, donors, headline, headlineSemantic, detail, sf,
     times: { statusAtMs, headlineAtMs, detailAtMs: detail?.timeMs || 0,
       statusSemantic: list.semantic,
@@ -1138,9 +1172,10 @@ function alignmentReading(shipment: Shipment, list: TimelinePackage,
 }
 
 function sameStateHeadline(shipment: Shipment, list: TimelinePackage, reading: AlignmentReading): HeadlineEvidence | null {
-  // A held Watch scan is never a donor headline (isHeldTrack).
+  // A held Watch scan or bare state-title / update-summary placeholder is never a donor headline.
   const newest = (packages: readonly TimelinePackage[]) => packages.flatMap(timeline =>
     timedTracks(timeline.tracks).filter(track => !isHeldTrack(track) &&
+      !isHeadlinePlaceholder(track.detail, list.semantic) &&
       sameStateNode(track, list.semantic, reading.times.statusAtMs))
       .map(track => ({ provider: timeline.provider, track })))
     .sort((left, right) => right.track.timeMs! - left.track.timeMs!)[0] || null;

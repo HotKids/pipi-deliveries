@@ -252,9 +252,12 @@ async function run() {
           await synchronizeParcelCloudRecords(Math.min(3_000, Math.max(800, remainingForCloud - 400)));
           const remainingForEnrich = budget - (Date.now() - refreshStartedAtMs);
           if (remainingForEnrich > 1_000 && typeof enrichPendingCloudShipments === "function") {
+            // Cloud-imported parcels lacking tracks stay hidden until supplemented; disable paid AI carrier
+            // recognition inside the 7s widget budget so an interrupted widget never burns one of the 3 lifetime attempts.
             const cloudEnriched = await enrichPendingCloudShipments(undefined, {
               budgetMs: remainingForEnrich,
               backgroundHostSafe: true,
+              allowPaidCarrierRecognition: false,
             });
             if (cloudEnriched && (!domestic || cloudEnriched.revision > domestic.revision)) {
               domestic = cloudEnriched;
@@ -267,7 +270,7 @@ async function run() {
           }
         }
       } catch {
-        /* Best-effort cloud parcel sync and pending headline fill never block widget presentation. */
+        /* Best-effort cloud parcel sync and pending cloud-parcel track supplement never block widget presentation. */
       }
       refreshed.state = watch && (!domestic || watch.revision > domestic.revision) ? watch : domestic;
       if (typeof retireCompletedParcelActivities === "function" && refreshed.state) {

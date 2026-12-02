@@ -26,13 +26,14 @@ import me.pipi.deliveries.model.StatusSemantic;
 import me.pipi.deliveries.util.Hex;
 
 /** Cainiao 0.0.8 adapter, matching services/cainiao-h5.ts first-party fields. */
-final class ExpressCainiaoTimelineParser {
+public final class ExpressCainiaoTimelineParser {
     private static final Pattern MINUTE_TIMESTAMP =
             Pattern.compile("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}");
 
     private static final String CAINIAO_H5_DETAIL_API = "mtop.cainiao.ld.detail.h5.mailno.rescode.get";
     private static final String CAINIAO_BRAND_PREFS = "pipi_cainiao_brand_v1";
     private static final int MAX_REMEMBERED_BRANDS = 256;
+    private static long lastSavedBrandStamp = 0L;
 
     private static final LinkedHashMap<String, String> REMEMBERED_BRANDS =
             new LinkedHashMap<String, String>(64, 0.75f, true) {
@@ -43,6 +44,31 @@ final class ExpressCainiaoTimelineParser {
             };
 
     private ExpressCainiaoTimelineParser() {}
+
+    private static long nextBrandStamp() {
+        long wallCandidate = Math.max(1L, System.currentTimeMillis()) * 1000L;
+        lastSavedBrandStamp = Math.max(wallCandidate, lastSavedBrandStamp + 1L);
+        return lastSavedBrandStamp;
+    }
+
+    private static String parsePersistedBrandCode(Object rawValue) {
+        if (rawValue == null) return "";
+        String raw = String.valueOf(rawValue).trim();
+        int sep = raw.indexOf('@');
+        return asJtBrandCode(sep >= 0 ? raw.substring(0, sep) : raw);
+    }
+
+    private static long parsePersistedBrandStamp(Object rawValue) {
+        if (rawValue == null) return 0L;
+        String raw = String.valueOf(rawValue).trim();
+        int sep = raw.indexOf('@');
+        if (sep < 0) return 0L;
+        try {
+            return Long.parseLong(raw.substring(sep + 1));
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
 
     static String normalizeWaybillKey(String waybill) {
         if (waybill == null) return "";
@@ -95,11 +121,28 @@ final class ExpressCainiaoTimelineParser {
                     .getSharedPreferences(CAINIAO_BRAND_PREFS, Context.MODE_PRIVATE);
             Map<String, ?> existing = prefs.getAll();
             SharedPreferences.Editor editor = prefs.edit();
-            if (existing != null && existing.size() >= MAX_REMEMBERED_BRANDS && !existing.containsKey(digestKey)) {
-                String firstKey = existing.keySet().iterator().next();
-                if (firstKey != null) editor.remove(firstKey);
+            if (existing != null && !existing.containsKey(digestKey) && existing.size() >= MAX_REMEMBERED_BRANDS) {
+                int toEvict = existing.size() - MAX_REMEMBERED_BRANDS + 1;
+                java.util.HashSet<String> evicted = new java.util.HashSet<>();
+                for (int round = 0; round < toEvict; round++) {
+                    String oldestKey = null;
+                    long oldestStamp = Long.MAX_VALUE;
+                    for (Map.Entry<String, ?> entry : existing.entrySet()) {
+                        String key = entry.getKey();
+                        if (key == null || evicted.contains(key)) continue;
+                        long stamp = parsePersistedBrandStamp(entry.getValue());
+                        if (oldestKey == null || stamp < oldestStamp
+                                || (stamp == oldestStamp && key.compareTo(oldestKey) < 0)) {
+                            oldestKey = key;
+                            oldestStamp = stamp;
+                        }
+                    }
+                    if (oldestKey == null) break;
+                    evicted.add(oldestKey);
+                    editor.remove(oldestKey);
+                }
             }
-            editor.putString(digestKey, code).apply();
+            editor.putString(digestKey, code + "@" + nextBrandStamp()).apply();
         } catch (RuntimeException ignored) {
             // Persistence is best-effort; in-memory LRU still serves the active session.
         }
@@ -109,16 +152,20 @@ final class ExpressCainiaoTimelineParser {
         String norm = normalizeWaybillKey(waybill);
         if (norm.isEmpty()) return "";
         String inMemory = REMEMBERED_BRANDS.get(norm);
-        if (inMemory != null && !inMemory.isEmpty()) return inMemory;
+        if (inMemory != null && !inMemory.isEmpty()) {
+            touchPersistedBrandStamp(context, norm, inMemory);
+            return inMemory;
+        }
         if (context == null) return "";
         String digestKey = waybillDigestKey(norm);
         if (digestKey.isEmpty()) return "";
         try {
             SharedPreferences prefs = context.getApplicationContext()
                     .getSharedPreferences(CAINIAO_BRAND_PREFS, Context.MODE_PRIVATE);
-            String persisted = asJtBrandCode(prefs.getString(digestKey, ""));
+            String persisted = parsePersistedBrandCode(prefs.getString(digestKey, ""));
             if (!persisted.isEmpty()) {
                 REMEMBERED_BRANDS.put(norm, persisted);
+                prefs.edit().putString(digestKey, persisted + "@" + nextBrandStamp()).apply();
             }
             return persisted;
         } catch (RuntimeException ignored) {
@@ -126,8 +173,56 @@ final class ExpressCainiaoTimelineParser {
         }
     }
 
+    private static void touchPersistedBrandStamp(Context context, String normWaybill, String brandCode) {
+        if (context == null) return;
+        String digestKey = waybillDigestKey(normWaybill);
+        if (digestKey.isEmpty()) return;
+        try {
+            SharedPreferences prefs = context.getApplicationContext()
+                    .getSharedPreferences(CAINIAO_BRAND_PREFS, Context.MODE_PRIVATE);
+            if (prefs.contains(digestKey)) {
+                prefs.edit().putString(digestKey, brandCode + "@" + nextBrandStamp()).apply();
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort LRU timestamp refresh.
+        }
+    }
+
+    public static synchronized void forgetBrandCode(Context context, String waybill) {
+        String norm = normalizeWaybillKey(waybill);
+        if (norm.isEmpty()) return;
+        REMEMBERED_BRANDS.remove(norm);
+        if (context == null) return;
+        String digestKey = waybillDigestKey(norm);
+        if (digestKey.isEmpty()) return;
+        try {
+            SharedPreferences prefs = context.getApplicationContext()
+                    .getSharedPreferences(CAINIAO_BRAND_PREFS, Context.MODE_PRIVATE);
+            if (prefs.contains(digestKey)) {
+                prefs.edit().remove(digestKey).apply();
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort removal.
+        }
+    }
+
+    public static synchronized void clearAllRememberedBrandCodes(Context context) {
+        REMEMBERED_BRANDS.clear();
+        if (context == null) return;
+        try {
+            context.getApplicationContext()
+                    .getSharedPreferences(CAINIAO_BRAND_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply();
+        } catch (RuntimeException ignored) {
+            // Best-effort clear.
+        }
+    }
+
     static synchronized void clearRememberedBrandCodesForTest() {
         REMEMBERED_BRANDS.clear();
+        lastSavedBrandStamp = 0L;
     }
 
     private static String brandChainSetupCoreScript(String preferredBrandCode) {
@@ -140,27 +235,48 @@ final class ExpressCainiaoTimelineParser {
                 + "        return host === \"cainiao.com\" || host.endsWith(\".cainiao.com\") ||\n"
                 + "          host === \"taobao.com\" || host.endsWith(\".taobao.com\");\n"
                 + "      };\n"
-                + "      const isRiskPayload = (payload) => {\n"
-                + "        if (!payload || typeof payload !== \"object\") return false;\n"
+                + "      const joinRetParts = (payload) => {\n"
+                + "        if (!payload || typeof payload !== \"object\") return cleanChain(payload);\n"
                 + "        const parts = [];\n"
                 + "        if (Array.isArray(payload.ret)) {\n"
                 + "          for (const entry of payload.ret) parts.push(cleanChain(entry));\n"
+                + "        } else if (payload.ret) {\n"
+                + "          parts.push(cleanChain(payload.ret));\n"
                 + "        }\n"
                 + "        if (payload.data && typeof payload.data === \"object\") {\n"
                 + "          parts.push(cleanChain(payload.data.errorCode));\n"
                 + "          parts.push(cleanChain(payload.data.errorMsg));\n"
+                + "          parts.push(cleanChain(payload.data.errorMessage));\n"
                 + "        }\n"
                 + "        parts.push(cleanChain(payload.message));\n"
-                + "        const rawJoined = parts.join(\" | \");\n"
+                + "        parts.push(cleanChain(payload.errorMessage));\n"
+                + "        return parts.join(\" | \");\n"
+                + "      };\n"
+                + "      const isRiskPayload = (payload) => {\n"
+                + "        if (!payload || typeof payload !== \"object\") return false;\n"
+                + "        const rawJoined = joinRetParts(payload);\n"
                 + "        const joined = rawJoined.toUpperCase();\n"
                 + "        return joined.includes(\"RGV587_ERROR\") ||\n"
                 + "          joined.includes(\"FAIL_SYS_USER_VALIDATE\") ||\n"
                 + "          joined.includes(\"ANTICREEP\") ||\n"
                 + "          joined.includes(\"FAIL_BIZ_CROWDED\") ||\n"
-                + "          rawJoined.includes(\"挤爆\");\n"
+                + "          rawJoined.includes(\"挤爆\") ||\n"
+                + "          rawJoined.includes(\"滑块\");\n"
+                + "      };\n"
+                + "      const isTimeoutOrKeyMismatch = (payload) => {\n"
+                + "        if (!payload || typeof payload !== \"object\") return false;\n"
+                + "        const rawJoined = joinRetParts(payload);\n"
+                + "        const joined = rawJoined.toUpperCase();\n"
+                + "        return joined.includes(\"TIMEOUT\") ||\n"
+                + "          joined.includes(\"TIMED_OUT\") ||\n"
+                + "          rawJoined.includes(\"超时\") ||\n"
+                + "          joined.includes(\"S47\") ||\n"
+                + "          rawJoined.includes(\"密钥非法\") ||\n"
+                + "          rawJoined.includes(\"渠道密钥\");\n"
                 + "      };\n"
                 + "      const isNormalNonErrorResponse = (res) => {\n"
-                + "        if (!res || typeof res !== \"object\" || isRiskPayload(res)) return false;\n"
+                + "        if (!res || typeof res !== \"object\" || isRiskPayload(res) || isTimeoutOrKeyMismatch(res)) return false;\n"
+                + "        if (res.ret !== undefined && !Array.isArray(res.ret)) return false;\n"
                 + "        if (Array.isArray(res.ret) && res.ret.length > 0 &&\n"
                 + "            !res.ret.some((entry) => cleanChain(entry).toUpperCase().startsWith(\"SUCCESS\"))) {\n"
                 + "          return false;\n"
@@ -170,8 +286,8 @@ final class ExpressCainiaoTimelineParser {
                 + "        return true;\n"
                 + "      };\n"
                 + "      const hasNonEmptyTracks = (item) => {\n"
-                + "        for (const key of [\"detailList\", \"detailInfoList\", \"traceList\", \"steps\", \"feed\"]) {\n"
-                + "          if (Array.isArray(item[key])) return item[key].length > 0;\n"
+                + "        for (const key of [\"detailList\", \"detailInfoList\", \"traceList\", \"transitList\", \"steps\", \"feed\"]) {\n"
+                + "          if (Array.isArray(item[key]) && item[key].length > 0) return true;\n"
                 + "        }\n"
                 + "        return false;\n"
                 + "      };\n"
@@ -355,6 +471,17 @@ final class ExpressCainiaoTimelineParser {
                 + "          }\n"
                 + "          return wrapped;\n"
                 + "        };\n"
+                + "        const isMtopRequestWrapped = () => Boolean(\n"
+                + "          window.lib && window.lib.mtop && window.lib.mtop.request &&\n"
+                + "          window.lib.mtop.request.__pipiBrandChainWrapped\n"
+                + "        );\n"
+                + "        const stopBrandChainObserver = () => {\n"
+                + "          const activeObs = window.__pipiCainiaoBrandChainObserver;\n"
+                + "          if (activeObs) {\n"
+                + "            window.__pipiCainiaoBrandChainObserver = null;\n"
+                + "            try { activeObs.disconnect(); } catch (_) {}\n"
+                + "          }\n"
+                + "        };\n"
                 + "        const hookMtopObject = (mtopObj) => {\n"
                 + "          if (!mtopObj || (typeof mtopObj !== \"object\" && typeof mtopObj !== \"function\")) return;\n"
                 + "          if (typeof mtopObj.request === \"function\") {\n"
@@ -365,9 +492,15 @@ final class ExpressCainiaoTimelineParser {
                 + "              } catch (_) {}\n"
                 + "            }\n"
                 + "          }\n"
-                + "          if (mtopObj.__pipiMtopHooked) return;\n"
+                + "          if (mtopObj.__pipiMtopHooked) {\n"
+                + "            if (isMtopRequestWrapped()) stopBrandChainObserver();\n"
+                + "            return;\n"
+                + "          }\n"
                 + "          const desc = Object.getOwnPropertyDescriptor(mtopObj, \"request\");\n"
-                + "          if (desc && desc.configurable === false) return;\n"
+                + "          if (desc && desc.configurable === false) {\n"
+                + "            if (isMtopRequestWrapped()) stopBrandChainObserver();\n"
+                + "            return;\n"
+                + "          }\n"
                 + "          let currentReq = typeof mtopObj.request === \"function\" ? wrapRequest(mtopObj.request) : mtopObj.request;\n"
                 + "          try {\n"
                 + "            Object.defineProperty(mtopObj, \"__pipiMtopHooked\", { value: true, configurable: true });\n"
@@ -375,9 +508,13 @@ final class ExpressCainiaoTimelineParser {
                 + "              configurable: true,\n"
                 + "              enumerable: true,\n"
                 + "              get() { return currentReq; },\n"
-                + "              set(next) { currentReq = typeof next === \"function\" ? wrapRequest(next) : next; },\n"
+                + "              set(next) {\n"
+                + "                currentReq = typeof next === \"function\" ? wrapRequest(next) : next;\n"
+                + "                if (isMtopRequestWrapped()) stopBrandChainObserver();\n"
+                + "              },\n"
                 + "            });\n"
                 + "          } catch (_) {}\n"
+                + "          if (isMtopRequestWrapped()) stopBrandChainObserver();\n"
                 + "        };\n"
                 + "        const hookLibObject = (libObj) => {\n"
                 + "          if (!libObj || (typeof libObj !== \"object\" && typeof libObj !== \"function\")) return;\n"
@@ -419,6 +556,7 @@ final class ExpressCainiaoTimelineParser {
                 + "              } catch (_) {}\n"
                 + "            }\n"
                 + "          }\n"
+                + "          if (isMtopRequestWrapped()) stopBrandChainObserver();\n"
                 + "        };\n"
                 + "        if (!window.__pipiCainiaoBrandChainInstalled) {\n"
                 + "          window.__pipiCainiaoBrandChainInstalled = true;\n"
@@ -427,12 +565,14 @@ final class ExpressCainiaoTimelineParser {
                 + "            document.addEventListener(\"load\", tryHookWindow, true);\n"
                 + "            document.addEventListener(\"DOMContentLoaded\", tryHookWindow, true);\n"
                 + "          }\n"
-                + "          if (typeof MutationObserver === \"function\" && typeof document !== \"undefined\") {\n"
+                + "          if (!isMtopRequestWrapped() && typeof MutationObserver === \"function\" && typeof document !== \"undefined\") {\n"
                 + "            const rootNode = document.documentElement || document;\n"
                 + "            if (rootNode) {\n"
                 + "              try {\n"
                 + "                const obs = new MutationObserver(() => tryHookWindow());\n"
+                + "                window.__pipiCainiaoBrandChainObserver = obs;\n"
                 + "                obs.observe(rootNode, { childList: true, subtree: true });\n"
+                + "                if (isMtopRequestWrapped()) stopBrandChainObserver();\n"
                 + "              } catch (_) {}\n"
                 + "            }\n"
                 + "          }\n"

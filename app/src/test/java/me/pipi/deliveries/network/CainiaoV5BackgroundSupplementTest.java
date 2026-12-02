@@ -379,6 +379,103 @@ public final class CainiaoV5BackgroundSupplementTest {
         assertEquals("派送中，快递员张三正在派件", afterLate.latestDetail);
     }
 
+    @Test
+    public void firstRealHeadlineBypassesAlignmentRejectionOnBothListSyncAndDetailOpen() throws Exception {
+        String waybillList = "SYNTHSTO0009604";
+        String waybillDetailOpen = "SYNTHYTO0007976";
+        String statusTime = formatOffset(30);
+        String olderTrackTime = formatOffset(5); // 25 minutes older than PICKED statusEventTime!
+
+        // 1) List sync supplement: PICKED @ +30m with placeholder summary accepts older real track @ +5m while keeping PICKED:
+        gateway.list = new JSONArray()
+                .put(listItem(waybillList, 103, statusTime, GENERIC))
+                .put(listItem(waybillDetailOpen, 103, statusTime, "已揽件"));
+        gateway.detailHandler = waybill -> {
+            if (waybillList.equals(waybill)) {
+                return detailResponse(waybill, 101, new String[][]{{olderTrackTime, "商品已经下单，等待揽收"}});
+            }
+            // Simulate temporary empty response for waybillDetailOpen during list sync so we can test manual detail open below:
+            return detailResponse(waybill, 103, new String[][]{});
+        };
+
+        runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+
+        ExpressItem afterList = repository.findByWaybill(waybillList, "interface5");
+        assertNotNull(afterList);
+        assertEquals(StatusSemantic.PICKED, afterList.semantic);
+        assertEquals("商品已经下单，等待揽收", afterList.latestDetail);
+        assertEquals(olderTrackTime, afterList.latestTime);
+
+        // 2) Manual detail open (`querySingle` -> `saveInterface5Query`): waybillDetailOpen has bare state-title placeholder "已揽件"
+        //    and accepts older real track @ +5m while keeping PICKED status!
+        ExpressItem beforeDetail = repository.findByWaybill(waybillDetailOpen, "interface5");
+        assertNotNull(beforeDetail);
+        assertEquals(StatusSemantic.PICKED, beforeDetail.semantic);
+        gateway.detailHandler = waybill -> detailResponse(waybill, 103,
+                new String[][]{{olderTrackTime, "【金华市】快件已在义乌营业点完成揽收"}});
+        ExpressQueryResult detailOpenQuery = client.refreshKnown(context, beforeDetail, true);
+        assertNotNull(detailOpenQuery);
+        assertTrue("First-time real headline on detail open must not be rejected for being older than statusEventTime",
+                repository.saveInterface5Query(detailOpenQuery, repository.find(beforeDetail.rowId),
+                        repository.bindingGeneration(PHONE, "interface5")));
+
+        ExpressItem afterDetail = repository.findByWaybill(waybillDetailOpen, "interface5");
+        assertNotNull(afterDetail);
+        assertEquals(StatusSemantic.PICKED, afterDetail.semantic);
+        assertEquals("【金华市】快件已在义乌营业点完成揽收", afterDetail.latestDetail);
+        assertEquals(olderTrackTime, afterDetail.latestTime);
+
+        // 3) Once row ALREADY has a real headline, existing alignment rejection still rejects lagging tracks after a newer status:
+        nowMs.set(dayBaseMs + 40 * MINUTE);
+        String transitTime = formatOffset(40);
+        gateway.list = new JSONArray().put(listItem(waybillDetailOpen, 104, transitTime, GENERIC));
+        gateway.detailHandler = waybill -> detailResponse(waybill, 103,
+                new String[][]{{formatOffset(10), "【金华市】快件准备发车"}});
+        runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+        ExpressItem stillGuarded = repository.findByWaybill(waybillDetailOpen, "interface5");
+        assertNotNull(stillGuarded);
+        assertEquals("【金华市】快件已在义乌营业点完成揽收", stillGuarded.latestDetail);
+    }
+
+    @Test
+    public void activeCainiaoParcelOmittedFromCurrentXiaomiListSupplementsOnceAndRespectsCooldown() throws Exception {
+        String waybillOmitted = "SYNTHZTO0005333";
+        String waybillObserved = "SYNTHYD0005519";
+        String pickedTime = formatOffset(25);
+        String olderTrackTime = formatOffset(5);
+
+        // Seed waybillOmitted via initial list round where detail temporarily returns empty:
+        gateway.list = new JSONArray().put(listItem(waybillOmitted, 103, pickedTime, GENERIC));
+        gateway.detailHandler = waybill -> detailResponse(waybill, 103, new String[][]{});
+        runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+        assertEquals(1, gateway.detailRequests.size());
+
+        // Advance past initial 5m cooldown; now Xiaomi list OMITS waybillOmitted and returns only waybillObserved!
+        nowMs.set(dayBaseMs + 31 * MINUTE);
+        gateway.detailRequests.clear();
+        gateway.list = new JSONArray().put(listItem(waybillObserved, 104, pickedTime, "【杭州市】快件已发往下一站"));
+        gateway.detailHandler = waybill -> {
+            if (waybillOmitted.equals(waybill)) {
+                return detailResponse(waybill, 103, new String[][]{{olderTrackTime, "【上海市】中通营业部已收件"}});
+            }
+            return detailResponse(waybill, 104, new String[][]{{pickedTime, "【杭州市】快件已发往下一站"}});
+        };
+
+        runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+        long round1OmittedCount = gateway.detailRequests.stream().filter(waybillOmitted::equals).count();
+        assertEquals("Omitted active Xiaomi parcel must be supplemented once", 1L, round1OmittedCount);
+        ExpressItem afterRound1 = repository.findByWaybill(waybillOmitted, "interface5");
+        assertNotNull(afterRound1);
+        assertEquals("【上海市】中通营业部已收件", afterRound1.latestDetail);
+
+        // Immediate re-run (+30s, inside 5m cooldown) with waybillOmitted still omitted -> must NOT re-query!
+        nowMs.addAndGet(30_000L);
+        gateway.detailRequests.clear();
+        runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+        long round2OmittedCount = gateway.detailRequests.stream().filter(waybillOmitted::equals).count();
+        assertEquals("Immediate re-run must respect 5m per-parcel cooldown", 0L, round2OmittedCount);
+    }
+
     private void runSyncEngine(int[] network, boolean userPull, String trigger, Runnable onAccountPhase)
             throws Exception {
         ReflectionHelpers.callStaticMethod(

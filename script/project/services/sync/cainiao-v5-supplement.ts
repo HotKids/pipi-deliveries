@@ -4,7 +4,7 @@ import type { AccountBinding, AppState, BindingSource, RefreshSummary, Shipment,
 import { parcelToShipment, prepareAccountParcelCarrier, refreshAccountParcel } from "../account-sync";
 import type { AccountParcelDto } from "../account-parser";
 import { replayPendingShipmentNotifications } from "../notifications";
-import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, cainiaoTimelineMatchesStatus, displayWaybill, isCainiaoV5AutomaticShipment, isShunFengSourceShipment, detailEntryQueryReason, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection } from "../shipment-policy";
+import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, cainiaoTimelineMatchesStatus, displayWaybill, hasRealShipmentHeadline, isCainiaoV5AutomaticShipment, isHeadlinePlaceholder, isShunFengSourceShipment, detailEntryQueryReason, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection } from "../shipment-policy";
 import { bindingsForSource, commitTargetShipmentRefresh, loadState, privateHash, refreshValueFingerprint as shipmentEffectiveFingerprint } from "../storage";
 import { isAccountUpdateSummary, isNonEventDetail, latestTimelineTrackSemantic, listHeadline, sortShipments, timedTracks } from "../status";
 import { TIMELINE_SLOT } from "../timeline-slot";
@@ -89,8 +89,7 @@ export function cainiaoHasRealIncomingTracks(incoming: Shipment): boolean {
   const candidate = incoming.sourceTimeline || incoming.timeline;
   return timedTracks(candidate.tracks).some(track =>
     Boolean(String(track.detail || "").trim()) &&
-    !isAccountUpdateSummary(track.detail) &&
-    !isNonEventDetail(track.detail),
+    !isHeadlinePlaceholder(track.detail, candidate.semantic),
   );
 }
 
@@ -150,19 +149,10 @@ export function recordCainiaoSupplementAttempt(
 }
 
 function fillsFirstCainiaoHeadline(previous: Shipment, candidate: Shipment, answer: Shipment): boolean {
-  const prior = previous.timeline;
-  const selected = candidate.timeline;
-  const incoming = answer.sourceTimeline || answer.timeline;
-  if (listHeadline(prior) || !prior.structuredStatus ||
-      ["UNKNOWN", "CANCELLED", "COMPLETED"].includes(prior.semantic) ||
-      selected.semantic !== prior.semantic || selected.statusEventAtMs !== prior.statusEventAtMs ||
-      selected.headlineDisplay?.provider !== TIMELINE_SLOT.V5_QUERY) return false;
-  // A summary clock can be later than the first real event for the same state.
-  const observations = timedTracks(incoming.tracks).filter(track =>
-    track.detail === selected.latestDetail && track.timeText === selected.latestTimeText);
-  const observedSemantic = incoming.structuredStatus ? incoming.semantic : latestTimelineTrackSemantic(observations);
-  return observations.length > 0 && observedSemantic === prior.semantic &&
-    cainiaoTimelineMatchesStatus(candidate, { ...selected, statusEventAtMs: null }, TIMELINE_SLOT.V5_QUERY, null);
+  if (hasRealShipmentHeadline(previous)) return false;
+  if (previous.timeline.semantic === "CANCELLED") return false;
+  if (!cainiaoHasRealIncomingTracks(answer)) return false;
+  return hasRealShipmentHeadline(candidate);
 }
 
 export async function refreshHomeAccountShipment(
@@ -184,8 +174,9 @@ export async function refreshHomeAccountShipment(
       ...shipmentDiagnosticDetails(original, "v5_query"), result: "signed_frozen", skipReason: "signed_frozen" });
     return summary(state);
   }
+  const missingRealHeadline = !hasRealShipmentHeadline(original);
   const hasGap = Boolean(task.cainiaoListUpdated) || cainiaoHasTrajectoryGap(original, now) ||
-    !listHeadline(original.timeline);
+    missingRealHeadline;
   if (!hasGap) return summary(state);
   const scheduleKey = `${source}:${original.identity.id}`;
   const providerFingerprint = [displayWaybill(original), original.identity.courierCode,
@@ -362,7 +353,7 @@ export async function refreshHomeAccountShipment(
     const partial = cainiaoSupplementTimes(committedRow);
     if (partial) recordCainiaoSupplementAttempt(committedRow.identity.id, partial.timesKey,
       partial.statusSemantic, Date.now(), false);
-    return reportLagging(next, Boolean(listHeadline(committedRow.timeline)));
+    return reportLagging(next, hasRealShipmentHeadline(committedRow));
   }
   recordRefreshProviderResult({ key: scheduleKey, provider: "account_detail",
     identityFingerprint: providerFingerprint, result: "success" });
@@ -459,7 +450,9 @@ export async function runDetailEntryQuery(
     const targetOriginal = isCainiaoV5AutomaticShipment(latestRow) ? latestRow : original;
     let merged = applyTargetedAccountShipment(targetOriginal, asAccountDetailObservation(targetOriginal, incoming), writeNow,
       { existingCainiaoRouteAvailable: Boolean(storedCainiaoRoute(targetOriginal)) });
-    if (isCainiaoV5AutomaticShipment(targetOriginal) && !cainiaoCandidateAlignsWithLatestStatus(merged, writeNow)) {
+    const laggingOnEntry = isCainiaoV5AutomaticShipment(targetOriginal) &&
+      !cainiaoCandidateAlignsWithLatestStatus(merged, writeNow);
+    if (laggingOnEntry && !fillsFirstCainiaoHeadline(targetOriginal, merged, incoming)) {
       recordRefreshProviderResult({ key, provider: "account_detail", identityFingerprint: providerFingerprint,
         result: "no_result" });
       writeDiagnostic("detail.refresh.stage_failed", {
@@ -469,7 +462,7 @@ export async function runDetailEntryQuery(
       return { state: latestState, shipment: latestRow, refreshed: false, querySucceeded: false, detailEntry: observation };
     }
     recordRefreshProviderResult({ key, provider: "account_detail", identityFingerprint: providerFingerprint,
-      result: "success" });
+      result: laggingOnEntry ? "no_result" : "success" });
     merged = deferIncomingRoute(merged, incoming, parcel.routeUrl, writeNow, routes);
     const commit = commitTargetShipmentRefresh(targetBase, withDetailSelection(merged, writeNow), writeNow, lease);
     if (!commit.applied) {
@@ -504,6 +497,12 @@ export async function runDetailEntryQuery(
       }
     }
     const shipment = state.shipments.find(s => s.identity.id === original.identity.id)!;
+    if (laggingOnEntry) {
+      const partial = cainiaoSupplementTimes(shipment);
+      if (partial) {
+        recordCainiaoSupplementAttempt(shipment.identity.id, partial.timesKey, partial.statusSemantic, Date.now(), false);
+      }
+    }
     writeDiagnostic("detail.refresh.stage_succeeded", {
       flowId, source, stage: "account_detail", durationMs: Date.now() - startedAt,
       ...shipmentDiagnosticDetails(shipment, "v5_query", incoming.timeline),

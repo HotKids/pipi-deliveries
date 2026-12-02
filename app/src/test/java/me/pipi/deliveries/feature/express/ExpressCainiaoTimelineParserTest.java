@@ -175,6 +175,63 @@ public class ExpressCainiaoTimelineParserTest {
         assertEquals("HTKY", ExpressCainiaoTimelineParser.rememberedBrandCode(app, waybill));
     }
 
+    @Test public void rememberedBrandCacheEvictsOldestByTimestampAndClearsOnDeleteReuseAndClearAll() {
+        Application app = RuntimeEnvironment.getApplication();
+        ExpressCainiaoTimelineParser.clearAllRememberedBrandCodes(app);
+
+        String oldestWaybill = "JT0000000000001";
+        ExpressCainiaoTimelineParser.rememberBrandCode(app, oldestWaybill, "HTKY");
+        for (int i = 2; i <= 256; i++) {
+            ExpressCainiaoTimelineParser.rememberBrandCode(
+                    app, String.format("JT000000000%04d", i), "JT");
+        }
+        // Touch #1 so #2 becomes the oldest by timestamp!
+        assertEquals("HTKY", ExpressCainiaoTimelineParser.rememberedBrandCode(app, oldestWaybill));
+        String secondWaybill = String.format("JT000000000%04d", 2);
+        ExpressCainiaoTimelineParser.rememberBrandCode(app, "JT0000000009999", "JTSD");
+
+        // Clear in-memory map to verify SharedPreferences persisted eviction order:
+        ExpressCainiaoTimelineParser.clearRememberedBrandCodesForTest();
+        assertEquals("Touched entry #1 must survive capacity eviction",
+                "HTKY", ExpressCainiaoTimelineParser.rememberedBrandCode(app, oldestWaybill));
+        assertEquals("Oldest untouched entry #2 must be evicted first when capacity 256 is exceeded",
+                "", ExpressCainiaoTimelineParser.rememberedBrandCode(app, secondWaybill));
+        assertEquals("Newly inserted entry #9999 must be persisted",
+                "JTSD", ExpressCainiaoTimelineParser.rememberedBrandCode(app, "JT0000000009999"));
+
+        // Verify ExpressRepository.delete and ExpressRepository.clearAllData clear remembered brand codes:
+        org.robolectric.util.ReflectionHelpers.setStaticField(
+                me.pipi.deliveries.data.ExpressRepository.class, "instance", null);
+        app.deleteDatabase(me.pipi.deliveries.data.ExpressDatabase.DATABASE);
+        me.pipi.deliveries.data.ExpressRepository repo = me.pipi.deliveries.data.ExpressRepository.get(app);
+        String deleteTarget = "JT0000000051111";
+        String surviveTarget = "JT0000000052222";
+        ExpressCainiaoTimelineParser.rememberBrandCode(app, deleteTarget, "HTKY");
+        ExpressCainiaoTimelineParser.rememberBrandCode(app, surviveTarget, "JT");
+        repo.bindPhoneLocally("13800000000", "interface5");
+        String recentTime = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+                .withZone(java.time.ZoneId.of("Asia/Shanghai"))
+                .format(java.time.Instant.ofEpochMilli(System.currentTimeMillis() - 60_000L));
+        repo.saveInterface5(new ExpressQueryResult(
+                deleteTarget, "JT", "极兔速递", StatusSemantic.PICKED,
+                recentTime, "快件已揽收",
+                "[{\"time\":\"" + recentTime + "\",\"context\":\"快件已揽收\"}]",
+                "", "13800000000", TimelineSlot.V5_QUERY, "", "", "CaiNiao")
+                .withManualStatusEvidence(StatusSemantic.PICKED.label, true), "13800000000");
+        ExpressItem savedRow = repo.findByWaybill(deleteTarget, "interface5");
+        assertNotNull(savedRow);
+        repo.delete(savedRow.rowId);
+        assertEquals("Deleting parcel row clears remembered Cainiao brandCode",
+                "", ExpressCainiaoTimelineParser.rememberedBrandCode(app, deleteTarget));
+        assertEquals("Other parcel's remembered Cainiao brandCode stays intact",
+                "JT", ExpressCainiaoTimelineParser.rememberedBrandCode(app, surviveTarget));
+
+        // Reuse cleanup via forgetBrandCode & clearAllData:
+        repo.clearAllData();
+        assertEquals("clearAllData clears all remembered Cainiao brandCodes",
+                "", ExpressCainiaoTimelineParser.rememberedBrandCode(app, surviveTarget));
+    }
+
     @Test public void brandChainScriptUnifiesRetryCallbacksMemoryRiskStopAndFirstNormalRetention() throws Exception {
         Assume.assumeTrue("Skipping JS VM assertions because node is not available on PATH", isNodeAvailable());
 
@@ -302,7 +359,49 @@ public class ExpressCainiaoTimelineParserTest {
                 + "  const keptNormal = await ctxFirstNormal.window.lib.mtop.request({ api: 'mtop.cainiao.ld.detail.h5.mailNo.resCode.get', data: { mailNo: jtNo, brandCode: 'JT' } });\n"
                 + "  assert.deepEqual(seenFirstNormal, ['JT', 'HTKY']);\n"
                 + "  assert.equal(keptNormal.data.marker, 'jt-normal-empty');\n"
+                + "  // 6) I-5(1): JT succeeds on first try without touching HTKY\n"
+                + "  const seenJtFirst = [];\n"
+                + "  const ctxJtFirst = makeCtx(jtNo, 'HTKY', script);\n"
+                + "  ctxJtFirst.window.lib = { mtop: { request(opts) {\n"
+                + "    seenJtFirst.push(opts.data.brandCode);\n"
+                + "    return Promise.resolve({ ret: ['SUCCESS::调用成功'], data: { detailInfoList: [{ mailNo: jtNo, detailList: [], transitList: [{ time: '2026-12-02 09:00:00', message: '极兔营业网点已揽收' }] }] } });\n"
+                + "  } } };\n"
+                + "  const jtFirstRes = await ctxJtFirst.window.lib.mtop.request({ api: 'mtop.cainiao.ld.detail.h5.mailNo.resCode.get', data: { mailNo: jtNo, brandCode: 'HTKY' } });\n"
+                + "  assert.deepEqual(seenJtFirst, ['JT']);\n"
+                + "  assert.equal(ctxJtFirst.window.__pipiMatchedCainiaoBrandCode, 'JT');\n"
+                + "  assert.equal(jtFirstRes.data.detailInfoList[0].transitList.length, 1);\n"
+                + "  // 7) I-5(2): all candidates fail -> propagates rejection so native capture falls back to local tracks\n"
+                + "  const seenAllFail = [];\n"
+                + "  const ctxAllFail = makeCtx(jtNo, 'JT', script);\n"
+                + "  ctxAllFail.window.lib = { mtop: { request(opts) {\n"
+                + "    seenAllFail.push(opts.data.brandCode);\n"
+                + "    return Promise.reject({ ret: ['S47::' + opts.data.brandCode] });\n"
+                + "  } } };\n"
+                + "  await assert.rejects(\n"
+                + "    ctxAllFail.window.lib.mtop.request({ api: 'mtop.cainiao.ld.detail.h5.mailNo.resCode.get', data: { mailNo: jtNo, brandCode: 'JT' } }),\n"
+                + "    (err) => Array.isArray(err.ret) && err.ret[0] === 'S47::HTKY'\n"
+                + "  );\n"
+                + "  assert.deepEqual(seenAllFail, ['JT', 'HTKY']);\n"
+                + "  // 8) I-6 & P-13: MutationObserver disconnects once wrapped, and errorMessage 滑块 stops immediately\n"
+                + "  let disconnected = 0;\n"
+                + "  let obsCb = null;\n"
+                + "  class FakeObs { constructor(cb) { obsCb = cb; } observe() {} disconnect() { disconnected += 1; } }\n"
+                + "  const obsCtx = { URL, Promise, Object, Array, Set, JSON, String, MutationObserver: FakeObs, document: { documentElement: {}, addEventListener() {} }, window: { location: { href: 'https://page.cainiao.com/guoguo/app-myexpress-taobao/ld.html?mailNo=' + jtNo + '&cpCode=JT' } } };\n"
+                + "  obsCtx.window.window = obsCtx.window;\n"
+                + "  vm.runInNewContext(script, obsCtx);\n"
+                + "  assert.equal(disconnected, 0);\n"
+                + "  const seenSlider = [];\n"
+                + "  obsCtx.window.lib = { mtop: { request(opts) { seenSlider.push(opts.data.brandCode); return Promise.resolve({ ret: ['FAIL_BIZ::验证'], errorMessage: '请完成滑块验证', data: {} }); } } };\n"
+                + "  obsCb();\n"
+                + "  assert.ok(disconnected >= 1);\n"
+                + "  const sliderOut = await obsCtx.window.lib.mtop.request({ api: 'mtop.cainiao.ld.detail.h5.mailNo.resCode.get', data: { mailNo: jtNo, brandCode: 'JT' } });\n"
+                + "  assert.deepEqual(seenSlider, ['JT']);\n"
+                + "  assert.ok(sliderOut.errorMessage.includes('滑块'));\n"
                 + "})().catch((err) => { console.error(err); process.exit(1); });\n";
         runNodeHarness(harness, scriptDefault, scriptSecondOpen);
+
+        // Also assert parser returns null when H5 yields empty tracks after all candidates fail -> caller falls back to local tracks!
+        assertNull(ExpressCainiaoTimelineParser.parse(
+                "{\"extractionSource\":\"none\",\"tracks\":[]}", jtOwner, app));
     }
 }

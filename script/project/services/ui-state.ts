@@ -158,6 +158,7 @@ export function sameForegroundShipmentProjection(left: Shipment, right: Shipment
     left.identity.projectedWaybill === right.identity.projectedWaybill &&
     displayWaybill(left) === displayWaybill(right) &&
     left.timeline.semantic === right.timeline.semantic &&
+    left.timeline.statusEventAtMs === right.timeline.statusEventAtMs &&
     left.timeline.latestTimeText === right.timeline.latestTimeText &&
     left.timeline.latestDetail === right.timeline.latestDetail &&
     leftHeadline?.timeText === rightHeadline?.timeText &&
@@ -230,6 +231,7 @@ export function sameShipmentRowPresentation(left: Shipment, right: Shipment): bo
     left.identity.projectedWaybill === right.identity.projectedWaybill &&
     displayWaybill(left) === displayWaybill(right) &&
     left.timeline.semantic === right.timeline.semantic &&
+    left.timeline.statusEventAtMs === right.timeline.statusEventAtMs &&
     left.timeline.latestTimeText === right.timeline.latestTimeText &&
     left.timeline.latestDetail === right.timeline.latestDetail &&
     leftHeadline?.timeText === rightHeadline?.timeText &&

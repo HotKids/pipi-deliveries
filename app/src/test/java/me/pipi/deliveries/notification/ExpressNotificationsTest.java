@@ -337,4 +337,62 @@ public final class ExpressNotificationsTest {
                 posted.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
                         .replace("\u200B", ""));
     }
+
+    @Test
+    @Config(qualifiers = "notnight")
+    public void groupedNotificationsReconcileSummaryAndOmitChildColorOnlyOnSdk37Plus() {
+        Context context = RuntimeEnvironment.getApplication();
+        Shadows.shadowOf((Application) context)
+                .grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        manager.cancelAll();
+
+        ExpressItem first = new ExpressItem(101L, "", "SYNTHYTO0000101", "YTO", "圆通速递",
+                StatusSemantic.PICKED, StatusSemantic.PICKED.label,
+                "【义乌市】圆通营业点已揽收", "2026-12-02 14:00:00", "[]", "", "INTERFACE5", "");
+        ExpressItem second = new ExpressItem(102L, "", "SYNTHSTO0000102", "STO", "申通快递",
+                StatusSemantic.TRANSIT, StatusSemantic.TRANSIT.label,
+                "【杭州市】快件已发往上海转运中心", "2026-12-02 15:00:00", "[]", "", "INTERFACE5", "");
+
+        // 1) Single active ordinary notification (< 2): grouped with GROUP_ALERT_CHILDREN, keeps accent color on SDK 31, NO summary posted!
+        assertTrue(ExpressNotifications.post(context, first));
+        Notification n1 = Shadows.shadowOf(manager).getNotification(101);
+        org.junit.Assert.assertNotNull(n1);
+        assertEquals(ExpressNotifications.STATUS_GROUP_KEY, n1.getGroup());
+        assertEquals(Notification.GROUP_ALERT_CHILDREN, n1.getGroupAlertBehavior());
+        assertTrue("SDK < 37 keeps status accent color", n1.color != 0);
+        assertNull("Single active notification must not post group summary",
+                Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+
+        // 2) Second active ordinary notification (>= 2): posts explicit GROUP_SUMMARY notification!
+        assertTrue(ExpressNotifications.post(context, second));
+        Notification summary = Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
+        org.junit.Assert.assertNotNull("2+ active notifications must reconcile STATUS_SUMMARY_ID", summary);
+        assertEquals(ExpressNotifications.STATUS_GROUP_KEY, summary.getGroup());
+        assertTrue((summary.flags & Notification.FLAG_GROUP_SUMMARY) != 0);
+        assertEquals(Notification.GROUP_ALERT_CHILDREN, summary.getGroupAlertBehavior());
+        assertEquals(0, summary.color);
+
+        // 3) Cancelling one child leaves < 2 active -> cancels STATUS_SUMMARY_ID!
+        ExpressNotifications.cancel(context, 101L);
+        assertNull("Summary must be cancelled once fewer than 2 children remain",
+                Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+
+        // 4) On SDK >= 37, ordinary express notifications omit setColor(accent) so summary.color == child.color == 0!
+        int savedSdk = android.os.Build.VERSION.SDK_INT;
+        try {
+            org.robolectric.util.ReflectionHelpers.setStaticField(
+                    android.os.Build.VERSION.class, "SDK_INT", 37);
+            assertTrue(ExpressNotifications.post(context, first));
+            Notification n1Sdk37 = Shadows.shadowOf(manager).getNotification(101);
+            org.junit.Assert.assertNotNull(n1Sdk37);
+            assertEquals("SDK >= 37 omits setColor so LEFT_ICON_APPLICATOR keeps courier largeIcon on left",
+                    0, n1Sdk37.color);
+            org.junit.Assert.assertNotNull("Summary re-appears when 2nd child is re-posted on SDK 37",
+                    Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+        } finally {
+            org.robolectric.util.ReflectionHelpers.setStaticField(
+                    android.os.Build.VERSION.class, "SDK_INT", savedSdk);
+        }
+    }
 }

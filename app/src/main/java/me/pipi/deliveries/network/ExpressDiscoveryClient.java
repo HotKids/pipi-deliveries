@@ -332,10 +332,14 @@ public final class ExpressDiscoveryClient {
             String normalizedWaybill = normalize(row.waybill);
             Set<String> observed = syncedWaybillsByGeneration.get(generation);
             boolean observedThisRound = observed != null && observed.contains(normalizedWaybill);
-            boolean emptyManualPull = userPull && listUnavailable
-                    && row.latestDetail.trim().isEmpty()
-                    && ExpressTimeline.parse(row.tracksJson, "", "").isEmpty();
-            if (!observedThisRound && !emptyManualPull) continue;
+            boolean missingRealHeadline = ExpressStatusNormalizer.isHeadlinePlaceholder(
+                    ExpressTimeline.displayHeadline(row), row.semantic);
+            boolean activeRow = row.semantic != StatusSemantic.COMPLETED
+                    && row.semantic != StatusSemantic.CANCELLED;
+            boolean omittedNeedsSupplement = !listUnavailable && !observedThisRound && activeRow
+                    && (missingRealHeadline || repository.cainiaoHasTrajectoryGap(row));
+            boolean unavailableNeedsHeadline = listUnavailable && activeRow && missingRealHeadline;
+            if (!observedThisRound && !omittedNeedsSupplement && !unavailableNeedsHeadline) continue;
             if (seenRowIds.add(row.rowId)) {
                 targets.add(new CainiaoSupplementTarget(row.rowId, normalizedWaybill, generation));
             }
@@ -437,11 +441,15 @@ public final class ExpressDiscoveryClient {
                 repository.recordCainiaoSupplementResult(claim, "no_result", writeNow);
                 continue;
             }
-            repository.recordCainiaoSupplementResult(claim, "success", writeNow);
-            supplemented++;
-            if (network != null) network[1]++;
-            boolean realTimeline = Kuaidi100TimelinePolicy.hasRealTracking(detailed);
             ExpressItem persisted = repository.findByWaybill(waybill, "interface5");
+            boolean stillLagging = persisted != null && repository.cainiaoHasTrajectoryGap(persisted);
+            repository.recordCainiaoSupplementResult(
+                    claim, stillLagging ? "no_result" : "success", writeNow);
+            if (!stillLagging) {
+                supplemented++;
+                if (network != null) network[1]++;
+            }
+            boolean realTimeline = Kuaidi100TimelinePolicy.hasRealTracking(detailed);
             if (!ExpressStatusNormalizer.isProviderErrorDetail(detailed.latestDetail)
                     && persisted != null
                     && (!realTimeline

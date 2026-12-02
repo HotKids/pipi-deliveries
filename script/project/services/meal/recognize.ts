@@ -5,6 +5,7 @@ import {
   contentBrand,
   genericBrandNameForText,
   inferBrandFromCode,
+  isValidUnlistedBrandName,
   normalizePickupText,
   onlineBrand,
   parseLuckinDraft,
@@ -42,7 +43,10 @@ function productTitle(value: string): string {
 function modelText(fields: Record<string, unknown>, key: string, limit = 512) {
   const field = fields[key];
   const value = typeof field === "string" ? field.trim() : "";
-  return value.length <= limit && !/[\u0000-\u001f\u007f]/u.test(value) ? value : "";
+  const forbiddenControl = key === "brandContext" || key === "productSpec"
+    ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u
+    : /[\u0000-\u001f\u007f]/u;
+  return value.length <= limit && !forbiddenControl.test(value) ? value : "";
 }
 
 function onlineMetadata(fields: Record<string, unknown>): Pick<MealPayload, "waitTime" | "totalAmount" | "itemCount"> {
@@ -68,6 +72,7 @@ function resolveRedemptionBrand(
   candidates?: readonly Candidate[],
 ) {
   const rawBrand = model ? modelText(model, "brand", 256) : "";
+  const brandContext = model ? modelText(model, "brandContext", 4096) : "";
   const product = model ? modelText(model, "productName") : "";
   const merchant = model ? modelText(model, "merchantName") : "";
   if (model) {
@@ -75,7 +80,7 @@ function resolveRedemptionBrand(
     if (explicit) return explicit.redemption ? explicit : undefined;
   }
   const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
-  const lines = [rawBrand, merchant, product, ...candidateLines].filter(Boolean);
+  const lines = [rawBrand, brandContext, merchant, product, ...candidateLines].filter(Boolean);
   if (!lines.length) return undefined;
   const identity = redemptionIdentity(runtime, lines.join("\n"));
   if (!identity?.redemption) return undefined;
@@ -97,7 +102,7 @@ function resolveOnlineBrand(
   candidates?: readonly Candidate[],
 ) {
   const rawBrand = modelText(fields, "brand", 256);
-  const brandContext = modelText(fields, "brandContext");
+  const brandContext = modelText(fields, "brandContext", 4096);
   const merchant = modelText(fields, "merchantName");
   const product = modelText(fields, "productName");
   const spec = modelText(fields, "productSpec");
@@ -131,8 +136,8 @@ function hasRedemptionBrandCues(
   const brand = resolveRedemptionBrand(runtime, model, candidates);
   if (!brand?.redemption) return false;
   const fieldLines = model
-    ? ["brand", "merchantName", "productName", "productSpec", "waitTime", "status"]
-        .map(key => modelText(model, key))
+    ? ["brand", "brandContext", "merchantName", "productName", "productSpec", "waitTime", "status"]
+        .map(key => modelText(model, key, key === "brandContext" ? 4096 : 512))
         .filter(Boolean)
     : [];
   const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
@@ -173,9 +178,10 @@ export function mealFromModel(
   const product = modelText(fields, "productName");
   const spec = modelText(fields, "productSpec");
   const brand = resolveOnlineBrand(rules.parsed, fields, candidates);
+  const preservedUnlisted = isValidUnlistedBrandName(rules.parsed, name) ? name : "";
   const payload: MealPayload = {
     brandId: brand?.id ?? rules.parsed.genericBrandId,
-    brandName: brand?.name ?? (name || genericBrandNameForText(rules.parsed, product, spec)),
+    brandName: brand?.name ?? (preservedUnlisted || genericBrandNameForText(rules.parsed, product, spec)),
     code, merchantName: chineseParentheses(cleanMerchant(merchant, rules.parsed)),
     productName: productTitle(product), createdAt: capturedAt, expiresAt: capturedAt + rules.parsed.ttlSeconds * 1000,
     ...onlineMetadata(fields),

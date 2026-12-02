@@ -26,8 +26,13 @@ function chinaNoonMs(dateText: string): number {
   return parsed;
 }
 
-test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1 + I15-1 + I15-2 + §3 #6 + §3 #7 + N-4 + N-5 + N-20: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 57 shared parity cases", () => {
-  assert.equal(fixture.cases.length, 57);
+test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1 + I15-1 + I15-2 + §3 #6 + §3 #7 + N-4 + N-5 + N-20 + 4.9 + E-1 + E-2: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 65 shared parity cases", () => {
+  assert.equal(fixture.cases.length, 65);
+  // I-9 architectural boundary: displayDeliveryEstimate() formats stored canonical 预计...送达[。]? values;
+  // raw provider track prose with leading station context, multi-sentence 。/\n separators, or trailing
+  // service/caveat suffixes after 送达 must first pass through normalizeParcelDeliveryEstimate(), and
+  // returns "" if passed unextracted to displayDeliveryEstimate(). Assert both on every case with zero skips.
+  const standaloneForecastRe = /^预计[^\r\n。；;]+送达。?$/u;
   for (const entry of fixture.cases) {
     const observedAt = chinaNoonMs(entry.observedDate);
     const now = chinaNoonMs(entry.nowDate);
@@ -37,13 +42,12 @@ test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1 + I15-1 + I15-2 + �
       entry.expectedDynamic,
       `normalize+display parity case ${entry.id} (${entry.raw})`,
     );
-    if (entry.raw.startsWith("预计") && !entry.raw.includes("。") && !entry.raw.includes("\n")) {
-      assert.equal(
-        displayDeliveryEstimate(entry.raw, observedAt, now),
-        entry.expectedDynamic,
-        `parity case ${entry.id} (${entry.raw})`,
-      );
-    }
+    const expectedDirect = standaloneForecastRe.test(entry.raw) ? entry.expectedDynamic : "";
+    assert.equal(
+      displayDeliveryEstimate(entry.raw, observedAt, now),
+      expectedDirect,
+      `direct display parity case ${entry.id} (${entry.raw})`,
+    );
   }
 });
 
@@ -126,6 +130,7 @@ test("[L-2]: comma-separated multi-预计 evaluates subsequent 预计...送达 w
     "预计3天送达，万一12月2日前未送达请联系客服", // cjk-spacing-raw
     "预计 48 小时内送达，力争明天送达",
     "预计48小时内送达，力争明天送达", // cjk-spacing-raw
+    // 2026-12-02 Popup 2 A4 (owner confirmed, D-4): post-comma 如期 without explicit 最晚/最迟/最快 or 预计 stays hidden
     "预计3-5日送达，如期12月1日送达", // cjk-spacing-raw
     "预计12月1日发货，12月3日送达", // cjk-spacing-raw
     "预计3天内处理，详询客服13800138000或0755-88888888送达", // cjk-spacing-raw

@@ -48,13 +48,59 @@ const SMART_STACK_MAX_WIDTH = 198;
 const SMART_STACK_ART_COLUMN_WIDTH = 58;
 const SMART_STACK_ART_WIDTH = 68;
 const SMART_STACK_ART_GAP = 4.6;
-const SMART_STACK_ROW_GAP = 11;
 const SMART_STACK_TRAILING_INSET = 10;
 const SMART_STACK_CODE_FONT = 29;
 const SMART_STACK_CODE_HEIGHT = 32;
-// The larger SF digits leave more leading above their visible glyphs than CJK glyphs or the title row.
-const SMART_STACK_DIVIDER_INK_OFFSET = 1.5;
-const SMART_STACK_CJK_DIVIDER_INK_OFFSET = 0.5;
+
+const SMART_STACK_TITLE_METRICS = {
+  lineHeight: 22.4,
+  topBlank: 3.696,
+  inkHeight: 15.056,
+  bottomBlank: 3.648,
+} as const;
+
+const SMART_STACK_ASCII_CODE_METRICS = {
+  lineHeight: 34.154,
+  topBlank: 7.307,
+  inkHeight: 21.028,
+  bottomBlank: 5.819,
+} as const;
+
+const SMART_STACK_CJK_CODE_METRICS = {
+  lineHeight: 40.6,
+  topBlank: 6.699,
+  inkHeight: 27.173,
+  bottomBlank: 6.728,
+} as const;
+
+/**
+ * Computes the Watch small-card vertical layout tokens and resulting 4 optical whitespace bands
+ * (`topMargin : titleToDotsGap : dotsToCodeGap : bottomMargin`), strictly enforcing `3 : 2 : 2 : 3`.
+ */
+export function computeSmartStackVerticalBands(hasCjkPickupCode: boolean, cardHeight = PIPI_CARD.artHeight * (SMART_STACK_ART_WIDTH / PIPI_CARD.artWidth)) {
+  const title = SMART_STACK_TITLE_METRICS;
+  const code = hasCjkPickupCode ? SMART_STACK_CJK_CODE_METRICS : SMART_STACK_ASCII_CODE_METRICS;
+  const dotDiameter = PIPI_CARD.dotDiameter;
+  const totalWhitespace = cardHeight - (title.inkHeight + dotDiameter + code.inkHeight);
+  const topMargin = totalWhitespace * 0.3;
+  const titleToDotsGap = totalWhitespace * 0.2;
+  const dotsToCodeGap = totalWhitespace * 0.2;
+  const bottomMargin = totalWhitespace * 0.3;
+  const rowGap = titleToDotsGap + dotsToCodeGap + dotDiameter - title.bottomBlank - code.topBlank;
+  const dividerInkOffset = titleToDotsGap - title.bottomBlank - (rowGap - dotDiameter) / 2;
+  const vstackHeight = title.lineHeight + rowGap + code.lineHeight;
+  const textOffsetY = topMargin - title.topBlank - (cardHeight - vstackHeight) / 2;
+  return {
+    cardHeight,
+    topMargin,
+    titleToDotsGap,
+    dotsToCodeGap,
+    bottomMargin,
+    rowGap,
+    dividerInkOffset,
+    textOffsetY,
+  };
+}
 
 export function parcelActivityImage(path?: string): UIImage | null {
   if (!path) return null;
@@ -134,7 +180,7 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
   const contentWidth = (card.width - card.textLeft) * scale;
   const assets = parcelCardArtwork(data);
   const palette = pickupCardPalette(data);
-  const appearance = pickupCardAppearance(palette, lockScreenStyle);
+  const appearance = pickupCardAppearance(palette, expanded ? "black" : lockScreenStyle);
   const mealPath = (file?: { path: string; name: string }) => file &&
     (lockScreen || expanded ? `${imageRoot}/${file.name}` : `${Script.directory}/assets/${file.path}`);
   const mealImagePath = isMeal ? mealPath(assets.meal) : undefined;
@@ -143,7 +189,7 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
   const gradientRightRgb = Number.parseInt(palette.gradient[1].replace(/^#/, ""), 16);
   const darkSurface = rgbLuminance(gradientRightRgb) < 0.2;
   const resolvedCodeColor = expanded
-    ? legibleCodeOnDark(appearance.code, 0x000000)
+    ? legibleCodeOnDark(palette.code, 0x000000)
     : lockScreen && lockScreenStyle !== "white" && lockScreenStyle !== "black" && darkSurface
       ? legibleCodeOnDark(appearance.code, gradientRightRgb)
       : appearance.code;
@@ -399,7 +445,7 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
   const watchStickerImage = isMeal
     ? (!artwork && mealStickerWatchPath && FileManager.isFileSync(mealStickerWatchPath)
       ? { filePath: mealStickerWatchPath }
-      : stickerImage)
+      : undefined)
     : stickerImage;
   const watchBoxFile = hasWatchBox ? watchBoxPath : lockScreenBoxPath;
   const watchArtworkImage = isMeal
@@ -407,9 +453,10 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
     : (watchBoxFile ? { filePath: watchBoxFile } : artworkImage);
   const watchContentWidth = SMART_STACK_MAX_WIDTH - SMART_STACK_ART_COLUMN_WIDTH - SMART_STACK_ART_GAP -
     SMART_STACK_TRAILING_INSET;
-  const watchDividerInkOffset = /[\u3400-\u9fff]/u.test(pickupCode ?? "")
-    ? SMART_STACK_CJK_DIVIDER_INK_OFFSET
-    : SMART_STACK_DIVIDER_INK_OFFSET;
+  const watchVerticalBands = computeSmartStackVerticalBands(/[\u3400-\u9fff]/u.test(pickupCode ?? ""), watchArtFrame.height);
+  const watchRowGap = watchVerticalBands.rowGap;
+  const watchDividerInkOffset = watchVerticalBands.dividerInkOffset;
+  const watchTextOffsetY = watchVerticalBands.textOffsetY;
   const smartStack = (
     <HStack spacing={SMART_STACK_ART_GAP} padding={{ trailing: SMART_STACK_TRAILING_INSET }}
       frame={{ minWidth: 0, maxWidth: "infinity", maxHeight: "infinity" }}
@@ -424,9 +471,10 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
           </ZStack>
         ) }} />
       <VStack alignment="leading" spacing={0}
-        frame={{ minWidth: 0, maxWidth: "infinity", alignment: "leading" }}>
+        frame={{ minWidth: 0, maxWidth: "infinity", alignment: "leading" }}
+        offset={{ x: 0, y: watchTextOffsetY }}>
         <Text font={16} fontWeight="bold" foregroundStyle={PICKUP_CARD_FOREGROUND.titleColor} lineLimit={1} minScaleFactor={0.7}>{formatCjkSpacing(data.title)}</Text>
-        <HStack spacing={0} frame={{ minHeight: SMART_STACK_ROW_GAP, maxHeight: SMART_STACK_ROW_GAP, maxWidth: "infinity" }}
+        <HStack spacing={0} frame={{ minHeight: watchRowGap, maxHeight: watchRowGap, maxWidth: "infinity" }}
           offset={{ x: 0, y: watchDividerInkOffset }}>
           {dividerDots(watchContentWidth, 1)}
         </HStack>

@@ -2,7 +2,7 @@ import { asPlainObject, isPlainObject } from "../value-guards";
 import type { RecognitionConfig, Protocol } from "./settings";
 
 const FAMILIES = {
-  pickup: ["brand", "pickupCode", "productName", "merchantName", "productSpec", "waitTime", "itemCount", "totalAmount"],
+  pickup: ["brand", "brandContext", "pickupCode", "productName", "merchantName", "productSpec", "waitTime", "itemCount", "totalAmount"],
   express: ["waybill", "pickupCode", "pickupLocation"],
   movie: ["showName", "showDate", "showStartTime", "showEndTime", "showAddress", "hallName",
     "seatInfo", "ticketCount", "ticketCode", "reservationNo", "price", "ticketStatus"],
@@ -10,7 +10,7 @@ const FAMILIES = {
   flight: ["dateRaw", "flightNo"],
 } as const;
 type Family = keyof typeof FAMILIES;
-const OPTIONAL = { pickup: ["productSpec", "waitTime", "itemCount", "totalAmount"], express: ["pickupLocation"],
+const OPTIONAL = { pickup: ["brandContext", "productSpec", "waitTime", "itemCount", "totalAmount"], express: ["pickupLocation"],
   movie: [], train: [], flight: [] };
 const REQUIRED = { pickup: [], express: ["waybill"], movie: ["showName"],
   train: ["dateRaw", "trainNo", "depStation", "arrStation"], flight: ["dateRaw", "flightNo"] };
@@ -25,6 +25,11 @@ const IMAGE_INSTRUCTION = "Extract credential fields from the attached screensho
   + "Do not output confidence scores, explanations, Markdown, or additional fields. "
   + "Return exactly one JSON object with the keys pickup, express, movie, train, and flight. "
   + "If no supported credential is present, return all five values as null. Before returning, check field ownership, required values, and that no value was invented.";
+
+const PICKUP_BRAND_CONTEXT_INSTRUCTION = "For pickup, also include optional string|null field brandContext "
+  + "with visible brand, loyalty, mini-program, or redemption headings/cues belonging to this same pickup order "
+  + "when present outside brand/merchantName/productName; never include account, contact, phone, address, order number, "
+  + "or payment data; use null when none.";
 
 function schemaObject(properties: Record<string, unknown>) {
   return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
@@ -41,7 +46,7 @@ export const recognitionSchema = schemaObject(Object.fromEntries(Object.entries(
 })));
 
 export function recognitionRequest(config: RecognitionConfig, prompt: string, image: string, lowThinking = true) {
-  const instructions = IMAGE_INSTRUCTION + "\n\n" + prompt;
+  const instructions = IMAGE_INSTRUCTION + "\n\n" + prompt + "\n\n" + PICKUP_BRAND_CONTEXT_INSTRUCTION;
   const structured = config.outputFormat === "json_schema";
   const dataURL = "data:image/jpeg;base64," + image;
   const headers: Record<string, string> = { "Content-Type": "application/json", "Accept": "application/json" };

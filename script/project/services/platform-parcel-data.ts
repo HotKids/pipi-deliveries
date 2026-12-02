@@ -121,8 +121,8 @@ const ESTIMATE_NON_DATE_UNIT_PART =
 const ESTIMATE_NON_DATE_UNIT_NO_RI =
   "(?:天|小时|时|点|分钟|分|秒|周|个?工作日|个?自然日)";
 const ESTIMATE_DAY_RE = new RegExp(
-  `(?<rel>今天|今日|明天|明日|次日|后天|今(?=\\s*[-~～至到—–])|(?<=[-~～至到—–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
-    `|(?<![:\\d])(?:(?<ryr>\\d{4})\\s*[年/-]\\s*)?(?<rmo>\\d{1,2})\\s*月\\s*(?<rd1>\\d{1,2})\\s*[日号]?${ESTIMATE_WEEKDAY_PART}\\s*[-~～至到—–]\\s*(?<rd2>\\d{1,2})\\s*[日号]${ESTIMATE_WEEKDAY_PART}` +
+  `(?<rel>今天|今日|明天|明日|次日|后天|今(?=\\s*[-~～至到—―–])|(?<=[-~～至到—―–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
+    `|(?<![:\\d])(?:(?<ryr>\\d{4})\\s*[年/-]\\s*)?(?<rmo>\\d{1,2})\\s*月\\s*(?<rd1>\\d{1,2})\\s*[日号]?${ESTIMATE_WEEKDAY_PART}\\s*[-~～至到—―–]\\s*(?<rd2>\\d{1,2})\\s*[日号]${ESTIMATE_WEEKDAY_PART}` +
     `|(?<![:\\d])(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d])(?:\\s*[日号])?)(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
     `|(?<![:\\d])(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})`,
   "g",
@@ -198,19 +198,21 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
 }
 
 const ESTIMATE_DURATION_DAYS_RE =
-  /(?<![:\d月/-])(?:\d{1,2}\s*[-~～至到—–]\s*)?\d{1,2}\s*(?:个)?(?:天|日|号|工作日|自然日)/gu;
+  /(?<![:\d月/-])(?:\d{1,2}\s*[-~～至到—―–]\s*)?\d{1,2}\s*(?:个)?(?:天|日|号|工作日|自然日)/gu;
 const ESTIMATE_DURATION_HOURS_RE =
-  /(?<![:\d])(?:\d{1,2}\s*[-~～至到—–]\s*)?\d{1,2}\s*(?:个)?(?:小时|分钟)/gu;
+  /(?<![:\d])(?:\d{1,2}\s*[-~～至到—―–]\s*)?\d{1,2}\s*(?:个)?(?:小时|分钟)/gu;
 const ESTIMATE_TIME_OF_DAY_RE =
   /(?<!\d)(?:(?:[01]?\d|2[0-3]):[0-5]\d|24:00)(?!\d)|(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜间|今晚|明晚)?\s*(?:[01]?\d|2[0-4])\s*(?:点(?:半|\d{1,2}分)?|时\d{0,2}分?)|中午|傍晚|午夜|凌晨/gu;
 const ESTIMATE_PHONE_OR_LONG_DIGITS_RE = /(?:\d{3,4}-\d{5,}|\d{5,})/u;
 const ESTIMATE_NON_DELIVERY_ACTION_RE =
   /(?:发货|揽收|发出|出库|处理|审核|揽件|寄出|配货|打包|清关|退回|退款|售后|联系|详询|客服)/u;
-const ESTIMATE_PURE_PRE_COMMA_RESIDUE_RE = /(?:将于|于|在|内|左右|前后|前|[-~～至到—–]|\s)+/gu;
+const ESTIMATE_PURE_PRE_COMMA_RESIDUE_RE = /(?:将于|于|在|内|左右|前后|前|[-~～至到—―–]|\s)+/gu;
 const ESTIMATE_BEFORE_DISQUALIFIER_RE =
   /(?:(?:如|若|万一|超过|逾期|晚于|力争|争取|尽量|努力|原|(?:变更|改期|调整)前)\s*$|(?:如|若|万一)\s*(?:遇|未能|未按时|无法|不能|延误|延迟|受阻|超时|逾期)|(?:超过|逾期|晚于)|(?:无法|未能|不能|未按|没能|难以))/u;
 const ESTIMATE_SPAN_DISQUALIFIER_RE =
   /(?:未(?:送达|到达|抵达)|无法|未能|不能|未按|没能|难以|取消|不再|暂不|待定|未知|另行通知|力争|争取|尽量|努力|超过|逾期|晚于|万一|(?:如|若)(?!今|期|常|无意外|约|实|初|旧))/u;
+const ESTIMATE_AFTER_DISQUALIFIER_RE =
+  /^\s*(?:时间|日期)?\s*(?:已|有|暂)?\s*[:：]?\s*(?:待定|未知|取消|另行通知|不再|暂不|无法|未能|不能)/u;
 const PRIMARY_ESTIMATE_SINGLE_RE = /^预计(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?送达$/u;
 const COMPOUND_ESTIMATE_LATEST_RE =
   /^预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)$/u;
@@ -219,7 +221,7 @@ const PRIMARY_ESTIMATE_SCAN_RE =
   /预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)|预计(?<single>(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?)送达/gu;
 
 function isPureForecastPreComma(preComma: string): boolean {
-  const trimmed = preComma.replace(/(?:送达|到达|抵达)\s*$/u, "").trim();
+  const trimmed = preComma.replace(/送达\s*$/u, "").trim();
   if (
     !trimmed ||
     ESTIMATE_NON_DELIVERY_ACTION_RE.test(trimmed) ||
@@ -342,7 +344,13 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
 
 export function displayDeliveryEstimate(rawText: string, capturedAt: number, now = Date.now()): string {
   const text = rawText.replace(/。$/, "");
-  if (capturedAt <= 0 || capturedAt > now || hasConditionalEstimateClause(text)) {
+  if (
+    capturedAt <= 0 ||
+    capturedAt > now ||
+    text.length > 80 ||
+    !/^预计[^\r\n。；;]+送达$/u.test(text) ||
+    hasConditionalEstimateClause(text)
+  ) {
     return "";
   }
   if (MULTI_YUJI_SPLIT_RE.test(text)) {
@@ -368,7 +376,8 @@ export function normalizeParcelDeliveryEstimate(raw: unknown, now = Date.now()):
     const afterBoundary = cleaned.slice(end).split(/[，,。；;\r\n]/, 1)[0] ?? "";
     if (
       ESTIMATE_BEFORE_DISQUALIFIER_RE.test(beforeBoundary) ||
-      ESTIMATE_SPAN_DISQUALIFIER_RE.test(candidate + afterBoundary) ||
+      ESTIMATE_SPAN_DISQUALIFIER_RE.test(candidate) ||
+      ESTIMATE_AFTER_DISQUALIFIER_RE.test(afterBoundary) ||
       ESTIMATE_PHONE_OR_LONG_DIGITS_RE.test(candidate)
     ) {
       continue;

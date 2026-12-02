@@ -1,6 +1,6 @@
 import type { ColorStringHex } from "scripting";
 import { carrierArtworkAccent } from "./carrier-presentation";
-import { clampCapsuleBackgroundHex } from "./meal/pickup-artwork";
+import { clampCapsuleBackgroundHex, isCapsuleTooCloseToSurface } from "./meal/pickup-artwork";
 import type { ParcelActivityContent } from "./parcel-pickup";
 import { blendStatusColor, rgbLuminance } from "./status";
 
@@ -104,16 +104,32 @@ export function legibleCodeOnDark(hex: string, bgRgb = 0x000000, minContrast = 4
   return "#ffffff";
 }
 
+function parseRgb(hex: string, fallback: number): number {
+  const parsed = Number.parseInt(hex.replace(/^#/, ""), 16);
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= WHITE ? parsed : fallback;
+}
+
+function resolveMealCapsule(brandCapsule: ColorStringHex, opaqueSurfaceArgb: number): ColorStringHex | typeof NEUTRAL_CAPSULE {
+  const clampedArgb = 0xff000000 + parseRgb(brandCapsule, 0);
+  return isCapsuleTooCloseToSurface(clampedArgb, opaqueSurfaceArgb) ? NEUTRAL_CAPSULE : brandCapsule;
+}
+
 // Pipi's ExpressPickupCardPresentation.Palette uses the logo on the button and
 // code, with a 0x1F overlay and separate contrast adjustments against each surface.
 export function pickupCardPalette(card: ParcelActivityContent) {
   const meal = card.kind === "meal" ? card.mealStyle : undefined;
-  return meal ? {
-    gradient: [meal.gradientStartColor as ColorStringHex, meal.gradientEndColor as ColorStringHex] as const,
-    code: meal.codeColor as ColorStringHex,
-    capsule: clampCapsuleBackgroundHex(meal.buttonColor) as ColorStringHex,
-    capsuleForeground: "#FFFFFF" as ColorStringHex,
-  } : { ...parcelCardPalette(parcelCardArtwork(card).accent), capsuleForeground: "white" as const };
+  if (meal) {
+    const brandCapsule = clampCapsuleBackgroundHex(meal.buttonColor) as ColorStringHex;
+    const surfaceArgb = 0xff000000 + parseRgb(meal.gradientEndColor, RIGHT);
+    return {
+      gradient: [meal.gradientStartColor as ColorStringHex, meal.gradientEndColor as ColorStringHex] as const,
+      code: meal.codeColor as ColorStringHex,
+      brandCapsule,
+      capsule: resolveMealCapsule(brandCapsule, surfaceArgb),
+      capsuleForeground: "#FFFFFF" as ColorStringHex,
+    };
+  }
+  return { ...parcelCardPalette(parcelCardArtwork(card).accent), capsuleForeground: "white" as const };
 }
 
 export function pickupCardAppearance(palette: ReturnType<typeof pickupCardPalette>, style?: ParcelLockScreenStyle) {
@@ -124,14 +140,21 @@ export function pickupCardAppearance(palette: ReturnType<typeof pickupCardPalett
   const background = light ? WHITE : 0;
   const ink = light ? "#111111" : "#ffffff";
   const brandCode = palette.code === "white" ? WHITE : Number.parseInt(palette.code.slice(1), 16);
+  const brandCapsule = "brandCapsule" in palette ? palette.brandCapsule : undefined;
+  const mealSurfaceCapsule = brandCapsule ? resolveMealCapsule(brandCapsule, 0xff000000 + background) : undefined;
   return {
     ...palette,
     ...(light ? { titleColor: ink, locationColor: "#57575b", dotColor: "rgba(17,17,17,0.18)" } as const
       : PICKUP_CARD_FOREGROUND),
     background: asColor(background),
     code: contrast(brandCode, background) >= 3 ? palette.code : ink,
-    ...(light && palette.capsule === NEUTRAL_CAPSULE
-      ? { capsule: "rgba(0,0,0,0.10)", capsuleForeground: ink } as const : {}),
+    ...(mealSurfaceCapsule !== undefined
+      ? (light && mealSurfaceCapsule === NEUTRAL_CAPSULE
+        ? { capsule: "rgba(0,0,0,0.10)", capsuleForeground: ink } as const
+        : { capsule: mealSurfaceCapsule, capsuleForeground: "#FFFFFF" as ColorStringHex })
+      : light && palette.capsule === NEUTRAL_CAPSULE
+        ? { capsule: "rgba(0,0,0,0.10)", capsuleForeground: ink } as const
+        : {}),
   };
 }
 

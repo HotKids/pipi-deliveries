@@ -515,7 +515,7 @@ assert.notEqual(oct9Geisha.meals[0]?.payload.brandId, "peetscoffee");
 assert.equal(oct9Geisha.meals[0]?.payload.code, "E2040");
 assert.match(oct9Geisha.meals[0]?.artwork.artworkAsset ?? "", /^aod_static_coffee_/);
 
-// B11-1 + I11-1 + I11-7 + I12-1 + I13-1 + I14-1 + B15-1 + B15-2 + P15-8: Shared meal brand & category parity fixture (all 36 cases)
+// B11-1 + I11-1 + I11-7 + I12-1 + I13-1 + I14-1 + B15-1 + B15-2 + P15-8 + B-5 + B-6 + P-16 + I-10: Shared meal brand & category parity fixture (all 48 cases)
 const brandParityFixture = JSON.parse(
   readFileSync(new URL("./fixtures/meal-brand-parity.v1.json", import.meta.url), "utf8"),
 ) as {
@@ -526,6 +526,7 @@ const brandParityFixture = JSON.parse(
     merchant?: string;
     productSpec?: string;
     hostMiniLabel?: string;
+    supplementalText?: string;
     notes?: string;
     code: string;
     product: string;
@@ -536,13 +537,14 @@ const brandParityFixture = JSON.parse(
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 46);
+assert.equal(brandParityFixture.cases.length, 48);
 assert.deepEqual(
   rules.parsed.onlineBrandMatching.structuredFields,
   ["brandName", "brandContext", "merchantName", "productName", "productSpec"],
 );
 assert.deepEqual(rules.parsed.onlineBrandMatching.platformSupplementalSources.ios, ["candidateLines"]);
 assert.deepEqual(rules.parsed.onlineBrandMatching.unlistedNamePreservationFields, ["brandName", "merchantName"]);
+assert.equal(rules.parsed.onlineBrandMatching.evaluationSteps.length, 16);
 for (const entry of brandParityFixture.cases) {
   const rows: [string, number, number?, number?][] = [];
   let y = 40;
@@ -561,9 +563,17 @@ for (const entry of brandParityFixture.cases) {
       // N-21: Deliveries iOS has no foreground hostApp input; mini-program headers appear in screenshot candidateLines.
       rows.unshift([entry.hostMiniLabel, 12]);
     }
+    if (entry.supplementalText) {
+      let sy = y + 110;
+      for (const sLine of entry.supplementalText.split("\n")) {
+        rows.push([sLine, sy]);
+        sy += 40;
+      }
+    }
     const meal = mealFromModel(
       {
         brand: entry.modelBrand,
+        brandContext: entry.context,
         pickupCode: entry.code,
         merchantName: entry.merchant ?? "",
         productName: entry.product,
@@ -734,14 +744,23 @@ assert.equal(
   "qiudashu",
 );
 
-// B15-2: Substring "photo.JPG" keeps literal name "photo.JPG"; exact weak "JPG" yields to 瑞幸 (requires QR) and P8204 -> mstand
-const onlinePhotoJpgLiteral = mealFromModel(
+// B-11 / P-16: Image filename "photo.JPG" is rejected as an unlisted shop name so it yields to product cues (茉莉初雪 -> naixue) or weak JPG
+const onlinePhotoJpgFilename = mealFromModel(
   { brand: "photo.JPG", pickupCode: "A2052", productName: "美式咖啡" },
   now,
   rules,
 );
-assert.equal(onlinePhotoJpgLiteral?.payload.brandId, "pickup");
-assert.equal(onlinePhotoJpgLiteral?.payload.brandName, "photo.JPG");
+assert.equal(onlinePhotoJpgFilename?.payload.brandId, "jpgcoffee");
+assert.equal(onlinePhotoJpgFilename?.payload.brandName, "JPG");
+assert.equal(
+  mealFromModel(
+    { brand: "photo.JPG", pickupCode: "A2040", productName: "茉莉初雪" },
+    now,
+    rules,
+  )?.payload.brandId,
+  "naixue",
+  "B-11: filename photo.JPG in brand yields to structured product cue 茉莉初雪 -> naixue",
+);
 const onlineExactJpgStandalone = mealFromModel(
   { brand: "JPG", pickupCode: "A2052", productName: "美式咖啡" },
   now,
@@ -865,14 +884,14 @@ assert.equal(onlineEmptyBrandMerchantJpg.payload.brandId, "pickup");
 assert.equal(onlineEmptyBrandMerchantJpg.payload.brandName, "咖啡");
 assert.equal(onlineEmptyBrandMerchantJpg.payload.merchantName, "小城咖啡");
 
-for (const inlineLabel of ["啡快口令：28.春日来信", "啡快 口令：28.春日来信", "啡快　口令：28.春日来信", "啡快™ 口令：28.春日来信", "啡快TM 口令：28.春日来信"]) { // cjk-spacing-raw
+for (const inlineLabel of ["啡快口令：28.春日来信", "啡快 口令：28.春日来信", "啡快　口令：28.春日来信", "啡快\t\u00a0口令：28.春日来信", "啡快™ 口令：28.春日来信", "啡快TM\t\u00a0口令：28.春日来信"]) { // cjk-spacing-raw
   assert.equal(
     rules.parsed.local.code.labelPrefix.replaceFirst(normalizePickupText(inlineLabel), ""),
     "28.春日来信", // cjk-spacing-raw
     inlineLabel,
   );
 }
-for (const labelRow of ["啡快口令", "啡快 口令", "啡快　口令", "啡快™ 口令", "啡快TM 口令"]) { // cjk-spacing-raw
+for (const labelRow of ["啡快口令", "啡快 口令", "啡快　口令", "啡快\t\u00a0口令", "啡快™ 口令", "啡快TM\t\u00a0口令"]) { // cjk-spacing-raw
   const starbucksPage = recognizeMealText(
     candidates([
       ["订单详情", 40],
@@ -891,6 +910,57 @@ for (const labelRow of ["啡快口令", "啡快 口令", "啡快　口令", "啡
   assert.equal(starbucksPage.meals.length, 1, labelRow);
   assert.equal(starbucksPage.meals[0]?.payload.brandId, "xingbake", labelRow);
   assert.equal(starbucksPage.meals[0]?.payload.code, "28.春日来信", labelRow); // cjk-spacing-raw
+}
+
+// I-10 / Popup 2 A2: brandContext wired in iOS online recognition without needing local candidateLines
+const onlineBrandContextOnly = mealFromModel(
+  { brand: "", brandContext: "订单详情\n霸王茶姬", pickupCode: "A2045", productName: "伯牙绝弦" },
+  now,
+  rules,
+)!;
+assert.equal(onlineBrandContextOnly.payload.brandId, "bawangchaji");
+assert.equal(onlineBrandContextOnly.payload.brandName, "霸王茶姬");
+
+// P-16: Unlisted model brand is preserved over supplemental candidateLines containing another brand, whereas empty brand falls back to supplemental candidateLines
+const unlistedOverSupplementalAddress = mealFromModel(
+  { brand: "阿强糖水铺", pickupCode: "A2084", productName: "杨枝甘露" },
+  now,
+  rules,
+  candidates([["门店地址：隔壁星巴克对面", 300]]),
+)!;
+assert.equal(unlistedOverSupplementalAddress.payload.brandId, "pickup");
+assert.equal(unlistedOverSupplementalAddress.payload.brandName, "阿强糖水铺");
+
+const emptyBrandFallsBackToSupplemental = mealFromModel(
+  { brand: "", pickupCode: "A2084", productName: "美式咖啡" },
+  now,
+  rules,
+  candidates([["门店地址：隔壁星巴克对面", 300]]),
+)!;
+assert.equal(emptyBrandFallsBackToSupplemental.payload.brandId, "xingbake");
+
+// B-6: Equal-length strong keywords follow onlineBrandMatching.structuredFields order dynamically
+{
+  const rawObj = raw as Record<string, Record<string, unknown>>;
+  const reorderedRules: typeof rules = {
+    ...rules,
+    parsed: createPickupRuntime({
+      ...rawObj,
+      onlineBrandMatching: {
+        ...(rawObj.onlineBrandMatching as Record<string, unknown>),
+        structuredFields: ["brandName", "productName", "brandContext", "merchantName", "productSpec"],
+      },
+    }),
+  };
+  const tieFields = { brand: "", brandContext: "霸王茶姬", pickupCode: "A2099", productName: "古茗茶饮" };
+  assert.equal(
+    mealFromModel(tieFields, now, rules)?.payload.brandId,
+    "bawangchaji",
+    "default structuredFields puts brandContext ahead of productName for 4-char tie (霸王茶姬 vs 古茗茶饮点单/CHAGEE/GOODME)",
+  );
+  const equalLenTie = { brand: "", brandContext: "霸王茶姬", pickupCode: "A2099", productName: "茉莉奶白" };
+  assert.equal(mealFromModel(equalLenTie, now, rules)?.payload.brandId, "bawangchaji");
+  assert.equal(mealFromModel(equalLenTie, now, reorderedRules)?.payload.brandId, "molinaibai");
 }
 
 console.log("Meal pickup, QR, local outbox and cloud recovery tests passed");

@@ -228,6 +228,7 @@ for meal_cup in "$TEMP_DIR"/assets/meal-pickup/aod_static_*.png; do
   }
   WATCH_CUP_COUNT=$((WATCH_CUP_COUNT + 1))
 done
+WATCH_STICKER_COUNT=0
 for meal_sticker in "$TEMP_DIR"/assets/meal-pickup/*.png; do
   case "${meal_sticker##*/}" in
     aod_static_*|brand-*|*-frames.png|*-watch.png) continue ;;
@@ -237,7 +238,25 @@ for meal_sticker in "$TEMP_DIR"/assets/meal-pickup/*.png; do
     printf 'Missing watch meal sticker asset in package: %s\n' "${watch_sticker#$TEMP_DIR/}" >&2
     exit 1
   }
+  python3 -c '
+import struct, sys
+file = sys.argv[1]
+with open(file, "rb") as fh:
+    buf = fh.read(24)
+if len(buf) < 24 or buf[:8] != b"\x89PNG\r\n\x1a\n" or buf[12:16] != b"IHDR":
+    sys.stderr.write(f"Invalid PNG IHDR header for watch meal sticker: {file}\n")
+    sys.exit(1)
+width, height = struct.unpack(">II", buf[16:24])
+if (width, height) != (52, 52):
+    sys.stderr.write(f"Expected 52x52 watch meal sticker, got {width}x{height}: {file}\n")
+    sys.exit(1)
+' "$watch_sticker" || exit 1
+  WATCH_STICKER_COUNT=$((WATCH_STICKER_COUNT + 1))
 done
+test "$WATCH_STICKER_COUNT" -ge 34 || {
+  printf 'Expected at least 34 watch meal sticker assets in package, found %s\n' "$WATCH_STICKER_COUNT" >&2
+  exit 1
+}
 test "$WATCH_CUP_COUNT" -ge 20 || {
   printf 'Expected at least 20 watch meal pickup cup assets in package, found %s\n' "$WATCH_CUP_COUNT" >&2
   exit 1

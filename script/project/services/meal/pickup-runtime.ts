@@ -147,6 +147,8 @@ export interface PickupRuntime {
     readonly structuredFields: readonly string[]
     readonly platformSupplementalSources: Readonly<Record<string, readonly string[]>>
     readonly unlistedNamePreservationFields: readonly string[]
+    readonly unlistedInvalidBrand: PickupPattern
+    readonly evaluationSteps: readonly string[]
   }
   readonly falsePositiveGuards: readonly string[]
   readonly codeBrandRules: readonly PickupCodeBrandRule[]
@@ -283,27 +285,64 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
   const weakBrandKeywords = root.weakBrandKeywords !== undefined
     ? new Set(stringsAt(objectField(root, "weakBrandKeywords"), "words").map((word) => word.trim().toLowerCase()))
     : new Set<string>()
+  // Live formal Worker currently serves rev 6 until formal promotion; when onlineBrandMatching is
+  // present (rev 7/8+), parse every field strictly from the signed runtime table.
   const onlineMatchingSource = root.onlineBrandMatching !== undefined
     ? objectField(root, "onlineBrandMatching")
     : null
-  const onlineSupplementalSource = onlineMatchingSource?.platformSupplementalSources !== undefined
+  const onlineSupplementalSource = onlineMatchingSource
     ? objectField(onlineMatchingSource, "platformSupplementalSources")
     : null
-  const onlineBrandMatching = {
-    structuredFields: onlineMatchingSource?.structuredFields !== undefined
-      ? stringsAt(onlineMatchingSource, "structuredFields")
-      : ["brandName", "brandContext", "merchantName", "productName", "productSpec"],
-    platformSupplementalSources: onlineSupplementalSource
-      ? Object.fromEntries(
-          Object.keys(onlineSupplementalSource).map((key) => [
+  const onlineBrandMatching = onlineMatchingSource
+    ? {
+        structuredFields: stringsAt(onlineMatchingSource, "structuredFields"),
+        platformSupplementalSources: Object.fromEntries(
+          Object.keys(onlineSupplementalSource!).map((key) => [
             key,
-            stringsAt(onlineSupplementalSource, key),
+            stringsAt(onlineSupplementalSource!, key),
           ]),
-        )
-      : { pipi: ["rawText", "hostApp"], ios: ["candidateLines"], bot: [] },
-    unlistedNamePreservationFields: onlineMatchingSource?.unlistedNamePreservationFields !== undefined
-      ? stringsAt(onlineMatchingSource, "unlistedNamePreservationFields")
-      : ["brandName", "merchantName"],
+        ),
+        unlistedNamePreservationFields: stringsAt(onlineMatchingSource, "unlistedNamePreservationFields"),
+        unlistedInvalidBrand: requiredPattern(
+          onlineMatchingSource,
+          "unlistedInvalidBrandRegex",
+          "onlineBrandMatching",
+        ),
+        evaluationSteps: stringsAt(onlineMatchingSource, "evaluationSteps"),
+      }
+    : {
+        structuredFields: ["brandName", "brandContext", "merchantName", "productName", "productSpec"],
+        platformSupplementalSources: { pipi: ["rawText", "hostApp"], ios: ["candidateLines"], bot: ["codePrefix", "productLogoText"] },
+        unlistedNamePreservationFields: ["brandName", "merchantName"],
+        unlistedInvalidBrand: pattern(
+          "^(?:[^\\r\\n]+\\.(?:jpe?g|png|webp|heic|heif|gif|bmp|avif|tiff?)|取餐码|取餐号|取餐号码|取单号|取单码|取杯码|凭证码|口令|取餐口令|咖啡|奶茶|外卖|堂食|自取|到店自取|订单详情)$",
+          "onlineBrandMatching.unlistedInvalidBrandRegex",
+        ),
+        evaluationSteps: [
+          "explicit_brand_name",
+          "structured_trademark_words",
+          "structured_loyalty_cue_words",
+          "structured_strong_keywords",
+          "preserve_unlisted_brand_name",
+          "structured_product_cue_words",
+          "supplemental_trademark_words",
+          "supplemental_loyalty_cue_words",
+          "supplemental_strong_keywords",
+          "supplemental_product_cue_words",
+          "platform_redemption_or_host",
+          "code_prefix_fallback",
+          "product_logo_fallback",
+          "preserve_unlisted_merchant_name",
+          "explicit_weak_brand_name",
+          "weak_brand_keywords",
+        ],
+      }
+  if (
+    onlineBrandMatching.structuredFields.length === 0 ||
+    onlineBrandMatching.unlistedNamePreservationFields.length === 0 ||
+    onlineBrandMatching.evaluationSteps.length === 0
+  ) {
+    throw new Error("Invalid pickup runtime onlineBrandMatching specification")
   }
   const falsePositiveGuards = stringsAt(
     objectField(root, "brandFalsePositiveGuards"),

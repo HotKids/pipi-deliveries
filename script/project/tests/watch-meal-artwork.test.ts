@@ -328,7 +328,16 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
   assert.deepEqual(lockAndWatch.watchArtworkImage, { filePath: watchCup }, "Apple Watch Smart Stack uses 100×117 -watch.png");
   assert.deepEqual(lockAndWatch.stickerImage, { filePath: sticker }, "iPhone Lock Screen keeps 256×256 sticker");
   assert.deepEqual(lockAndWatch.watchStickerImage, { filePath: watchSticker }, "Apple Watch Smart Stack uses 52×52 -watch.png sticker");
-  assert.equal(lockAndWatch.watchDividerInkOffset, 0.5, "CJK meal pickup codes use 0.5pt divider ink offset");
+  assert.ok(Math.abs(lockAndWatch.watchDividerInkOffset - 1.5255) < 0.01, "CJK meal pickup codes use derived 3:2:2:3 divider ink offset");
+
+  // 1b) I-1 (W-1): `-watch.png` sticker is MISSING in App Group while 256×256 `.png` sticker EXISTS:
+  //     - Smart Stack MUST set `watchStickerImage = undefined` (no badge, NEVER falling back to 256×256 `stickerImage`)!
+  //     - iPhone Lock Screen STILL renders 256×256 `stickerImage`!
+  existingFiles.delete(watchSticker);
+  const missingWatchSticker = evaluateCard({ data: mealData, imageRoot, width: 365, lockScreen: true });
+  assert.deepEqual(missingWatchSticker.stickerImage, { filePath: sticker }, "iPhone Lock Screen still renders 256×256 sticker");
+  assert.equal(missingWatchSticker.watchStickerImage, undefined, "Watch small card renders no sticker when -watch.png is missing");
+  existingFiles.add(watchSticker);
 
   // 2) `-watch.png` is MISSING in App Group while 300×351 `.png` EXISTS:
   //    - Smart Stack MUST set `watchArtworkImage = undefined` so it falls back to `artworkSymbol` ("fork.knife")
@@ -659,4 +668,91 @@ test("[L-3]: copyFileSync throwing specifically on -watch.png never blocks iPhon
   await host.setParcelLockScreenStyle("black");
   assert.equal(watchCopyAttempts, 4);
   assert.equal(updateCalls, 1, "LiveActivity.update executes once even when copying -watch.png throws");
+});
+
+test("I-1 & I-2: Watch small card keeps 68pt cup / 58pt column, verifies 52×52 watch stickers, and proves 3 : 2 : 2 : 3 vertical whitespace bands", () => {
+  const mealAssetDir = new URL("../assets/meal-pickup/", import.meta.url);
+  const files = readdirSync(mealAssetDir);
+  const stickerFiles = files.filter(
+    (name) =>
+      name.endsWith(".png") &&
+      !name.startsWith("aod_static_") &&
+      !name.startsWith("brand-") &&
+      !name.endsWith("-frames.png") &&
+      !name.endsWith("-watch.png"),
+  );
+  assert.ok(stickerFiles.length >= 34, `expected at least 34 meal stickers, got ${stickerFiles.length}`);
+  for (const stickerName of stickerFiles) {
+    const watchStickerName = stickerName.replace(/\.png$/, "-watch.png");
+    const [width, height] = readPngDimensions(readFileSync(new URL(watchStickerName, mealAssetDir)));
+    assert.deepEqual([width, height], [52, 52], `${watchStickerName} must be exact 52×52`);
+  }
+
+  const cardSource = readFileSync(new URL("../components/ParcelLiveActivityCard.tsx", import.meta.url), "utf8");
+  assert.match(cardSource, /const SMART_STACK_ART_COLUMN_WIDTH = 58;/, "keeps 58pt Watch left column width");
+  assert.match(cardSource, /const SMART_STACK_ART_WIDTH = 68;/, "keeps 68pt Watch cup width");
+
+  const constBlockStart = cardSource.indexOf("export const PIPI_CARD = {");
+  const helperEnd = cardSource.indexOf("export type ParcelLiveActivityCardProps");
+  const helperJs = stripTypeScriptTypes(cardSource.slice(constBlockStart, helperEnd).replace(/^export /gm, ""), {
+    mode: "transform",
+  });
+  const { PIPI_CARD, computeSmartStackVerticalBands } = Function(
+    "UIImage",
+    `${helperJs}\nreturn { PIPI_CARD, computeSmartStackVerticalBands };`,
+  )({ fromFile: () => null }) as {
+    PIPI_CARD: { artWidth: number; artHeight: number; dotDiameter: number };
+    computeSmartStackVerticalBands: (hasCjkPickupCode: boolean, cardHeight?: number) => {
+      cardHeight: number;
+      topMargin: number;
+      titleToDotsGap: number;
+      dotsToCodeGap: number;
+      bottomMargin: number;
+      rowGap: number;
+      dividerInkOffset: number;
+      textOffsetY: number;
+    };
+  };
+
+  const asciiBands = computeSmartStackVerticalBands(false);
+  assert.ok(Math.abs(asciiBands.cardHeight - 79.56) < 1e-6);
+  // Prove exact 3 : 2 : 2 : 3 ratio on ASCII meal pickup codes (12.23pt : 8.16pt : 8.16pt : 12.23pt):
+  const asciiUnit = (asciiBands.topMargin + asciiBands.titleToDotsGap + asciiBands.dotsToCodeGap + asciiBands.bottomMargin) / 10;
+  assert.ok(Math.abs(asciiBands.topMargin - 3 * asciiUnit) < 1e-9);
+  assert.ok(Math.abs(asciiBands.titleToDotsGap - 2 * asciiUnit) < 1e-9);
+  assert.ok(Math.abs(asciiBands.dotsToCodeGap - 2 * asciiUnit) < 1e-9);
+  assert.ok(Math.abs(asciiBands.bottomMargin - 3 * asciiUnit) < 1e-9);
+  assert.ok(Math.abs(asciiBands.topMargin - 12.2328) < 1e-3);
+  assert.ok(Math.abs(asciiBands.titleToDotsGap - 8.1552) < 1e-3);
+  assert.ok(Math.abs(asciiBands.dotsToCodeGap - 8.1552) < 1e-3);
+  assert.ok(Math.abs(asciiBands.bottomMargin - 12.2328) < 1e-3);
+
+  // Also verify from independent geometry reconstruction (`cardHeight`, `vstackHeight`, `textOffsetY`, `rowGap`, `dividerInkOffset`):
+  const titleTopBlank = 3.696;
+  const titleInk = 15.056;
+  const titleBotBlank = 3.648;
+  const titleLineH = 22.4;
+  const asciiTopBlank = 7.307;
+  const asciiInk = 21.028;
+  const asciiBotBlank = 5.819;
+  const asciiLineH = 34.154;
+  const vstackTop = (asciiBands.cardHeight - (titleLineH + asciiBands.rowGap + asciiLineH)) / 2 + asciiBands.textOffsetY;
+  const actualTop = vstackTop + titleTopBlank;
+  const actualUpperGap = titleBotBlank + (asciiBands.rowGap - PIPI_CARD.dotDiameter) / 2 + asciiBands.dividerInkOffset;
+  const actualLowerGap = (asciiBands.rowGap - PIPI_CARD.dotDiameter) / 2 - asciiBands.dividerInkOffset + asciiTopBlank;
+  const actualBottom = asciiBands.cardHeight - (vstackTop + titleLineH + asciiBands.rowGap + asciiLineH) + asciiBotBlank;
+  assert.ok(Math.abs(actualTop / 3 - actualUpperGap / 2) < 1e-9);
+  assert.ok(Math.abs(actualUpperGap - actualLowerGap) < 1e-9);
+  assert.ok(Math.abs(actualBottom / 3 - actualLowerGap / 2) < 1e-9);
+  assert.ok(Math.abs(actualTop + titleInk + actualUpperGap + PIPI_CARD.dotDiameter + actualLowerGap + asciiInk + actualBottom - asciiBands.cardHeight) < 1e-9);
+
+  // Prove exact 3 : 2 : 2 : 3 ratio on CJK meal pickup codes too (10.39pt : 6.93pt : 6.93pt : 10.39pt):
+  const cjkBands = computeSmartStackVerticalBands(true);
+  const cjkUnit = (cjkBands.topMargin + cjkBands.titleToDotsGap + cjkBands.dotsToCodeGap + cjkBands.bottomMargin) / 10;
+  assert.ok(Math.abs(cjkBands.topMargin - 3 * cjkUnit) < 1e-9);
+  assert.ok(Math.abs(cjkBands.titleToDotsGap - 2 * cjkUnit) < 1e-9);
+  assert.ok(Math.abs(cjkBands.dotsToCodeGap - 2 * cjkUnit) < 1e-9);
+  assert.ok(Math.abs(cjkBands.bottomMargin - 3 * cjkUnit) < 1e-9);
+  assert.ok(Math.abs(cjkBands.topMargin - 10.3893) < 1e-3);
+  assert.ok(Math.abs(cjkBands.titleToDotsGap - 6.9262) < 1e-3);
 });

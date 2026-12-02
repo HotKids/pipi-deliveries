@@ -60,6 +60,7 @@ jobs:
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
+          node --version
           ./gradlew \
             :app:testStandardDebugUnitTest \
             :app:testCompatDebugUnitTest \

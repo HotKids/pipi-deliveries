@@ -288,13 +288,14 @@
       "expectedCategory": "tea"
     },
     {
-      "id": "model_substring_photo_jpg_keeps_literal_name",
+      "id": "model_filename_photo_jpg_falls_back_to_weak_jpg",
       "modelBrand": "photo.JPG",
       "code": "A2075",
       "product": "冰美式",
       "context": "订单详情\n取餐码\n备餐中",
-      "expectedBrandId": "pickup",
-      "expectedBrandName": "photo.JPG",
+      "notes": "B-11 / P-16: Image filenames like photo.JPG are rejected as unlisted brand names by unlistedInvalidBrandRegex so they fall through to weak_brand_keywords (or structured_product_cue_words when a product cue is present).",
+      "expectedBrandId": "jpgcoffee",
+      "expectedBrandName": "JPG",
       "expectedCategory": "coffee"
     },
     {
@@ -435,6 +436,27 @@
       "expectedBrandId": "xingbake",
       "expectedBrandName": "Starbucks",
       "expectedCategory": "coffee"
+    },
+    {
+      "id": "starbucks_feikuai_tab_nbsp_phrase_code",
+      "code": "28.春日来信",
+      "product": "美式咖啡",
+      "context": "订单详情\n啡快\t\u00a0口令\n备餐中",
+      "expectedBrandId": "xingbake",
+      "expectedBrandName": "Starbucks",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "model_unlisted_brand_preserved_over_supplemental_page_brand",
+      "modelBrand": "阿强糖水铺",
+      "code": "A2084",
+      "product": "杨枝甘露",
+      "context": "订单详情\n取餐码\n备餐中",
+      "supplementalText": "星巴克",
+      "notes": "P-16: Valid unlisted model brandName is preserved at Stage 2 (preserve_unlisted_brand_name) before client supplemental text (Pipi full-page rawText, iOS local OCR candidateLines, pipi-bot productLogoText) is consulted.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "阿强糖水铺",
+      "expectedCategory": "tea"
     }
   ]
 }

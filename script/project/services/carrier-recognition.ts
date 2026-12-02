@@ -56,14 +56,17 @@ export class CarrierRecognitionBudget {
   readonly syncRound: boolean;
   /** The flow this budget belongs to, written on its recognition lines (D124); diagnostics only. */
   readonly flowId?: string;
+  /** Widget pending-cloud supplement disables paid AI classification so short widget budgets never burn lifetime attempts. */
+  readonly allowPaidClassify: boolean;
 
   constructor(
     budgetMs = CARRIER_RECOGNITION_BUDGET_MS,
-    options: Readonly<{ syncRound?: boolean; flowId?: string }> = {},
+    options: Readonly<{ syncRound?: boolean; flowId?: string; allowPaidClassify?: boolean }> = {},
   ) {
     this.remainingMs = Math.max(0, Math.floor(Number(budgetMs) || 0));
     this.syncRound = options.syncRound === true;
     this.flowId = options.flowId;
+    this.allowPaidClassify = options.allowPaidClassify !== false;
   }
 
   remainingAt(now = Date.now()): number {
@@ -729,6 +732,7 @@ type RecognitionOptions = Readonly<{
   classify?: SecondLevelClassifier;
   store?: CarrierRecognitionStore;
   now?: number;
+  allowPaidClassify?: boolean;
   /**
    * The asking row's own waybill-reuse anchor, sent with the paid stage (优化 5, 2026-10-03); omitted when invalid. A
    * function is asked only right before the paid request goes out (优化 5 续「第一次识别时记下锚点，之后不变」: the row
@@ -983,6 +987,25 @@ async function runCarrierRecognition(
       retryAfterMs: 0,
       updatedAtMs: now,
     });
+  }
+
+  if (options.allowPaidClassify === false || options.budget?.allowPaidClassify === false) {
+    const displayName = offTableName({
+      waybill,
+      state: "needs_classify",
+      candidates,
+      networkFailures: cached?.networkFailures || 0,
+      retryAfterMs: 0,
+      updatedAtMs: now,
+    });
+    return {
+      normalization: null,
+      terminal: false,
+      pendingSecondLevel: true,
+      coolingDown: false,
+      ...(displayName ? { displayName } : {}),
+      ...(exhaustedBefore > 0 && !displayName ? { exhausted: true } : {}),
+    };
   }
 
   const classify = options.classify || classifyWithWorker;

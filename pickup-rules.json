@@ -3412,9 +3412,9 @@
         "asLabelWhen": "^[A-Za-z]{0,2}\\d{2,6}$"
       },
       "codeLabelOnly": {
-        "regex": "^[<＜‹〈《]?\\s*(取餐码|取餐号|取餐号码|取单码|凭证码|啡快(?:™|TM)?[ \\u3000]*口令|口令|取餐口令|已下单|制作中|派单中|订单待取餐|已完成|订单已完成|待取餐|取单号)\\s*$",
+        "regex": "^[<＜‹〈《]?\\s*(取餐码|取餐号|取餐号码|取单码|凭证码|啡快(?:™|TM)?[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*口令|口令|取餐口令|已下单|制作中|派单中|订单待取餐|已完成|订单已完成|待取餐|取单号)\\s*$",
         "skipNext": "(口令|晒|→|>|＞|复制|\\.{3}|^$|微信状态|^\\+)",
-        "freeformRegex": "^(啡快(?:™|TM)?[ \\u3000]*口令|口令|取餐口令)$",
+        "freeformRegex": "^(啡快(?:™|TM)?[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*口令|口令|取餐口令)$",
         "lookahead": 2
       },
       "codeStrip": [
@@ -3460,7 +3460,7 @@
     },
     "localHeuristics": {
       "code": {
-        "labelPrefixRegex": "^(?:(?:取餐码|取餐号|取单号|取单码|取餐口令|啡快(?:™|TM)?[ \\u3000]*口令|取杯码|凭证码))\\s*[:：#]?\\s*",
+        "labelPrefixRegex": "^(?:(?:取餐码|取餐号|取单号|取单码|取餐口令|啡快(?:™|TM)?[ \\t\\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*口令|取杯码|凭证码))\\s*[:：#]?\\s*",
         "edgePunctuationRegex": "^[#：:·.\\s“”\\\"'‘’【】\\[\\]()（）]+|[#：:·.\\s“”\\\"'‘’【】\\[\\]()（）]+$",
         "dateOrTimeRegex": "^\\d{1,4}[-/:]\\d{1,2}(?:[-/:]\\d{1,2})?$",
         "allowedRegex": "^[A-Za-z0-9\\u4e00-\\u9fff][A-Za-z0-9\\u4e00-\\u9fff·._-]*$",
@@ -3813,7 +3813,7 @@
     ]
   },
   "onlineBrandMatching": {
-    "_source": "用户 2026-12-02 §10.4 七 原话「是的判定规则应该也要统一」及弹窗 A3（结构化五栏三端统一写入签名表；Pipi 本地整页 OCR 文本与宿主包名、iOS 本地 OCR 候选行作为平台补充写入签名表并登记允许差异；§3 #8 品牌名为空且门店名为未收录店名时保留店名不被弱关键词覆盖）",
+    "_source": "用户 2026-12-02 §10.4 七 原话「是的判定规则应该也要统一」、弹窗 A3 及 0ba69e6b 审查 4.10/B-6/P-16 原话「A3 允许差异」（三端按 evaluationSteps 同一顺序逐级判定：先按 structuredFields 顺序比对强品牌证据，未命中时对有效未收录 brandName 直接保留而不被整页补充 OCR 覆盖，仅当 brandName 为空或为无效文件名/弱词/噪声时才查看各端已登记的补充来源与弱关键词）",
     "structuredFields": [
       "brandName",
       "brandContext",
@@ -3829,11 +3829,33 @@
       "ios": [
         "candidateLines"
       ],
-      "bot": []
+      "bot": [
+        "codePrefix",
+        "productLogoText"
+      ]
     },
     "unlistedNamePreservationFields": [
       "brandName",
       "merchantName"
+    ],
+    "unlistedInvalidBrandRegex": "^(?:[^\\r\\n]+\\.(?:jpe?g|png|webp|heic|heif|gif|bmp|avif|tiff?)|取餐码|取餐号|取餐号码|取单号|取单码|取杯码|凭证码|口令|取餐口令|咖啡|奶茶|外卖|堂食|自取|到店自取|订单详情)$",
+    "evaluationSteps": [
+      "explicit_brand_name",
+      "structured_trademark_words",
+      "structured_loyalty_cue_words",
+      "structured_strong_keywords",
+      "preserve_unlisted_brand_name",
+      "structured_product_cue_words",
+      "supplemental_trademark_words",
+      "supplemental_loyalty_cue_words",
+      "supplemental_strong_keywords",
+      "supplemental_product_cue_words",
+      "platform_redemption_or_host",
+      "code_prefix_fallback",
+      "product_logo_fallback",
+      "preserve_unlisted_merchant_name",
+      "explicit_weak_brand_name",
+      "weak_brand_keywords"
     ]
   },
   "cardLifecycle": {

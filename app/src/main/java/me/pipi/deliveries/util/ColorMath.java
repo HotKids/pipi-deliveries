@@ -9,6 +9,8 @@ public final class ColorMath {
      * #BCBCBC 0.5029 black). All white-ink capsules clamp above 0.4857 (cw >= 1.96).
      */
     public static final double MAX_CAPSULE_LUMINANCE = 0.4857;
+    /** Neutral translucent capsule fill shared with {@code ExpressPickupCardTokens.BUTTON_COLOR}. */
+    public static final int NEUTRAL_CARD_CAPSULE_BACKGROUND = 0x29ffffff;
 
     private ColorMath() {}
 
@@ -87,26 +89,65 @@ public final class ColorMath {
     public static int clampBackgroundForWhiteText(int backgroundColor) {
         int opaque = 0xff000000 | backgroundColor;
         if (relativeLuminance(opaque) <= MAX_CAPSULE_LUMINANCE) return opaque;
-        double lr = linear(red(opaque) / 255.0);
-        double lg = linear(green(opaque) / 255.0);
-        double lb = linear(blue(opaque) / 255.0);
-        double l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
-        double m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
-        double s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
-        double okL = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
-        double okA = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
-        double okB = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+        double[] lab = toOklab(opaque);
         double lo = 0.0;
-        double hi = okL;
+        double hi = lab[0];
         for (int step = 0; step < 32; step++) {
             double mid = (lo + hi) * 0.5;
-            if (relativeLuminance(oklabToOpaqueArgb(mid, okA, okB)) <= MAX_CAPSULE_LUMINANCE) {
+            if (relativeLuminance(oklabToOpaqueArgb(mid, lab[1], lab[2])) <= MAX_CAPSULE_LUMINANCE) {
                 lo = mid;
             } else {
                 hi = mid;
             }
         }
-        return oklabToOpaqueArgb(lo, okA, okB);
+        return oklabToOpaqueArgb(lo, lab[1], lab[2]);
+    }
+
+    public static double oklabChroma(int color) {
+        double[] lab = toOklab(0xff000000 | color);
+        return Math.hypot(lab[1], lab[2]);
+    }
+
+    public static double oklabDistance(int first, int second) {
+        double[] firstLab = toOklab(0xff000000 | first);
+        double[] secondLab = toOklab(0xff000000 | second);
+        double dL = firstLab[0] - secondLab[0];
+        double dA = firstLab[1] - secondLab[1];
+        double dB = firstLab[2] - secondLab[2];
+        return Math.sqrt(dL * dL + dA * dA + dB * dB);
+    }
+
+    /**
+     * Owner 2026-12-02 (I19-2): when a meal brand's clamped button fill has insufficient contrast
+     * and low chroma or perceptual distance against the rendered dark card surface, fall back to
+     * {@link #NEUTRAL_CARD_CAPSULE_BACKGROUND} ({@code 0x29FFFFFF}) while keeping white ink.
+     */
+    public static boolean isCapsuleTooCloseToSurface(int clampedCapsuleArgb, int opaqueSurfaceArgb) {
+        int capsule = opaque(clampedCapsuleArgb);
+        int surface = opaque(opaqueSurfaceArgb);
+        return (contrastRatio(capsule, surface) < 1.55 && oklabChroma(capsule) < 0.12)
+                || oklabDistance(capsule, surface) < 0.14;
+    }
+
+    public static int resolveCardCapsuleBackground(int rawButtonColor, int opaqueSurfaceArgb) {
+        int clamped = clampCapsuleBackground(rawButtonColor);
+        return isCapsuleTooCloseToSurface(clamped, opaqueSurfaceArgb)
+                ? NEUTRAL_CARD_CAPSULE_BACKGROUND
+                : clamped;
+    }
+
+    private static double[] toOklab(int opaqueColor) {
+        double lr = linear(red(opaqueColor) / 255.0);
+        double lg = linear(green(opaqueColor) / 255.0);
+        double lb = linear(blue(opaqueColor) / 255.0);
+        double l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+        double m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+        double s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+        return new double[]{
+                0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+        };
     }
 
     private static int oklabToOpaqueArgb(double okL, double okA, double okB) {

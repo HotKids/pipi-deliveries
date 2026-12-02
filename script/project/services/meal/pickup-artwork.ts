@@ -377,18 +377,52 @@ function alphaBlend(foreground: number, background: number): number {
 
 export const MAX_CAPSULE_LUMINANCE = 0.4857
 
-export function clampCapsuleBackground(color: number): number {
-  const opaque = 0xff000000 + (channel(color, 16) * 0x10000) + (channel(color, 8) * 0x100) + channel(color, 0)
-  if (computeLuminance(opaque) <= MAX_CAPSULE_LUMINANCE) return opaque
-  const lr = linearize(channel(opaque, 16) / 255)
-  const lg = linearize(channel(opaque, 8) / 255)
-  const lb = linearize(channel(opaque, 0) / 255)
+function srgbToOklab(color: number): readonly [number, number, number] {
+  const lr = linearize(channel(color, 16) / 255)
+  const lg = linearize(channel(color, 8) / 255)
+  const lb = linearize(channel(color, 0) / 255)
   const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb)
   const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb)
   const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb)
-  const okL = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
-  const okA = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
-  const okB = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+  ]
+}
+
+export function oklabChroma(color: number): number {
+  const [, okA, okB] = srgbToOklab(color)
+  return Math.hypot(okA, okB)
+}
+
+export function oklabDistance(first: number, second: number): number {
+  const [okL1, okA1, okB1] = srgbToOklab(first)
+  const [okL2, okA2, okB2] = srgbToOklab(second)
+  return Math.hypot(okL1 - okL2, okA1 - okA2, okB1 - okB2)
+}
+
+export function contrastRatioArgb(first: number, second: number): number {
+  const l1 = computeLuminance(first)
+  const l2 = computeLuminance(second)
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
+
+export function isCapsuleTooCloseToSurface(
+  clampedCapsuleArgb: number,
+  opaqueSurfaceArgb: number,
+): boolean {
+  return (
+    (contrastRatioArgb(clampedCapsuleArgb, opaqueSurfaceArgb) < 1.55
+      && oklabChroma(clampedCapsuleArgb) < 0.12)
+    || oklabDistance(clampedCapsuleArgb, opaqueSurfaceArgb) < 0.14
+  )
+}
+
+export function clampCapsuleBackground(color: number): number {
+  const opaque = 0xff000000 + (channel(color, 16) * 0x10000) + (channel(color, 8) * 0x100) + channel(color, 0)
+  if (computeLuminance(opaque) <= MAX_CAPSULE_LUMINANCE) return opaque
+  const [okL, okA, okB] = srgbToOklab(opaque)
   let lo = 0
   let hi = okL
   for (let step = 0; step < 32; step++) {

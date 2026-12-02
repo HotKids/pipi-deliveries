@@ -192,6 +192,27 @@ export function clearRememberedCainiaoH5BrandCodes(): void {
   }
 }
 
+export function forgetRememberedCainiaoH5BrandCode(waybill: string): void {
+  const norm = normalizeWaybillKey(waybill);
+  if (!norm) return;
+  rememberedBrandByWaybill.delete(norm);
+  const digest = waybillStorageDigest(norm);
+  if (!digest) return;
+  try {
+    if (typeof Storage === "undefined") return;
+    const existing = readStoredBrandMap();
+    if (!(digest in existing)) return;
+    delete existing[digest];
+    if (Object.keys(existing).length === 0) {
+      Storage.remove(CAINIAO_BRAND_STORAGE_KEY);
+    } else {
+      Storage.set(CAINIAO_BRAND_STORAGE_KEY, JSON.stringify(existing));
+    }
+  } catch {
+    /* best-effort cleanup */
+  }
+}
+
 export function isJtFamilyCainiaoBrand(courierCode: string, routeUrl: string): boolean {
   if (asJtBrandCode(courierCode)) return true;
   try {
@@ -213,27 +234,48 @@ function brandChainSetupCoreJavaScript(preferredBrandCode = ""): string {
         return host === "cainiao.com" || host.endsWith(".cainiao.com") ||
           host === "taobao.com" || host.endsWith(".taobao.com");
       };
-      const isRiskPayload = (payload) => {
-        if (!payload || typeof payload !== "object") return false;
+      const joinRetParts = (payload) => {
+        if (!payload || typeof payload !== "object") return cleanChain(payload);
         const parts = [];
         if (Array.isArray(payload.ret)) {
           for (const entry of payload.ret) parts.push(cleanChain(entry));
+        } else if (payload.ret) {
+          parts.push(cleanChain(payload.ret));
         }
         if (payload.data && typeof payload.data === "object") {
           parts.push(cleanChain(payload.data.errorCode));
           parts.push(cleanChain(payload.data.errorMsg));
+          parts.push(cleanChain(payload.data.errorMessage));
         }
         parts.push(cleanChain(payload.message));
-        const rawJoined = parts.join(" | ");
+        parts.push(cleanChain(payload.errorMessage));
+        return parts.join(" | ");
+      };
+      const isRiskPayload = (payload) => {
+        if (!payload || typeof payload !== "object") return false;
+        const rawJoined = joinRetParts(payload);
         const joined = rawJoined.toUpperCase();
         return joined.includes("RGV587_ERROR") ||
           joined.includes("FAIL_SYS_USER_VALIDATE") ||
           joined.includes("ANTICREEP") ||
           joined.includes("FAIL_BIZ_CROWDED") ||
-          rawJoined.includes("挤爆");
+          rawJoined.includes("挤爆") ||
+          rawJoined.includes("滑块");
+      };
+      const isTimeoutOrKeyMismatch = (payload) => {
+        if (!payload || typeof payload !== "object") return false;
+        const rawJoined = joinRetParts(payload);
+        const joined = rawJoined.toUpperCase();
+        return joined.includes("TIMEOUT") ||
+          joined.includes("TIMED_OUT") ||
+          rawJoined.includes("超时") ||
+          joined.includes("S47") ||
+          rawJoined.includes("密钥非法") ||
+          rawJoined.includes("渠道密钥");
       };
       const isNormalNonErrorResponse = (res) => {
-        if (!res || typeof res !== "object" || isRiskPayload(res)) return false;
+        if (!res || typeof res !== "object" || isRiskPayload(res) || isTimeoutOrKeyMismatch(res)) return false;
+        if (res.ret !== undefined && !Array.isArray(res.ret)) return false;
         if (Array.isArray(res.ret) && res.ret.length > 0 &&
             !res.ret.some((entry) => cleanChain(entry).toUpperCase().startsWith("SUCCESS"))) {
           return false;
@@ -243,8 +285,8 @@ function brandChainSetupCoreJavaScript(preferredBrandCode = ""): string {
         return true;
       };
       const hasNonEmptyTracks = (item) => {
-        for (const key of ["detailList", "detailInfoList", "traceList", "steps", "feed"]) {
-          if (Array.isArray(item[key])) return item[key].length > 0;
+        for (const key of ["detailList", "detailInfoList", "traceList", "transitList", "steps", "feed"]) {
+          if (Array.isArray(item[key]) && item[key].length > 0) return true;
         }
         return false;
       };
@@ -428,6 +470,17 @@ function brandChainSetupCoreJavaScript(preferredBrandCode = ""): string {
           }
           return wrapped;
         };
+        const isMtopRequestWrapped = () => Boolean(
+          window.lib && window.lib.mtop && window.lib.mtop.request &&
+          window.lib.mtop.request.__pipiBrandChainWrapped
+        );
+        const stopBrandChainObserver = () => {
+          const activeObs = window.__pipiCainiaoBrandChainObserver;
+          if (activeObs) {
+            window.__pipiCainiaoBrandChainObserver = null;
+            try { activeObs.disconnect(); } catch (_) {}
+          }
+        };
         const hookMtopObject = (mtopObj) => {
           if (!mtopObj || (typeof mtopObj !== "object" && typeof mtopObj !== "function")) return;
           if (typeof mtopObj.request === "function") {
@@ -438,9 +491,15 @@ function brandChainSetupCoreJavaScript(preferredBrandCode = ""): string {
               } catch (_) {}
             }
           }
-          if (mtopObj.__pipiMtopHooked) return;
+          if (mtopObj.__pipiMtopHooked) {
+            if (isMtopRequestWrapped()) stopBrandChainObserver();
+            return;
+          }
           const desc = Object.getOwnPropertyDescriptor(mtopObj, "request");
-          if (desc && desc.configurable === false) return;
+          if (desc && desc.configurable === false) {
+            if (isMtopRequestWrapped()) stopBrandChainObserver();
+            return;
+          }
           let currentReq = typeof mtopObj.request === "function" ? wrapRequest(mtopObj.request) : mtopObj.request;
           try {
             Object.defineProperty(mtopObj, "__pipiMtopHooked", { value: true, configurable: true });
@@ -448,9 +507,13 @@ function brandChainSetupCoreJavaScript(preferredBrandCode = ""): string {
               configurable: true,
               enumerable: true,
               get() { return currentReq; },
-              set(next) { currentReq = typeof next === "function" ? wrapRequest(next) : next; },
+              set(next) {
+                currentReq = typeof next === "function" ? wrapRequest(next) : next;
+                if (isMtopRequestWrapped()) stopBrandChainObserver();
+              },
             });
           } catch (_) {}
+          if (isMtopRequestWrapped()) stopBrandChainObserver();
         };
         const hookLibObject = (libObj) => {
           if (!libObj || (typeof libObj !== "object" && typeof libObj !== "function")) return;
@@ -492,6 +555,7 @@ function brandChainSetupCoreJavaScript(preferredBrandCode = ""): string {
               } catch (_) {}
             }
           }
+          if (isMtopRequestWrapped()) stopBrandChainObserver();
         };
         if (!window.__pipiCainiaoBrandChainInstalled) {
           window.__pipiCainiaoBrandChainInstalled = true;
@@ -500,12 +564,14 @@ function brandChainSetupCoreJavaScript(preferredBrandCode = ""): string {
             document.addEventListener("load", tryHookWindow, true);
             document.addEventListener("DOMContentLoaded", tryHookWindow, true);
           }
-          if (typeof MutationObserver === "function" && typeof document !== "undefined") {
+          if (!isMtopRequestWrapped() && typeof MutationObserver === "function" && typeof document !== "undefined") {
             const rootNode = document.documentElement || document;
             if (rootNode) {
               try {
                 const obs = new MutationObserver(() => tryHookWindow());
+                window.__pipiCainiaoBrandChainObserver = obs;
                 obs.observe(rootNode, { childList: true, subtree: true });
+                if (isMtopRequestWrapped()) stopBrandChainObserver();
               } catch (_) {}
             }
           }

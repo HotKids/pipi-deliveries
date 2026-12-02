@@ -13,9 +13,15 @@ import type { AppState, BindingSource, RefreshSummary } from "../models";
 import { replayPendingShipmentNotifications } from "./notifications";
 import { replayEnhancementUnsubscribes } from "./enhancement-unsubscribe";
 import { saveAccountAppRoutes } from "./routes";
-import { automaticBindingIdentityOf, cainiaoHasTrajectoryGap, isHomeAccountQuerySource } from "./shipment-policy";
+import {
+  automaticBindingIdentityOf,
+  cainiaoHasTrajectoryGap,
+  hasRealShipmentHeadline,
+  isHomeAccountQuerySource,
+  shouldRefreshShipmentRow,
+  signedRefreshFrozen,
+} from "./shipment-policy";
 import { loadState, loadStateSnapshot, readAppStateSnapshot, refreshStoredWatchShipments, saveCloudPddParcels, visibleShipments, type LoadedStateSnapshot } from "./storage";
-import { listHeadline } from "./status";
 import { acquireRenewingDurableRefreshLease, durableRefreshLeaseDiagnostics, recordNetworkRefreshSuccess } from "./refresh-runtime-state";
 import { requestWidgetReload } from "./widgets";
 import { refreshCarrierAuthorityIfNeeded } from "./carrier-authority";
@@ -340,15 +346,30 @@ async function runFullRefresh(
     }
     if (!accountListOnly) {
       const listUnavailable = account.succeeded === 0 && account.failed > 0;
+      const boundPhones = new Set(
+        currentState.bindings
+          .filter((binding) => binding.source === source)
+          .map((binding) => String(binding.phone || "").replace(/\D/g, ""))
+          .filter(Boolean),
+      );
       const gapNow = Date.now();
       for (const shipment of currentState.shipments) {
         if (!isHomeAccountQuerySource(shipment) || !isCainiaoAutomaticShipment(shipment)) continue;
         const ownerKey = `${shipment.identity.id}\u0000${automaticBindingIdentityOf(shipment)}`;
-        // Supplement whenever saved list status and real tracks still have an unaligned gap,
-        // or whenever the list row still lacks a headline in either background or foreground refresh.
-        if ((account.succeeded > 0 && account.observedOwnerKeys.has(ownerKey) &&
-              (cainiaoHasTrajectoryGap(shipment, gapNow) || !listHeadline(shipment.timeline))) ||
-            (listUnavailable && !listHeadline(shipment.timeline))) {
+        const observedInList = account.observedOwnerKeys.has(ownerKey);
+        const shipmentPhone = String(shipment.identity.phone || "").replace(/\D/g, "");
+        const phoneStillBound = !shipmentPhone || boundPhones.has(shipmentPhone);
+        const missingRealHeadline = !hasRealShipmentHeadline(shipment);
+        const needsSupplement = cainiaoHasTrajectoryGap(shipment, gapNow) || missingRealHeadline;
+        // Supplement whenever saved list status and real tracks still have an unaligned gap or lack a real headline,
+        // including active bound Xiaomi parcels omitted from the current list response (AGENTS.md §9, cooldown-gated).
+        if ((account.succeeded > 0 && observedInList && needsSupplement) ||
+            (account.succeeded > 0 && !observedInList && phoneStillBound &&
+              !signedRefreshFrozen(shipment, gapNow) &&
+              shouldRefreshShipmentRow(shipment, gapNow) &&
+              needsSupplement) ||
+            (listUnavailable && !signedRefreshFrozen(shipment, gapNow) &&
+              shouldRefreshShipmentRow(shipment, gapNow) && missingRealHeadline)) {
           cainiaoFollowupIds.add(shipment.identity.id);
         }
       }
@@ -416,34 +437,30 @@ async function runFullRefresh(
       }
     }
 
-    const runCloudPddPull = async () => {
-      const canPullCloudPdd = backgroundHostSafe
-        ? (enrichmentDeadlineAtMs == null || enrichmentDeadlineAtMs - Date.now() >= 1_500)
-        : projectionSceneActive() && !deadlineExpired(enrichmentDeadlineAtMs);
-      if (SCRIPT_BUILD_TRACK !== "formal" || accountListOnly || !canPullCloudPdd) return;
+    const canPullCloudPdd = backgroundHostSafe
+      ? (enrichmentDeadlineAtMs == null || enrichmentDeadlineAtMs - Date.now() >= 4_000)
+      : projectionSceneActive() && !deadlineExpired(enrichmentDeadlineAtMs);
+    if (SCRIPT_BUILD_TRACK === "formal" && !accountListOnly && canPullCloudPdd) {
       const generation = gatewayCredentialGeneration();
-      if (generation === null) return;
-      currentState = await pullCloudPddParcels({
-        observed: currentState, source, signal: lease.signal,
-        deadlineAtMs: Math.min(enrichmentDeadlineAtMs ?? Infinity, deadlineAfter(backgroundHostSafe ? 2_500 : 8_000)),
-        isCurrent: () => lease.isCurrent() && (backgroundHostSafe || projectionSceneActive()) &&
-          gatewayCredentialGeneration() === generation,
-        publish: state => {
-          if (state.revision > before.state.revision && phases.firstUpdateMs == null) {
-            phases.firstUpdateMs = Math.max(0, Date.now() - fullRefreshStartedAt);
-          }
-          runtimeState.publishRefreshState(state);
-        },
-        assertCurrent: () => lease.assertCurrent(),
-        fold: (records, changed) => {
-          phases.cloudPddRecords = records;
-          phases.cloudPddChanged = changed;
-        },
-      });
-    };
-
-    if (!backgroundHostSafe) {
-      await runCloudPddPull();
+      if (generation !== null) {
+        currentState = await pullCloudPddParcels({
+          observed: currentState, source, signal: lease.signal,
+          deadlineAtMs: Math.min(enrichmentDeadlineAtMs ?? Infinity, deadlineAfter(8_000)),
+          isCurrent: () => lease.isCurrent() && (backgroundHostSafe || projectionSceneActive()) &&
+            gatewayCredentialGeneration() === generation,
+          publish: state => {
+            if (state.revision > before.state.revision && phases.firstUpdateMs == null) {
+              phases.firstUpdateMs = Math.max(0, Date.now() - fullRefreshStartedAt);
+            }
+            runtimeState.publishRefreshState(state);
+          },
+          assertCurrent: () => lease.assertCurrent(),
+          fold: (records, changed) => {
+            phases.cloudPddRecords = records;
+            phases.cloudPddChanged = changed;
+          },
+        });
+      }
     }
 
     const enrichmentStartedAt = Date.now();
@@ -469,10 +486,6 @@ async function runFullRefresh(
       phases.enrichmentAttempted = enrichmentAttempted;
       phases.enrichmentSucceeded = enrichmentSucceeded;
       phases.enrichmentFailed = enrichmentFailed;
-    }
-
-    if (backgroundHostSafe) {
-      await runCloudPddPull();
     }
 
     lease.assertCurrent();
@@ -1095,20 +1108,22 @@ export function runShipmentEnrichmentForTesting(
 const enrichingPendingCloudShipmentIds = new Set<string>();
 
 /**
- * Enriches non-deleted `timeline.provider === "pending"` cloud manual shipments (both `pddCloudOrigin` from
- * `express` / `express_pdd_link` and ordinary cloud manual `express`) immediately via the non-WebView manual chain
- * (`pdd_h5` when a PDD session is active + `phone4` + `v6_query -> v4_query -> kdniao`), suppressing first-discovery
- * status-transition notifications and reloading widgets when visible presentation changes.
+ * Supplements cloud-imported manual shipments still lacking any tracks (`timeline.provider === "pending"`, including
+ * `pddCloudOrigin` from `express` / `express_pdd_link` and ordinary cloud manual `express`) via the non-WebView manual
+ * chain (`pdd_h5` when a PDD session is active in foreground + `phone4` + `v6_query -> v4_query -> kdniao`). Such
+ * cloud-imported parcels remain hidden until they receive tracks; widget hosts pass `allowPaidCarrierRecognition: false`
+ * so short widget budgets never consume one of the 3 lifetime paid carrier-recognition attempts.
  */
 export async function enrichPendingCloudShipments(
   publish?: (state: AppState) => void,
-  options?: { budgetMs?: number; backgroundHostSafe?: boolean },
+  options?: { budgetMs?: number; backgroundHostSafe?: boolean; allowPaidCarrierRecognition?: boolean },
 ): Promise<AppState | undefined> {
   if (SCRIPT_BUILD_TRACK !== "formal") return undefined;
   const generation = gatewayCredentialGeneration();
   if (generation === null) return undefined;
   const budgetMs = Math.max(1_000, Math.floor(options?.budgetMs ?? 15_000));
   const backgroundHostSafe = Boolean(options?.backgroundHostSafe);
+  const allowPaidClassify = options?.allowPaidCarrierRecognition !== false;
   const baseState = loadState();
   const targetRows = baseState.shipments.filter(
     (row) =>
@@ -1182,7 +1197,7 @@ export async function enrichPendingCloudShipments(
         {},
         false,
         new Set(),
-        new CarrierRecognitionBudget(undefined, { syncRound: true, flowId }),
+        new CarrierRecognitionBudget(undefined, { syncRound: true, flowId, allowPaidClassify }),
         backgroundHostSafe,
       ),
       pddObservePromise,
