@@ -140,7 +140,14 @@ export interface PickupRuntime {
   readonly trademarkWords: ReadonlyMap<string, string>
   readonly loyaltyWords: ReadonlyMap<string, string>
   readonly productCueWords: ReadonlyMap<string, string>
+  readonly productCueWordsLower: ReadonlySet<string>
+  readonly nonMerchantCueWordsLower: ReadonlySet<string>
   readonly weakBrandKeywords: ReadonlySet<string>
+  readonly onlineBrandMatching: {
+    readonly structuredFields: readonly string[]
+    readonly platformSupplementalSources: Readonly<Record<string, readonly string[]>>
+    readonly unlistedNamePreservationFields: readonly string[]
+  }
   readonly falsePositiveGuards: readonly string[]
   readonly codeBrandRules: readonly PickupCodeBrandRule[]
   readonly categoryKeywords: ReadonlyMap<string, readonly string[]>
@@ -263,9 +270,41 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
   const trademarkWords = wordMap(root.brandTrademarkWords, brandsById)
   const loyaltyWords = wordMap(root.brandLoyaltyCueWords, brandsById)
   const productCueWords = wordMap(root.brandProductCueWords, brandsById)
+  const productCueWordsLower = new Set(
+    [...productCueWords.keys()].map((word) => word.trim().toLowerCase()).filter(Boolean),
+  )
+  const nonMerchantCueWordsLower = new Set(
+    [
+      ...trademarkWords.keys(),
+      ...loyaltyWords.keys(),
+      ...productCueWords.keys(),
+    ].map((word) => word.trim().toLowerCase()).filter(Boolean),
+  )
   const weakBrandKeywords = root.weakBrandKeywords !== undefined
     ? new Set(stringsAt(objectField(root, "weakBrandKeywords"), "words").map((word) => word.trim().toLowerCase()))
     : new Set<string>()
+  const onlineMatchingSource = root.onlineBrandMatching !== undefined
+    ? objectField(root, "onlineBrandMatching")
+    : null
+  const onlineSupplementalSource = onlineMatchingSource?.platformSupplementalSources !== undefined
+    ? objectField(onlineMatchingSource, "platformSupplementalSources")
+    : null
+  const onlineBrandMatching = {
+    structuredFields: onlineMatchingSource?.structuredFields !== undefined
+      ? stringsAt(onlineMatchingSource, "structuredFields")
+      : ["brandName", "brandContext", "merchantName", "productName", "productSpec"],
+    platformSupplementalSources: onlineSupplementalSource
+      ? Object.fromEntries(
+          Object.keys(onlineSupplementalSource).map((key) => [
+            key,
+            stringsAt(onlineSupplementalSource, key),
+          ]),
+        )
+      : { pipi: ["rawText", "hostApp"], ios: ["candidateLines"], bot: [] },
+    unlistedNamePreservationFields: onlineMatchingSource?.unlistedNamePreservationFields !== undefined
+      ? stringsAt(onlineMatchingSource, "unlistedNamePreservationFields")
+      : ["brandName", "merchantName"],
+  }
   const falsePositiveGuards = stringsAt(
     objectField(root, "brandFalsePositiveGuards"),
     "labels",
@@ -340,7 +379,10 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
     trademarkWords,
     loyaltyWords,
     productCueWords,
+    productCueWordsLower,
+    nonMerchantCueWordsLower,
     weakBrandKeywords,
+    onlineBrandMatching,
     falsePositiveGuards,
     codeBrandRules,
     categoryKeywords: categoryKeywordMap(unknownBrand),

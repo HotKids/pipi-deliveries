@@ -147,7 +147,7 @@ export function parcelActivityTarget(state: AppState, linkId: unknown): (ParcelA
 function prepareArtwork(content: ParcelActivityContent): void {
   const root = Path.join(FileManager.appGroupDocumentsDirectory, PARCEL_ACTIVITY_ART);
   FileManager.createDirectorySync(root, true);
-  const { mark, sticker, meal, mealWatch, mealSticker } = parcelCardArtwork(content);
+  const { mark, sticker, meal, mealWatch, mealSticker, mealStickerWatch } = parcelCardArtwork(content);
   const sources = [
     { kind: "box", file: { path: "parcel-activity/box.png", name: "box.png" } },
     { kind: "lockScreenBox", file: { path: `parcel-activity/${PARCEL_LOCK_SCREEN_BOX}`, name: PARCEL_LOCK_SCREEN_BOX } },
@@ -156,11 +156,12 @@ function prepareArtwork(content: ParcelActivityContent): void {
     { kind: "meal", file: meal },
     { kind: "mealWatch", file: mealWatch },
     { kind: "mealSticker", file: mealSticker },
+    { kind: "mealStickerWatch", file: mealStickerWatch },
   ] as const;
   for (const { kind, file } of sources) {
     if (!file) continue;
     const destination = Path.join(root, file.name);
-    if (kind === "mealWatch") {
+    if (kind === "mealWatch" || kind === "mealStickerWatch") {
       try {
         if (FileManager.existsSync(destination) && FileManager.isFileSync(destination)) continue;
         const source = Path.join(Script.directory, "assets", file.path);

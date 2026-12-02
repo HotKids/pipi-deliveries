@@ -84,15 +84,33 @@ public final class ExpressStructuredNodeStatus {
 
     private ExpressStructuredNodeStatus() {}
 
-    /** True when the newest timed structured node in {@code tracksJson} resolves to COMPLETED. */
+    /**
+     * True when the newest timed structured node in {@code tracksJson} resolves to COMPLETED.
+     *
+     * <p>This is the only public entrypoint that opts into Deliveries Lite's {@code "interface5"}
+     * and {@code "meizu"} {@code _pipiStatusSource} node tags (L14-1, N-23); general entrypoints
+     * reject those strings because Pipi uses them as non-schema cache provenance labels (P13-1).
+     */
     public static boolean hasLatestStructuredCompletedNode(
             String provider, String source, String tracksJson) {
-        Evidence evidence = latest(provider, source, tracksJson);
+        Evidence evidence = latest(provider, source, tracksJson, true);
         return evidence.found && evidence.semantic == StatusSemantic.COMPLETED;
     }
 
-    /** Returns the newest timed structured status recognized by this snapshot's provider contract. */
+    /**
+     * Returns the newest timed structured status recognized by this snapshot's provider contract.
+     *
+     * <p>Intentionally excludes Deliveries Lite's {@code "interface5"} and {@code "meizu"}
+     * {@code _pipiStatusSource} node tags ({@code acceptLiteNodeTags = false}): Pipi reserves
+     * those values for non-schema cache provenance (P13-1), whereas Lite timeline completion
+     * checks route exclusively through {@link #hasLatestStructuredCompletedNode} (L14-1, N-23).
+     */
     public static Evidence latest(String provider, String source, String tracksJson) {
+        return latest(provider, source, tracksJson, false);
+    }
+
+    private static Evidence latest(
+            String provider, String source, String tracksJson, boolean acceptLiteNodeTags) {
         NodeProjection packet = packetProjectionFromTracks(tracksJson);
         if (packet != null) {
             return packet.structured
@@ -114,10 +132,12 @@ public final class ExpressStructuredNodeStatus {
                 long eventTime = normalized == null
                         ? Math.max(0L, ExpressTimeCodec.parseTrackTime(time))
                         : normalized.eventAtMs;
-                if (eventTime <= 0L || !hasProviderStructuredStatus(provider, source, row)) {
+                if (eventTime <= 0L
+                        || !hasProviderStructuredStatus(provider, source, row, acceptLiteNodeTags)) {
                     continue;
                 }
-                StatusSemantic semantic = structuredEventSemantic(provider, source, row);
+                StatusSemantic semantic =
+                        structuredEventSemantic(provider, source, row, acceptLiteNodeTags);
                 if (!newest.found || eventTime > newest.eventTime) {
                     newest = new Evidence(
                             true, semantic, eventTime, normalized == null ? null : normalized.raw);
@@ -142,12 +162,25 @@ public final class ExpressStructuredNodeStatus {
                 && row.opt("jtStatusLabel") instanceof String;
     }
 
+    /**
+     * True when {@code row} carries recognized provider-structured status evidence.
+     *
+     * <p>Scopes {@code "interface5"} and {@code "meizu"} {@code _pipiStatusSource} tags out of
+     * general inspection ({@code acceptLiteNodeTags = false}) so Pipi cache provenance labels
+     * never impersonate provider schemas (P13-1); Lite completion queries use
+     * {@link #hasLatestStructuredCompletedNode} instead (L14-1, N-23).
+     */
     public static boolean hasProviderStructuredStatus(
             String provider, String source, JSONObject row) {
+        return hasProviderStructuredStatus(provider, source, row, false);
+    }
+
+    private static boolean hasProviderStructuredStatus(
+            String provider, String source, JSONObject row, boolean acceptLiteNodeTags) {
         if (row == null) return false;
         NodeProjection normalized = nodeEvidence(row);
         if (normalized != null) return normalized.structured;
-        String schema = statusSchema(provider, source, row);
+        String schema = statusSchema(provider, source, row, acceptLiteNodeTags);
         if ("jt_h5".equals(schema)) return hasJtStatusLabel(row);
         if ("kuaidi100".equals(schema)) return row.has("statusCode");
         if ("kdniao".equals(schema)) return row.has("logisticsStatus");
@@ -169,17 +202,43 @@ public final class ExpressStructuredNodeStatus {
         }
     }
 
+    /**
+     * Resolves {@code row}'s normalized or raw provider-structured {@link StatusSemantic}.
+     *
+     * <p>Rejects {@code "interface5"} and {@code "meizu"} {@code _pipiStatusSource} tags
+     * ({@code acceptLiteNodeTags = false}) because those tags are scoped strictly to
+     * {@link #hasLatestStructuredCompletedNode} to preserve Pipi's P13-1 cache-label boundary
+     * (L14-1, N-23).
+     */
     public static StatusSemantic structuredEventSemantic(
             String provider, String source, JSONObject row) {
-        NodeProjection normalized = nodeEvidence(row);
-        if (normalized != null) return normalized.semantic;
-        return rawStructuredEventSemantic(provider, source, row);
+        return structuredEventSemantic(provider, source, row, false);
     }
 
+    private static StatusSemantic structuredEventSemantic(
+            String provider, String source, JSONObject row, boolean acceptLiteNodeTags) {
+        NodeProjection normalized = nodeEvidence(row);
+        if (normalized != null) return normalized.semantic;
+        return rawStructuredEventSemantic(provider, source, row, acceptLiteNodeTags);
+    }
+
+    /**
+     * Resolves {@code row}'s raw provider-structured {@link StatusSemantic} ignoring projections.
+     *
+     * <p>Rejects {@code "interface5"} and {@code "meizu"} {@code _pipiStatusSource} tags
+     * ({@code acceptLiteNodeTags = false}); those Lite node tags are accepted only inside
+     * {@link #hasLatestStructuredCompletedNode} so Pipi cache provenance labels stay inert
+     * (P13-1, L14-1, N-23).
+     */
     public static StatusSemantic rawStructuredEventSemantic(
             String provider, String source, JSONObject row) {
+        return rawStructuredEventSemantic(provider, source, row, false);
+    }
+
+    private static StatusSemantic rawStructuredEventSemantic(
+            String provider, String source, JSONObject row, boolean acceptLiteNodeTags) {
         ExpressStatusLabels rules = ExpressStatusLabels.rules();
-        String schema = statusSchema(provider, source, row);
+        String schema = statusSchema(provider, source, row, acceptLiteNodeTags);
         if ("jt_h5".equals(schema)) {
             return hasJtStatusLabel(row)
                     ? nonNull(rules.code("jtLabels", row.optString("jtStatusLabel")))
@@ -239,11 +298,23 @@ public final class ExpressStructuredNodeStatus {
         }
     }
 
+    /**
+     * Returns the canonical structured-status schema key for {@code row}, or {@code ""} if none.
+     *
+     * <p>Does not map {@code "interface5"} or {@code "meizu"} {@code _pipiStatusSource} tags to
+     * {@code "v5"} / {@code "meizu_picker"} ({@code acceptLiteNodeTags = false}); that mapping is
+     * intentionally confined to {@link #hasLatestStructuredCompletedNode} (P13-1, L14-1, N-23).
+     */
     public static String statusSchema(String provider, String source, JSONObject row) {
+        return statusSchema(provider, source, row, false);
+    }
+
+    private static String statusSchema(
+            String provider, String source, JSONObject row, boolean acceptLiteNodeTags) {
         String tagged = row == null ? "" : row.optString(STATUS_SOURCE, "")
                 .trim().toLowerCase(Locale.ROOT);
         if (LENOVO_PUBQUERY_STATUS_SOURCE.equals(tagged)) return "v4";
-        if (!tagged.isEmpty()) return canonicalTaggedSource(tagged);
+        if (!tagged.isEmpty()) return canonicalTaggedSource(tagged, acceptLiteNodeTags);
         String providerKey = provider == null ? "" : provider.trim().toLowerCase(Locale.ROOT);
         if (providerKey.startsWith("detached_")) {
             providerKey = providerKey.substring("detached_".length());
@@ -410,9 +481,20 @@ public final class ExpressStructuredNodeStatus {
         return "";
     }
 
-    private static String canonicalTaggedSource(String tagged) {
-        return "meizu_picker".equals(tagged) || "v6_picker".equals(tagged)
-                ? MEIZU_SCHEMA : tagged;
+    /**
+     * Deliveries Lite tags Interface5 and Meizu Online timeline nodes with {@code "interface5"}
+     * ({@code ExpressDiscoveryClient}) and {@code "meizu"} ({@code ExpressSubscriptionClient}),
+     * whereas Pipi reserves those strings as non-schema cache labels (P13-1, L14-1).
+     */
+    private static String canonicalTaggedSource(String tagged, boolean acceptLiteNodeTags) {
+        if ("meizu_picker".equals(tagged) || "v6_picker".equals(tagged)) {
+            return MEIZU_SCHEMA;
+        }
+        if (acceptLiteNodeTags) {
+            if ("meizu".equals(tagged)) return MEIZU_SCHEMA;
+            if ("interface5".equals(tagged)) return "v5";
+        }
+        return tagged;
     }
 
     private static String normalizeInterfaceId(String raw) {

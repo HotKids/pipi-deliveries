@@ -125,6 +125,9 @@ export function parsePickupCredentials(
     else if (!candidateBrand) {
       candidateBrand = inferBrandFromCode(code, productName, text, runtime, false)
     }
+    if (!candidateBrand) {
+      candidateBrand = weakContentBrand(runtime, text)
+    }
     return {
       brandId: candidateBrand?.id ?? runtime.genericBrandId,
       brandName: candidateBrand?.name ?? genericBrandNameForText(runtime, productName, text),
@@ -196,16 +199,13 @@ export function onlineBrand(
   if (!expected) return undefined
   const lower = expected.toLowerCase()
   const isWeak = (value: string) => runtime.weakBrandKeywords.has(value.trim().toLowerCase())
-  if (!includeWeak && isWeak(expected)) return undefined
-  const direct = runtime.brands.find(brand =>
-    ((includeWeak || !isWeak(brand.name)) && containsIgnoreCase(brand.name, expected)) ||
+  const expectedIsWeak = isWeak(expected)
+  if (!includeWeak && expectedIsWeak) return undefined
+  return runtime.brands.find(brand =>
+    (!isWeak(brand.name) && containsIgnoreCase(brand.name, expected)) ||
+    (includeWeak && expectedIsWeak && brand.name.trim().toLowerCase() === lower) ||
     [brand.id, ...brand.keywords, ...brand.miniLabels].some(value =>
-      (includeWeak || !isWeak(value)) && value.toLowerCase() === lower))
-  if (direct) return direct
-  if (!includeWeak) return undefined
-  const normalized = normalizePickupText(expected)
-  const weakFromName = contentBrand(runtime, normalized, true)
-  return weakFromName && !contentBrand(runtime, normalized, false) ? weakFromName : undefined
+      (!isWeak(value) || (includeWeak && expectedIsWeak)) && value.trim().toLowerCase() === lower))
 }
 
 export function normalizePickupText(value: string): string {
@@ -278,12 +278,12 @@ function identifyBrand(
     const match = runtime.brands.find((brand) => brand.qrPattern?.matches(barcode))
     if (match) return match
   }
-  const visible = contentBrand(runtime, text)
+  const visible = contentBrand(runtime, text, false)
   if (visible) return visible
   return positiveHostBrand(runtime, host)
 }
 
-function positiveHostBrand(
+export function positiveHostBrand(
   runtime: PickupRuntime,
   host: PickupRecognitionHost | undefined,
 ): PickupBrandRule | undefined {
@@ -372,12 +372,12 @@ export function contentBrand(
   match = brandFromWords(runtime, lowerText, guardSpans, runtime.loyaltyWords, isWeak, false)
   if (match) return match
 
-  const matchTierCandidates = (weak: boolean): PickupBrandRule | undefined => {
+  const matchStrongTierCandidates = (): PickupBrandRule | undefined => {
     let bestBrand: PickupBrandRule | undefined
     let bestLength = 0
     const consider = (rawCandidate: string, candidateBrand: PickupBrandRule | undefined) => {
       const candidate = rawCandidate.trim()
-      if (!candidate || !candidateBrand || isWeak(candidate) !== weak || candidate.length <= bestLength) return
+      if (!candidate || !candidateBrand || isWeak(candidate) || candidate.length <= bestLength) return
       if (hasUnmaskedHit(lowerText, guardSpans, candidate)) {
         bestBrand = candidateBrand
         bestLength = candidate.length
@@ -397,23 +397,218 @@ export function contentBrand(
     for (const [name, brandId] of runtime.brandNameToBrand) {
       consider(name, runtime.brandsById.get(brandId))
     }
-    if (weak) {
+    return bestBrand
+  }
+
+  match = matchStrongTierCandidates()
+  if (match) return match
+
+  match = brandFromWords(runtime, lowerText, guardSpans, runtime.productCueWords, isWeak, false)
+  if (match) return match
+
+  return includeWeak ? weakContentBrandFromLower(runtime, lowerText, guardSpans, isWeak) : undefined
+}
+
+export function weakContentBrand(
+  runtime: PickupRuntime,
+  text: string,
+): PickupBrandRule | undefined {
+  const lowerText = text.toLowerCase()
+  const guardSpans = collectGuardSpans(lowerText, runtime.falsePositiveGuards)
+  const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(candidate.trim().toLowerCase())
+  return weakContentBrandFromLower(runtime, lowerText, guardSpans, isWeak)
+}
+
+export interface OnlineBrandResolutionInput {
+  readonly brandName: string
+  readonly brandContext: string
+  readonly merchantName: string
+  readonly productName: string
+  readonly productSpec: string
+  readonly candidateLines: readonly string[]
+  readonly redemptionFallback?: () => PickupBrandRule | undefined
+  readonly codeFallback?: (contextText: string) => PickupBrandRule | undefined
+}
+
+export function resolveOnlineTextBrand(
+  runtime: PickupRuntime,
+  input: OnlineBrandResolutionInput,
+): PickupBrandRule | undefined {
+  const spec = runtime.onlineBrandMatching
+  const supplemental = spec.platformSupplementalSources.ios ?? []
+  const rawLines = [
+    input.brandName,
+    input.brandContext,
+    input.merchantName,
+    input.productName,
+    input.productSpec,
+    ...(supplemental.includes("candidateLines") ? input.candidateLines : []),
+  ].map(normalizePickupText).filter(Boolean)
+  const identity = rawLines.length ? redemptionIdentity(runtime, rawLines.join("\n")) : undefined
+  const stripUsername = (source: string): string => {
+    const normalized = normalizePickupText(source)
+    if (!normalized || !identity?.redemption?.username) return normalized
+    return normalized
+      .split(/\r?\n/u)
+      .filter((line) => !line.trim() || !identity.redemption?.username?.matches(line.trim()))
+      .join("\n")
+      .trim()
+  }
+
+  const cleanBrand = stripUsername(input.brandName)
+  const strongExplicit = onlineBrand(runtime, cleanBrand, false)
+  if (strongExplicit) return strongExplicit
+  const weakExplicit = onlineBrand(runtime, cleanBrand, true)
+
+  const slotValues: Record<string, string> = {
+    brandName: cleanBrand,
+    brandContext: stripUsername(input.brandContext),
+    merchantName: normalizePickupText(input.merchantName),
+    productName: normalizePickupText(input.productName),
+    productSpec: normalizePickupText(input.productSpec),
+  }
+  const nonMerchantParts: string[] = []
+  let merchantText = ""
+  for (const field of spec.structuredFields) {
+    const value = slotValues[field] ?? ""
+    if (field === "merchantName") {
+      merchantText = value
+    } else if (value) {
+      nonMerchantParts.push(value)
+    }
+  }
+  if (supplemental.includes("candidateLines")) {
+    for (const line of input.candidateLines) {
+      const cleaned = stripUsername(line)
+      if (cleaned) nonMerchantParts.push(cleaned)
+    }
+  }
+  const nonMerchantText = nonMerchantParts.join("\n")
+  const lowerNonMerchant = nonMerchantText.toLowerCase()
+  const nonMerchantGuards = collectGuardSpans(lowerNonMerchant, runtime.falsePositiveGuards)
+  const lowerMerchant = merchantText.toLowerCase()
+  const merchantGuards = collectGuardSpans(lowerMerchant, runtime.falsePositiveGuards)
+  const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(candidate.trim().toLowerCase())
+
+  if (lowerNonMerchant) {
+    let cueHit = brandFromWords(runtime, lowerNonMerchant, nonMerchantGuards, runtime.trademarkWords, isWeak, false)
+    if (cueHit) return cueHit
+    cueHit = brandFromWords(runtime, lowerNonMerchant, nonMerchantGuards, runtime.loyaltyWords, isWeak, false)
+    if (cueHit) return cueHit
+  }
+
+  const matchTierCandidates = (weakOnly: boolean): PickupBrandRule | undefined => {
+    let bestBrand: PickupBrandRule | undefined
+    let bestLength = 0
+    const consider = (rawCandidate: string, candidateBrand: PickupBrandRule | undefined, allowMerchant: boolean) => {
+      const candidate = rawCandidate.trim()
+      if (!candidate || !candidateBrand || isWeak(candidate) !== weakOnly || candidate.length <= bestLength) return
+      const hitNonMerchant = lowerNonMerchant ? hasUnmaskedHit(lowerNonMerchant, nonMerchantGuards, candidate) : false
+      const hitMerchant = allowMerchant && lowerMerchant
+        && !runtime.nonMerchantCueWordsLower.has(candidate.toLowerCase())
+        && hasUnmaskedHit(lowerMerchant, merchantGuards, candidate)
+      if (hitNonMerchant || hitMerchant) {
+        bestBrand = candidateBrand
+        bestLength = candidate.length
+      }
+    }
+    for (const brand of runtime.brands) {
+      consider(brand.name, brand, true)
+      for (const label of brand.miniLabels) consider(label, brand, true)
+      for (const keyword of brand.keywords) {
+        if (!runtime.productCueWords.has(keyword)) consider(keyword, brand, true)
+      }
+    }
+    for (const [label, brandId] of runtime.miniLabelToBrand) {
+      consider(label, runtime.brandsById.get(brandId), true)
+    }
+    for (const [name, brandId] of runtime.brandNameToBrand) {
+      consider(name, runtime.brandsById.get(brandId), true)
+    }
+    if (weakOnly) {
       for (const wordMap of [runtime.trademarkWords, runtime.loyaltyWords, runtime.productCueWords]) {
         for (const [rawWord, brandId] of wordMap) {
-          consider(rawWord, runtime.brandsById.get(brandId))
+          consider(rawWord, runtime.brandsById.get(brandId), false)
         }
       }
     }
     return bestBrand
   }
 
-  match = matchTierCandidates(false)
-  if (match) return match
+  const strongBrand = matchTierCandidates(false)
+  if (strongBrand) return strongBrand
 
-  match = brandFromWords(runtime, lowerText, guardSpans, runtime.productCueWords, isWeak, false)
-  if (match) return match
+  if (
+    spec.unlistedNamePreservationFields.includes("brandName")
+    && cleanBrand
+    && !isWeak(cleanBrand)
+    && !runtime.productCueWordsLower.has(cleanBrand.toLowerCase())
+  ) {
+    return undefined
+  }
 
-  return includeWeak ? matchTierCandidates(true) : undefined
+  if (lowerNonMerchant) {
+    const productCue = brandFromWords(runtime, lowerNonMerchant, nonMerchantGuards, runtime.productCueWords, isWeak, false)
+    if (productCue) return productCue
+  }
+
+  const redemptionMatched = input.redemptionFallback?.()
+  if (redemptionMatched) return redemptionMatched
+
+  if (weakExplicit && input.codeFallback) {
+    const fullContext = [merchantText, nonMerchantText].filter(Boolean).join("\n")
+    const codeMatched = input.codeFallback(fullContext)
+    if (codeMatched) return codeMatched
+  }
+
+  if (
+    spec.unlistedNamePreservationFields.includes("merchantName")
+    && !cleanBrand
+    && merchantText
+    && !isWeak(merchantText)
+  ) {
+    return undefined
+  }
+
+  if (weakExplicit) return weakExplicit
+  return matchTierCandidates(true)
+}
+
+function weakContentBrandFromLower(
+  runtime: PickupRuntime,
+  lowerText: string,
+  guardSpans: readonly GuardSpan[],
+  isWeak: (candidate: string) => boolean,
+): PickupBrandRule | undefined {
+  let bestBrand: PickupBrandRule | undefined
+  let bestLength = 0
+  const consider = (rawCandidate: string, candidateBrand: PickupBrandRule | undefined) => {
+    const candidate = rawCandidate.trim()
+    if (!candidate || !candidateBrand || !isWeak(candidate) || candidate.length <= bestLength) return
+    if (hasUnmaskedHit(lowerText, guardSpans, candidate)) {
+      bestBrand = candidateBrand
+      bestLength = candidate.length
+    }
+  }
+  for (const brand of runtime.brands) {
+    consider(brand.name, brand)
+    for (const label of brand.miniLabels) consider(label, brand)
+    for (const keyword of brand.keywords) {
+      if (!runtime.productCueWords.has(keyword)) consider(keyword, brand)
+    }
+  }
+  for (const [label, brandId] of runtime.miniLabelToBrand) {
+    consider(label, runtime.brandsById.get(brandId))
+  }
+  for (const [name, brandId] of runtime.brandNameToBrand) {
+    consider(name, runtime.brandsById.get(brandId))
+  }
+  for (const wordMap of [runtime.trademarkWords, runtime.loyaltyWords, runtime.productCueWords]) {
+    for (const [rawWord, brandId] of wordMap) {
+      consider(rawWord, runtime.brandsById.get(brandId))
+    }
+  }
+  return bestBrand
 }
 
 function brandFromWords(
@@ -519,48 +714,7 @@ function rankCodes(
 
     if (!runtime.postV2.codeLabelOnly.matches(line)) continue
     const freeform = runtime.postV2.codeFreeformLabel.matches(line)
-    if (direct) {
-      const labelBlock = blocks[index]
-      const labelHeight = Math.max(1, labelBlock.bottom - labelBlock.top)
-      let aboveIndex = -1
-      let bestAboveGap = Number.POSITIVE_INFINITY
-      for (let prev = index - 1; prev >= 0; prev -= 1) {
-        const valueBlock = blocks[prev]
-        if (Math.min(valueBlock.right, labelBlock.right) <= Math.max(valueBlock.left, labelBlock.left)) continue
-        const gap = labelBlock.top - valueBlock.bottom
-        if (gap < 0) continue
-        if (gap < bestAboveGap) {
-          bestAboveGap = gap
-          aboveIndex = prev
-        }
-      }
-      if (aboveIndex >= 0) {
-        const valueBlock = blocks[aboveIndex]
-        const valueHeight = Math.max(1, valueBlock.bottom - valueBlock.top)
-        if (bestAboveGap <= 2 * Math.max(valueHeight, labelHeight)) {
-          const rawAbove = valueBlock.text
-          if (!runtime.postV2.codeLabelSkipNext.finds(rawAbove)
-              && !runtime.postV2.codeLabelOnly.matches(rawAbove)) {
-            const aboveCode = cleanCode(rawAbove, runtime)
-            if (isValidCodeShape(aboveCode, runtime) && (freeform || ASCII_CREDENTIAL.test(aboveCode))) {
-              addCandidate(
-                candidates,
-                aboveCode,
-                aboveIndex,
-                freeform ? index : aboveIndex,
-                true,
-                false,
-                "",
-                blocks,
-                screenWidth,
-                tallest,
-                runtime,
-              )
-            }
-          }
-        }
-      }
-    }
+    const beforeForward = candidates.length
     for (let offset = 1; offset <= runtime.postV2.codeLabelLookahead; offset += 1) {
       const valueIndex = index + offset
       if (valueIndex >= blocks.length) break
@@ -601,6 +755,48 @@ function rankCodes(
         }
       }
       break
+    }
+    if (direct && candidates.length === beforeForward) {
+      const labelBlock = blocks[index]
+      const labelHeight = Math.max(1, labelBlock.bottom - labelBlock.top)
+      let aboveIndex = -1
+      let bestAboveGap = Number.POSITIVE_INFINITY
+      for (let prev = index - 1; prev >= 0; prev -= 1) {
+        const valueBlock = blocks[prev]
+        if (Math.min(valueBlock.right, labelBlock.right) <= Math.max(valueBlock.left, labelBlock.left)) continue
+        const gap = labelBlock.top - valueBlock.bottom
+        if (gap < 0) continue
+        if (gap < bestAboveGap) {
+          bestAboveGap = gap
+          aboveIndex = prev
+        }
+      }
+      if (aboveIndex >= 0) {
+        const valueBlock = blocks[aboveIndex]
+        const valueHeight = Math.max(1, valueBlock.bottom - valueBlock.top)
+        if (bestAboveGap <= 2 * Math.max(valueHeight, labelHeight)) {
+          const rawAbove = valueBlock.text
+          if (!runtime.postV2.codeLabelSkipNext.finds(rawAbove)
+              && !runtime.postV2.codeLabelOnly.matches(rawAbove)) {
+            const aboveCode = cleanCode(rawAbove, runtime)
+            if (isValidCodeShape(aboveCode, runtime) && (freeform || ASCII_CREDENTIAL.test(aboveCode))) {
+              addCandidate(
+                candidates,
+                aboveCode,
+                aboveIndex,
+                freeform ? index : aboveIndex,
+                true,
+                false,
+                "",
+                blocks,
+                screenWidth,
+                tallest,
+                runtime,
+              )
+            }
+          }
+        }
+      }
     }
   }
 
@@ -813,7 +1009,7 @@ function cleanCode(source: string, runtime: PickupRuntime): string {
   return runtime.local.code.mergedChineseSlash.replaceFirst(value, "$1.")
 }
 
-function repairSelectedCode(source: string): string {
+export function repairSelectedCode(source: string): string {
   if (!/[Oo]/u.test(source)
       || CANONICAL_NUMERIC_CODE.test(source)
       || CANONICAL_SEGMENTED_CODE.test(source)) return source
@@ -1288,7 +1484,7 @@ function isStepRow(runtime: PickupRuntime, line: string): boolean {
   return false
 }
 
-function inferBrandFromCode(
+export function inferBrandFromCode(
   code: string,
   product: string,
   text: string,

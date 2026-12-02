@@ -8,6 +8,8 @@ import zipfile
 
 IOS_FILES = {"script.json", "models.ts", "index.tsx", "widget.tsx", "intent.tsx", "app_intents.tsx", "live_activity.tsx", "notification.tsx"}
 IOS_DIRECTORIES = {"components", "pages", "services", "contracts", "assets", "widget"}
+DETERMINISTIC_ZIP_DATE_TIME = (2026, 1, 1, 0, 0, 0)
+DETERMINISTIC_ZIP_EXTERNAL_ATTR = 0o100644 << 16
 
 
 def is_ios_file(path):
@@ -59,6 +61,16 @@ def temporary_root(project):
     return root / "project-data/tmp"
 
 
+def write_deterministic_archive(archive_path, files):
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for relative, source in files.items():
+            info = zipfile.ZipInfo(filename=relative, date_time=DETERMINISTIC_ZIP_DATE_TIME)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3
+            info.external_attr = DETERMINISTIC_ZIP_EXTERNAL_ATTR
+            archive.writestr(info, source.read_bytes())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path)
@@ -77,9 +89,7 @@ def main():
         for relative in files:
             print(relative)
     else:
-        with zipfile.ZipFile(args.archive, "w", zipfile.ZIP_DEFLATED) as archive:
-            for relative, source in files.items():
-                archive.write(source, relative)
+        write_deterministic_archive(args.archive, files)
 
 
 if __name__ == "__main__":

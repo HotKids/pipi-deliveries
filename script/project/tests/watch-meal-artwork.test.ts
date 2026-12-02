@@ -60,6 +60,17 @@ test("§6.1 I12-8: every meal pickup cup image has a 100×117 -watch.png counter
       assert.ok(art.meal && art.mealWatch, `resolved meal and mealWatch assets for ${brand.id} (${evidenceText})`);
       assert.equal(art.mealWatch.name, art.meal.name.replace(/\.png$/u, "-watch.png"));
       assert.ok(files.includes(art.mealWatch.name), `${art.mealWatch.name} exists in assets/meal-pickup`);
+      if (art.mealSticker) {
+        assert.ok(art.mealStickerWatch, `resolved mealStickerWatch asset for ${brand.id}`);
+        assert.equal(art.mealStickerWatch.name, art.mealSticker.name.replace(/\.png$/u, "-watch.png"));
+        assert.ok(files.includes(art.mealStickerWatch.name), `${art.mealStickerWatch.name} exists in assets/meal-pickup`);
+        const watchStickerBytes = readFileSync(new URL(art.mealStickerWatch.name, mealAssetDir));
+        assert.deepEqual(readPngDimensions(watchStickerBytes), [52, 52], `${art.mealStickerWatch.name} Watch sticker must be 52×52`);
+        assert.ok(
+          watchStickerBytes.length > 0 && watchStickerBytes.length < 15 * 1024,
+          `${art.mealStickerWatch.name} file size (${watchStickerBytes.length} B) stays compact on Apple Watch`,
+        );
+      }
     }
   }
 });
@@ -146,6 +157,10 @@ test("§6.1 I12-8: prepareArtwork stages both 300×351 <cup>.png and 100×117 <c
             "/bundle/assets/meal-pickup/xingbake.png",
           );
           assert.equal(
+            copied.get("/app-group/art/xingbake-watch.png"),
+            "/bundle/assets/meal-pickup/xingbake-watch.png",
+          );
+          assert.equal(
             copied.get("/app-group/art/brand-xingbake.png"),
             "/bundle/assets/meal-pickup/brand-xingbake.png",
           );
@@ -213,8 +228,8 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
   );
   assert.match(
     smartStackJsx,
-    /\{stickerImage \? <Image \{\.\.\.stickerImage\} resizable scaleToFit frame=\{\{ width: watchStickerWidth, height: watchStickerWidth \}\}\s+position=\{\{ x: logoX \* watchScale, y: logoY \* watchScale \}\} \/> : null\}/,
-    "Smart Stack sticker overlay size and position remain unchanged",
+    /\{watchStickerImage \? <Image \{\.\.\.watchStickerImage\} resizable scaleToFit frame=\{\{ width: watchStickerWidth, height: watchStickerWidth \}\}\s+position=\{\{ x: logoX \* watchScale, y: logoY \* watchScale \}\} \/> : null\}/,
+    "Smart Stack prefers the 52×52 Watch meal sticker at native watchScale",
   );
 
   // Compile and execute the real ParcelLiveActivityCard artwork resolution logic across all 4 surfaces
@@ -222,7 +237,7 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
     `${cardSource.slice(constBlockStart, helperEnd).replace(/^export /gm, "")}\n` +
       `${cardSource.slice(fnStart, preJsxEnd).replace(/^export /gm, "")}\n` +
       `${cardSource.slice(watchVarsStart, smartStackJsxStart)}\n` +
-      `  return { sharesSmartStack, mealImagePath, mealWatchPath, mealStickerPath, artworkFile, artworkImage, stickerImage, artworkSymbol, watchMealFile, watchBoxFile, watchArtworkImage, watchScale, watchStickerWidth, pickupCode };\n}`,
+      `  return { sharesSmartStack, mealImagePath, mealWatchPath, mealStickerPath, mealStickerWatchPath, artworkFile, artworkImage, stickerImage, watchStickerImage, artworkSymbol, watchMealFile, watchBoxFile, watchArtworkImage, watchScale, watchStickerWidth, watchDividerInkOffset, pickupCode };\n}`,
     { mode: "transform" },
   );
 
@@ -269,10 +284,13 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
     sharesSmartStack: boolean | undefined;
     mealImagePath: string | undefined;
     mealWatchPath: string | undefined;
+    mealStickerWatchPath: string | undefined;
     artworkImage: { filePath?: string; image?: unknown } | undefined;
     stickerImage: { filePath?: string; image?: unknown } | undefined;
+    watchStickerImage: { filePath?: string; image?: unknown } | undefined;
     artworkSymbol: string;
     watchArtworkImage: { filePath?: string; image?: unknown } | undefined;
+    watchDividerInkOffset: number;
   };
 
   const rawRules = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
@@ -293,20 +311,24 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
   const fullCup = `${imageRoot}/aod_static_coffee_xingbake_hot.png`;
   const watchCup = `${imageRoot}/aod_static_coffee_xingbake_hot-watch.png`;
   const sticker = `${imageRoot}/xingbake.png`;
+  const watchSticker = `${imageRoot}/xingbake-watch.png`;
 
-  // 1) Both full and watch cup exist in App Group:
-  //    - Smart Stack uses `-watch.png` (100×117)
-  //    - iPhone Lock Screen (`regular`) uses `.png` (300×351)
+  // 1) Both full and watch cup + watch sticker exist in App Group:
+  //    - Smart Stack uses `-watch.png` (100×117 cup and 52×52 sticker)
+  //    - iPhone Lock Screen (`regular`) uses `.png` (300×351 cup and 256×256 sticker)
   existingFiles.clear();
   existingFiles.add(fullCup);
   existingFiles.add(watchCup);
   existingFiles.add(sticker);
+  existingFiles.add(watchSticker);
 
   const lockAndWatch = evaluateCard({ data: mealData, imageRoot, width: 365, lockScreen: true });
   assert.equal(lockAndWatch.sharesSmartStack, true);
   assert.deepEqual(lockAndWatch.artworkImage, { filePath: fullCup }, "iPhone Lock Screen keeps 300×351 cup image");
   assert.deepEqual(lockAndWatch.watchArtworkImage, { filePath: watchCup }, "Apple Watch Smart Stack uses 100×117 -watch.png");
-  assert.deepEqual(lockAndWatch.stickerImage, { filePath: sticker });
+  assert.deepEqual(lockAndWatch.stickerImage, { filePath: sticker }, "iPhone Lock Screen keeps 256×256 sticker");
+  assert.deepEqual(lockAndWatch.watchStickerImage, { filePath: watchSticker }, "Apple Watch Smart Stack uses 52×52 -watch.png sticker");
+  assert.equal(lockAndWatch.watchDividerInkOffset, 0.5, "CJK meal pickup codes use 0.5pt divider ink offset");
 
   // 2) `-watch.png` is MISSING in App Group while 300×351 `.png` EXISTS:
   //    - Smart Stack MUST set `watchArtworkImage = undefined` so it falls back to `artworkSymbol` ("fork.knife")
@@ -622,7 +644,7 @@ test("[L-3]: copyFileSync throwing specifically on -watch.png never blocks iPhon
   };
 
   await host.startAllParcelActivities();
-  assert.equal(watchCopyAttempts, 1);
+  assert.equal(watchCopyAttempts, 2, "both mealWatch and mealStickerWatch copy errors are isolated");
   assert.equal(startCalls, 1, "LiveActivity.start executes once even when copying -watch.png throws");
   assert.equal(
     copied.get("/app-group/art/aod_static_coffee_xingbake_hot.png"),
@@ -635,6 +657,6 @@ test("[L-3]: copyFileSync throwing specifically on -watch.png never blocks iPhon
   );
 
   await host.setParcelLockScreenStyle("black");
-  assert.equal(watchCopyAttempts, 2);
+  assert.equal(watchCopyAttempts, 4);
   assert.equal(updateCalls, 1, "LiveActivity.update executes once even when copying -watch.png throws");
 });

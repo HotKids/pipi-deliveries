@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "notes": "Shared 3-client meal brand & generic category parity fixture. Cases with modelBrand exercise online structured recognition (onlineBrandMatching: brandName, brandContext, merchantName, productName, productSpec). hostMiniLabel represents Pipi Android foreground hostApp metadata; Deliveries iOS and pipi-bot have no foreground hostApp input and observe visible mini-program headers only via screenshot candidateLines / brandContext (N-21).",
   "cases": [
     {
       "id": "unbranded_coffee_geisha",
@@ -224,6 +225,215 @@
       "context": "订单详情\n取餐码\n备餐中\nJPG Coffee\n瑞幸",
       "expectedBrandId": "jpgcoffee",
       "expectedBrandName": "JPG",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "code_prefix_mstand_beats_weak_jpg",
+      "code": "P8204",
+      "product": "冰美式",
+      "context": "订单详情\n取餐码\n备餐中\nIMG_2031.JPG",
+      "expectedBrandId": "mstand",
+      "expectedBrandName": "M Stand",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "model_unlisted_store_keeps_name_over_weak_jpg",
+      "modelBrand": "小城咖啡",
+      "code": "A2070",
+      "product": "美式咖啡",
+      "context": "订单详情\n取餐码\n备餐中\nIMG_2031.JPG",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "小城咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "model_unlisted_store_keeps_name_over_weak_merchant",
+      "modelBrand": "小城咖啡",
+      "code": "A2071",
+      "product": "冰美式",
+      "merchant": "UNCLE 小店",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "小城咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "model_unlisted_store_keeps_name_over_product_cue",
+      "modelBrand": "某某轻食",
+      "code": "A2072",
+      "product": "茉莉初雪",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "某某轻食",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "model_substring_maixiangyuan_keeps_literal_name",
+      "modelBrand": "麦香园",
+      "code": "A2073",
+      "product": "鲜奶茶",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "麦香园",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "model_substring_uncle_tea_keeps_literal_name",
+      "modelBrand": "UNCLE 茶饮",
+      "code": "A2074",
+      "product": "鸭屎香柠茶",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "UNCLE 茶饮",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "model_substring_photo_jpg_keeps_literal_name",
+      "modelBrand": "photo.JPG",
+      "code": "A2075",
+      "product": "冰美式",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "photo.JPG",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "model_exact_weak_uncle_standalone",
+      "modelBrand": "UNCLE",
+      "code": "A2076",
+      "product": "鸭屎香柠茶",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "qiudashu",
+      "expectedBrandName": "丘大叔",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "model_exact_weak_uncle_yields_to_strong_merchant",
+      "modelBrand": "UNCLE",
+      "code": "A2077",
+      "product": "伯牙绝弦",
+      "merchant": "霸王茶姬海岸城店",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "bawangchaji",
+      "expectedBrandName": "霸王茶姬",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "model_exact_weak_jpg_yields_to_code_prefix_mstand",
+      "modelBrand": "JPG",
+      "code": "P8204",
+      "product": "冰美式",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "mstand",
+      "expectedBrandName": "M Stand",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "model_exact_weak_uncle_yields_to_host_minilabel",
+      "modelBrand": "UNCLE",
+      "code": "A2078",
+      "product": "多肉葡萄",
+      "hostMiniLabel": "喜茶GO",
+      "notes": "Pipi resolves via foreground hostApp miniProgramLabel; iOS and pipi-bot have no foreground hostApp input and match the visible mini-program header in screenshot candidateLines / brandContext (N-21).",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "xicha",
+      "expectedBrandName": "喜茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "model_empty_brand_unlisted_merchant_over_weak_jpg",
+      "modelBrand": "",
+      "merchant": "小城咖啡",
+      "code": "A2079",
+      "product": "美式咖啡",
+      "context": "订单详情\n取餐码\n备餐中\nphoto.JPG",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "model_empty_brand_substring_merchant_maixiangyuan",
+      "modelBrand": "",
+      "merchant": "麦香园",
+      "code": "A2080",
+      "product": "鲜奶茶",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "奶茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "weak_only_page_maixiangyuan_mcdonalds",
+      "code": "A2081",
+      "product": "鲜制鸡腿堡",
+      "context": "订单详情\n取餐码\n备餐中\n麦香园",
+      "expectedBrandId": "maidanglao",
+      "expectedBrandName": "麦当劳",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "weak_only_page_kale_drink_gaga",
+      "code": "A2082",
+      "product": "羽衣甘蓝果蔬饮",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "gaga",
+      "expectedBrandName": "gaga",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "starbucks_feikuai_nospace_phrase_code",
+      "code": "28.春日来信",
+      "product": "美式咖啡",
+      "context": "订单详情\n啡快口令\n备餐中",
+      "expectedBrandId": "xingbake",
+      "expectedBrandName": "Starbucks",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "starbucks_feikuai_halfwidth_space_phrase_code",
+      "code": "28.春日来信",
+      "product": "美式咖啡",
+      "context": "订单详情\n啡快 口令\n备餐中",
+      "expectedBrandId": "xingbake",
+      "expectedBrandName": "Starbucks",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "starbucks_feikuai_fullwidth_space_phrase_code",
+      "code": "28.春日来信",
+      "product": "美式咖啡",
+      "context": "订单详情\n啡快　口令\n备餐中",
+      "expectedBrandId": "xingbake",
+      "expectedBrandName": "Starbucks",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "starbucks_feikuai_tm_space_phrase_code",
+      "code": "28.春日来信",
+      "product": "美式咖啡",
+      "context": "订单详情\n啡快™ 口令\n备餐中",
+      "expectedBrandId": "xingbake",
+      "expectedBrandName": "Starbucks",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "starbucks_loyalty_accumulate_stars_solo",
+      "code": "A2083",
+      "product": "美式咖啡",
+      "context": "订单详情\n取餐码\n备餐中\n完成订单预计可累积星星",
+      "expectedBrandId": "xingbake",
+      "expectedBrandName": "Starbucks",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "model_starbucks_reserve_in_product_spec_only",
+      "modelBrand": "",
+      "code": "28.春日来信",
+      "product": "美式咖啡",
+      "productSpec": "大杯 / 冰 / 星巴克臻选",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "xingbake",
+      "expectedBrandName": "Starbucks",
       "expectedCategory": "coffee"
     }
   ]

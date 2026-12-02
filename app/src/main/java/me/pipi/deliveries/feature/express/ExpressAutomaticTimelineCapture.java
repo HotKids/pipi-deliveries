@@ -201,10 +201,31 @@ final class ExpressAutomaticTimelineCapture {
                         ExpressJingDongTimelineParser.probeScript(),
                         new HashSet<>(Arrays.asList("https://jd.com", "https://*.jd.com")));
             }
+            final Context appContext = host != null ? host : offWindowContext;
+            if (TimelineSlot.CN_H5.equals(provider)
+                    && ExpressCainiaoTimelineParser.shouldInstallBrandChain(owner, route)
+                    && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                String preferredBrand = ExpressCainiaoTimelineParser.rememberedBrandCode(
+                        appContext, ownerWaybill);
+                WebViewCompat.addDocumentStartJavaScript(view,
+                        ExpressCainiaoTimelineParser.brandChainScript(preferredBrand),
+                        new HashSet<>(Arrays.asList(
+                                "https://cainiao.com",
+                                "https://*.cainiao.com",
+                                "https://taobao.com",
+                                "https://*.taobao.com")));
+            }
             view.setWebViewClient(new WebViewClient() {
                 @Override public void onPageStarted(WebView web, String url, Bitmap icon) {
                     if (TimelineSlot.JD_H5.equals(provider) && trusted(url)) {
                         web.evaluateJavascript(ExpressJingDongTimelineParser.probeScript(), null);
+                    } else if (TimelineSlot.CN_H5.equals(provider)
+                            && trusted(url)
+                            && ExpressCainiaoTimelineParser.shouldInstallBrandChain(owner, url)) {
+                        String preferredBrand = ExpressCainiaoTimelineParser.rememberedBrandCode(
+                                appContext, ownerWaybill);
+                        web.evaluateJavascript(
+                                ExpressCainiaoTimelineParser.brandChainScript(preferredBrand), null);
                     }
                 }
                 @Override public boolean shouldOverrideUrlLoading(WebView web, WebResourceRequest request) {
@@ -316,7 +337,8 @@ final class ExpressAutomaticTimelineCapture {
                     ExpressJingDongTimelineParser.Packet packet = ExpressJingDongTimelineParser.parse(payload, owner);
                     candidate = packet == null ? null : new Result(packet.timeline, packet.complete, packet.throttled);
                 } else {
-                    ExpressQueryResult parsed = ExpressCainiaoTimelineParser.parse(payload, owner);
+                    ExpressQueryResult parsed = ExpressCainiaoTimelineParser.parse(
+                            payload, owner, host != null ? host : offWindowContext);
                     candidate = parsed == null ? null : new Result(
                             parsed, Kuaidi100TimelinePolicy.timedTrackCount(parsed) >= 2, false);
                 }

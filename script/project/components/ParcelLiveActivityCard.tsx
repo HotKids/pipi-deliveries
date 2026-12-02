@@ -45,14 +45,16 @@ export const PIPI_CARD = {
 const MAX_ACTIVITY_HEIGHT = 160;
 const MIN_COMPACT_ART_WIDTH = PIPI_CARD.artWidth / 2;
 const SMART_STACK_MAX_WIDTH = 198;
-const SMART_STACK_ART_COLUMN_WIDTH = 56;
-const SMART_STACK_ART_WIDTH = 64;
+const SMART_STACK_ART_COLUMN_WIDTH = 58;
+const SMART_STACK_ART_WIDTH = 68;
 const SMART_STACK_ART_GAP = 4.6;
-const SMART_STACK_ROW_GAP = 6;
+const SMART_STACK_ROW_GAP = 11;
 const SMART_STACK_TRAILING_INSET = 10;
 const SMART_STACK_CODE_FONT = 29;
-// The larger SF digits leave more leading above their visible glyphs than the title leaves below.
-const SMART_STACK_DIVIDER_INK_OFFSET = 2;
+const SMART_STACK_CODE_HEIGHT = 32;
+// The larger SF digits leave more leading above their visible glyphs than CJK glyphs or the title row.
+const SMART_STACK_DIVIDER_INK_OFFSET = 1.5;
+const SMART_STACK_CJK_DIVIDER_INK_OFFSET = 0.5;
 
 export function parcelActivityImage(path?: string): UIImage | null {
   if (!path) return null;
@@ -388,37 +390,49 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
 
   if (!sharesSmartStack) return regular;
 
-  const watchScale = SMART_STACK_ART_COLUMN_WIDTH / card.artWidth;
-  const watchArtFrame = { width: SMART_STACK_ART_COLUMN_WIDTH, height: card.artHeight * watchScale };
+  const watchScale = SMART_STACK_ART_WIDTH / card.artWidth;
+  const watchArtFrame = { width: SMART_STACK_ART_WIDTH, height: card.artHeight * watchScale };
   const watchStickerWidth = stickerWidth * watchScale;
   const mealWatchPath = isMeal ? mealPath(assets.mealWatch) : undefined;
   const watchMealFile = !artwork && mealWatchPath && FileManager.isFileSync(mealWatchPath) ? mealWatchPath : undefined;
+  const mealStickerWatchPath = isMeal ? mealPath(assets.mealStickerWatch) : undefined;
+  const watchStickerImage = isMeal
+    ? (!artwork && mealStickerWatchPath && FileManager.isFileSync(mealStickerWatchPath)
+      ? { filePath: mealStickerWatchPath }
+      : stickerImage)
+    : stickerImage;
   const watchBoxFile = hasWatchBox ? watchBoxPath : lockScreenBoxPath;
   const watchArtworkImage = isMeal
     ? (watchMealFile ? { filePath: watchMealFile } : undefined)
     : (watchBoxFile ? { filePath: watchBoxFile } : artworkImage);
   const watchContentWidth = SMART_STACK_MAX_WIDTH - SMART_STACK_ART_COLUMN_WIDTH - SMART_STACK_ART_GAP -
     SMART_STACK_TRAILING_INSET;
+  const watchDividerInkOffset = /[\u3400-\u9fff]/u.test(pickupCode ?? "")
+    ? SMART_STACK_CJK_DIVIDER_INK_OFFSET
+    : SMART_STACK_DIVIDER_INK_OFFSET;
   const smartStack = (
     <HStack spacing={SMART_STACK_ART_GAP} padding={{ trailing: SMART_STACK_TRAILING_INSET }}
       frame={{ minWidth: 0, maxWidth: "infinity", maxHeight: "infinity" }}
       background={cardBackground} allowsHitTesting={false}>
-      <ZStack frame={watchArtFrame} scaleEffect={SMART_STACK_ART_WIDTH / SMART_STACK_ART_COLUMN_WIDTH}>
-        {watchArtworkImage ? <Image {...watchArtworkImage} resizable scaleToFit frame={watchArtFrame} />
-          : <Image systemName={artworkSymbol} font={isMeal ? 42 * watchScale : 30} foregroundStyle={PICKUP_CARD_FOREGROUND.titleColor} />}
-        {stickerImage ? <Image {...stickerImage} resizable scaleToFit frame={{ width: watchStickerWidth, height: watchStickerWidth }}
-          position={{ x: logoX * watchScale, y: logoY * watchScale }} /> : null}
-      </ZStack>
+      <Rectangle fill="clear" frame={{ width: SMART_STACK_ART_COLUMN_WIDTH, height: watchArtFrame.height }}
+        overlay={{ alignment: "center", content: (
+          <ZStack frame={watchArtFrame}>
+            {watchArtworkImage ? <Image {...watchArtworkImage} resizable scaleToFit frame={watchArtFrame} />
+              : <Image systemName={artworkSymbol} font={isMeal ? 42 * watchScale : 30} foregroundStyle={PICKUP_CARD_FOREGROUND.titleColor} />}
+            {watchStickerImage ? <Image {...watchStickerImage} resizable scaleToFit frame={{ width: watchStickerWidth, height: watchStickerWidth }}
+              position={{ x: logoX * watchScale, y: logoY * watchScale }} /> : null}
+          </ZStack>
+        ) }} />
       <VStack alignment="leading" spacing={0}
-        frame={{ minWidth: 0, maxWidth: "infinity", alignment: "leading" }}
-        offset={{ x: 0, y: (SMART_STACK_ROW_GAP - card.iconGap) / 2 }}>
+        frame={{ minWidth: 0, maxWidth: "infinity", alignment: "leading" }}>
         <Text font={16} fontWeight="bold" foregroundStyle={PICKUP_CARD_FOREGROUND.titleColor} lineLimit={1} minScaleFactor={0.7}>{formatCjkSpacing(data.title)}</Text>
         <HStack spacing={0} frame={{ minHeight: SMART_STACK_ROW_GAP, maxHeight: SMART_STACK_ROW_GAP, maxWidth: "infinity" }}
-          offset={{ x: 0, y: SMART_STACK_DIVIDER_INK_OFFSET }}>
+          offset={{ x: 0, y: watchDividerInkOffset }}>
           {dividerDots(watchContentWidth, 1)}
         </HStack>
         <Text font={SMART_STACK_CODE_FONT} fontWeight="semibold" fontWidth="condensed" foregroundStyle={smartStackCodeColor}
-          kerning={0.4} lineLimit={1} allowsTightening minScaleFactor={11 / SMART_STACK_CODE_FONT}>{pickupCode}</Text>
+          kerning={0.4} lineLimit={1} allowsTightening minScaleFactor={11 / SMART_STACK_CODE_FONT}
+          frame={{ minHeight: SMART_STACK_CODE_HEIGHT, alignment: "leading" }}>{pickupCode}</Text>
       </VStack>
     </HStack>
   );

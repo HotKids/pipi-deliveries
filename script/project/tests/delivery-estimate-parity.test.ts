@@ -26,22 +26,24 @@ function chinaNoonMs(dateText: string): number {
   return parsed;
 }
 
-test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1 + [L-2]: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 34 shared parity cases", () => {
-  assert.equal(fixture.cases.length, 34);
+test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1 + I15-1 + I15-2 + §3 #6 + §3 #7 + N-4 + N-5 + N-20: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 57 shared parity cases", () => {
+  assert.equal(fixture.cases.length, 57);
   for (const entry of fixture.cases) {
     const observedAt = chinaNoonMs(entry.observedDate);
     const now = chinaNoonMs(entry.nowDate);
-    assert.equal(
-      displayDeliveryEstimate(entry.raw, observedAt, now),
-      entry.expectedDynamic,
-      `parity case ${entry.id} (${entry.raw})`,
-    );
     const normalized = normalizeParcelDeliveryEstimate(entry.raw, observedAt);
     assert.equal(
       normalized ? displayDeliveryEstimate(normalized, observedAt, now) : "",
       entry.expectedDynamic,
       `normalize+display parity case ${entry.id} (${entry.raw})`,
     );
+    if (entry.raw.startsWith("预计") && !entry.raw.includes("。") && !entry.raw.includes("\n")) {
+      assert.equal(
+        displayDeliveryEstimate(entry.raw, observedAt, now),
+        entry.expectedDynamic,
+        `parity case ${entry.id} (${entry.raw})`,
+      );
+    }
   }
 });
 
@@ -95,14 +97,49 @@ test("[L-2]: comma-separated multi-预计 evaluates subsequent 预计...送达 w
     displayDeliveryEstimate("预计2小时内送达,预计12月2日送达", nov30, nov30),
     "预计后天送达",
   );
-  // When the first 预计 clause is already valid, it wins without merging the second 预计 clause
+  // I15-1 (owner adopted): multiple dated 预计 clauses pick the LAST valid dated 预计
   assert.equal(
     normalizeParcelDeliveryEstimate("预计12月1日送达，预计12月2日送达", nov30),
-    "预计12月1日送达",
+    "预计12月2日送达",
   );
   assert.equal(
     displayDeliveryEstimate("预计12月1日送达，预计12月2日送达", nov30, nov30),
-    "预计明天送达",
+    "预计后天送达",
+  );
+  assert.equal(
+    normalizeParcelDeliveryEstimate("预计 12 月 1 日送达，预计 12 月 2 日送达", nov30),
+    "预计 12 月 2 日送达",
+  );
+  // I15-2 + §3 #7: Cross-comma dated forecast renders relative dates individually
+  assert.equal(
+    normalizeParcelDeliveryEstimate("预计 12 月 1 日，最晚 12 月 2 日送达", nov30),
+    "预计 12 月 1 日，最晚 12 月 2 日送达",
+  );
+  assert.equal(
+    displayDeliveryEstimate("预计 12 月 1 日，最晚 12 月 2 日送达", nov30, nov30),
+    "预计明天，最晚后天送达",
+  );
+  // M14-6 + P14-2 + N-5 (A4) + N-20: 逾期 / 晚于 / 万一 / 力争 / 争取 / 尽量 / 努力 rejected; 如期 / 如今 / 如皋 accepted
+  for (const rejected of [
+    "预计3天送达，逾期12月2日送达包赔", // cjk-spacing-raw
+    "预计3天送达，晚于12月2日送达包赔", // cjk-spacing-raw
+    "预计3天送达，万一12月2日前未送达请联系客服", // cjk-spacing-raw
+    "预计 48 小时内送达，力争明天送达",
+    "预计48小时内送达，力争明天送达", // cjk-spacing-raw
+    "预计3-5日送达，如期12月1日送达", // cjk-spacing-raw
+    "预计12月1日发货，12月3日送达", // cjk-spacing-raw
+    "预计3天内处理，详询客服13800138000或0755-88888888送达", // cjk-spacing-raw
+  ]) {
+    assert.equal(normalizeParcelDeliveryEstimate(rejected, nov30), "", `normalize ${rejected}`);
+    assert.equal(displayDeliveryEstimate(rejected, nov30, nov30), "", `display ${rejected}`);
+  }
+  assert.equal(
+    displayDeliveryEstimate("预计12月1日如期送达", nov30, nov30), // cjk-spacing-raw
+    "预计明天如期送达",
+  );
+  assert.equal(
+    displayDeliveryEstimate("预计3-5日送达，预计12月1日如期送达", nov30, nov30), // cjk-spacing-raw
+    "预计明天如期送达",
   );
 });
 

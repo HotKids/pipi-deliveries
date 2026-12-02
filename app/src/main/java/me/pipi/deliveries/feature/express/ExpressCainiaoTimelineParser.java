@@ -1,11 +1,20 @@
 package me.pipi.deliveries.feature.express;
 
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.net.Uri;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 import me.pipi.deliveries.data.Kuaidi100TimelinePolicy;
@@ -14,19 +23,526 @@ import me.pipi.deliveries.model.ExpressItem;
 import me.pipi.deliveries.model.ExpressQueryResult;
 import me.pipi.deliveries.model.ExpressTimeline;
 import me.pipi.deliveries.model.StatusSemantic;
+import me.pipi.deliveries.util.Hex;
 
 /** Cainiao 0.0.8 adapter, matching services/cainiao-h5.ts first-party fields. */
 final class ExpressCainiaoTimelineParser {
     private static final Pattern MINUTE_TIMESTAMP =
             Pattern.compile("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}");
 
+    private static final String CAINIAO_H5_DETAIL_API = "mtop.cainiao.ld.detail.h5.mailno.rescode.get";
+    private static final String CAINIAO_BRAND_PREFS = "pipi_cainiao_brand_v1";
+    private static final int MAX_REMEMBERED_BRANDS = 256;
+
+    private static final LinkedHashMap<String, String> REMEMBERED_BRANDS =
+            new LinkedHashMap<String, String>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > MAX_REMEMBERED_BRANDS;
+                }
+            };
+
     private ExpressCainiaoTimelineParser() {}
 
+    static String normalizeWaybillKey(String waybill) {
+        if (waybill == null) return "";
+        return waybill.trim().toUpperCase(Locale.ROOT).replaceAll("[^0-9A-Z]", "");
+    }
+
+    static String asJtBrandCode(String raw) {
+        if (raw == null) return "";
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        if ("JT".equals(upper) || "HTKY".equals(upper) || "JTSD".equals(upper)) {
+            return upper;
+        }
+        return "";
+    }
+
+    static boolean shouldInstallBrandChain(ExpressItem owner, String url) {
+        if (owner != null && !asJtBrandCode(owner.courierCode).isEmpty()) {
+            return true;
+        }
+        if (url == null || url.trim().isEmpty()) return false;
+        try {
+            Uri parsed = Uri.parse(url.trim());
+            return !asJtBrandCode(parsed.getQueryParameter("cpCode")).isEmpty();
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static String waybillDigestKey(String normWaybill) {
+        if (normWaybill.isEmpty()) return "";
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] bytes = md.digest(("cainiao-h5-brand-v1\n" + normWaybill).getBytes(StandardCharsets.UTF_8));
+            return Hex.encodeLower(bytes);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    static synchronized void rememberBrandCode(Context context, String waybill, String brandCode) {
+        String norm = normalizeWaybillKey(waybill);
+        String code = asJtBrandCode(brandCode);
+        if (norm.isEmpty() || code.isEmpty()) return;
+        REMEMBERED_BRANDS.put(norm, code);
+        if (context == null) return;
+        String digestKey = waybillDigestKey(norm);
+        if (digestKey.isEmpty()) return;
+        try {
+            SharedPreferences prefs = context.getApplicationContext()
+                    .getSharedPreferences(CAINIAO_BRAND_PREFS, Context.MODE_PRIVATE);
+            Map<String, ?> existing = prefs.getAll();
+            SharedPreferences.Editor editor = prefs.edit();
+            if (existing != null && existing.size() >= MAX_REMEMBERED_BRANDS && !existing.containsKey(digestKey)) {
+                String firstKey = existing.keySet().iterator().next();
+                if (firstKey != null) editor.remove(firstKey);
+            }
+            editor.putString(digestKey, code).apply();
+        } catch (RuntimeException ignored) {
+            // Persistence is best-effort; in-memory LRU still serves the active session.
+        }
+    }
+
+    static synchronized String rememberedBrandCode(Context context, String waybill) {
+        String norm = normalizeWaybillKey(waybill);
+        if (norm.isEmpty()) return "";
+        String inMemory = REMEMBERED_BRANDS.get(norm);
+        if (inMemory != null && !inMemory.isEmpty()) return inMemory;
+        if (context == null) return "";
+        String digestKey = waybillDigestKey(norm);
+        if (digestKey.isEmpty()) return "";
+        try {
+            SharedPreferences prefs = context.getApplicationContext()
+                    .getSharedPreferences(CAINIAO_BRAND_PREFS, Context.MODE_PRIVATE);
+            String persisted = asJtBrandCode(prefs.getString(digestKey, ""));
+            if (!persisted.isEmpty()) {
+                REMEMBERED_BRANDS.put(norm, persisted);
+            }
+            return persisted;
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    static synchronized void clearRememberedBrandCodesForTest() {
+        REMEMBERED_BRANDS.clear();
+    }
+
+    private static String brandChainSetupCoreScript(String preferredBrandCode) {
+        String safePreferred = asJtBrandCode(preferredBrandCode);
+        return "      const cleanChain = (value) => String(value == null ? \"\" : value).trim();\n"
+                + "      const normWaybill = (value) => cleanChain(value).toUpperCase().replace(/[^0-9A-Z]/g, \"\");\n"
+                + "      const preferredBrandHint = \"" + safePreferred + "\";\n"
+                + "      const isTrustedHost = (hostname) => {\n"
+                + "        const host = cleanChain(hostname).toLowerCase();\n"
+                + "        return host === \"cainiao.com\" || host.endsWith(\".cainiao.com\") ||\n"
+                + "          host === \"taobao.com\" || host.endsWith(\".taobao.com\");\n"
+                + "      };\n"
+                + "      const isRiskPayload = (payload) => {\n"
+                + "        if (!payload || typeof payload !== \"object\") return false;\n"
+                + "        const parts = [];\n"
+                + "        if (Array.isArray(payload.ret)) {\n"
+                + "          for (const entry of payload.ret) parts.push(cleanChain(entry));\n"
+                + "        }\n"
+                + "        if (payload.data && typeof payload.data === \"object\") {\n"
+                + "          parts.push(cleanChain(payload.data.errorCode));\n"
+                + "          parts.push(cleanChain(payload.data.errorMsg));\n"
+                + "        }\n"
+                + "        parts.push(cleanChain(payload.message));\n"
+                + "        const rawJoined = parts.join(\" | \");\n"
+                + "        const joined = rawJoined.toUpperCase();\n"
+                + "        return joined.includes(\"RGV587_ERROR\") ||\n"
+                + "          joined.includes(\"FAIL_SYS_USER_VALIDATE\") ||\n"
+                + "          joined.includes(\"ANTICREEP\") ||\n"
+                + "          joined.includes(\"FAIL_BIZ_CROWDED\") ||\n"
+                + "          rawJoined.includes(\"挤爆\");\n"
+                + "      };\n"
+                + "      const isNormalNonErrorResponse = (res) => {\n"
+                + "        if (!res || typeof res !== \"object\" || isRiskPayload(res)) return false;\n"
+                + "        if (Array.isArray(res.ret) && res.ret.length > 0 &&\n"
+                + "            !res.ret.some((entry) => cleanChain(entry).toUpperCase().startsWith(\"SUCCESS\"))) {\n"
+                + "          return false;\n"
+                + "        }\n"
+                + "        const data = res.data;\n"
+                + "        if (!data || typeof data !== \"object\" || data.success === false) return false;\n"
+                + "        return true;\n"
+                + "      };\n"
+                + "      const hasNonEmptyTracks = (item) => {\n"
+                + "        for (const key of [\"detailList\", \"detailInfoList\", \"traceList\", \"steps\", \"feed\"]) {\n"
+                + "          if (Array.isArray(item[key])) return item[key].length > 0;\n"
+                + "        }\n"
+                + "        return false;\n"
+                + "      };\n"
+                + "      const hasMatchingWaybill = (res, expectedNorm) => {\n"
+                + "        if (!isNormalNonErrorResponse(res)) return false;\n"
+                + "        const data = res.data;\n"
+                + "        const views = Array.isArray(data.detailViewList)\n"
+                + "          ? data.detailViewList\n"
+                + "          : Array.isArray(data.detailInfoList)\n"
+                + "            ? data.detailInfoList\n"
+                + "            : [];\n"
+                + "        for (const item of views) {\n"
+                + "          if (!item || typeof item !== \"object\") continue;\n"
+                + "          const itemNorm = normWaybill(item.mailNo);\n"
+                + "          if (expectedNorm && itemNorm !== expectedNorm) continue;\n"
+                + "          if (!expectedNorm && !itemNorm) continue;\n"
+                + "          if (hasNonEmptyTracks(item)) return true;\n"
+                + "        }\n"
+                + "        return false;\n"
+                + "      };\n"
+                + "      const installBrandChain = () => {\n"
+                + "        let pageUrl = null;\n"
+                + "        try {\n"
+                + "          pageUrl = new URL(window.location.href);\n"
+                + "          if (pageUrl.protocol !== \"https:\" || !isTrustedHost(pageUrl.hostname)) {\n"
+                + "            return false;\n"
+                + "          }\n"
+                + "        } catch (_) {\n"
+                + "          return false;\n"
+                + "        }\n"
+                + "        const urlCpCode = cleanChain(pageUrl.searchParams && pageUrl.searchParams.get(\"cpCode\")).toUpperCase();\n"
+                + "        const urlMailNo = cleanChain(pageUrl.searchParams && pageUrl.searchParams.get(\"mailNo\"));\n"
+                + "        const wrapRequest = (origRequest) => {\n"
+                + "          if (typeof origRequest !== \"function\" || origRequest.__pipiBrandChainWrapped) {\n"
+                + "            return origRequest;\n"
+                + "          }\n"
+                + "          const wrapped = function (opts, onSuccess, onFailure) {\n"
+                + "            if (!opts || typeof opts !== \"object\" ||\n"
+                + "                cleanChain(opts.api).toLowerCase() !== \"" + CAINIAO_H5_DETAIL_API + "\") {\n"
+                + "              return origRequest.apply(this, arguments);\n"
+                + "            }\n"
+                + "            let parsedData = null;\n"
+                + "            let dataWasString = false;\n"
+                + "            if (typeof opts.data === \"string\") {\n"
+                + "              dataWasString = true;\n"
+                + "              try {\n"
+                + "                const candidateObj = JSON.parse(opts.data);\n"
+                + "                if (candidateObj && typeof candidateObj === \"object\" && !Array.isArray(candidateObj)) {\n"
+                + "                  parsedData = candidateObj;\n"
+                + "                }\n"
+                + "              } catch (_) {\n"
+                + "                parsedData = null;\n"
+                + "              }\n"
+                + "            } else if (opts.data && typeof opts.data === \"object\" && !Array.isArray(opts.data)) {\n"
+                + "              parsedData = opts.data;\n"
+                + "            }\n"
+                + "            if (!parsedData) {\n"
+                + "              return origRequest.apply(this, arguments);\n"
+                + "            }\n"
+                + "            const explicitBrand = cleanChain(parsedData.brandCode).toUpperCase();\n"
+                + "            const rawBrand = explicitBrand || urlCpCode;\n"
+                + "            if (rawBrand !== \"HTKY\" && rawBrand !== \"JTSD\" && rawBrand !== \"JT\") {\n"
+                + "              return origRequest.apply(this, arguments);\n"
+                + "            }\n"
+                + "            const expectedNorm = normWaybill(parsedData.mailNo || urlMailNo);\n"
+                + "            const baseCandidates = [\"JT\", \"HTKY\"];\n"
+                + "            if (rawBrand === \"JTSD\" || urlCpCode === \"JTSD\") {\n"
+                + "              baseCandidates.push(\"JTSD\");\n"
+                + "            }\n"
+                + "            const inPageRemembered = expectedNorm && window.__pipiRememberedBrandByWaybill\n"
+                + "              ? cleanChain(window.__pipiRememberedBrandByWaybill[expectedNorm]).toUpperCase()\n"
+                + "              : \"\";\n"
+                + "            const preferred = (inPageRemembered === \"JT\" || inPageRemembered === \"HTKY\" || inPageRemembered === \"JTSD\")\n"
+                + "              ? inPageRemembered\n"
+                + "              : preferredBrandHint;\n"
+                + "            const candidates = preferred\n"
+                + "              ? [preferred].concat(baseCandidates.filter((code) => code !== preferred))\n"
+                + "              : baseCandidates;\n"
+                + "            const optSuccess = typeof opts.success === \"function\" ? opts.success : null;\n"
+                + "            const optFailure = typeof opts.failure === \"function\" ? opts.failure : null;\n"
+                + "            const self = this;\n"
+                + "            const invokeOnce = (brandCode) => new Promise((resolve, reject) => {\n"
+                + "              let settled = false;\n"
+                + "              const finishOk = (val) => {\n"
+                + "                if (settled) return;\n"
+                + "                settled = true;\n"
+                + "                resolve(val);\n"
+                + "              };\n"
+                + "              const finishErr = (err) => {\n"
+                + "                if (settled) return;\n"
+                + "                settled = true;\n"
+                + "                reject(err);\n"
+                + "              };\n"
+                + "              const nextPayload = Object.assign({}, parsedData, { brandCode });\n"
+                + "              const nextOpts = Object.assign({}, opts, {\n"
+                + "                data: dataWasString ? JSON.stringify(nextPayload) : nextPayload,\n"
+                + "              });\n"
+                + "              if (optSuccess || optFailure) {\n"
+                + "                nextOpts.success = finishOk;\n"
+                + "                nextOpts.failure = finishErr;\n"
+                + "              }\n"
+                + "              try {\n"
+                + "                const ret = origRequest.call(self, nextOpts, finishOk, finishErr);\n"
+                + "                if (ret && typeof ret.then === \"function\") {\n"
+                + "                  ret.then(finishOk, finishErr);\n"
+                + "                }\n"
+                + "              } catch (err) {\n"
+                + "                finishErr(err);\n"
+                + "              }\n"
+                + "            });\n"
+                + "            const chainPromise = (async () => {\n"
+                + "              let hasFirstNormal = false;\n"
+                + "              let firstNormalValue = undefined;\n"
+                + "              let hasFirstResolved = false;\n"
+                + "              let firstResolvedValue = undefined;\n"
+                + "              let lastError = undefined;\n"
+                + "              for (let idx = 0; idx < candidates.length; idx++) {\n"
+                + "                const brandCode = candidates[idx];\n"
+                + "                try {\n"
+                + "                  const res = await invokeOnce(brandCode);\n"
+                + "                  if (hasMatchingWaybill(res, expectedNorm)) {\n"
+                + "                    window.__pipiMatchedCainiaoBrandCode = brandCode;\n"
+                + "                    if (expectedNorm) {\n"
+                + "                      if (!window.__pipiRememberedBrandByWaybill) window.__pipiRememberedBrandByWaybill = {};\n"
+                + "                      window.__pipiRememberedBrandByWaybill[expectedNorm] = brandCode;\n"
+                + "                    }\n"
+                + "                    return res;\n"
+                + "                  }\n"
+                + "                  if (isRiskPayload(res)) {\n"
+                + "                    return hasFirstNormal ? firstNormalValue : res;\n"
+                + "                  }\n"
+                + "                  if (isNormalNonErrorResponse(res) && !hasFirstNormal) {\n"
+                + "                    hasFirstNormal = true;\n"
+                + "                    firstNormalValue = res;\n"
+                + "                  }\n"
+                + "                  if (!hasFirstResolved) {\n"
+                + "                    hasFirstResolved = true;\n"
+                + "                    firstResolvedValue = res;\n"
+                + "                  }\n"
+                + "                } catch (err) {\n"
+                + "                  if (isRiskPayload(err)) {\n"
+                + "                    if (hasFirstNormal) return firstNormalValue;\n"
+                + "                    throw err;\n"
+                + "                  }\n"
+                + "                  lastError = err;\n"
+                + "                }\n"
+                + "              }\n"
+                + "              if (hasFirstNormal) {\n"
+                + "                return firstNormalValue;\n"
+                + "              }\n"
+                + "              if (hasFirstResolved) {\n"
+                + "                return firstResolvedValue;\n"
+                + "              }\n"
+                + "              throw lastError;\n"
+                + "            })();\n"
+                + "            if (typeof onSuccess === \"function\" || typeof onFailure === \"function\" || optSuccess || optFailure) {\n"
+                + "              const outPromise = chainPromise.then(\n"
+                + "                (res) => {\n"
+                + "                  if (optSuccess) optSuccess(res);\n"
+                + "                  if (typeof onSuccess === \"function\") onSuccess(res);\n"
+                + "                  return res;\n"
+                + "                },\n"
+                + "                (err) => {\n"
+                + "                  if (optFailure) optFailure(err);\n"
+                + "                  if (typeof onFailure === \"function\") onFailure(err);\n"
+                + "                  throw err;\n"
+                + "                },\n"
+                + "              );\n"
+                + "              outPromise.catch(() => {});\n"
+                + "              return outPromise;\n"
+                + "            }\n"
+                + "            return chainPromise;\n"
+                + "          };\n"
+                + "          try {\n"
+                + "            Object.defineProperty(wrapped, \"__pipiBrandChainWrapped\", {\n"
+                + "              value: true,\n"
+                + "              configurable: true,\n"
+                + "            });\n"
+                + "          } catch (_) {\n"
+                + "            wrapped.__pipiBrandChainWrapped = true;\n"
+                + "          }\n"
+                + "          return wrapped;\n"
+                + "        };\n"
+                + "        const hookMtopObject = (mtopObj) => {\n"
+                + "          if (!mtopObj || (typeof mtopObj !== \"object\" && typeof mtopObj !== \"function\")) return;\n"
+                + "          if (typeof mtopObj.request === \"function\") {\n"
+                + "            const wrapped = wrapRequest(mtopObj.request);\n"
+                + "            if (wrapped !== mtopObj.request) {\n"
+                + "              try {\n"
+                + "                mtopObj.request = wrapped;\n"
+                + "              } catch (_) {}\n"
+                + "            }\n"
+                + "          }\n"
+                + "          if (mtopObj.__pipiMtopHooked) return;\n"
+                + "          const desc = Object.getOwnPropertyDescriptor(mtopObj, \"request\");\n"
+                + "          if (desc && desc.configurable === false) return;\n"
+                + "          let currentReq = typeof mtopObj.request === \"function\" ? wrapRequest(mtopObj.request) : mtopObj.request;\n"
+                + "          try {\n"
+                + "            Object.defineProperty(mtopObj, \"__pipiMtopHooked\", { value: true, configurable: true });\n"
+                + "            Object.defineProperty(mtopObj, \"request\", {\n"
+                + "              configurable: true,\n"
+                + "              enumerable: true,\n"
+                + "              get() { return currentReq; },\n"
+                + "              set(next) { currentReq = typeof next === \"function\" ? wrapRequest(next) : next; },\n"
+                + "            });\n"
+                + "          } catch (_) {}\n"
+                + "        };\n"
+                + "        const hookLibObject = (libObj) => {\n"
+                + "          if (!libObj || (typeof libObj !== \"object\" && typeof libObj !== \"function\")) return;\n"
+                + "          if (libObj.mtop) hookMtopObject(libObj.mtop);\n"
+                + "          if (libObj.__pipiLibHooked) return;\n"
+                + "          const desc = Object.getOwnPropertyDescriptor(libObj, \"mtop\");\n"
+                + "          if (desc && desc.configurable === false) return;\n"
+                + "          let currentMtop = libObj.mtop;\n"
+                + "          try {\n"
+                + "            Object.defineProperty(libObj, \"__pipiLibHooked\", { value: true, configurable: true });\n"
+                + "            Object.defineProperty(libObj, \"mtop\", {\n"
+                + "              configurable: true,\n"
+                + "              enumerable: true,\n"
+                + "              get() { return currentMtop; },\n"
+                + "              set(next) {\n"
+                + "                currentMtop = next;\n"
+                + "                hookMtopObject(next);\n"
+                + "              },\n"
+                + "            });\n"
+                + "          } catch (_) {}\n"
+                + "        };\n"
+                + "        const tryHookWindow = () => {\n"
+                + "          if (window.lib) hookLibObject(window.lib);\n"
+                + "          if (!window.__pipiWindowLibHooked) {\n"
+                + "            const desc = Object.getOwnPropertyDescriptor(window, \"lib\");\n"
+                + "            if (!desc || desc.configurable !== false) {\n"
+                + "              let currentLib = window.lib;\n"
+                + "              try {\n"
+                + "                Object.defineProperty(window, \"__pipiWindowLibHooked\", { value: true, configurable: true });\n"
+                + "                Object.defineProperty(window, \"lib\", {\n"
+                + "                  configurable: true,\n"
+                + "                  enumerable: true,\n"
+                + "                  get() { return currentLib; },\n"
+                + "                  set(next) {\n"
+                + "                    currentLib = next;\n"
+                + "                    hookLibObject(next);\n"
+                + "                  },\n"
+                + "                });\n"
+                + "              } catch (_) {}\n"
+                + "            }\n"
+                + "          }\n"
+                + "        };\n"
+                + "        if (!window.__pipiCainiaoBrandChainInstalled) {\n"
+                + "          window.__pipiCainiaoBrandChainInstalled = true;\n"
+                + "          tryHookWindow();\n"
+                + "          if (typeof document !== \"undefined\" && typeof document.addEventListener === \"function\") {\n"
+                + "            document.addEventListener(\"load\", tryHookWindow, true);\n"
+                + "            document.addEventListener(\"DOMContentLoaded\", tryHookWindow, true);\n"
+                + "          }\n"
+                + "          if (typeof MutationObserver === \"function\" && typeof document !== \"undefined\") {\n"
+                + "            const rootNode = document.documentElement || document;\n"
+                + "            if (rootNode) {\n"
+                + "              try {\n"
+                + "                const obs = new MutationObserver(() => tryHookWindow());\n"
+                + "                obs.observe(rootNode, { childList: true, subtree: true });\n"
+                + "              } catch (_) {}\n"
+                + "            }\n"
+                + "          }\n"
+                + "        } else {\n"
+                + "          tryHookWindow();\n"
+                + "        }\n"
+                + "        return true;\n"
+                + "      };\n";
+    }
+
+    static String brandChainScript() {
+        return brandChainScript("");
+    }
+
+    static String brandChainScript(String preferredBrandCode) {
+        return "(function(){\n"
+                + brandChainSetupCoreScript(preferredBrandCode)
+                + "      installBrandChain();\n"
+                + "})();";
+    }
+
     static String readScript() {
-        return "(function(){\n    return (() => {\n      const clean = (value) => String(value == null ? \"\" : value).trim().replace(/\\s+/g, \" \");\n      const trustedHost = (hostname) => {\n        const host = clean(hostname).toLowerCase();\n        return host === \"cainiao.com\" || host.endsWith(\".cainiao.com\") ||\n          host === \"taobao.com\" || host.endsWith(\".taobao.com\");\n      };\n      try {\n        const page = new URL(window.location.href);\n        if (page.protocol !== \"https:\" || !trustedHost(page.hostname)) {\n          return { extractionSource: \"none\", statusText: \"\", tracks: [] };\n        }\n      } catch (_) {\n        return { extractionSource: \"none\", statusText: \"\", tracks: [] };\n      }\n      const domStatus = () => clean(\n        document.querySelector(\".package-status\") &&\n          document.querySelector(\".package-status\").textContent\n      );\n      const compactTracks = (values) => values\n        .map((item) => ({\n          timeText: clean(item && item.time),\n          detail: clean(item && item.standerdDesc),\n        }))\n        .filter((item) => item.timeText && item.detail)\n        .slice(0, 100);\n      const roots = [\n        document.body,\n        document.querySelector(\".container\"),\n        document.querySelector(\".mcn\"),\n        document.querySelector(\"#app\"),\n      ].filter(Boolean);\n      const queue = [];\n      const seen = new Set();\n      for (const root of roots) {\n        if (root && root.__vue__) queue.push(root.__vue__);\n      }\n      let vueStatus = \"\";\n      for (let index = 0; index < queue.length && index < 32; index++) {\n        const vm = queue[index];\n        if (!vm || typeof vm !== \"object\" || seen.has(vm)) continue;\n        seen.add(vm);\n        const data = vm._data && typeof vm._data === \"object\" ? vm._data : vm;\n        const cpInfo = data.cpInfo && typeof data.cpInfo === \"object\" ? data.cpInfo : null;\n        if (!vueStatus && cpInfo) vueStatus = clean(cpInfo.statusDesc);\n        const feed = Array.isArray(data.feed) ? data.feed : Array.isArray(vm.feed) ? vm.feed : null;\n        if (feed) {\n          const tracks = compactTracks(feed);\n          if (tracks.length) {\n            return {\n              extractionSource: \"vue\",\n              statusText: vueStatus || domStatus(),\n              tracks,\n            };\n          }\n        }\n        const children = Array.isArray(vm.$children) ? vm.$children : [];\n        for (const child of children) queue.push(child);\n      }\n      const tracks = Array.from(document.querySelectorAll(\".feed-item\"))\n        .map((item) => {\n          const time = clean(item.querySelector(\".feed-item_time\") &&\n            item.querySelector(\".feed-item_time\").textContent);\n          const date = clean(item.querySelector(\".feed-item_date\") &&\n            item.querySelector(\".feed-item_date\").textContent);\n          const detail = clean(item.querySelector(\".feed-item_content\") &&\n            item.querySelector(\".feed-item_content\").textContent);\n          return { timeText: date && time ? date + \" \" + time : date || time, detail };\n        })\n        .filter((item) => item.timeText && item.detail)\n        .slice(0, 100);\n      return {\n        extractionSource: tracks.length ? \"dom\" : \"none\",\n        statusText: vueStatus || domStatus(),\n        tracks,\n      };\n    })();\n  })()";
+        return "(function(){\n    return (() => {\n"
+                + "      const clean = (value) => String(value == null ? \"\" : value).trim().replace(/\\s+/g, \" \");\n"
+                + "      const trustedHost = (hostname) => {\n"
+                + "        const host = clean(hostname).toLowerCase();\n"
+                + "        return host === \"cainiao.com\" || host.endsWith(\".cainiao.com\") ||\n"
+                + "          host === \"taobao.com\" || host.endsWith(\".taobao.com\");\n"
+                + "      };\n"
+                + "      let page = null;\n"
+                + "      try {\n"
+                + "        page = new URL(window.location.href);\n"
+                + "        if (page.protocol !== \"https:\" || !trustedHost(page.hostname)) {\n"
+                + "          return { extractionSource: \"none\", statusText: \"\", matchedBrandCode: \"\", tracks: [] };\n"
+                + "        }\n"
+                + "      } catch (_) {\n"
+                + "        return { extractionSource: \"none\", statusText: \"\", matchedBrandCode: \"\", tracks: [] };\n"
+                + "      }\n"
+                + "      const matchedBrandCode = clean(window.__pipiMatchedCainiaoBrandCode).toUpperCase();\n"
+                + "      const domStatus = () => clean(\n"
+                + "        document.querySelector(\".package-status\") &&\n"
+                + "          document.querySelector(\".package-status\").textContent\n"
+                + "      );\n"
+                + "      const compactTracks = (values) => values\n"
+                + "        .map((item) => ({\n"
+                + "          timeText: clean(item && item.time),\n"
+                + "          detail: clean(item && item.standerdDesc),\n"
+                + "        }))\n"
+                + "        .filter((item) => item.timeText && item.detail)\n"
+                + "        .slice(0, 100);\n"
+                + "      const roots = [\n"
+                + "        document.body,\n"
+                + "        document.querySelector(\".container\"),\n"
+                + "        document.querySelector(\".mcn\"),\n"
+                + "        document.querySelector(\"#app\"),\n"
+                + "      ].filter(Boolean);\n"
+                + "      const queue = [];\n"
+                + "      const seen = new Set();\n"
+                + "      for (const root of roots) {\n"
+                + "        if (root && root.__vue__) queue.push(root.__vue__);\n"
+                + "      }\n"
+                + "      let vueStatus = \"\";\n"
+                + "      for (let index = 0; index < queue.length && index < 32; index++) {\n"
+                + "        const vm = queue[index];\n"
+                + "        if (!vm || typeof vm !== \"object\" || seen.has(vm)) continue;\n"
+                + "        seen.add(vm);\n"
+                + "        const data = vm._data && typeof vm._data === \"object\" ? vm._data : vm;\n"
+                + "        const cpInfo = data.cpInfo && typeof data.cpInfo === \"object\" ? data.cpInfo : null;\n"
+                + "        if (!vueStatus && cpInfo) vueStatus = clean(cpInfo.statusDesc);\n"
+                + "        const feed = Array.isArray(data.feed) ? data.feed : Array.isArray(vm.feed) ? vm.feed : null;\n"
+                + "        if (feed) {\n"
+                + "          const tracks = compactTracks(feed);\n"
+                + "          if (tracks.length) {\n"
+                + "            return {\n"
+                + "              extractionSource: \"vue\",\n"
+                + "              statusText: vueStatus || domStatus(),\n"
+                + "              matchedBrandCode,\n"
+                + "              tracks,\n"
+                + "            };\n"
+                + "          }\n"
+                + "        }\n"
+                + "        const children = Array.isArray(vm.$children) ? vm.$children : [];\n"
+                + "        for (const child of children) queue.push(child);\n"
+                + "      }\n"
+                + "      const tracks = Array.from(document.querySelectorAll(\".feed-item\"))\n"
+                + "        .map((item) => {\n"
+                + "          const time = clean(item.querySelector(\".feed-item_time\") &&\n"
+                + "            item.querySelector(\".feed-item_time\").textContent);\n"
+                + "          const date = clean(item.querySelector(\".feed-item_date\") &&\n"
+                + "            item.querySelector(\".feed-item_date\").textContent);\n"
+                + "          const detail = clean(item.querySelector(\".feed-item_content\") &&\n"
+                + "            item.querySelector(\".feed-item_content\").textContent);\n"
+                + "          return { timeText: date && time ? date + \" \" + time : date || time, detail };\n"
+                + "        })\n"
+                + "        .filter((item) => item.timeText && item.detail)\n"
+                + "        .slice(0, 100);\n"
+                + "      return {\n"
+                + "        extractionSource: tracks.length ? \"dom\" : \"none\",\n"
+                + "        statusText: vueStatus || domStatus(),\n"
+                + "        matchedBrandCode,\n"
+                + "        tracks,\n"
+                + "      };\n"
+                + "    })();\n  })()";
     }
 
     static ExpressQueryResult parse(String payload, ExpressItem owner) {
+        return parse(payload, owner, null);
+    }
+
+    static ExpressQueryResult parse(String payload, ExpressItem owner, Context context) {
         if (owner == null) return null;
         try {
             Object value = new JSONTokener(payload == null ? "" : payload).nextValue();
@@ -52,6 +568,10 @@ final class ExpressCainiaoTimelineParser {
             String tracks = ExpressTimeline.mergeJson("[]", nodes.toString());
             List<ExpressTimeline.Track> parsed = ExpressTimeline.parse(tracks, "", "");
             if (parsed.isEmpty()) return null;
+            String matchedBrand = asJtBrandCode(packet.optString("matchedBrandCode"));
+            if (!matchedBrand.isEmpty()) {
+                rememberBrandCode(context, owner.displayWaybill(), matchedBrand);
+            }
             ExpressTimeline.Track latest = parsed.get(0);
             return new ExpressQueryResult(owner.displayWaybill(), owner.courierCode,
                     owner.companyName, StatusSemantic.UNKNOWN, 0L, latest.time,

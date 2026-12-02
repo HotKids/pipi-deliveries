@@ -38,7 +38,7 @@ export function needsManualPhoneTail(error: unknown): boolean {
 
 /** The official input event runs JT's own verification; no signing or request replay is used. */
 export function jtH5JavaScript(waybill: string, phoneTails: readonly string[]): string {
-  return /* cjk-spacing-raw: embedded WebView DOM/toast script */ `return (() => {
+  return `return (() => {
     const empty = {tracks: [], page: {}};
     const expected = ${JSON.stringify(normalizeWaybill(waybill))};
     const tails = ${JSON.stringify(phoneTails)};
@@ -62,7 +62,7 @@ export function jtH5JavaScript(waybill: string, phoneTails: readonly string[]): 
       const toast = Array.from(document.querySelectorAll('.uni-toast__content'))
         .filter(node => node.getClientRects().length)
         .map(node => clean(node.textContent)).join(' ');
-      const phoneWarning = /(手机|尾号|后四位|后4位)/.test(toast) &&
+      const phoneWarning = /(手机|尾号|后四位|后4位)/.test(toast) && // cjk-spacing-raw: exact JT H5 toast regex
         /(错误|不匹配|不正确|有误|验证失败)/.test(toast);
       if (state.waitingForToastClear) {
         if (phoneWarning) return output;

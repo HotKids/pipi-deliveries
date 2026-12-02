@@ -345,10 +345,10 @@ async function runFullRefresh(
         if (!isHomeAccountQuerySource(shipment) || !isCainiaoAutomaticShipment(shipment)) continue;
         const ownerKey = `${shipment.identity.id}\u0000${automaticBindingIdentityOf(shipment)}`;
         // Supplement whenever saved list status and real tracks still have an unaligned gap,
-        // even if the list status and event time did not change on this round.
-        if ((account.succeeded > 0 && account.observedOwnerKeys.has(ownerKey) && cainiaoHasTrajectoryGap(shipment, gapNow)) ||
-            ((listUnavailable || (forceManualRefresh && account.observedOwnerKeys.has(ownerKey))) &&
-              !listHeadline(shipment.timeline))) {
+        // or whenever the list row still lacks a headline in either background or foreground refresh.
+        if ((account.succeeded > 0 && account.observedOwnerKeys.has(ownerKey) &&
+              (cainiaoHasTrajectoryGap(shipment, gapNow) || !listHeadline(shipment.timeline))) ||
+            (listUnavailable && !listHeadline(shipment.timeline))) {
           cainiaoFollowupIds.add(shipment.identity.id);
         }
       }
@@ -416,30 +416,34 @@ async function runFullRefresh(
       }
     }
 
-    const canPullCloudPdd = backgroundHostSafe
-      ? (enrichmentDeadlineAtMs == null || enrichmentDeadlineAtMs - Date.now() >= 4_000)
-      : projectionSceneActive() && !deadlineExpired(enrichmentDeadlineAtMs);
-    if (SCRIPT_BUILD_TRACK === "formal" && !accountListOnly && canPullCloudPdd) {
+    const runCloudPddPull = async () => {
+      const canPullCloudPdd = backgroundHostSafe
+        ? (enrichmentDeadlineAtMs == null || enrichmentDeadlineAtMs - Date.now() >= 1_500)
+        : projectionSceneActive() && !deadlineExpired(enrichmentDeadlineAtMs);
+      if (SCRIPT_BUILD_TRACK !== "formal" || accountListOnly || !canPullCloudPdd) return;
       const generation = gatewayCredentialGeneration();
-      if (generation !== null) {
-        currentState = await pullCloudPddParcels({
-          observed: currentState, source, signal: lease.signal,
-          deadlineAtMs: Math.min(enrichmentDeadlineAtMs ?? Infinity, deadlineAfter(8_000)),
-          isCurrent: () => lease.isCurrent() && (backgroundHostSafe || projectionSceneActive()) &&
-            gatewayCredentialGeneration() === generation,
-          publish: state => {
-            if (state.revision > before.state.revision && phases.firstUpdateMs == null) {
-              phases.firstUpdateMs = Math.max(0, Date.now() - fullRefreshStartedAt);
-            }
-            runtimeState.publishRefreshState(state);
-          },
-          assertCurrent: () => lease.assertCurrent(),
-          fold: (records, changed) => {
-            phases.cloudPddRecords = records;
-            phases.cloudPddChanged = changed;
-          },
-        });
-      }
+      if (generation === null) return;
+      currentState = await pullCloudPddParcels({
+        observed: currentState, source, signal: lease.signal,
+        deadlineAtMs: Math.min(enrichmentDeadlineAtMs ?? Infinity, deadlineAfter(backgroundHostSafe ? 2_500 : 8_000)),
+        isCurrent: () => lease.isCurrent() && (backgroundHostSafe || projectionSceneActive()) &&
+          gatewayCredentialGeneration() === generation,
+        publish: state => {
+          if (state.revision > before.state.revision && phases.firstUpdateMs == null) {
+            phases.firstUpdateMs = Math.max(0, Date.now() - fullRefreshStartedAt);
+          }
+          runtimeState.publishRefreshState(state);
+        },
+        assertCurrent: () => lease.assertCurrent(),
+        fold: (records, changed) => {
+          phases.cloudPddRecords = records;
+          phases.cloudPddChanged = changed;
+        },
+      });
+    };
+
+    if (!backgroundHostSafe) {
+      await runCloudPddPull();
     }
 
     const enrichmentStartedAt = Date.now();
@@ -465,6 +469,10 @@ async function runFullRefresh(
       phases.enrichmentAttempted = enrichmentAttempted;
       phases.enrichmentSucceeded = enrichmentSucceeded;
       phases.enrichmentFailed = enrichmentFailed;
+    }
+
+    if (backgroundHostSafe) {
+      await runCloudPddPull();
     }
 
     lease.assertCurrent();
@@ -1094,10 +1102,13 @@ const enrichingPendingCloudShipmentIds = new Set<string>();
  */
 export async function enrichPendingCloudShipments(
   publish?: (state: AppState) => void,
+  options?: { budgetMs?: number; backgroundHostSafe?: boolean },
 ): Promise<AppState | undefined> {
   if (SCRIPT_BUILD_TRACK !== "formal") return undefined;
   const generation = gatewayCredentialGeneration();
   if (generation === null) return undefined;
+  const budgetMs = Math.max(1_000, Math.floor(options?.budgetMs ?? 15_000));
+  const backgroundHostSafe = Boolean(options?.backgroundHostSafe);
   const baseState = loadState();
   const targetRows = baseState.shipments.filter(
     (row) =>
@@ -1117,7 +1128,7 @@ export async function enrichPendingCloudShipments(
   });
   try {
     const hasPddPending = targetRows.some((row) => Boolean(row.pddCloudOrigin || row.pddImport));
-    const pddObservePromise = hasPddPending && projectionSceneActive()
+    const pddObservePromise = !backgroundHostSafe && hasPddPending && projectionSceneActive()
       ? (async () => {
           try {
             const { platformSession } = await import("./platform-accounts");
@@ -1163,7 +1174,7 @@ export async function enrichPendingCloudShipments(
         SCRIPT_BINDING_SOURCE,
         flowId,
         checkpoint,
-        deadlineAfter(15_000),
+        deadlineAfter(budgetMs),
         skipRefreshIds,
         false,
         false,
@@ -1172,7 +1183,7 @@ export async function enrichPendingCloudShipments(
         false,
         new Set(),
         new CarrierRecognitionBudget(undefined, { syncRound: true, flowId }),
-        false,
+        backgroundHostSafe,
       ),
       pddObservePromise,
     ]);
@@ -1181,7 +1192,7 @@ export async function enrichPendingCloudShipments(
     const finalState = latest.revision >= enriched.state.revision ? latest : enriched.state;
     if (finalState.revision > baseState.revision) {
       publish?.(finalState);
-      if (statePresentationFingerprint(finalState) !== statePresentationFingerprint(baseState)) {
+      if (!backgroundHostSafe && statePresentationFingerprint(finalState) !== statePresentationFingerprint(baseState)) {
         requestWidgetReload();
       }
       return finalState;

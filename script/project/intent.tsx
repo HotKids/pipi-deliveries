@@ -1,6 +1,6 @@
 import { Intent, Script } from "scripting";
 import { refreshIntentMessage } from "./services/refresh-result";
-import { refreshAllShipments } from "./services/sync";
+import { enrichPendingCloudShipments, refreshAllShipments } from "./services/sync";
 import { backgroundHostBootstrap, backgroundRefreshOptions } from "./services/background-refresh";
 import {
   beginDiagnosticOperation, diagnosticErrorDetails, flushDiagnostics, writeDiagnostic, writeRuntimeCapabilities,
@@ -381,7 +381,16 @@ async function run() {
     }
     await Promise.all([
       typeof synchronizeParcelCloudRecords === "function" && typeof mealCredentialScope === "function" && mealCredentialScope()
-        ? synchronizeParcelCloudRecords(5_000).catch(() => undefined)
+        ? (async () => {
+            await synchronizeParcelCloudRecords(5_000).catch(() => undefined);
+            if (typeof enrichPendingCloudShipments === "function") {
+              const enriched = await enrichPendingCloudShipments(undefined, {
+                budgetMs: 8_000,
+                backgroundHostSafe: true,
+              }).catch(() => undefined);
+              if (enriched && (!latest || enriched.revision > latest.revision)) latest = enriched;
+            }
+          })()
         : Promise.resolve(),
       typeof synchronizeMeals === "function"
         ? (async () => {

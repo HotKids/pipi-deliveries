@@ -12,9 +12,11 @@ import {
 import { FallbackWidget } from "./widget/FallbackWidget";
 import { MediumWidget } from "./widget/MediumWidget";
 import { SmallWidget } from "./widget/SmallWidget";
-import { lastBackgroundRefreshMetrics, refreshAllShipments } from "./services/sync";
+import { enrichPendingCloudShipments, lastBackgroundRefreshMetrics, refreshAllShipments } from "./services/sync";
 import { ensureMealRules } from "./services/carrier-authority";
+import { mealCredentialScope } from "./services/meal/rules";
 import { synchronizeMeals } from "./services/meal/cloud";
+import { synchronizeParcelCloudRecords } from "./services/parcel-cloud-sync";
 import {
   bestEffortWidgetRefresh,
   createWidgetStateHolder,
@@ -239,7 +241,34 @@ async function run() {
         syncWidgetMeals(budget),
       ]);
       watchState = watch;
-      const domestic = !summary.skipReason && summary.state ? summary.state : null;
+      let domestic = !summary.skipReason && summary.state ? summary.state : null;
+      try {
+        const remainingForCloud = budget - (Date.now() - refreshStartedAtMs);
+        if (
+          remainingForCloud > 1_200 &&
+          typeof synchronizeParcelCloudRecords === "function" &&
+          (typeof mealCredentialScope !== "function" || Boolean(mealCredentialScope()))
+        ) {
+          await synchronizeParcelCloudRecords(Math.min(3_000, Math.max(800, remainingForCloud - 400)));
+          const remainingForEnrich = budget - (Date.now() - refreshStartedAtMs);
+          if (remainingForEnrich > 1_000 && typeof enrichPendingCloudShipments === "function") {
+            const cloudEnriched = await enrichPendingCloudShipments(undefined, {
+              budgetMs: remainingForEnrich,
+              backgroundHostSafe: true,
+            });
+            if (cloudEnriched && (!domestic || cloudEnriched.revision > domestic.revision)) {
+              domestic = cloudEnriched;
+            }
+          } else if (typeof loadState === "function") {
+            const latestAfterCloud = loadState();
+            if (latestAfterCloud && (!domestic || latestAfterCloud.revision > domestic.revision)) {
+              domestic = latestAfterCloud;
+            }
+          }
+        }
+      } catch {
+        /* Best-effort cloud parcel sync and pending headline fill never block widget presentation. */
+      }
       refreshed.state = watch && (!domestic || watch.revision > domestic.revision) ? watch : domestic;
       if (typeof retireCompletedParcelActivities === "function" && refreshed.state) {
         await retireCompletedParcelActivities(refreshed.state);

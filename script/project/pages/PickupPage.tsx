@@ -169,10 +169,12 @@ export function useStationIdentityNavigation(
   return { identity, setIdentity, clearIdentity, openIdentity };
 }
 
-function PickupCardRow({ card, animate, spaceAfter, width, note, opensCabinet, actionBlocked, onDetail, onSaveNote, onSaveWindow, onAction,
+function PickupCardRow({ card, animate, tabVisible, isTabVisible, spaceAfter, width, note, opensCabinet, actionBlocked, onDetail, onSaveNote, onSaveWindow, onAction,
   showNotice, onMealCode, onArtworkChange, deleteAction }: {
   card: ParcelActivityContent;
   animate: boolean;
+  tabVisible?: boolean;
+  isTabVisible?: () => boolean;
   spaceAfter: boolean;
   width?: number;
   note: string;
@@ -277,6 +279,8 @@ function PickupCardRow({ card, animate, spaceAfter, width, note, opensCabinet, a
     <PickupTabCard
       data={card}
       animate={animate && !artworkChanged}
+      tabVisible={tabVisible}
+      isTabVisible={isTabVisible}
       spaceAfter={spaceAfter}
       width={width}
       title={note || card.title}
@@ -321,6 +325,7 @@ export function PickupPage({
   const { identity, setIdentity, clearIdentity, openIdentity } = useStationIdentityNavigation(showNotice);
   const stationIdentitySettings = useStationIdentitySettings();
   const [visible, setVisible] = useState(false);
+  const tabVisibleRef = useRef(false);
   const [animationReady, setAnimationReady] = useState(false);
   const animationGateRef = useRef<ReturnType<typeof createPickupAnimationGate> | null>(null);
   if (!animationGateRef.current) {
@@ -356,6 +361,10 @@ export function PickupPage({
   const cabinetActions = useMemo(() => visible ? pickupCabinetActions(cards) : undefined,
     [cards, visible, cabinetRevision]);
   const selected = shipmentForPickupTarget(shipments, detailTarget);
+  const hasDestinationRef = useRef(false);
+  hasDestinationRef.current = Boolean(identity || selected);
+  const pageTabVisible = visible && !identity && !selected;
+  const isTabVisible = useCallback(() => tabVisibleRef.current && !hasDestinationRef.current, []);
   const attachedOrders = useMemo(() => selected ? attachedProjectedOrders(state.shipments, selected) : undefined,
     [state.shipments, selected]);
   const records = state.pickupCodeRecords;
@@ -417,7 +426,10 @@ export function PickupPage({
       // Inside ExpandedQRCode, tapping any visible meal pickup code copies it instead of closing the sheet.
       const copyableInSheet = sheetWidth !== undefined &&
         Boolean(card.code.trim()) && card.code !== "待取餐" && card.code !== "待核销";
-      return <PickupCardRow key={key} card={card} animate={animate} spaceAfter={spaceAfter} width={sheetWidth} note=""
+      return <PickupCardRow key={key} card={card} animate={animate}
+        tabVisible={sheetWidth === undefined ? pageTabVisible : true}
+        isTabVisible={sheetWidth === undefined ? isTabVisible : undefined}
+        spaceAfter={spaceAfter} width={sheetWidth} note=""
         opensCabinet={false} actionBlocked={false} onAction={onAction} showNotice={showNotice}
         onArtworkChange={onArtworkChange}
         deleteAction={sheetWidth === undefined ? {
@@ -432,7 +444,9 @@ export function PickupPage({
     const note = (record?.note ?? shipment?.note) || "";
     const handoff = card.kind === "handoff";
     return (
-      <PickupCardRow key={key} card={card} animate={animate} spaceAfter={spaceAfter}
+      <PickupCardRow key={key} card={card} animate={animate}
+        tabVisible={pageTabVisible} isTabVisible={isTabVisible}
+        spaceAfter={spaceAfter}
         note={note} opensCabinet={Boolean(cabinetActions?.has(card))}
         actionBlocked={card.platform === "fengchao" && !cabinetActions} onAction={onAction}
         onArtworkChange={onArtworkChange}
@@ -467,8 +481,8 @@ export function PickupPage({
         frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
         background={ROOT_PAGE_BG}
         toolbarBackground={{ style: ROOT_PAGE_BG, bars: ["tabBar"] }}
-        onAppear={() => { setVisible(true); animationGateRef.current?.setVisible(true); }}
-        onDisappear={() => { setVisible(false); animationGateRef.current?.setVisible(false); }}
+        onAppear={() => { tabVisibleRef.current = true; setVisible(true); animationGateRef.current?.setVisible(true); }}
+        onDisappear={() => { tabVisibleRef.current = false; setVisible(false); animationGateRef.current?.setVisible(false); }}
         sheet={{
           isPresented: Boolean(redemption && mealQrCard),
           onChanged: shown => { if (!shown) closeMealCode(); },

@@ -41,6 +41,7 @@ export function parcelCardArtwork(card: Pick<ParcelActivityContent,
     meal: mealAsset(card.mealStyle?.artworkAsset),
     mealWatch: mealWatchAsset(card.mealStyle?.artworkAsset),
     mealSticker: mealAsset(card.mealStyle?.stickerAsset),
+    mealStickerWatch: mealWatchAsset(card.mealStyle?.stickerAsset),
     mark: mealAsset(card.mealBrandId ? `brand-${card.mealBrandId}.png` : undefined),
   };
   const platform = card.artworkChoice ?? card.platform;

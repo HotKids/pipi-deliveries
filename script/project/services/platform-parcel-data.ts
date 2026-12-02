@@ -197,26 +197,64 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
   return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
 }
 
-const CONDITIONAL_ESTIMATE_CLAUSE_RE = /^\s*(?:如|若|超过)/u;
-const NEGATED_ARRIVAL_RE = /未(?:送达|到达|抵达)/u;
-const PRIMARY_ESTIMATE_SINGLE_RE = /^预计[^，,。；;\r\n"<>]{1,40}?送达$/u;
-const COMPOUND_ESTIMATE_SINGLE_RE = /^预计[^，,。；;\r\n"<>]{1,40}?送达[，,]([^，,。；;\r\n"<>]{1,50}?送达)$/u;
-const MULTI_YUJI_SEQUENCE_RE = /^预计[^，,。；;\r\n"<>]{1,40}?送达(?:[，,]\s*预计[^，,。；;\r\n"<>]{1,40}?送达)+$/u;
-const PRIMARY_ESTIMATE_SCAN_RE = /预计[^，,。；;\r\n"<>]{1,40}?送达/gu;
-const COMPOUND_FOLLOWUP_PREFIX_RE = /^[，,]([^，,。；;\r\n"<>]{1,50}?送达)/u;
+const ESTIMATE_DURATION_DAYS_RE =
+  /(?<![:\d月/-])(?:\d{1,2}\s*[-~～至到—–]\s*)?\d{1,2}\s*(?:个)?(?:天|日|号|工作日|自然日)/gu;
+const ESTIMATE_DURATION_HOURS_RE =
+  /(?<![:\d])(?:\d{1,2}\s*[-~～至到—–]\s*)?\d{1,2}\s*(?:个)?(?:小时|分钟)/gu;
+const ESTIMATE_TIME_OF_DAY_RE =
+  /(?<!\d)(?:(?:[01]?\d|2[0-3]):[0-5]\d|24:00)(?!\d)|(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜间|今晚|明晚)?\s*(?:[01]?\d|2[0-4])\s*(?:点(?:半|\d{1,2}分)?|时\d{0,2}分?)|中午|傍晚|午夜|凌晨/gu;
+const ESTIMATE_PHONE_OR_LONG_DIGITS_RE = /(?:\d{3,4}-\d{5,}|\d{5,})/u;
+const ESTIMATE_NON_DELIVERY_ACTION_RE =
+  /(?:发货|揽收|发出|出库|处理|审核|揽件|寄出|配货|打包|清关|退回|退款|售后|联系|详询|客服)/u;
+const ESTIMATE_PURE_PRE_COMMA_RESIDUE_RE = /(?:将于|于|在|内|左右|前后|前|[-~～至到—–]|\s)+/gu;
+const ESTIMATE_BEFORE_DISQUALIFIER_RE =
+  /(?:(?:如|若|万一|超过|逾期|晚于|力争|争取|尽量|努力|原|(?:变更|改期|调整)前)\s*$|(?:如|若|万一)\s*(?:遇|未能|未按时|无法|不能|延误|延迟|受阻|超时|逾期)|(?:超过|逾期|晚于)|(?:无法|未能|不能|未按|没能|难以))/u;
+const ESTIMATE_SPAN_DISQUALIFIER_RE =
+  /(?:未(?:送达|到达|抵达)|无法|未能|不能|未按|没能|难以|取消|不再|暂不|待定|未知|另行通知|力争|争取|尽量|努力|超过|逾期|晚于|万一|(?:如|若)(?!今|期|常|无意外|约|实|初|旧))/u;
+const PRIMARY_ESTIMATE_SINGLE_RE = /^预计(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?送达$/u;
+const COMPOUND_ESTIMATE_LATEST_RE =
+  /^预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)$/u;
+const MULTI_YUJI_SPLIT_RE = /[，,]\s*(?:(?:变更|改期|调整)后\s*)?(?=预计)/u;
+const PRIMARY_ESTIMATE_SCAN_RE =
+  /预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)|预计(?<single>(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?)送达/gu;
+
+function isPureForecastPreComma(preComma: string): boolean {
+  const trimmed = preComma.replace(/(?:送达|到达|抵达)\s*$/u, "").trim();
+  if (
+    !trimmed ||
+    ESTIMATE_NON_DELIVERY_ACTION_RE.test(trimmed) ||
+    ESTIMATE_PHONE_OR_LONG_DIGITS_RE.test(trimmed) ||
+    ESTIMATE_SPAN_DISQUALIFIER_RE.test(trimmed)
+  ) {
+    return false;
+  }
+  const hasDateOrDuration =
+    Array.from(trimmed.matchAll(ESTIMATE_DAY_RE)).length > 0 ||
+    Array.from(trimmed.matchAll(ESTIMATE_DURATION_DAYS_RE)).length > 0 ||
+    Array.from(trimmed.matchAll(ESTIMATE_DURATION_HOURS_RE)).length > 0;
+  if (!hasDateOrDuration) return false;
+  const stripped = trimmed
+    .replace(ESTIMATE_DAY_RE, " ")
+    .replace(ESTIMATE_DURATION_DAYS_RE, " ")
+    .replace(ESTIMATE_DURATION_HOURS_RE, " ")
+    .replace(ESTIMATE_TIME_OF_DAY_RE, " ")
+    .replace(ESTIMATE_PURE_PRE_COMMA_RESIDUE_RE, "");
+  return stripped.length === 0;
+}
 
 function hasConditionalEstimateClause(text: string): boolean {
-  if (NEGATED_ARRIVAL_RE.test(text)) return true;
-  return text.split(/[，,]/).slice(1).some((clause) => CONDITIONAL_ESTIMATE_CLAUSE_RE.test(clause));
+  return ESTIMATE_SPAN_DISQUALIFIER_RE.test(text);
 }
 
 function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: number): string {
-  const compoundMatch = PRIMARY_ESTIMATE_SINGLE_RE.test(text) ? null : COMPOUND_ESTIMATE_SINGLE_RE.exec(text);
+  const compoundMatch = PRIMARY_ESTIMATE_SINGLE_RE.test(text) ? null : COMPOUND_ESTIMATE_LATEST_RE.exec(text);
+  const preComma = compoundMatch?.groups?.pre ?? "";
   if (
     capturedAt <= 0 ||
     capturedAt > now ||
-    (!PRIMARY_ESTIMATE_SINGLE_RE.test(text) && (!compoundMatch || compoundMatch[1]!.includes("预计"))) ||
-    hasConditionalEstimateClause(text)
+    (!PRIMARY_ESTIMATE_SINGLE_RE.test(text) && (!compoundMatch || !isPureForecastPreComma(preComma))) ||
+    hasConditionalEstimateClause(text) ||
+    ESTIMATE_PHONE_OR_LONG_DIGITS_RE.test(text)
   ) {
     return "";
   }
@@ -241,6 +279,39 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
   if (arrival < today || arrival > observed + 60 * DAY) return "";
   const { match: day } = lastValid;
   const afterDay = text.slice((day.index ?? 0) + day[0].length);
+  // §3 #7: Cross-comma compound single dates ("预计 12 月 1 日，最晚 12 月 2 日送达") rewrite each
+  // comma-separated date to 今天/明天/后天 when within 0..2 days (when neither clause is a dash range).
+  if (
+    compoundMatch &&
+    validMatches.length === 2 &&
+    totalDates === 2 &&
+    !text.includes("前") &&
+    validMatches.every((item) => item.arrivals.length === 1)
+  ) {
+    const firstEnd = (validMatches[0]!.match.index ?? 0) + validMatches[0]!.match[0].length;
+    const secondStart = validMatches[1]!.match.index ?? 0;
+    const between = text.slice(firstEnd, secondStart);
+    if (between.includes("，") || between.includes(",")) {
+      let rewritten = text;
+      for (let idx = 1; idx >= 0; idx -= 1) {
+        const token = validMatches[idx]!;
+        const tokenArrival = token.arrivals[0]!;
+        const diff = Math.round((tokenArrival - today) / DAY);
+        if (diff >= 0 && diff <= 2) {
+          const label = formatRelativeOrMonthDayLabel(tokenArrival, today);
+          const before = rewritten.slice(0, token.match.index).replace(/\s+$/u, "");
+          const after = rewritten.slice((token.match.index ?? 0) + token.match[0].length).replace(/^\s+/u, "");
+          rewritten = before + label + after;
+        } else if (token.isRelative) {
+          const label = formatMonthDayLabel(tokenArrival);
+          const before = rewritten.slice(0, token.match.index).replace(/\s+$/u, "");
+          const after = rewritten.slice((token.match.index ?? 0) + token.match[0].length).replace(/^\s+/u, "");
+          rewritten = before + label + after;
+        }
+      }
+      return formatCjkSpacing(rewritten);
+    }
+  }
   const isRangeOrQualified = totalDates >= 2 || afterDay.includes("前");
   if (isRangeOrQualified) {
     if (observed === today) return formatCjkSpacing(text);
@@ -274,12 +345,13 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
   if (capturedAt <= 0 || capturedAt > now || hasConditionalEstimateClause(text)) {
     return "";
   }
-  if (MULTI_YUJI_SEQUENCE_RE.test(text)) {
-    for (const clause of text.split(/[，,]/)) {
+  if (MULTI_YUJI_SPLIT_RE.test(text)) {
+    let chosen = "";
+    for (const clause of text.split(MULTI_YUJI_SPLIT_RE)) {
       const rendered = displaySingleOrCompoundEstimate(clause.trim(), capturedAt, now);
-      if (rendered) return rendered;
+      if (rendered) chosen = rendered;
     }
-    return "";
+    return chosen;
   }
   return displaySingleOrCompoundEstimate(text, capturedAt, now);
 }
@@ -287,28 +359,29 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
 export function normalizeParcelDeliveryEstimate(raw: unknown, now = Date.now()): string {
   const cleaned = cleanScalarText(raw);
   if (!cleaned) return "";
+  let chosen = "";
   for (const match of cleaned.matchAll(PRIMARY_ESTIMATE_SCAN_RE)) {
     const start = match.index ?? 0;
-    const primary = match[0];
-    const end = start + primary.length;
+    const candidate = match[0];
+    const end = start + candidate.length;
     const beforeBoundary = cleaned.slice(0, start).split(/[，,。；;\r\n]/).pop() ?? "";
     const afterBoundary = cleaned.slice(end).split(/[，,。；;\r\n]/, 1)[0] ?? "";
-    if (CONDITIONAL_ESTIMATE_CLAUSE_RE.test(beforeBoundary) || NEGATED_ARRIVAL_RE.test(beforeBoundary + primary + afterBoundary)) {
+    if (
+      ESTIMATE_BEFORE_DISQUALIFIER_RE.test(beforeBoundary) ||
+      ESTIMATE_SPAN_DISQUALIFIER_RE.test(candidate + afterBoundary) ||
+      ESTIMATE_PHONE_OR_LONG_DIGITS_RE.test(candidate)
+    ) {
       continue;
     }
-    if (displaySingleOrCompoundEstimate(primary, now, now)) return primary;
-    const tail = cleaned.slice(end);
-    const followup = COMPOUND_FOLLOWUP_PREFIX_RE.exec(tail);
-    const rest = followup?.[1] ?? "";
-    if (rest && !rest.includes("预计") && !CONDITIONAL_ESTIMATE_CLAUSE_RE.test(rest)) {
-      const nextAfter = tail.slice(followup![0].length).split(/[，,。；;\r\n]/, 1)[0] ?? "";
-      if (!NEGATED_ARRIVAL_RE.test(rest + nextAfter)) {
-        const compound = primary + followup![0];
-        if (displaySingleOrCompoundEstimate(compound, now, now)) return compound;
-      }
+    const preComma = match.groups?.pre;
+    if (preComma !== undefined && !isPureForecastPreComma(preComma)) {
+      continue;
+    }
+    if (displaySingleOrCompoundEstimate(candidate, now, now)) {
+      chosen = candidate;
     }
   }
-  return "";
+  return chosen;
 }
 
 export function deliveryForecast(raw: unknown, now: number): string {

@@ -188,36 +188,32 @@ public final class ExpressNotificationsTest {
                 ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "jt_h5", "",
                         "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"快件已签收\",\"_pipiStatusSource\":\"jt_h5\",\"logisticsStatusDesc\":\"已签收\",\"statusCode\":\"3\"}]", t1)));
 
-        // 2. Meizu Online (v6_query / meizu_picker / v6_picker): coarse enum counts; non-schema tag "meizu", description-only, statusCode-only, conflict, or customs FAILED->TRANSIT does not (P13-1).
-        for (String tag : new String[]{"v6_query", "meizu_picker", "v6_picker"}) {
+        // 2. Meizu Online (meizu / v6_query / meizu_picker): coarse enum counts; description-only, statusCode-only, conflict, or customs FAILED->TRANSIT does not.
+        for (String tag : new String[]{"meizu", "v6_query", "meizu_picker", "v6_picker"}) {
             assertTrue("tag=" + tag, ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "v6_query", "",
                     "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"" + tag + "\",\"logsiticsStatus\":\"SIGN\"}]", t1)));
         }
-        assertFalse("non-schema tag meizu is not structured node evidence (P13-1)",
-                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "v6_query", "",
-                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"meizu\",\"logsiticsStatus\":\"SIGN\"}]", t1)));
         assertFalse("Meizu description-only is not structured evidence",
                 ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "v6_query", "",
-                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"v6_query\",\"logisticsStatusDesc\":\"已签收\",\"statusCode\":\"3\"}]", t1)));
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"meizu\",\"logisticsStatusDesc\":\"已签收\",\"statusCode\":\"3\"}]", t1)));
         assertFalse("Meizu conflicting coarse fields resolve to UNKNOWN",
                 ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("MANUAL", "v6_query", "",
-                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"v6_query\",\"logsiticsStatus\":\"SIGN\",\"status\":\"DELIVERING\"}]", t1)));
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"meizu\",\"logsiticsStatus\":\"SIGN\",\"status\":\"DELIVERING\"}]", t1)));
 
-        // 3. stateNum on a node is NOT a Pipi node field; v5 reads logisticsStatus (101..111) and falls back to structured description on canonical schema tag "v5" only (P12-6, P13-1, P13-2).
+        // 3. stateNum on a node is NOT a Pipi node field; v5 reads logisticsStatus (101..111) and falls back to structured description on both Lite's "interface5" tag and canonical "v5" (P12-6, P13-2, L14-1).
         assertFalse("unscoped stateNum node field removed for Pipi parity",
                 ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
-                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"v5\",\"stateNum\":\"107\"}]", t1)));
-        assertFalse("non-schema tag interface5 is not structured node evidence (P13-1)",
-                ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
-                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"logisticsStatus\":\"107\"}]", t1)));
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"stateNum\":\"107\"}]", t1)));
+        assertTrue(ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
+                "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"logisticsStatus\":\"107\"}]", t1)));
         assertTrue(ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
                 "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"v5\",\"logisticsStatus\":\"107\"}]", t1)));
         assertTrue("unrecognized v5 logisticsStatus falls back to exact structured description like Pipi",
                 ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
-                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"v5\",\"logisticsStatus\":\"999\",\"logisticsStatusDesc\":\"已签收\"}]", t1)));
+                        "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"logisticsStatus\":\"999\",\"logisticsStatusDesc\":\"已签收\"}]", t1)));
         assertFalse("ftime/logisticsGmtModified without time are NOT node event times in shared Pipi reader",
                 ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("INTERFACE5", "", "CaiNiao",
-                        "[{\"ftime\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"v5\",\"logisticsStatus\":\"107\"}]", t1)));
+                        "[{\"ftime\":\"2026-09-19 20:00:00\",\"context\":\"已签收\",\"_pipiStatusSource\":\"interface5\",\"logisticsStatus\":\"107\"}]", t1)));
         assertTrue("Samsung JD ILLEGAL STATUS + 评价赢京豆 resolves from allowlist",
                 ExpressNotifications.hasStructuredCompletedStatus(rawNodeItem("v3", "", "JD",
                         "[{\"time\":\"2026-09-19 20:00:00\",\"context\":\"评价赢京豆\",\"logisticsStatus\":\"ILLEGAL STATUS\",\"logisticsStatusDesc\":\"评价赢京豆\"}]", t1)));

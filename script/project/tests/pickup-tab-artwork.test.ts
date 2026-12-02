@@ -47,6 +47,10 @@ type ArtworkProps = {
     firstVisibleFrame?: number;
   };
   autoPlay: boolean;
+  tabVisible?: boolean;
+  isTabVisible?: () => boolean;
+  canScrollOffScreen?: () => boolean;
+  onViewportAppear?: () => void;
   playOnMount: boolean;
   replayRequest: number;
 };
@@ -271,7 +275,16 @@ const MEAL_CUP_PLAYBACK = {
   stickerDelay: PICKUP_STICKER_ENTRANCE.mealDelay,
 };
 
-function mealProps(autoPlay: boolean, replayRequest = 0): ArtworkProps {
+function mealProps(
+  autoPlay: boolean,
+  replayRequest = 0,
+  visibility?: {
+    tabVisible?: boolean;
+    isTabVisible?: () => boolean;
+    canScrollOffScreen?: () => boolean;
+    onViewportAppear?: () => void;
+  },
+): ArtworkProps {
   return {
     baseAsset: "meal-pickup/aod_static_coffee_common_cold.png",
     logoAsset: "meal-pickup/peetscoffee.png",
@@ -280,6 +293,10 @@ function mealProps(autoPlay: boolean, replayRequest = 0): ArtworkProps {
     logoY: MEAL_ARTWORK_TOKENS.logoY,
     playback: MEAL_CUP_PLAYBACK,
     autoPlay,
+    tabVisible: visibility?.tabVisible,
+    isTabVisible: visibility?.isTabVisible,
+    canScrollOffScreen: visibility?.canScrollOffScreen,
+    onViewportAppear: visibility?.onViewportAppear,
     playOnMount: false,
     replayRequest,
   };
@@ -415,78 +432,110 @@ test("I11-9: tapping card (`replayRequest` increment) ALWAYS replays immediately
   assert.equal(harness.stickerRotation(600), 0);
 });
 
-test("I13-3: card scrolled off-screen on 待取 tab does NOT waste playback off-screen across tab switches and replays when scrolled back onto screen", async () => {
+test("I13-3, I14-4 & N-22: tab-switch vs scroll-offscreen works under BOTH disappear event orders (including microtask drain before parent onDisappear) and restores immediate flick + tab-switch scroll-back replay", async () => {
+  const cardSource = readFileSync(new URL("../components/PickupTabCard.tsx", import.meta.url), "utf8");
+  const pageSource = readFileSync(new URL("../pages/PickupPage.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(cardSource, /OFF_SCREEN_DWELL_MS|offScreenTimer/, "50ms timer heuristic removed in favor of page-driven tab visibility");
+  assert.doesNotMatch(cardSource, /Promise\.resolve\(\)\.then/, "microtask race removed in favor of commit-phase tracking (N-22)");
+  assert.match(pageSource, /\btabVisible=\{/, "PickupPage passes explicit tabVisible state to PickupTabCard");
+  assert.match(pageSource, /\bisTabVisible=\{/, "PickupPage passes synchronous isTabVisible reader to PickupTabCard");
+
   const harness = createPickupArtworkHarness();
   await harness.loadArtworkAtlas(MEAL_CUP_PLAYBACK.path);
 
+  let tabVisibleRef = true;
   let pageAnimate = true;
   const gate = createPickupAnimationGate((next) => {
     pageAnimate = next;
   });
   gate.setVisible(true);
+  const vis = () => ({ tabVisible: tabVisibleRef, isTabVisible: () => tabVisibleRef });
 
   // 1) Initial entrance playback on screen (`appearance = 0`):
-  let snap = await harness.renderAndCommit(mealProps(pageAnimate, 0));
+  let snap = await harness.renderAndCommit(mealProps(pageAnimate, 0, vis()));
   snap = await harness.advanceTimersBy(200);
   assert.equal(snap.showCanvas, true);
   assert.equal(snap.appearance, 0);
 
-  // 2) User scrolls down on 待取 tab so Card #1 leaves the viewport (`handleDisappear` fires while `autoPlay === true`
-  //    stays active past the 50ms dwell window):
+  // 2) User scrolls down on 待取 tab so Card #1 leaves the viewport (`handleDisappear` fires while `tabVisible === true`),
+  //    then switches away from 待取 tab (`tabVisible = false`) and back (`tabVisible = true`):
   snap.handleDisappear?.();
-  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0));
+  assert.equal(harness.pendingTimerCount(), 0, "no wall-clock dwell timer is armed on handleDisappear");
+  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0, vis()));
   assert.equal(snap.showCanvas, false);
   assert.equal(snap.showStaticSticker, true);
-  snap = await harness.advanceTimersBy(50);
-  assert.equal(harness.pendingTimerCount(), 0);
 
-  // 3) While Card #1 is STILL scrolled off-screen, user switches away from 待取 tab (`autoPlay: false`) and back (`autoPlay: true`):
+  tabVisibleRef = false;
   gate.setVisible(false);
-  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0));
+  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0, vis()));
   assert.equal(snap.showCanvas, false);
 
+  tabVisibleRef = true;
   gate.setVisible(true);
-  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0));
+  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0, vis()));
   assert.equal(harness.pendingTimerCount(), 0, "off-screen card does NOT schedule playback while scrolled off-screen");
   snap = await harness.advanceTimersBy(300);
   assert.equal(snap.showCanvas, false, "off-screen card never plays animation off-screen");
   assert.equal(snap.showStaticSticker, true);
   assert.equal(snap.appearance, 0, "appearance counter was not wasted off-screen");
 
-  // 4) User scrolls back up to Card #1 -> SwiftUI fires `onAppear` (`handleAppear`) -> replays on screen!
+  // 3) User scrolls back up to Card #1 -> SwiftUI fires `onAppear` (`handleAppear`) -> replays from frame 0!
   snap.handleAppear?.();
   assert.equal(harness.pendingTimerCount(), 1, "scrolling back onto screen schedules entrance playback");
   snap = await harness.advanceTimersBy(200);
   assert.equal(snap.showCanvas, true, "animation plays when scrolled back onto screen");
   assert.equal(snap.appearance, 1, "appearance increments to replay from frame 0");
 
-  // 5) Also verify I11-9 when child `handleDisappear` fires right BEFORE parent `autoPlay = false` in the same tab switch:
-  snap.handleDisappear?.();
+  // 4) Event Order A: Parent `PickupPage.onDisappear` fires FIRST (`tabVisibleRef = false`), then child `handleDisappear`:
+  tabVisibleRef = false;
   gate.setVisible(false);
-  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0));
-  assert.equal(harness.pendingTimerCount(), 0, "tab-switch autoPlay=false cancels off-screen dwell timer");
+  snap.handleDisappear?.();
+  await harness.advanceTimersBy(250);
+  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0, vis()));
+  assert.equal(harness.pendingTimerCount(), 0);
 
+  tabVisibleRef = true;
   gate.setVisible(true);
-  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0));
-  assert.equal(harness.pendingTimerCount(), 1, "on-screen card still replays on tab return without child onAppear (I11-9)");
+  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0, vis()));
+  assert.equal(harness.pendingTimerCount(), 1, "Order A (parent onDisappear first): replays on tab return");
   snap = await harness.advanceTimersBy(200);
   assert.equal(snap.showCanvas, true);
   assert.equal(snap.appearance, 2);
 
-  // 6) Even if user flicks Card #1 off-screen AND switches tabs immediately (< 50ms), scrolling back up (`handleAppear`)
-  //    still replays on screen:
+  // 5) Event Order B (N-22): Child `handleDisappear` fires FIRST in its own bridge callback (and microtasks drain!)
+  //    BEFORE `PickupPage.onDisappear` sets `tabVisibleRef = false`:
   snap.handleDisappear?.();
+  await Promise.resolve();
+  await Promise.resolve();
+  tabVisibleRef = false;
   gate.setVisible(false);
-  await harness.renderAndCommit(mealProps(pageAnimate, 0));
+  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0, vis()));
+  assert.equal(harness.pendingTimerCount(), 0);
+
+  tabVisibleRef = true;
   gate.setVisible(true);
-  await harness.renderAndCommit(mealProps(pageAnimate, 0));
+  snap = await harness.renderAndCommit(mealProps(pageAnimate, 0, vis()));
+  assert.equal(harness.pendingTimerCount(), 1, "Order B (child onDisappear + microtask drain before parent onDisappear): replays on tab return");
   snap = await harness.advanceTimersBy(200);
   assert.equal(snap.showCanvas, true);
   assert.equal(snap.appearance, 3);
+
+  // 6) Restored deleted scenario (N-22): even if user flicks Card #1 off-screen AND switches tabs in the exact same turn
+  //    before any intermediate commit, returning to the tab and scrolling back up (`handleAppear`) STILL replays from frame 0!
+  snap.handleDisappear?.();
+  tabVisibleRef = false;
+  gate.setVisible(false);
+  await harness.renderAndCommit(mealProps(pageAnimate, 0, vis()));
+  tabVisibleRef = true;
+  gate.setVisible(true);
+  await harness.renderAndCommit(mealProps(pageAnimate, 0, vis()));
+  snap = await harness.advanceTimersBy(200);
+  assert.equal(snap.showCanvas, true);
+  assert.equal(snap.appearance, 4);
   snap.handleAppear?.();
   snap = await harness.advanceTimersBy(200);
   assert.equal(snap.showCanvas, true);
-  assert.equal(snap.appearance, 4, "scrolling back onto screen after immediate tab switch still replays from frame 0");
+  assert.equal(snap.appearance, 5, "scrolling back onto screen after immediate same-turn tab switch replays from frame 0");
 
   harness.unmount();
   gate.dispose();

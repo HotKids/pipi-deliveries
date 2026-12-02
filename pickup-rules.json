@@ -1783,6 +1783,14 @@
       "category": "coffee",
       "keywords": [
         "啡快口令",
+        "啡快 口令",
+        "啡快　口令",
+        "啡快™口令",
+        "啡快™ 口令",
+        "啡快™　口令",
+        "啡快TM口令",
+        "啡快TM 口令",
+        "啡快TM　口令",
         "星巴克",
         "STARBUCKS",
         "Starbucks"
@@ -3404,9 +3412,9 @@
         "asLabelWhen": "^[A-Za-z]{0,2}\\d{2,6}$"
       },
       "codeLabelOnly": {
-        "regex": "^[<＜‹〈《]?\\s*(取餐码|取餐号|取餐号码|取单码|凭证码|啡快\\s*口令|口令|取餐口令|已下单|制作中|派单中|订单待取餐|已完成|订单已完成|待取餐|取单号)\\s*$",
+        "regex": "^[<＜‹〈《]?\\s*(取餐码|取餐号|取餐号码|取单码|凭证码|啡快(?:™|TM)?[ \\u3000]*口令|口令|取餐口令|已下单|制作中|派单中|订单待取餐|已完成|订单已完成|待取餐|取单号)\\s*$",
         "skipNext": "(口令|晒|→|>|＞|复制|\\.{3}|^$|微信状态|^\\+)",
-        "freeformRegex": "^(啡快\\s*口令|口令|取餐口令)$",
+        "freeformRegex": "^(啡快(?:™|TM)?[ \\u3000]*口令|口令|取餐口令)$",
         "lookahead": 2
       },
       "codeStrip": [
@@ -3452,7 +3460,7 @@
     },
     "localHeuristics": {
       "code": {
-        "labelPrefixRegex": "^(?:(?:取餐码|取餐号|取单号|取单码|取餐口令|啡快口令|取杯码|凭证码))\\s*[:：#]?\\s*",
+        "labelPrefixRegex": "^(?:(?:取餐码|取餐号|取单号|取单码|取餐口令|啡快(?:™|TM)?[ \\u3000]*口令|取杯码|凭证码))\\s*[:：#]?\\s*",
         "edgePunctuationRegex": "^[#：:·.\\s“”\\\"'‘’【】\\[\\]()（）]+|[#：:·.\\s“”\\\"'‘’【】\\[\\]()（）]+$",
         "dateOrTimeRegex": "^\\d{1,4}[-/:]\\d{1,2}(?:[-/:]\\d{1,2})?$",
         "allowedRegex": "^[A-Za-z0-9\\u4e00-\\u9fff][A-Za-z0-9\\u4e00-\\u9fff·._-]*$",
@@ -3762,9 +3770,11 @@
       "熊猫值": "chabaidao",
       "雪王币": "mixuebingcheng",
       "甜蜜值": "mixuebingcheng",
-      "茶多分": "bawangchaji"
+      "茶多分": "bawangchaji",
+      "累积星星": "xingbake"
     },
-    "_secondaryOnly": "「取茶码」目前只见茶百道在用，但**不单独定案**——标签词跨品牌风险高（前车之鉴：`T` 前缀被霸王茶姬/混果汁两家共用），只作佐证。"
+    "_secondaryOnly": "「取茶码」目前只见茶百道在用，但**不单独定案**——标签词跨品牌风险高（前车之鉴：`T` 前缀被霸王茶姬/混果汁两家共用），只作佐证。",
+    "_overrideSource": "用户 2026-12-02 §10.4 原话「还有那句 可累计星星 也可以加入」「按页面写累积星星」（仅收「累积星星」，不收「累计星星」）"
   },
   "brandProductCueWords": {
     "_what": "**品牌产品名 / 系列名 / 专有配料词 / 专属文案·吉祥物口癖**——页面不写品牌名时的兜底判据（用户定）。",
@@ -3800,6 +3810,30 @@
       "UNCLE",
       "羽衣甘蓝",
       "JPG"
+    ]
+  },
+  "onlineBrandMatching": {
+    "_source": "用户 2026-12-02 §10.4 七 原话「是的判定规则应该也要统一」及弹窗 A3（结构化五栏三端统一写入签名表；Pipi 本地整页 OCR 文本与宿主包名、iOS 本地 OCR 候选行作为平台补充写入签名表并登记允许差异；§3 #8 品牌名为空且门店名为未收录店名时保留店名不被弱关键词覆盖）",
+    "structuredFields": [
+      "brandName",
+      "brandContext",
+      "merchantName",
+      "productName",
+      "productSpec"
+    ],
+    "platformSupplementalSources": {
+      "pipi": [
+        "rawText",
+        "hostApp"
+      ],
+      "ios": [
+        "candidateLines"
+      ],
+      "bot": []
+    },
+    "unlistedNamePreservationFields": [
+      "brandName",
+      "merchantName"
     ]
   },
   "cardLifecycle": {

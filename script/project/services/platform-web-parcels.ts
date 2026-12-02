@@ -179,7 +179,10 @@ const CAPTURE_JD_FORECASTS = `(() => {
   function addEstimate(raw) {
     const clipped = beforeRecommendations(raw);
     if (!clipped || !clipped.includes('预计') || !clipped.includes('送达')) return;
-    for (const item of clipped.matchAll(/预计[^，,。；;\\r\\n"<>]{1,40}?送达(?:[，,](?!\\s*(?:如|若|超过)|[^，,。；;\\r\\n"<>]*(?:预计|未送达|未到达|未抵达))[^，,。；;\\r\\n"<>]{1,50}?送达)?/g)) {
+    const badBeforeRe = /(?:(?:如|若|万一|超过|逾期|晚于|力争|争取|尽量|努力|原|(?:变更|改期|调整)前)\\s*$|(?:如|若|万一)\\s*(?:遇|未能|未按时|无法|不能|延误|延迟|受阻|超时|逾期)|(?:超过|逾期|晚于)|(?:无法|未能|不能|未按|没能|难以))/;
+    for (const item of clipped.matchAll(/预计(?:(?!预计)[^，,\\r\\n"<>。；;]){1,40}?(?:送达)?[，,]\\s*(?:最晚|最迟|最快|(?:(?:变更|改期|调整)后\\s*)?预计)(?![^，,\\r\\n"<>。；;]*(?:未送达|未到达|未抵达|无法|未能|不能|力争|争取|尽量|努力|\\d{5,}|\\d{3,4}-\\d{5,}))[^，,\\r\\n"<>。；;]{1,50}?送达|预计(?:(?!预计)[^，,\\r\\n"<>。；;]){1,70}?送达/g)) {
+      const pre = clipped.slice(0, item.index || 0).split(/[，,。；;\\r\\n]/).pop() || '';
+      if (badBeforeRe.test(pre)) continue;
       const text = item[0].trim();
       if (text && !output.includes(text) && output.length < 32) output.push(text);
     }
@@ -371,7 +374,10 @@ function readJdParcel(order: string) {
     const estimates = new Set();
     const collectEstimates = raw => {
       if (typeof raw !== 'string' || !raw) return;
-      for (const match of raw.matchAll(/预计[^，,。；;\r\n"<>]{1,40}?送达(?:[，,](?!\s*(?:如|若|超过)|[^，,。；;\r\n"<>]*(?:预计|未送达|未到达|未抵达))[^，,。；;\r\n"<>]{1,50}?送达)?/g)) {
+      const badBeforeRe = /(?:(?:如|若|万一|超过|逾期|晚于|力争|争取|尽量|努力|原|(?:变更|改期|调整)前)\s*$|(?:如|若|万一)\s*(?:遇|未能|未按时|无法|不能|延误|延迟|受阻|超时|逾期)|(?:超过|逾期|晚于)|(?:无法|未能|不能|未按|没能|难以))/;
+      for (const match of raw.matchAll(/预计(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?(?:送达)?[，,]\s*(?:最晚|最迟|最快|(?:(?:变更|改期|调整)后\s*)?预计)(?![^，,\r\n"<>。；;]*(?:未送达|未到达|未抵达|无法|未能|不能|力争|争取|尽量|努力|\d{5,}|\d{3,4}-\d{5,}))[^，,\r\n"<>。；;]{1,50}?送达|预计(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?送达/g)) {
+        const pre = raw.slice(0, match.index || 0).split(/[，,。；;\r\n]/).pop() || '';
+        if (badBeforeRe.test(pre)) continue;
         estimates.add(match[0].trim());
       }
     };

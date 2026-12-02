@@ -272,6 +272,190 @@
       "nowDate": "2026-11-30",
       "expectedDynamic": "预计明天送达",
       "expectedStatic": "预计 12 月 1 日送达"
+    },
+    {
+      "id": "multiple_dated_yuji_picks_last",
+      "raw": "预计 12 月 1 日送达，预计 12 月 2 日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计后天送达",
+      "expectedStatic": "预计 12 月 2 日送达"
+    },
+    {
+      "id": "cross_comma_dated_latest_arrival",
+      "raw": "预计 12 月 1 日，最晚 12 月 2 日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天，最晚后天送达",
+      "expectedStatic": "预计 12 月 1 日，最晚 12 月 2 日送达"
+    },
+    {
+      "id": "ruqi_non_conditional_single_clause",
+      "raw": "预计12月1日如期送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天如期送达",
+      "expectedStatic": "预计 12 月 1 日如期送达"
+    },
+    {
+      "id": "ruqi_non_conditional_post_comma",
+      "raw": "预计3-5日送达，预计12月1日如期送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天如期送达",
+      "expectedStatic": "预计 12 月 1 日如期送达"
+    },
+    {
+      "id": "conditional_yuqi_clause_hidden",
+      "raw": "预计3天送达，逾期12月1日送达包赔",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "conditional_wanyu_clause_hidden",
+      "raw": "预计3天送达，晚于12月1日送达包赔",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "conditional_wanyi_clause_hidden",
+      "raw": "预计3天送达，万一12月1日前未送达请联系客服",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "aspirational_lizheng_clause_hidden",
+      "raw": "预计 48 小时内送达，力争明天送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "rugao_branch_forecast",
+      "raw": "如皋营业部预计12月1日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天送达",
+      "expectedStatic": "预计 12 月 1 日送达"
+    },
+    {
+      "id": "rudong_branch_forecast",
+      "raw": "如东营业部预计12月1日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天送达",
+      "expectedStatic": "预计 12 月 1 日送达"
+    },
+    {
+      "id": "ruoergai_branch_forecast",
+      "raw": "若尔盖县营业部预计12月1日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天送达",
+      "expectedStatic": "预计 12 月 1 日送达"
+    },
+    {
+      "id": "ruwuyiwai_forecast",
+      "raw": "如无意外预计12月1日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天送达",
+      "expectedStatic": "预计 12 月 1 日送达"
+    },
+    {
+      "id": "nuli_delivering_forecast",
+      "raw": "努力派送中预计12月1日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天送达",
+      "expectedStatic": "预计 12 月 1 日送达"
+    },
+    {
+      "id": "n5_shipping_pre_comma_rejected",
+      "raw": "预计12月1日发货，12月3日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "n5_phone_in_middle_rejected",
+      "raw": "预计3天内处理，详询客服13800138000或0755-88888888送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "n5_post_comma_non_zuiwan_rejected",
+      "raw": "预计3-5日送达，如期12月1日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "n5_zuichi_latest_arrival",
+      "raw": "预计3-5日送达，最迟12-1日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计 3-5 日送达，最迟明天送达",
+      "expectedStatic": "预计 3-5 日送达，最迟 12 月 1 日送达"
+    },
+    {
+      "id": "aspirational_zhengqu_hidden",
+      "raw": "预计3天送达，争取12月1日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "aspirational_jinliang_hidden",
+      "raw": "预计尽量12月1日前送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "aspirational_nuli_forecast_hidden",
+      "raw": "预计努力明天送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "rujin_non_conditional_accepted",
+      "raw": "如今快件已发出，预计12月1日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天送达",
+      "expectedStatic": "预计 12 月 1 日送达"
+    },
+    {
+      "id": "multiple_dated_yuji_across_period_picks_last",
+      "raw": "预计12月1日送达。预计12月2日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计后天送达",
+      "expectedStatic": "预计 12 月 2 日送达"
+    },
+    {
+      "id": "multiple_dated_yuji_across_newline_picks_last",
+      "raw": "预计12月1日送达\n预计12月2日送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计后天送达",
+      "expectedStatic": "预计 12 月 2 日送达"
     }
   ]
 }

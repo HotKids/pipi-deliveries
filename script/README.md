@@ -16,8 +16,8 @@
 Pipi Android 支持使用与 iOS Scripting 同一把 16 位 `Access Key` 开启增强模式：
 
 1. 在 Telegram 私聊“派派助手”机器人发送 `/key`，领取并复制 16 位 `Access Key`（与 iOS Scripting 共用同一把密钥）。
-2. Pipi Android：在「更多数据源」页长按右上角的 Telegram 图标，粘贴 Access Key；也可点击该图标，通过 Telegram 登录激活。
-3. 云同步仍由机器人的 `/sync` 与账号设置控制；在 Pipi Android 中解除激活仅退出当前设备的增强模式，不会吊销密钥，不影响已接入的 iOS Scripting 设备。如需吊销旧密钥，请在机器人中重置。
+2. 在 Pipi Android 中打开「更多数据源」，**长按**右上角的 Telegram 图标打开「增强模式授权」，粘贴 `Access Key` 并点击「激活」，即可开启增强模式；也可点击该图标，通过 Telegram 登录激活。
+3. 云同步仍由机器人的 `/sync` 与账号设置控制；在 Pipi Android 中解除授权仅退出当前设备的增强模式，不会吊销密钥，不影响已接入的 iOS Scripting 设备。如需吊销旧密钥，请在机器人中重置。
 
 ## 日常使用
 

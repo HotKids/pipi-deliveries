@@ -228,6 +228,16 @@ for meal_cup in "$TEMP_DIR"/assets/meal-pickup/aod_static_*.png; do
   }
   WATCH_CUP_COUNT=$((WATCH_CUP_COUNT + 1))
 done
+for meal_sticker in "$TEMP_DIR"/assets/meal-pickup/*.png; do
+  case "${meal_sticker##*/}" in
+    aod_static_*|brand-*|*-frames.png|*-watch.png) continue ;;
+  esac
+  watch_sticker="${meal_sticker%.png}-watch.png"
+  test -f "$watch_sticker" || {
+    printf 'Missing watch meal sticker asset in package: %s\n' "${watch_sticker#$TEMP_DIR/}" >&2
+    exit 1
+  }
+done
 test "$WATCH_CUP_COUNT" -ge 20 || {
   printf 'Expected at least 20 watch meal pickup cup assets in package, found %s\n' "$WATCH_CUP_COUNT" >&2
   exit 1

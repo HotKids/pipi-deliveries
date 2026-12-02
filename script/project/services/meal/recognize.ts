@@ -4,12 +4,15 @@ import {
   cleanMerchant,
   contentBrand,
   genericBrandNameForText,
+  inferBrandFromCode,
   normalizePickupText,
   onlineBrand,
   parseLuckinDraft,
   parsePickupCredentials,
   redemptionIdentity,
   redemptionPage,
+  repairSelectedCode,
+  resolveOnlineTextBrand,
 } from "./pickup-parser";
 import { resolvePickupVisualStyle } from "./pickup-artwork";
 import { mealOrderMetadata } from "./order-metadata";
@@ -94,30 +97,30 @@ function resolveOnlineBrand(
   candidates?: readonly Candidate[],
 ) {
   const rawBrand = modelText(fields, "brand", 256);
-  const strongExplicit = onlineBrand(runtime, rawBrand, false);
-  if (strongExplicit) return strongExplicit;
-  const weakExplicit = onlineBrand(runtime, rawBrand, true);
-  if (weakExplicit) {
-    const merchant = modelText(fields, "merchantName");
-    const product = modelText(fields, "productName");
-    const spec = modelText(fields, "productSpec");
-    const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
-    const contextLines = [merchant, product, spec]
-      .map(normalizePickupText)
-      .concat(candidateLines)
-      .filter(Boolean);
-    if (contextLines.length) {
-      const identity = redemptionIdentity(runtime, [normalizePickupText(rawBrand), ...contextLines].join("\n"));
-      const stripped = (identity?.redemption?.username
-        ? contextLines.filter(line => !identity.redemption?.username?.matches(line.trim()))
-        : contextLines
-      ).join("\n");
-      const strongContext = contentBrand(runtime, stripped, false);
-      if (strongContext) return strongContext;
-    }
-    return resolveRedemptionBrand(runtime, fields, candidates) ?? weakExplicit;
-  }
-  return !rawBrand ? resolveRedemptionBrand(runtime, fields, candidates) : undefined;
+  const brandContext = modelText(fields, "brandContext");
+  const merchant = modelText(fields, "merchantName");
+  const product = modelText(fields, "productName");
+  const spec = modelText(fields, "productSpec");
+  const code = modelText(fields, "pickupCode", 256);
+  const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
+  return resolveOnlineTextBrand(runtime, {
+    brandName: rawBrand,
+    brandContext,
+    merchantName: merchant,
+    productName: product,
+    productSpec: spec,
+    candidateLines,
+    redemptionFallback: () => resolveRedemptionBrand(runtime, fields, candidates),
+    codeFallback: code
+      ? (contextText) => inferBrandFromCode(
+          repairSelectedCode(code),
+          product,
+          contextText,
+          runtime,
+          false,
+        )
+      : undefined,
+  });
 }
 
 function hasRedemptionBrandCues(

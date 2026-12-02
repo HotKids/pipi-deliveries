@@ -938,20 +938,23 @@ assert.match(activityCardSource, /font=\{card\.locationFont \* scale\} fontWeigh
 assert.match(activityCardSource, /font=\{card\.codeFont \* scale\} fontWeight="semibold" fontWidth="standard"[\s\S]*?kerning=\{0\}/,
   "the Pickup tab, Lock Screen and island all use the shared standard-width digits");
 assert.doesNotMatch(activityCardSource, /balancedType|lockScreenPreview/);
-assert.match(activityCardSource, /const SMART_STACK_ART_COLUMN_WIDTH = 56;/);
-assert.match(activityCardSource, /const SMART_STACK_ART_WIDTH = 64;/);
+assert.match(activityCardSource, /const SMART_STACK_ART_COLUMN_WIDTH = 58;/);
+assert.match(activityCardSource, /const SMART_STACK_ART_WIDTH = 68;/);
 assert.match(activityCardSource, /const SMART_STACK_ART_GAP = 4\.6;/);
-assert.match(activityCardSource, /const SMART_STACK_ROW_GAP = 6;/);
+assert.match(activityCardSource, /const SMART_STACK_ROW_GAP = 11;/);
 assert.match(activityCardSource, /const SMART_STACK_TRAILING_INSET = 10;/);
 assert.match(activityCardSource, /const SMART_STACK_CODE_FONT = 29;/);
+assert.match(activityCardSource, /const SMART_STACK_CODE_HEIGHT = 32;/);
 const watchCardSource = activityCardSource.slice(activityCardSource.indexOf("const smartStack = ("));
 assert.match(watchCardSource, /padding=\{\{ trailing: SMART_STACK_TRAILING_INSET \}\}/);
-assert.match(watchCardSource, /<ZStack frame=\{watchArtFrame\} scaleEffect=\{SMART_STACK_ART_WIDTH \/ SMART_STACK_ART_COLUMN_WIDTH\}>/,
-  "the Smart Stack centers the enlarged box without the iPhone artwork offset");
+assert.match(watchCardSource, /<Rectangle fill="clear" frame=\{\{ width: SMART_STACK_ART_COLUMN_WIDTH, height: watchArtFrame\.height \}\}[\s\S]*?<ZStack frame=\{watchArtFrame\}>/,
+  "the Smart Stack centers the native-sized artwork in its layout column without post-raster scaleEffect blur");
 assert.ok(/\{formatCjkSpacing\(data\.title\)\}<\/Text>\s*<HStack spacing=\{0\} frame=\{\{ minHeight: SMART_STACK_ROW_GAP, maxHeight: SMART_STACK_ROW_GAP, maxWidth: "infinity" \}\}[\s\S]*?\{dividerDots\(watchContentWidth, 1\)\}[\s\S]*?<Text font=\{SMART_STACK_CODE_FONT\}/.test(watchCardSource),
-  "the Smart Stack uses its compact row gap around the dotted divider");
-assert.match(watchCardSource, /offset=\{\{ x: 0, y: SMART_STACK_DIVIDER_INK_OFFSET \}\}/,
+  "the Smart Stack uses its balanced row gap around the dotted divider");
+assert.match(watchCardSource, /offset=\{\{ x: 0, y: watchDividerInkOffset \}\}/,
   "the Smart Stack positions the divider between visible letters and digits");
+assert.match(watchCardSource, /frame=\{\{ minHeight: SMART_STACK_CODE_HEIGHT, alignment: "leading" \}\}/,
+  "scaled CJK meal pickup codes preserve the 32pt code row height so outer margins never bloat");
 assert.match(activityCardSource, /const flexibleHeight = lockScreen \|\| expanded;/,
   "the system presentations can yield empty space at their native height limits");
 const activitySettingsSource = readFileSync(new URL("../pages/PickupSettingsPages.tsx", import.meta.url), "utf8");

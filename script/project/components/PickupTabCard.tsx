@@ -185,27 +185,48 @@ export function prewarmPickupTabAssets(cards: readonly ParcelActivityContent[], 
   return prewarmBundledImages(paths);
 }
 
-function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playback, autoPlay, playOnMount, replayRequest }: PickupArtwork & {
-  autoPlay: boolean; playOnMount: boolean; replayRequest: number;
+function PickupTabArtwork({
+  baseAsset, logoAsset, logoSize, logoX, logoY, playback, autoPlay, tabVisible, isTabVisible,
+  canScrollOffScreen, onViewportAppear, playOnMount, replayRequest,
+}: PickupArtwork & {
+  autoPlay: boolean;
+  tabVisible?: boolean;
+  isTabVisible?: () => boolean;
+  canScrollOffScreen?: () => boolean;
+  onViewportAppear?: () => void;
+  playOnMount: boolean;
+  replayRequest: number;
 }) {
-  const OFF_SCREEN_DWELL_MS = 50;
+  const effectiveTabVisible = tabVisible ?? autoPlay;
   const [appearance, setAppearance] = useState(0);
   const [atlas, setAtlas] = useState(playback ? cachedArtworkAtlas(playback.path) : undefined);
   const [playbackScheduled, setPlaybackScheduled] = useState(false);
   const [playbackReady, setPlaybackReady] = useState(false);
   const [canvasHandedOff, setCanvasHandedOff] = useState(false);
+  const [, setExitCommitTick] = useState(0);
   const hasAppeared = useRef(false);
   const mounted = useRef(true);
   const playbackReadyRef = useRef(false);
   playbackReadyRef.current = playbackReady;
+  const tabVisibleRef = useRef(effectiveTabVisible);
+  tabVisibleRef.current = effectiveTabVisible;
+  const isTabVisibleRef = useRef(isTabVisible);
+  isTabVisibleRef.current = isTabVisible;
+  const canScrollOffScreenRef = useRef(canScrollOffScreen);
+  canScrollOffScreenRef.current = canScrollOffScreen;
+  const onViewportAppearRef = useRef(onViewportAppear);
+  onViewportAppearRef.current = onViewportAppear;
   const scrolledOffScreen = useRef(false);
   const disappearedSinceLastAppear = useRef(false);
-  const offScreenTimer = useRef<number | undefined>(undefined);
+  const uncommittedViewportExit = useRef(false);
   const startTimer = useRef<number | undefined>(undefined);
   const playbackGeneration = useRef(0);
-  const clearOffScreenTimer = () => {
-    if (offScreenTimer.current !== undefined) clearTimeout(offScreenTimer.current);
-    offScreenTimer.current = undefined;
+  const isCurrentlyTabVisible = () =>
+    (isTabVisibleRef.current ? isTabVisibleRef.current() : tabVisibleRef.current) && tabVisibleRef.current;
+  const mayHaveScrolledOffScreen = () =>
+    canScrollOffScreenRef.current ? canScrollOffScreenRef.current() : true;
+  const clearPendingViewportExit = () => {
+    uncommittedViewportExit.current = false;
   };
   const cancelPlaybackStart = () => {
     playbackGeneration.current += 1;
@@ -216,7 +237,7 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
   function startPlayback(immediate = false) {
     if (!playback) return;
     if (immediate) {
-      clearOffScreenTimer();
+      clearPendingViewportExit();
       scrolledOffScreen.current = false;
       disappearedSinceLastAppear.current = false;
     }
@@ -261,12 +282,12 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
     mounted.current = true;
     return () => {
       mounted.current = false;
-      clearOffScreenTimer();
+      clearPendingViewportExit();
       cancelPlaybackStart();
     };
   }, []);
   useEffect(() => {
-    clearOffScreenTimer();
+    if (!effectiveTabVisible) clearPendingViewportExit();
     if (!autoPlay || !playback) {
       cancelPlaybackStart();
       playbackReadyRef.current = false;
@@ -276,7 +297,14 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
     }
     if (scrolledOffScreen.current) return;
     startPlayback();
-  }, [autoPlay, playback?.path]);
+  }, [autoPlay, effectiveTabVisible, playback?.path]);
+  useEffect(() => {
+    if (!uncommittedViewportExit.current) return;
+    uncommittedViewportExit.current = false;
+    if (effectiveTabVisible && isCurrentlyTabVisible() && mayHaveScrolledOffScreen()) {
+      scrolledOffScreen.current = true;
+    }
+  });
   useEffect(() => {
     if (replayRequest > 0) startPlayback(true);
   }, [replayRequest]);
@@ -286,7 +314,8 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
   const still = keepStaticUnderlay ? bundledImage(baseAsset) : undefined;
   const showStaticSticker = Boolean(logo && !showCanvas && (!playbackScheduled || atlas === null));
   const handleAppear = !playOnMount ? () => {
-    clearOffScreenTimer();
+    clearPendingViewportExit();
+    onViewportAppearRef.current?.();
     const wasOffScreen = scrolledOffScreen.current || disappearedSinceLastAppear.current;
     scrolledOffScreen.current = false;
     disappearedSinceLastAppear.current = false;
@@ -298,13 +327,13 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
     }
   } : undefined;
   const handleDisappear = !playOnMount ? () => {
-    clearOffScreenTimer();
+    clearPendingViewportExit();
     disappearedSinceLastAppear.current = true;
-    if (autoPlay && playback) {
-      offScreenTimer.current = setTimeout(() => {
-        offScreenTimer.current = undefined;
-        if (mounted.current) scrolledOffScreen.current = true;
-      }, OFF_SCREEN_DWELL_MS);
+    if (playback && isCurrentlyTabVisible() && mayHaveScrolledOffScreen()) {
+      uncommittedViewportExit.current = true;
+      if (!playbackReadyRef.current && !canvasHandedOff) {
+        setExitCommitTick((tick) => tick + 1);
+      }
     }
     cancelPlaybackStart();
     if (playback) {
@@ -331,8 +360,9 @@ function PickupTabArtwork({ baseAsset, logoAsset, logoSize, logoX, logoY, playba
   );
 }
 
-function ParcelCardListRow({ spaceAfter, width: containerWidth, art, animate, deleteAction, ...cardProps }: Omit<ParcelLiveActivityCardProps, "artwork"> & {
-  spaceAfter?: boolean; art?: PickupArtwork; animate: boolean;
+function ParcelCardListRow({ spaceAfter, width: containerWidth, art, animate, tabVisible, isTabVisible, canScrollOffScreen, onViewportAppear, deleteAction, ...cardProps }: Omit<ParcelLiveActivityCardProps, "artwork"> & {
+  spaceAfter?: boolean; art?: PickupArtwork; animate: boolean; tabVisible?: boolean; isTabVisible?: () => boolean;
+  canScrollOffScreen?: () => boolean; onViewportAppear?: () => void;
   deleteAction?: { title: string; onDelete: () => void };
 }) {
   const [width, setWidth] = useState<number>(PIPI_CARD.width);
@@ -360,20 +390,25 @@ function ParcelCardListRow({ spaceAfter, width: containerWidth, art, animate, de
         onArtworkTap={cardProps.onArtworkTap ?? replay}
         artworkActionLabel={replay ? "重播商品动画" : undefined}
         artwork={art ? <PickupTabArtwork key={`${art.baseAsset}:${art.playback?.path ?? ""}`}
-          {...art} autoPlay={animate} replayRequest={replay ? replayRequest : 0}
+          {...art} autoPlay={animate} tabVisible={tabVisible} isTabVisible={isTabVisible}
+          canScrollOffScreen={canScrollOffScreen} onViewportAppear={onViewportAppear}
+          replayRequest={replay ? replayRequest : 0}
           playOnMount={containerWidth !== undefined} /> : undefined} />
     </VStack>
   );
 }
 
-export function ParcelActivityPreviewCard({ animate = false, lockScreenStyle, onComplete, actionPending }: {
-  animate?: boolean; lockScreenStyle?: ParcelLockScreenStyle;
+export function ParcelActivityPreviewCard({ animate = false, tabVisible, isTabVisible, canScrollOffScreen, onViewportAppear, lockScreenStyle, onComplete, actionPending }: {
+  animate?: boolean; tabVisible?: boolean; isTabVisible?: () => boolean;
+  canScrollOffScreen?: () => boolean; onViewportAppear?: () => void;
+  lockScreenStyle?: ParcelLockScreenStyle;
   onComplete?: () => void; actionPending?: boolean;
 }) {
   const { sticker } = parcelCardArtwork(PARCEL_ACTIVITY_PREVIEW);
   return (
     <ParcelCardListRow data={PARCEL_ACTIVITY_PREVIEW} imageRoot={`${Script.directory}/assets/parcel-activity`}
-      preview lockScreenStyle={lockScreenStyle} animate={animate}
+      preview lockScreenStyle={lockScreenStyle} animate={animate} tabVisible={tabVisible} isTabVisible={isTabVisible}
+      canScrollOffScreen={canScrollOffScreen} onViewportAppear={onViewportAppear}
       onComplete={onComplete} actionPending={actionPending}
       art={{ baseAsset: BOX_IMAGE, logoAsset: sticker?.path, logoSize: 26,
         logoX: PIPI_CARD.logoX, logoY: PIPI_CARD.logoY, playback: BOX_PLAYBACK }} />
@@ -383,6 +418,10 @@ export function ParcelActivityPreviewCard({ animate = false, lockScreenStyle, on
 export function PickupTabCard(props: {
   data: ParcelActivityContent;
   animate: boolean;
+  tabVisible?: boolean;
+  isTabVisible?: () => boolean;
+  canScrollOffScreen?: () => boolean;
+  onViewportAppear?: () => void;
   spaceAfter: boolean;
   width?: number;
   title: string;
@@ -398,7 +437,7 @@ export function PickupTabCard(props: {
   onArtworkTap?: () => void;
   deleteAction?: { title: string; onDelete: () => void };
 }) {
-  const { data, animate, spaceAfter, ...cardProps } = props;
+  const { data, animate, tabVisible, isTabVisible, canScrollOffScreen, onViewportAppear, spaceAfter, ...cardProps } = props;
   const isMeal = data.kind === "meal";
   const { logoX, logoY } = isMeal ? MEAL_ARTWORK_TOKENS : PIPI_CARD;
   const logoSize = isMeal ? MEAL_ARTWORK_TOKENS.stickerSize * (data.mealStyle?.stickerScale ?? 1)
@@ -409,7 +448,8 @@ export function PickupTabCard(props: {
   const playback = isMeal ? meal && mealArtworkPlayback(meal) : BOX_PLAYBACK;
   return (
     <ParcelCardListRow {...cardProps} data={{ ...data, title: props.title }} imageRoot={imageRoot}
-      spaceAfter={spaceAfter} animate={animate}
+      spaceAfter={spaceAfter} animate={animate} tabVisible={tabVisible} isTabVisible={isTabVisible}
+      canScrollOffScreen={canScrollOffScreen} onViewportAppear={onViewportAppear}
       art={baseAsset ? { baseAsset, logoAsset: isMeal ? mealSticker?.path : sticker?.path,
         logoSize, logoX, logoY, playback } : undefined} />
   );
