@@ -3,6 +3,8 @@ package me.pipi.deliveries.model;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
+import me.pipi.deliveries.data.ExpressStatusLabels;
+
 /** Provider adapter that projects source-specific status evidence into one shared semantic. */
 public final class ExpressStatusNormalizer {
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
@@ -105,63 +107,68 @@ public final class ExpressStatusNormalizer {
         }
     }
 
+    private static final Pattern EXCLUDED_SIGNING_CANCELLED =
+            Pattern.compile("已取消|订单关闭");
+    private static final Pattern EXCLUDED_SIGNING_PICKUP =
+            Pattern.compile("待取件|代取件|等待取件|待领取|取件码");
+    private static final Pattern EXCLUDED_SIGNING_STATION =
+            Pattern.compile("已(?:派送|送达|放在|将快件送达)[^，,。；;！？!?]*(?:驿站|快递柜|代收点)");
+    private static final Pattern ACCEPTED_SIGNING_DIRECT =
+            Pattern.compile("已(?:签收|妥投|完成签收|确认收货|完成配送|送货上门)|已由[^，,。；;！？!?]+签收");
+    private static final Pattern ACCEPTED_SIGNING_DOOR =
+            Pattern.compile("已(?:派送|送达|将快件送达)(?:至)?【?(?:本人|收件人|家门口)|已放在【?(?:家门口|门口)");
+    private static final Pattern ACCEPTED_SIGNING_TERMINAL_DELIVERED =
+            Pattern.compile("已(?:送达|将快件送达)(?:[，,。；;！？!?]|$)");
+
     public static boolean headlineStageAtLeastStatus(
             StatusSemantic nodeSemantic, StatusSemantic rowStatus) {
-        if (rowStatus == null || rowStatus == StatusSemantic.UNKNOWN) return true;
+        if (rowStatus == null || rowStatus == StatusSemantic.UNKNOWN) return false;
+        if (rowStatus == StatusSemantic.COMPLETED) return nodeSemantic == StatusSemantic.COMPLETED;
+        if (nodeSemantic == null || nodeSemantic == StatusSemantic.UNKNOWN) return true;
         if (rowStatus == StatusSemantic.CANCELLED) return nodeSemantic == StatusSemantic.CANCELLED;
-        if (nodeSemantic == null || nodeSemantic == StatusSemantic.CANCELLED) return false;
+        if (nodeSemantic == StatusSemantic.CANCELLED) return false;
         return stageRank(nodeSemantic) >= stageRank(rowStatus);
+    }
+
+    public static StatusSemantic resolveFirstHeadlineTrackStage(ExpressTimeline.Track track) {
+        if (track != null && track.semantic != null && track.semantic != StatusSemantic.UNKNOWN) {
+            return track.semantic;
+        }
+        String value = WHITESPACE.matcher(clean(track == null ? "" : track.detail)).replaceAll("");
+        if (value.isEmpty()) return StatusSemantic.UNKNOWN;
+        boolean excludedFromSigning = EXCLUDED_SIGNING_CANCELLED.matcher(value).find()
+                || EXCLUDED_SIGNING_PICKUP.matcher(value).find()
+                || EXCLUDED_SIGNING_STATION.matcher(value).find();
+        if (!excludedFromSigning
+                && (ACCEPTED_SIGNING_DIRECT.matcher(value).find()
+                || ACCEPTED_SIGNING_DOOR.matcher(value).find()
+                || ACCEPTED_SIGNING_TERMINAL_DELIVERED.matcher(value).find())) {
+            return StatusSemantic.COMPLETED;
+        }
+        ExpressStatusLabels rules = ExpressStatusLabels.rules();
+        if (!rules.proseContains("timelineStart", "notStartWords", value)
+                && rules.proseContains("timelineStart", "pickedWords", value)) {
+            return StatusSemantic.PICKED;
+        }
+        if (rules.proseContains("timelineStart", "orderedWords", value)) {
+            return StatusSemantic.ORDERED;
+        }
+        if (!excludedFromSigning
+                && rules.proseContains("timelineStart", "orderCompletionWords", value)) {
+            return StatusSemantic.COMPLETED;
+        }
+        return StatusSemantic.UNKNOWN;
     }
 
     public static StatusSemantic resolveFirstHeadlineTrackStage(
             ExpressTimeline.Track track, ExpressQueryResult packet) {
-        return resolveFirstHeadlineTrackStage(track, packet, 0L, StatusSemantic.UNKNOWN);
+        return resolveFirstHeadlineTrackStage(track);
     }
 
     public static StatusSemantic resolveFirstHeadlineTrackStage(
             ExpressTimeline.Track track, ExpressQueryResult packet,
             long statusAtMs, StatusSemantic rowStatus) {
-        if (track != null && track.semantic != null && track.semantic != StatusSemantic.UNKNOWN) {
-            return track.semantic;
-        }
-        StatusSemantic prose = inferFirstHeadlineProseStage(track == null ? "" : track.detail);
-        if (prose != StatusSemantic.UNKNOWN) return prose;
-        long trackAt = track == null ? 0L : ExpressTimeline.parseTime(track.time);
-        if (statusAtMs > 0L && trackAt > 0L && Math.abs(trackAt - statusAtMs) <= 5L * 60_000L
-                && rowStatus != null && rowStatus != StatusSemantic.UNKNOWN) {
-            return rowStatus;
-        }
-        if (packet != null && packet.semantic != null && packet.semantic != StatusSemantic.UNKNOWN
-                && track != null) {
-            long newestAt = 0L;
-            for (ExpressTimeline.Track item : ExpressTimeline.parse(
-                    packet.tracksJson, packet.latestTime, packet.latestDetail)) {
-                long at = ExpressTimeline.parseTime(item.time);
-                if (at > newestAt) newestAt = at;
-            }
-            if (trackAt > 0L && trackAt == newestAt) {
-                return packet.semantic;
-            }
-        }
-        return StatusSemantic.UNKNOWN;
-    }
-
-    private static StatusSemantic inferFirstHeadlineProseStage(String detail) {
-        StatusSemantic base = inferAccountOrderEvent(detail);
-        if (base != StatusSemantic.UNKNOWN) return base;
-        String value = WHITESPACE.matcher(clean(detail)).replaceAll("");
-        if (value.isEmpty()) return StatusSemantic.UNKNOWN;
-        if (containsAny(value, "问题件", "异常件", "运输异常")) return StatusSemantic.DANGER;
-        if (containsAny(value, "派件")) return StatusSemantic.DELIVERY;
-        if (containsAny(value, "正发往", "发往")
-                || (value.contains("离开") && containsAny(value, "中心", "集散", "分拨"))) {
-            return StatusSemantic.TRANSIT;
-        }
-        if (!containsAny(value, "等待揽收", "待揽收", "未揽收")
-                && containsAny(value, "揽收", "揽件", "已收件", "收取快件")) {
-            return StatusSemantic.PICKED;
-        }
-        return StatusSemantic.UNKNOWN;
+        return resolveFirstHeadlineTrackStage(track);
     }
 
     /**

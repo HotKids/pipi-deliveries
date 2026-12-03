@@ -4,7 +4,7 @@ import type { AccountBinding, AppState, BindingSource, RefreshSummary, Shipment,
 import { parcelToShipment, prepareAccountParcelCarrier, refreshAccountParcel } from "../account-sync";
 import type { AccountParcelDto } from "../account-parser";
 import { replayPendingShipmentNotifications } from "../notifications";
-import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, displayWaybill, firstCainiaoHeadlineMatchesStage, hasRealShipmentHeadline, isCainiaoV5AutomaticShipment, isHeadlinePlaceholder, isShunFengSourceShipment, detailEntryQueryReason, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection } from "../shipment-policy";
+import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, displayWaybill, hasRealShipmentHeadline, isCainiaoV5AutomaticShipment, isHeadlinePlaceholder, isShunFengSourceShipment, detailEntryQueryReason, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection, withFirstCainiaoDetailPolicy } from "../shipment-policy";
 import { bindingsForSource, commitTargetShipmentRefresh, loadState, privateHash, refreshValueFingerprint as shipmentEffectiveFingerprint } from "../storage";
 import { sortShipments, timedTracks } from "../status";
 import { recordRefreshProviderResult, refreshProviderDue, refreshProviderCooldownDetails } from "../refresh-runtime-state";
@@ -147,11 +147,10 @@ export function recordCainiaoSupplementAttempt(
   } catch { /* best-effort ledger persistence cannot fail background supplement */ }
 }
 
-function fillsFirstCainiaoHeadline(previous: Shipment, candidate: Shipment, answer: Shipment): boolean {
+function persistsFirstCainiaoLaggingDetail(previous: Shipment, answer: Shipment): boolean {
   if (hasRealShipmentHeadline(previous)) return false;
-  if (previous.timeline.semantic === "CANCELLED") return false;
-  if (!cainiaoHasRealIncomingTracks(answer)) return false;
-  return hasRealShipmentHeadline(candidate) && firstCainiaoHeadlineMatchesStage(candidate);
+  if (previous.timeline.semantic === "UNKNOWN" || previous.timeline.semantic === "CANCELLED") return false;
+  return cainiaoHasRealIncomingTracks(answer);
 }
 
 export async function refreshHomeAccountShipment(
@@ -307,6 +306,9 @@ export async function refreshHomeAccountShipment(
     flushDiagnostics();
     return summary(latest, 1, 0, 1);
   }
+  if (isCainiaoV5AutomaticShipment(latestRow) && persistsFirstCainiaoLaggingDetail(latestRow, incoming)) {
+    merged = withFirstCainiaoDetailPolicy(latestRow, merged, writeNow);
+  }
   const lagging = isCainiaoV5AutomaticShipment(latestRow) && !cainiaoCandidateAlignsWithLatestStatus(merged, writeNow);
   const reportLagging = (state: AppState, headlineRecovered: boolean) => {
     recordRefreshProviderResult({ key: scheduleKey, provider: "account_detail",
@@ -318,7 +320,7 @@ export async function refreshHomeAccountShipment(
     flushDiagnostics();
     return summary(state, 1, 0, 1);
   };
-  if (lagging && !fillsFirstCainiaoHeadline(latestRow, merged, incoming)) {
+  if (lagging && !persistsFirstCainiaoLaggingDetail(latestRow, incoming)) {
     stageCancelled.close();
     return reportLagging(latest, false);
   }
@@ -449,9 +451,12 @@ export async function runDetailEntryQuery(
     const targetOriginal = isCainiaoV5AutomaticShipment(latestRow) ? latestRow : original;
     let merged = applyTargetedAccountShipment(targetOriginal, asAccountDetailObservation(targetOriginal, incoming), writeNow,
       { existingCainiaoRouteAvailable: Boolean(storedCainiaoRoute(targetOriginal)) });
+    if (isCainiaoV5AutomaticShipment(targetOriginal) && persistsFirstCainiaoLaggingDetail(targetOriginal, incoming)) {
+      merged = withFirstCainiaoDetailPolicy(targetOriginal, merged, writeNow);
+    }
     const laggingOnEntry = isCainiaoV5AutomaticShipment(targetOriginal) &&
       !cainiaoCandidateAlignsWithLatestStatus(merged, writeNow);
-    if (laggingOnEntry && !fillsFirstCainiaoHeadline(targetOriginal, merged, incoming)) {
+    if (laggingOnEntry && !persistsFirstCainiaoLaggingDetail(targetOriginal, incoming)) {
       recordRefreshProviderResult({ key, provider: "account_detail", identityFingerprint: providerFingerprint,
         result: "no_result" });
       writeDiagnostic("detail.refresh.stage_failed", {

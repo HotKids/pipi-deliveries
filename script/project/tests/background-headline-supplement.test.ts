@@ -15,11 +15,19 @@ import { saveGatewayToken } from "../services/credentials";
 import { setDiagnosticsEnabled } from "../services/logger";
 import {
   applyAccountShipment,
+  applySameSourceTimeline,
   cainiaoHasTrajectoryGap,
+  firstCainiaoHeadlineMatchesStage,
   hasRealShipmentHeadline,
+  headlineStageAtLeastStatus,
+  resolveFirstHeadlineTrackStage,
+  selectShipmentDetailTimeline,
+  shouldRefreshShipmentRow,
   signedRefreshFrozen,
+  withFirstCainiaoDetailPolicy,
 } from "../services/shipment-policy";
 import {
+  FIRST_TIME_LAGGING_HEADLINE_RAW_KEY,
   isHiddenSignedShipment,
   listHeadline,
   parseProviderTime,
@@ -27,7 +35,7 @@ import {
   signedRetentionAtMs,
   withShipmentNote,
 } from "../services/status";
-import { emptyState, loadState, removeShipmentWithCleanup, saveState } from "../services/storage";
+import { emptyState, forceCompleteShipment, loadState, removeShipmentWithCleanup, saveState } from "../services/storage";
 import { enrichPendingCloudShipments, refreshAllShipments, refreshAllShipmentsForPull, refreshShipmentById } from "../services/sync";
 import { formatListTime } from "../services/time-presentation";
 import { sameForegroundShipmentProjection, sameShipmentRowPresentation } from "../services/ui-state";
@@ -258,8 +266,14 @@ test("3.3 (I19-1 follow-up): first-time headline rejects earlier-stage nodes, ac
   const afterRejectedOrdered = loadState(clock).shipments.find((s) => s.timeline.waybill === WAYBILL_FIRST_HEADLINE)!;
   assert.ok(afterRejectedOrdered, "WAYBILL_FIRST_HEADLINE saved");
   assert.equal(shipmentPresentationStatus(afterRejectedOrdered).semantic, "PICKED");
-  assert.equal(afterRejectedOrdered.timeline.latestDetail, "", "earlier ORDERED node must be rejected for PICKED row");
+  assert.equal(afterRejectedOrdered.timeline.latestDetail, "", "earlier ORDERED node must be rejected from list headline for PICKED row");
+  assert.equal(afterRejectedOrdered.timeline.headlineDisplay?.provider, "suppressed");
   assert.equal(hasRealShipmentHeadline(afterRejectedOrdered), false);
+  assert.deepEqual(
+    selectShipmentDetailTimeline(afterRejectedOrdered).tracks.map((t) => t.detail),
+    ["商品已经下单，等待揽收"],
+    "§3.4: stage-rejected v5_query packet is preserved in detail timeline slots",
+  );
   const headlessRendered = evaluateShipmentRowHeader(afterRejectedOrdered);
   assert.equal(headlessRendered.headline, null);
   assert.ok(headlessRendered.eventTime.endsWith("16:05"), `expected status time 16:05, got ${headlessRendered.eventTime}`);
@@ -273,12 +287,23 @@ test("3.3 (I19-1 follow-up): first-time headline rejects earlier-stage nodes, ac
   assert.equal(cainiaoHasTrajectoryGap(afterAcceptedPicked, clock), true);
 
   const afterCompletedRejectedDelivery = loadState(clock).shipments.find((s) => s.timeline.waybill === waybillCompletedRejected)!;
-  assert.equal(afterCompletedRejectedDelivery.timeline.latestDetail, "", "COMPLETED row rejects earlier DELIVERY node");
+  assert.equal(afterCompletedRejectedDelivery.timeline.latestDetail, "", "COMPLETED row rejects earlier DELIVERY node from list headline");
+  assert.equal(afterCompletedRejectedDelivery.timeline.headlineDisplay?.provider, "suppressed");
   assert.equal(hasRealShipmentHeadline(afterCompletedRejectedDelivery), false);
+  assert.deepEqual(
+    selectShipmentDetailTimeline(afterCompletedRejectedDelivery).tracks.map((t) => t.detail),
+    ["快递员正在为您派送"],
+    "§3.4: stage-rejected packet on COMPLETED row still preserved in detail timeline",
+  );
 
   const afterCompletedAccepted = loadState(clock).shipments.find((s) => s.timeline.waybill === waybillCompletedAccepted)!;
   assert.equal(afterCompletedAccepted.timeline.latestDetail, "您的快件已签收，感谢使用韵达快递");
   assert.equal(afterCompletedAccepted.timeline.latestTimeText, olderSignedTrackTime);
+  assert.equal(
+    afterCompletedAccepted.manualTimelines?.[0]?.tracks[0]?.raw?.[FIRST_TIME_LAGGING_HEADLINE_RAW_KEY],
+    true,
+    "§3.4: persisted retention flag stamped onto first-time lagging headline track",
+  );
   const expectedCompletionClock = parseProviderTime(completedStatusTime)!;
   const checkAt3DaysLater = expectedCompletionClock + 3 * 24 * 60 * 60_000; // 15 days after 11-20 (>14d), only 3 days after 12-02 (<14d)!
   assert.equal(
@@ -291,6 +316,31 @@ test("3.3 (I19-1 follow-up): first-time headline rejects earlier-stage nodes, ac
     false,
     "row stays visible at +3d after status completion despite 15d-old lagging first headline",
   );
+
+  // §3.4 line 196: even AFTER source feed later delivers real earlier transit nodes, persisted flag keeps retention anchored to statusEventAtMs!
+  const feedWithRealTransitDto = parseAccountSyncResult("interface5", {
+    code: 0,
+    data: {
+      expressList: [
+        cainiaoListEntry(waybillCompletedAccepted, 107, [
+          { time: completedStatusTime, desc: GENERIC_SUMMARY },
+          { time: "2026-11-19 08:30:00", desc: "【上海市】快件到达分拨中心" },
+        ], "YD", "韵达快递"),
+      ],
+    },
+  }).parcels[0];
+  const afterFeedRealNodes = applyAccountShipment(
+    afterCompletedAccepted,
+    parcelToShipment(feedWithRealTransitDto, [SYNTH_PHONE], clock + 60_000)!,
+    clock + 60_000,
+  );
+  assert.equal(afterFeedRealNodes.timeline.latestTimeText, olderSignedTrackTime);
+  assert.equal(
+    signedRetentionAtMs(afterFeedRealNodes, checkAt3DaysLater),
+    expectedCompletionClock,
+    "§3.4: retention clock isolation survives after source feed acquires real nodes",
+  );
+  assert.equal(isHiddenSignedShipment(afterFeedRealNodes, checkAt3DaysLater), false);
 
   // 2) Manual detail open (`trigger: "detail_open"`) with same-stage PICKED node:
   saveState(
@@ -340,7 +390,7 @@ test("3.3 (I19-1 follow-up): first-time headline rejects earlier-stage nodes, ac
   assert.equal(rejectedLagging.shipment.timeline.latestDetail, "【金华市】快件已在义乌营业点完成揽收");
 });
 
-test("3.4 + Popup 4 A3: omitted Xiaomi Cainiao supplement runs ONLY on explicit Home pull for active bound rows", async () => {
+test("§3.1: omitted Xiaomi Cainiao supplement runs on manual pull for bound non-cancelled unfrozen rows (including untimed COMPLETED)", async () => {
   clock = parseProviderTime("2026-12-02 17:00:00")!;
   memory.clear();
   setDiagnosticsEnabled(true);
@@ -349,10 +399,13 @@ test("3.4 + Popup 4 A3: omitted Xiaomi Cainiao supplement runs ONLY on explicit 
   const pickedTime = "2026-12-02 16:50:00";
   const unboundPhone = "13800000009";
   const waybillUnbound = "SYNTHYTO0006611";
-  const waybillCompletedHeadless = "SYNTHSTO0006622";
+  const waybillCompletedTimed = "SYNTHSTO0006622";
+  const waybillCompletedUntimed = "SYNTHSTO0006644";
+  const waybillManualSigned72h = "SYNTHZTO0006655";
+  const waybillCancelled = "SYNTHYD00006666";
   const waybillFrozenSigned = "SYNTHSF00006633";
 
-  const makeRow = (entry: ReturnType<typeof cainiaoListEntry>, phone = SYNTH_PHONE) => {
+  const makeRow = (entry: Record<string, unknown>, phone = SYNTH_PHONE) => {
     const dto = parseAccountSyncResult("interface5", { code: 0, data: { expressList: [entry] } }).parcels[0];
     return applyAccountShipment(undefined, parcelToShipment(dto, [phone], clock - 60_000)!, clock - 60_000);
   };
@@ -364,9 +417,31 @@ test("3.4 + Popup 4 A3: omitted Xiaomi Cainiao supplement runs ONLY on explicit 
     { ...cainiaoListEntry(waybillUnbound, 103, [{ time: pickedTime, desc: GENERIC_SUMMARY }], "YTO", "圆通速递"), phone: unboundPhone },
     unboundPhone,
   );
-  const omittedCompletedHeadless = makeRow(
-    cainiaoListEntry(waybillCompletedHeadless, 107, [{ time: pickedTime, desc: GENERIC_SUMMARY }], "STO", "申通快递"),
+  // COMPLETED WITH trusted completion time -> Sept 4 signed freeze (shouldRefreshShipmentRow === false) -> NOT supplemented!
+  const omittedCompletedTimed = makeRow(
+    cainiaoListEntry(waybillCompletedTimed, 107, [{ time: pickedTime, desc: GENERIC_SUMMARY }], "STO", "申通快递"),
   );
+  assert.equal(shouldRefreshShipmentRow(omittedCompletedTimed, clock), false, "precondition: COMPLETED with trusted completion time is frozen");
+
+  // COMPLETED WITHOUT trusted completion time -> NOT frozen (shouldRefreshShipmentRow === true) -> IS supplemented once on manual pull!
+  const omittedCompletedUntimed = makeRow(
+    cainiaoListEntry(waybillCompletedUntimed, 107, [], "STO", "申通快递"),
+  );
+  assert.equal(omittedCompletedUntimed.timeline.semantic, "COMPLETED");
+  assert.equal(omittedCompletedUntimed.timeline.statusEventAtMs, null);
+  assert.equal(shouldRefreshShipmentRow(omittedCompletedUntimed, clock), true, "precondition: COMPLETED without trusted completion time is unfrozen");
+
+  // Manual sign-off < 72h without source trusted completion -> NOT frozen -> IS supplemented once on manual pull!
+  const omittedManualSignedSeed = makeRow(
+    cainiaoListEntry(waybillManualSigned72h, 104, [{ time: pickedTime, desc: GENERIC_SUMMARY }], "ZTO", "中通快递"),
+  );
+
+  // CANCELLED row -> NOT supplemented!
+  const omittedCancelled = makeRow(
+    cainiaoListEntry(waybillCancelled, 111, [{ time: pickedTime, desc: GENERIC_SUMMARY }], "YD", "韵达快递"),
+  );
+
+  // Triple-frozen COMPLETED row -> Oct 2 signedRefreshFrozen -> NOT supplemented!
   const omittedFrozenSigned = makeRow(
     cainiaoListEntry(waybillFrozenSigned, 107, [{ time: pickedTime, desc: "您的快件已签收" }], "SF", "顺丰速运"),
   );
@@ -375,19 +450,30 @@ test("3.4 + Popup 4 A3: omitted Xiaomi Cainiao supplement runs ONLY on explicit 
   saveState(
     {
       ...emptyState(),
-      shipments: [omittedActive, omittedUnbound, omittedCompletedHeadless, omittedFrozenSigned],
+      shipments: [
+        omittedActive,
+        omittedUnbound,
+        omittedCompletedTimed,
+        omittedCompletedUntimed,
+        omittedManualSignedSeed,
+        omittedCancelled,
+        omittedFrozenSigned,
+      ],
       // Only SYNTH_PHONE is bound (unboundPhone was unbound):
       bindings: [{ source: "interface5", phone: SYNTH_PHONE, boundAtMs: clock - 86_400_000 }],
       feedSlotRebuiltAtMs: clock - 86_400_000,
     },
     clock - 60_000,
   );
+  forceCompleteShipment(omittedManualSignedSeed.identity.id, clock - 30_000);
+  const manualSignedRow = loadState(clock).shipments.find((s) => s.identity.id === omittedManualSignedSeed.identity.id)!;
+  assert.equal(shouldRefreshShipmentRow(manualSignedRow, clock), true, "precondition: manual sign-off < 72h without source completion remains refreshable");
 
   const detailCalls: string[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (url.endsWith("/api/express/accounts/sync")) {
-      // Current Xiaomi list returns ONLY WAYBILL_OTHER_ACTIVE, omitting all 4 seeded rows!
+      // Current Xiaomi list returns ONLY WAYBILL_OTHER_ACTIVE, omitting all 7 seeded rows!
       return jsonResponse({
         code: 0,
         data: {
@@ -404,7 +490,23 @@ test("3.4 + Popup 4 A3: omitted Xiaomi Cainiao supplement runs ONLY on explicit 
         return jsonResponse({
           code: 0,
           data: cainiaoListEntry(WAYBILL_OMITTED, 103, [
-            { time: "2026-12-02 16:30:00", desc: "【上海市】中通营业部已收件" },
+            { time: "2026-12-02 16:50:00", desc: "【上海市】中通营业部已收件" },
+          ], "ZTO", "中通快递"),
+        });
+      }
+      if (requested === waybillCompletedUntimed) {
+        return jsonResponse({
+          code: 0,
+          data: cainiaoListEntry(waybillCompletedUntimed, 107, [
+            { time: "2026-12-02 16:48:00", desc: "您的快件已签收，感谢使用申通快递" },
+          ], "STO", "申通快递"),
+        });
+      }
+      if (requested === waybillManualSigned72h) {
+        return jsonResponse({
+          code: 0,
+          data: cainiaoListEntry(waybillManualSigned72h, 107, [
+            { time: "2026-12-02 16:52:00", desc: "您的快件已签收，感谢使用中通快递" },
           ], "ZTO", "中通快递"),
         });
       }
@@ -421,27 +523,31 @@ test("3.4 + Popup 4 A3: omitted Xiaomi Cainiao supplement runs ONLY on explicit 
   await refreshAllShipments(undefined, backgroundRefreshOptions(15_000));
   assert.deepEqual(detailCalls, [], "background / widget / shortcut refresh must not query omitted rows");
 
-  // 2) Explicit Home manual pull (`refreshAllShipmentsForPull`): supplements ONLY active bound omitted row once,
-  //    skipping unbound-phone, COMPLETED headless (Popup 4 A3), and signedRefreshFrozen rows!
+  // 2) Explicit manual pull (`refreshAllShipmentsForPull`): supplements bound unfrozen omitted rows
+  //    (active + untimed COMPLETED + <72h manual sign-off), while skipping COMPLETED with trusted time,
+  //    triple-frozen, unbound-phone, and CANCELLED rows!
   clock += 10_000;
   const pull1 = await refreshAllShipmentsForPull();
   await pull1.completion;
   assert.deepEqual(
-    detailCalls.filter((w) => w !== WAYBILL_OTHER_ACTIVE),
-    [WAYBILL_OMITTED],
-    "explicit Home pull queries ONLY active bound omitted parcel, excluding unbound, COMPLETED, and signedRefreshFrozen rows",
+    detailCalls.filter((w) => w !== WAYBILL_OTHER_ACTIVE).sort(),
+    [WAYBILL_OMITTED, waybillCompletedUntimed, waybillManualSigned72h].sort(),
+    "explicit manual pull supplements active + untimed COMPLETED + <72h manual sign-off, excluding timed COMPLETED, triple-frozen, unbound, and CANCELLED",
   );
   const supplementedOmitted = loadState(clock).shipments.find((s) => s.identity.id === omittedActive.identity.id)!;
   assert.equal(supplementedOmitted.timeline.latestDetail, "【上海市】中通营业部已收件");
+  const supplementedUntimedCompleted = loadState(clock).shipments.find((s) => s.identity.id === omittedCompletedUntimed.identity.id)!;
+  assert.equal(supplementedUntimedCompleted.timeline.latestDetail, "您的快件已签收，感谢使用申通快递");
 
-  // 3) Immediate second explicit Home pull (+15s, inside 5m cooldown): respects per-parcel cooldown!
+  // 3) Immediate second explicit manual pull (+15s, inside cooldown / now aligned & frozen): does NOT re-query!
+  detailCalls.length = 0;
   clock += 15_000;
   const pull2 = await refreshAllShipmentsForPull();
   await pull2.completion;
-  assert.equal(
-    detailCalls.filter((w) => w === WAYBILL_OMITTED).length,
-    1,
-    "immediate second Home pull must respect per-parcel cooldown",
+  assert.deepEqual(
+    detailCalls.filter((w) => w !== WAYBILL_OTHER_ACTIVE),
+    [],
+    "omitted untimed COMPLETED and aligned rows are supplemented only once",
   );
 
   // Also verify I-4 integration on storage: deleting a parcel clears remembered Cainiao H5 cpCode!
@@ -821,4 +927,186 @@ test("4.1 #4: ShipmentRow displays formatted status timestamp when headline is a
   };
   assert.equal(sameForegroundShipmentProjection(noHeadlineRow, updatedNoHeadlineRow), false);
   assert.equal(sameShipmentRowPresentation(noHeadlineRow, updatedNoHeadlineRow), false);
+});
+
+test("§3.4: unified 3-source stage rule, UNKNOWN excluded, COMPLETED within <=5m non-signed rejected, and cn_h5 detail preserved", async () => {
+  clock = parseProviderTime("2026-12-02 19:00:00")!;
+  memory.clear();
+  setDiagnosticsEnabled(false);
+  saveGatewayToken("AbCdEfGh_123-456");
+
+  // 1) Extra text heuristics (派件 / 离开…中心 / 发往 / 问题件) are deleted: indeterminate prose resolves to UNKNOWN
+  for (const detail of [
+    "快递员正在派件，请保持电话畅通",
+    "快件离开深圳转运中心，正发往杭州集散中心",
+    "包裹遇到问题件异常，正在处理",
+    "包裹正在等待揽收",
+  ]) {
+    assert.equal(
+      resolveFirstHeadlineTrackStage({ timeText: "2026-12-02 18:00:00", timeMs: clock - 3_600_000, detail, raw: {} }),
+      "UNKNOWN",
+      `non-start/non-signed prose "${detail}" must resolve to UNKNOWN`,
+    );
+  }
+  // Canonical start words & accepted signing wording still resolve strictly:
+  assert.equal(
+    resolveFirstHeadlineTrackStage({ timeText: "2026-12-02 18:00:00", timeMs: clock - 3_600_000, detail: "商品已经下单，等待揽收", raw: {} }),
+    "ORDERED",
+  );
+  assert.equal(
+    resolveFirstHeadlineTrackStage({ timeText: "2026-12-02 18:00:00", timeMs: clock - 3_600_000, detail: "【金华市】营业部已揽收", raw: {} }),
+    "PICKED",
+  );
+  assert.equal(
+    resolveFirstHeadlineTrackStage({ timeText: "2026-12-02 18:00:00", timeMs: clock - 3_600_000, detail: "您的订单已完成", raw: {} }),
+    "COMPLETED",
+  );
+  assert.equal(
+    resolveFirstHeadlineTrackStage({ timeText: "2026-12-02 18:00:00", timeMs: clock - 3_600_000, detail: "已签收，签收人凭取货码签收", raw: {} }),
+    "COMPLETED",
+  );
+  assert.equal(
+    resolveFirstHeadlineTrackStage({ timeText: "2026-12-02 18:00:00", timeMs: clock - 3_600_000, detail: "快件已送达菜鸟驿站，请凭取件码领取", raw: {} }),
+    "UNKNOWN",
+    "station arrival with pickup code is NOT accepted signing wording",
+  );
+
+  // 2) UNKNOWN status rows do NOT enter first-time lagging headline path; COMPLETED accepts ONLY COMPLETED; other known rows accept UNKNOWN
+  assert.equal(headlineStageAtLeastStatus("PICKED", "UNKNOWN"), false);
+  assert.equal(headlineStageAtLeastStatus("UNKNOWN", "UNKNOWN"), false);
+  assert.equal(headlineStageAtLeastStatus("UNKNOWN", "COMPLETED"), false);
+  assert.equal(headlineStageAtLeastStatus("DELIVERY", "COMPLETED"), false);
+  assert.equal(headlineStageAtLeastStatus("COMPLETED", "COMPLETED"), true);
+  assert.equal(headlineStageAtLeastStatus("UNKNOWN", "DELIVERY"), true);
+  assert.equal(headlineStageAtLeastStatus("UNKNOWN", "DANGER"), true);
+  assert.equal(headlineStageAtLeastStatus("PICKED", "TRANSIT"), false);
+
+  // 3) UNKNOWN Cainiao row with status clock rejects lagging v5_query (0ba69e6b behavior),
+  //    COMPLETED row rejects BOTH lagging (>5m) AND aligned (<=5m, 18:48 vs 18:50) non-signed node EVEN when packet stateNum is 107 while preserving detail tracks!
+  const waybillUnknownRow = "SYNTHUNK0009001";
+  const waybillCompletedPacket107Lag = "SYNTHCMP0009002";
+  const waybillCompletedWithin5m = "SYNTHCMP0009004";
+  const statusTime = "2026-12-02 18:50:00";
+  const within5mTime = "2026-12-02 18:48:00";
+  const lagTime = "2026-12-02 18:10:00";
+
+  const unknownSeedDto = parseAccountSyncResult("interface5", {
+    code: 0,
+    data: { expressList: [cainiaoListEntry(waybillUnknownRow, 0, [{ time: statusTime, desc: GENERIC_SUMMARY }], "YTO", "圆通速递")] },
+  }).parcels[0];
+  const unknownRow = applyAccountShipment(undefined, parcelToShipment(unknownSeedDto, [SYNTH_PHONE], clock - 60_000)!, clock - 60_000);
+  assert.equal(unknownRow.timeline.semantic, "UNKNOWN");
+  assert.equal(firstCainiaoHeadlineMatchesStage(unknownRow), false);
+
+  saveState(
+    {
+      ...emptyState(),
+      shipments: [unknownRow],
+      bindings: [{ source: "interface5", phone: SYNTH_PHONE, boundAtMs: clock - 86_400_000 }],
+      feedSlotRebuiltAtMs: clock - 86_400_000,
+    },
+    clock - 60_000,
+  );
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (url.endsWith("/api/express/accounts/sync")) {
+      return jsonResponse({
+        code: 0,
+        data: {
+          expressList: [
+            cainiaoListEntry(waybillUnknownRow, 0, [{ time: statusTime, desc: GENERIC_SUMMARY }], "YTO", "圆通速递"),
+            cainiaoListEntry(waybillCompletedPacket107Lag, 107, [{ time: statusTime, desc: GENERIC_SUMMARY }], "SF", "顺丰速运"),
+            cainiaoListEntry(waybillCompletedWithin5m, 107, [{ time: statusTime, desc: GENERIC_SUMMARY }], "SF", "顺丰速运"),
+          ],
+        },
+      });
+    }
+    if (url.endsWith("/api/express/timeline/source")) {
+      const wb = String(body?.record?.waybill || "");
+      if (wb === waybillUnknownRow) {
+        return jsonResponse({
+          code: 0,
+          data: cainiaoListEntry(waybillUnknownRow, 103, [{ time: lagTime, desc: "【杭州市】已揽收" }], "YTO", "圆通速递"),
+        });
+      }
+      if (wb === waybillCompletedPacket107Lag) {
+        // Packet status is 107 (newest-node-inherits-packet-status deleted!) and prose has 派件 -> MUST NOT promote to headline!
+        return jsonResponse({
+          code: 0,
+          data: cainiaoListEntry(waybillCompletedPacket107Lag, 107, [{ time: lagTime, desc: "快递员正在派件" }], "SF", "顺丰速运"),
+        });
+      }
+      if (wb === waybillCompletedWithin5m) {
+        // Within <=5m of statusTime (18:48 vs 18:50) AND packet stateNum 107, but node lacks signed proof -> MUST NOT promote to headline!
+        return jsonResponse({
+          code: 0,
+          data: cainiaoListEntry(waybillCompletedWithin5m, 107, [{ time: within5mTime, desc: "快递员正在派件" }], "SF", "顺丰速运"),
+        });
+      }
+    }
+    return jsonResponse({ code: 0, data: {} });
+  }) as typeof fetch;
+
+  await refreshAllShipments(undefined, backgroundRefreshOptions(15_000));
+  const afterUnknown = loadState(clock).shipments.find((s) => s.timeline.waybill === waybillUnknownRow)!;
+  assert.equal(afterUnknown.timeline.semantic, "UNKNOWN", "UNKNOWN row does not enter first-time lagging path");
+  assert.equal(afterUnknown.timeline.latestDetail, "");
+
+  const afterCompletedLag = loadState(clock).shipments.find((s) => s.timeline.waybill === waybillCompletedPacket107Lag)!;
+  assert.equal(afterCompletedLag.timeline.latestDetail, "", "COMPLETED row rejects lagging non-signed node even with packet 107");
+  assert.equal(afterCompletedLag.timeline.headlineDisplay?.provider, "suppressed");
+  assert.deepEqual(
+    selectShipmentDetailTimeline(afterCompletedLag).tracks.map((t) => t.detail),
+    ["快递员正在派件"],
+    "detail packet is still preserved on COMPLETED row when headline is rejected",
+  );
+
+  const afterCompletedWithin5m = loadState(clock).shipments.find((s) => s.timeline.waybill === waybillCompletedWithin5m)!;
+  assert.equal(afterCompletedWithin5m.timeline.latestDetail, "", "COMPLETED row rejects <=5m non-signed node even with packet 107");
+  assert.equal(afterCompletedWithin5m.timeline.headlineDisplay?.provider, "suppressed");
+  assert.deepEqual(
+    selectShipmentDetailTimeline(afterCompletedWithin5m).tracks.map((t) => t.detail),
+    ["快递员正在派件"],
+    "detail packet is preserved on <=5m non-signed COMPLETED row while list headline stays suppressed",
+  );
+
+  // 4) cn_h5 capture on a TRANSIT headless Cainiao row with PICKED track (both <=5m and >5m) preserves cn_h5 in manualTimelines while suppressing list headline:
+  const waybillCnH5 = "SYNTHCNH5009003";
+  const transitDto = parseAccountSyncResult("interface5", {
+    code: 0,
+    data: { expressList: [cainiaoListEntry(waybillCnH5, 104, [{ time: statusTime, desc: GENERIC_SUMMARY }], "ZTO", "中通快递")] },
+  }).parcels[0];
+  const transitHeadless = applyAccountShipment(undefined, parcelToShipment(transitDto, [SYNTH_PHONE], clock)!, clock);
+  for (const candidateTime of [within5mTime, lagTime]) {
+    const cnH5Packet = {
+      provider: "cn_h5",
+      waybill: waybillCnH5,
+      courierCode: "ZTO",
+      companyName: "中通快递",
+      semantic: "UNKNOWN" as const,
+      structuredStatus: false,
+      statusEventAtMs: null,
+      latestTimeText: candidateTime,
+      latestDetail: "【广州市】中通营业部已揽收",
+      tracks: [
+        { timeText: candidateTime, timeMs: parseProviderTime(candidateTime)!, detail: "【广州市】中通营业部已揽收", raw: {} },
+      ],
+      successAtMs: clock,
+    };
+    const afterCnH5 = withFirstCainiaoDetailPolicy(
+      transitHeadless,
+      applySameSourceTimeline(transitHeadless, cnH5Packet, clock),
+      clock,
+    );
+    assert.equal(afterCnH5.timeline.latestDetail, "", `PICKED cn_h5 node at ${candidateTime} suppressed from TRANSIT list headline`);
+    assert.equal(afterCnH5.timeline.headlineDisplay?.provider, "suppressed");
+    assert.deepEqual(
+      selectShipmentDetailTimeline(afterCnH5).tracks.map((t) => t.detail),
+      ["【广州市】中通营业部已揽收"],
+      "cn_h5 tracks preserved in manualTimelines for detail view",
+    );
+    const cnH5RowHeader = evaluateShipmentRowHeader(afterCnH5);
+    assert.equal(cnH5RowHeader.headline, null);
+    assert.ok(cnH5RowHeader.eventTime.endsWith("18:50"), `expected TRANSIT status time 18:50, got ${cnH5RowHeader.eventTime}`);
+  }
 });

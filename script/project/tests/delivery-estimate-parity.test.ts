@@ -31,8 +31,8 @@ function chinaNoonMs(dateText: string): number {
   return parsed;
 }
 
-test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1 + I15-1 + I15-2 + §3 #6 + §3 #7 + N-4 + N-5 + N-20 + 4.9 + E-1 + E-2 + 2026-12-03 §3.7: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 72 shared parity cases", () => {
-  assert.equal(fixture.cases.length, 72);
+test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1 + I15-1 + I15-2 + §3 #6 + §3 #7 + N-4 + N-5 + N-20 + 4.9 + E-1 + E-2 + 2026-12-03 §3.7 & §3.2: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 76 shared parity cases", () => {
+  assert.equal(fixture.cases.length, 76);
   // I-9 architectural boundary: displayDeliveryEstimate() formats stored canonical 预计...送达[。]? values;
   // raw provider track prose with leading station context, multi-sentence 。/\n separators, or trailing
   // service/caveat suffixes after 送达 must first pass through normalizeParcelDeliveryEstimate(), and
@@ -257,7 +257,7 @@ test("2026-12-03 §3.7 + §6.7 (I-9 & E-3): same-clause trailing suffix narrowin
   assert.equal(displayDeliveryEstimate(normalizedLong, nov30, nov30), longCompoundRaw);
 
   // E-3 (§6.7 line 274): platform-web-parcels.ts embeds jsForecastMatchesFunction() generated from shared constants
-  // and produces identical normalized results across all 72 shared parity cases.
+  // and produces identical normalized results across all 76 shared parity cases.
   const webParcelsSource = readFileSync(
     new URL("../services/platform-web-parcels.ts", import.meta.url),
     "utf8",

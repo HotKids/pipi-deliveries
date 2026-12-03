@@ -375,8 +375,8 @@ public final class ExpressNotificationsTest {
                     sdk36Title instanceof android.text.Spanned);
             assertNull("SDK <= 36 must not post STATUS_SUMMARY_ID",
                     Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
-            assertNull("SDK <= 36 must not register CHANNEL_GROUP_SUMMARY",
-                    manager.getNotificationChannel(ExpressNotifications.CHANNEL_GROUP_SUMMARY));
+            assertNull("SDK <= 36 must not register legacy express_group_summary channel",
+                    manager.getNotificationChannel("express_group_summary"));
 
             // (b2) Samsung SDK 37 (e.g. Fold 8 / S26U): ALSO omits group & summary and keeps per-status color!
             manager.cancelAll();
@@ -392,16 +392,28 @@ public final class ExpressNotificationsTest {
                     n1Samsung37.color);
             assertNull("Samsung SDK 37 must not post STATUS_SUMMARY_ID",
                     Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
-            assertNull("Samsung SDK 37 must not register CHANNEL_GROUP_SUMMARY",
-                    manager.getNotificationChannel(ExpressNotifications.CHANNEL_GROUP_SUMMARY));
+            assertNull("Samsung SDK 37 must not register legacy express_group_summary channel",
+                    manager.getNotificationChannel("express_group_summary"));
 
-            // (a) Non-Samsung SDK 37: explicit group, dedicated silent summary channel, identical smallIcon,
-            //     color == 0 on summary & children, and ForegroundColorSpan(accent) on status word!
+            // Pre-seed a lingering legacy "express_group_summary" channel and reset initializedChannelManager
+            // to verify ensureChannels deletes it once on initialization:
+            manager.createNotificationChannel(new android.app.NotificationChannel(
+                    "express_group_summary", "Legacy Summary", NotificationManager.IMPORTANCE_LOW));
+            org.junit.Assert.assertNotNull(manager.getNotificationChannel("express_group_summary"));
+            org.robolectric.util.ReflectionHelpers.setStaticField(
+                    ExpressNotifications.class, "initializedChannelManager", null);
+
+            // (a) Non-Samsung SDK 37: explicit group, summary posted on newest active child's channel (§5.3),
+            //     lingering express_group_summary deleted, color == 0 on summary & children, and ForegroundColorSpan(accent)!
             manager.cancelAll();
             ExpressNotifications.setManufacturerOverrideForTest("Google");
             assertTrue(ExpressNotifications.post(context, first));
+            assertNull("ensureChannels must delete lingering express_group_summary channel",
+                    manager.getNotificationChannel("express_group_summary"));
             Notification n1Sdk37 = Shadows.shadowOf(manager).getNotification(101);
             org.junit.Assert.assertNotNull(n1Sdk37);
+            org.junit.Assert.assertNotNull("Grouped child must set deleteIntent for swipe reconciliation",
+                    n1Sdk37.deleteIntent);
             assertEquals(ExpressNotifications.STATUS_GROUP_KEY, n1Sdk37.getGroup());
             assertEquals(Notification.GROUP_ALERT_CHILDREN, n1Sdk37.getGroupAlertBehavior());
             assertEquals(0, n1Sdk37.color);
@@ -423,13 +435,8 @@ public final class ExpressNotificationsTest {
             Notification n2Sdk37 = Shadows.shadowOf(manager).getNotification(102);
             Notification summary = Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
             org.junit.Assert.assertNotNull("2+ active notifications must post STATUS_SUMMARY_ID", summary);
-            assertEquals(ExpressNotifications.CHANNEL_GROUP_SUMMARY, summary.getChannelId());
-            android.app.NotificationChannel summaryChannel =
-                    manager.getNotificationChannel(ExpressNotifications.CHANNEL_GROUP_SUMMARY);
-            org.junit.Assert.assertNotNull(summaryChannel);
-            assertEquals(NotificationManager.IMPORTANCE_LOW, summaryChannel.getImportance());
-            assertNull(summaryChannel.getSound());
-            assertFalse(summaryChannel.shouldVibrate());
+            assertEquals("§5.3: summary uses newest active child's channel (CHANNEL_TRANSIT)",
+                    ExpressNotifications.CHANNEL_TRANSIT, summary.getChannelId());
             assertEquals(ExpressNotifications.STATUS_GROUP_KEY, summary.getGroup());
             assertTrue((summary.flags & Notification.FLAG_GROUP_SUMMARY) != 0);
             assertEquals(Notification.GROUP_ALERT_CHILDREN, summary.getGroupAlertBehavior());
@@ -439,26 +446,76 @@ public final class ExpressNotificationsTest {
             assertEquals(summary.getSmallIcon().getResId(), n1Sdk37.getSmallIcon().getResId());
             assertEquals(summary.getSmallIcon().getResId(), n2Sdk37.getSmallIcon().getResId());
 
-            // (c) Tapping 1 of 3 keeps summary; tapping 1 of remaining 2 auto-cancels tapped child & cancels summary!
+            // Posting third (WAITING_PICKUP) moves summary channel to newest active child (CHANNEL_WAITING_PICKUP)!
             assertTrue(ExpressNotifications.post(context, third));
-            android.content.Intent tapThird = Shadows.shadowOf(
-                    Shadows.shadowOf(manager).getNotification(103).contentIntent).getSavedIntent();
-            assertEquals(103, tapThird.getIntExtra(
-                    ExpressNotifications.EXTRA_TAPPED_STATUS_NOTIFICATION_ID, 0));
-            ExpressNotifications.onNotificationActivityOpened(context, tapThird);
-            assertNull("Tapped child #103 must be cancelled", Shadows.shadowOf(manager).getNotification(103));
-            org.junit.Assert.assertNotNull("2 children still remain so summary stays active",
+            Notification summaryAfterThird = Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
+            org.junit.Assert.assertNotNull(summaryAfterThird);
+            assertEquals("§5.3: summary moves to newest active child's channel (CHANNEL_WAITING_PICKUP)",
+                    ExpressNotifications.CHANNEL_WAITING_PICKUP, summaryAfterThird.getChannelId());
+
+            // §5.3: Posting a newer child to a user-disabled channel (IMPORTANCE_NONE) must NOT move summary onto the disabled channel!
+            android.app.NotificationChannel completedCh =
+                    manager.getNotificationChannel(ExpressNotifications.CHANNEL_COMPLETED);
+            completedCh.setImportance(NotificationManager.IMPORTANCE_NONE);
+            manager.createNotificationChannel(completedCh);
+            try {
+                ExpressItem disabledFourth = new ExpressItem(104L, "", "SYNTHJD00000104", "JD", "京东快递",
+                        StatusSemantic.COMPLETED, StatusSemantic.COMPLETED.label,
+                        "已签收", "2026-12-02 16:30:00", "[]", "", "INTERFACE5", "");
+                assertTrue(ExpressNotifications.post(context, disabledFourth));
+                Notification summaryAfterDisabled =
+                        Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
+                org.junit.Assert.assertNotNull(summaryAfterDisabled);
+                assertEquals("Summary must remain on newest enabled child channel (CHANNEL_WAITING_PICKUP)",
+                        ExpressNotifications.CHANNEL_WAITING_PICKUP, summaryAfterDisabled.getChannelId());
+                manager.cancel(104);
+            } finally {
+                completedCh.setImportance(NotificationManager.IMPORTANCE_DEFAULT);
+                manager.createNotificationChannel(completedCh);
+            }
+
+            // (c1) Swiping away #103 via ExpressNotificationDismissReceiver keeps summary on remaining newest child (#102 CHANNEL_TRANSIT):
+            ExpressNotificationDismissReceiver dismissReceiver = new ExpressNotificationDismissReceiver();
+            android.content.Intent swipeThird = Shadows.shadowOf(
+                    Shadows.shadowOf(manager).getNotification(103).deleteIntent).getSavedIntent();
+            dismissReceiver.onReceive(context, swipeThird);
+            assertNull("Swiped child #103 must be cancelled", Shadows.shadowOf(manager).getNotification(103));
+            Notification summaryAfterSwipeThird =
+                    Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
+            org.junit.Assert.assertNotNull("2 children remain after swipe so summary stays active",
+                    summaryAfterSwipeThird);
+            assertEquals("Summary moves back to remaining newest child's channel (CHANNEL_TRANSIT)",
+                    ExpressNotifications.CHANNEL_TRANSIT, summaryAfterSwipeThird.getChannelId());
+
+            // (c2) Swiping away #102 leaves only 1 child (#101), cancelling orphan summary!
+            android.content.Intent swipeSecond = Shadows.shadowOf(n2Sdk37.deleteIntent).getSavedIntent();
+            dismissReceiver.onReceive(context, swipeSecond);
+            assertNull("Swiped child #102 must be cancelled", Shadows.shadowOf(manager).getNotification(102));
+            assertNull("Orphan summary must be cancelled when < 2 children remain after swipe",
+                    Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+            org.junit.Assert.assertNotNull("Remaining child #101 stays active",
+                    Shadows.shadowOf(manager).getNotification(101));
+
+            // (c3) Stale swipe intent after #101 is reposted must NOT cancel the newer #101 notification,
+            //      and tapping 1 of 2 children still cancels summary as before:
+            android.content.Intent staleSwipeFirst =
+                    new android.content.Intent(Shadows.shadowOf(n1Sdk37.deleteIntent).getSavedIntent());
+            ExpressItem firstUpdated = new ExpressItem(101L, "", "SYNTHYTO0000101", "YTO", "圆通速递",
+                    StatusSemantic.COMPLETED, StatusSemantic.COMPLETED.label,
+                    "已签收", "2026-12-02 17:00:00", "[]", "", "INTERFACE5", "");
+            assertTrue(ExpressNotifications.post(context, firstUpdated));
+            assertTrue(ExpressNotifications.post(context, second));
+            dismissReceiver.onReceive(context, staleSwipeFirst);
+            org.junit.Assert.assertNotNull("Stale swipe token must not cancel newly reposted #101",
+                    Shadows.shadowOf(manager).getNotification(101));
+            org.junit.Assert.assertNotNull("Summary stays active when stale swipe ignored",
                     Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
 
-            android.content.Intent tapFirst = Shadows.shadowOf(n1Sdk37.contentIntent).getSavedIntent();
-            assertEquals(101, tapFirst.getIntExtra(
-                    ExpressNotifications.EXTRA_TAPPED_STATUS_NOTIFICATION_ID, 0));
-            ExpressNotifications.onNotificationActivityOpened(context, tapFirst);
-            assertNull("Tapped child #101 must be cancelled", Shadows.shadowOf(manager).getNotification(101));
+            android.content.Intent tapSecond = Shadows.shadowOf(
+                    Shadows.shadowOf(manager).getNotification(102).contentIntent).getSavedIntent();
+            ExpressNotifications.onNotificationActivityOpened(context, tapSecond);
             assertNull("Summary must be cancelled once fewer than 2 children remain after tap",
                     Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
-            org.junit.Assert.assertNotNull("Untapped child #102 remains active",
-                    Shadows.shadowOf(manager).getNotification(102));
         } finally {
             ExpressNotifications.setManufacturerOverrideForTest(null);
             org.robolectric.util.ReflectionHelpers.setStaticField(

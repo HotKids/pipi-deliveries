@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { memory } from "./state-storage-mock.ts";
 
@@ -44,11 +45,27 @@ const {
   synchronizeParcelCloudRecords,
 } = await import("../services/parcel-cloud-sync.ts");
 const { readCachedCloudParcelMetadata } = await import("../services/cloud-parcel-metadata.ts");
-const { legibleCodeOnDark } = await import("../services/parcel-card-appearance.ts");
+const appearanceModule = await import("../services/parcel-card-appearance.ts");
+const {
+  PARCEL_LOCK_SCREEN_BOX,
+  PICKUP_CARD_FOREGROUND,
+  parcelCardArtwork,
+  parcelCardPalette,
+  pickupCardAppearance,
+  pickupCardPalette,
+} = appearanceModule;
+const { MEAL_ARTWORK_TOKENS } = await import("../components/pickup-card-tokens.generated.ts");
+const { resolvePickupVisualStyle } = await import("../services/meal/pickup-artwork.ts");
+const { formatCjkSpacing } = await import("../services/cjk-spacing.ts");
 const { smallWidgetLayout } = await import("../widget/layout.ts");
 const { EMPTY_WIDGET_TEXT_COLOR } = await import("../widget/palette.ts");
 const { rgbLuminance } = await import("../services/status.ts");
-const { parcelActivityCompactText } = await import("../services/parcel-pickup.ts");
+const {
+  PARCEL_ACTIVITY_PREVIEW,
+  parcelActivityCompactText,
+  parcelPickupShortCode,
+  parcelPickupSubtitle,
+} = await import("../services/parcel-pickup.ts");
 const { readMealQRs } = await import("../services/meal/qr.ts");
 const {
   MEAL_RULES_RETRY_BACKOFF_MS,
@@ -719,20 +736,573 @@ test("Task A: parcel-cloud-sync bidirectional sync, pagination, tombstones, 409 
   assert.equal(recovered.edits[newEditId]?.requiresExisting, undefined, "baseRevision=0 edit must NOT be marked requiresExisting");
 });
 
-test("Task B #14: legibleCodeOnDark lifts dark tea/coffee brand codes to WCAG >= 4.5:1 while preserving hue", () => {
-  for (const [brand, hex] of [
-    ["泰柯茶园", "#41200D"],
-    ["JPG 咖啡", "#6E261D"],
-    ["煲珠公", "#3B3ADF"],
-    ["茶颜悦色", "#AB1C31"],
+test("§3.8: raw brand meal pickup codes across all dark/default/island surfaces & single-pass 3:1 express codes", () => {
+  assert.equal("legibleCodeOnDark" in appearanceModule, false, "legibleCodeOnDark must be completely removed");
+  const cardSource = readFileSync(new URL("../components/ParcelLiveActivityCard.tsx", import.meta.url), "utf8");
+  const liveActivitySource = readFileSync(new URL("../live_activity.tsx", import.meta.url), "utf8");
+  assert.equal(cardSource.includes("legibleCodeOnDark"), false);
+  assert.equal(liveActivitySource.includes("legibleCodeOnDark"), false);
+  assert.match(liveActivitySource, /const compactCodeColor = palette\.code;/);
+
+  type VNode = { type: string; props: Record<string, unknown>; children: unknown[] };
+  const findMatchingBrace = (source: string, openBraceIndex: number): number => {
+    let depth = 0;
+    let i = openBraceIndex;
+    while (i < source.length) {
+      const ch = source[i];
+      if (ch === "'" || ch === '"' || ch === "`") {
+        const quote = ch;
+        i += 1;
+        while (i < source.length) {
+          if (source[i] === "\\") {
+            i += 2;
+            continue;
+          }
+          if (quote === "`" && source[i] === "$" && source[i + 1] === "{") {
+            i = findMatchingBrace(source, i + 1) + 1;
+            continue;
+          }
+          if (source[i] === quote) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === "/" && source[i + 1] === "/") {
+        const nl = source.indexOf("\n", i + 2);
+        i = nl === -1 ? source.length : nl + 1;
+        continue;
+      }
+      if (ch === "/" && source[i + 1] === "*") {
+        const end = source.indexOf("*/", i + 2);
+        i = end === -1 ? source.length : end + 2;
+        continue;
+      }
+      if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) return i;
+      }
+      i += 1;
+    }
+    throw new Error(`Unclosed brace at ${openBraceIndex}`);
+  };
+  const lowerTsxJsx = (source: string): string => {
+    const parseElement = (start: number): { code: string; end: number } | null => {
+      if (source.startsWith("<>", start)) {
+        const children = parseChildren(start + 2, "");
+        return { code: `__h("Fragment", {}, ${children.items.join(", ")})`, end: children.end };
+      }
+      const tagMatch = /^<([A-Z][A-Za-z0-9]*)\b/.exec(source.slice(start));
+      if (!tagMatch) return null;
+      const tagName = tagMatch[1]!;
+      let i = start + tagMatch[0].length;
+      const propParts: string[] = [];
+      let currentObjEntries: string[] = [];
+      const flushObj = () => {
+        if (currentObjEntries.length > 0) {
+          propParts.push(`{ ${currentObjEntries.join(", ")} }`);
+          currentObjEntries = [];
+        }
+      };
+      while (i < source.length) {
+        while (i < source.length && /\s/.test(source[i]!)) i += 1;
+        if (source.startsWith("/>", i)) {
+          flushObj();
+          const propsExpr = propParts.length === 0 ? "{}" : propParts.length === 1 ? propParts[0]! : `Object.assign({}, ${propParts.join(", ")})`;
+          return { code: `__h(${tagName}, ${propsExpr})`, end: i + 2 };
+        }
+        if (source[i] === ">") {
+          flushObj();
+          const propsExpr = propParts.length === 0 ? "{}" : propParts.length === 1 ? propParts[0]! : `Object.assign({}, ${propParts.join(", ")})`;
+          const children = parseChildren(i + 1, tagName);
+          const childSuffix = children.items.length > 0 ? `, ${children.items.join(", ")}` : "";
+          return { code: `__h(${tagName}, ${propsExpr}${childSuffix})`, end: children.end };
+        }
+        if (source.startsWith("{...", i)) {
+          flushObj();
+          const close = findMatchingBrace(source, i);
+          propParts.push(lowerTsxJsx(source.slice(i + 4, close)));
+          i = close + 1;
+          continue;
+        }
+        const attrMatch = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(source.slice(i));
+        if (!attrMatch) throw new Error(`Unexpected JSX attribute near: ${source.slice(i, i + 40)}`);
+        const attrName = attrMatch[1]!;
+        i += attrName.length;
+        if (source[i] === "=") {
+          i += 1;
+          if (source[i] === "{") {
+            const close = findMatchingBrace(source, i);
+            currentObjEntries.push(`${attrName}: (${lowerTsxJsx(source.slice(i + 1, close))})`);
+            i = close + 1;
+          } else if (source[i] === '"' || source[i] === "'") {
+            const q = source[i]!;
+            let endQ = i + 1;
+            while (endQ < source.length && source[endQ] !== q) {
+              if (source[endQ] === "\\") endQ += 2;
+              else endQ += 1;
+            }
+            currentObjEntries.push(`${attrName}: ${source.slice(i, endQ + 1)}`);
+            i = endQ + 1;
+          } else {
+            throw new Error(`Unsupported JSX attribute value near: ${source.slice(i, i + 30)}`);
+          }
+        } else {
+          currentObjEntries.push(`${attrName}: true`);
+        }
+      }
+      throw new Error(`Unclosed JSX opening tag <${tagName}`);
+    };
+    const parseChildren = (start: number, expectedTag: string): { items: string[]; end: number } => {
+      const closeToken = expectedTag ? `</${expectedTag}>` : "</>";
+      const items: string[] = [];
+      let i = start;
+      let textStart = start;
+      const flushText = (endIdx: number) => {
+        const raw = source.slice(textStart, endIdx);
+        const trimmed = raw.replace(/^\s*\n\s*/g, "").replace(/\s*\n\s*$/g, "");
+        if (trimmed) items.push(JSON.stringify(trimmed));
+      };
+      while (i < source.length) {
+        if (source.startsWith(closeToken, i)) {
+          flushText(i);
+          return { items, end: i + closeToken.length };
+        }
+        if (source[i] === "{") {
+          flushText(i);
+          const close = findMatchingBrace(source, i);
+          const inner = source.slice(i + 1, close).trim();
+          if (inner && !/^\/\*[\s\S]*\*\/$/.test(inner)) {
+            items.push(`(${lowerTsxJsx(inner)})`);
+          }
+          i = close + 1;
+          textStart = i;
+          continue;
+        }
+        if (source[i] === "<" && (source.startsWith("<>", i) || /^<[A-Z]/.test(source.slice(i)))) {
+          flushText(i);
+          const childEl = parseElement(i);
+          if (!childEl) throw new Error(`Failed to parse child JSX at ${source.slice(i, i + 30)}`);
+          items.push(childEl.code);
+          i = childEl.end;
+          textStart = i;
+          continue;
+        }
+        i += 1;
+      }
+      throw new Error(`Missing closing tag ${closeToken}`);
+    };
+    let out = "";
+    let i = 0;
+    while (i < source.length) {
+      const ch = source[i]!;
+      if (ch === "'" || ch === '"' || ch === "`") {
+        const q = ch;
+        let j = i + 1;
+        while (j < source.length) {
+          if (source[j] === "\\") {
+            j += 2;
+            continue;
+          }
+          if (q === "`" && source[j] === "$" && source[j + 1] === "{") {
+            const close = findMatchingBrace(source, j + 1);
+            out += source.slice(i, j + 2) + lowerTsxJsx(source.slice(j + 2, close)) + "}";
+            i = close + 1;
+            j = i;
+            continue;
+          }
+          if (source[j] === q) {
+            j += 1;
+            break;
+          }
+          j += 1;
+        }
+        out += source.slice(i, j);
+        i = j;
+        continue;
+      }
+      if (ch === "/" && source[i + 1] === "/") {
+        const nl = source.indexOf("\n", i + 2);
+        const end = nl === -1 ? source.length : nl + 1;
+        out += source.slice(i, end);
+        i = end;
+        continue;
+      }
+      if (ch === "/" && source[i + 1] === "*") {
+        const endComment = source.indexOf("*/", i + 2);
+        const end = endComment === -1 ? source.length : endComment + 2;
+        out += source.slice(i, end);
+        i = end;
+        continue;
+      }
+      const prev = i > 0 ? source[i - 1]! : "";
+      if (ch === "<" && !/[A-Za-z0-9_$]/.test(prev) && (source.startsWith("<>", i) || /^<[A-Z][A-Za-z0-9]*\b/.test(source.slice(i)))) {
+        const el = parseElement(i);
+        if (el) {
+          out += el.code;
+          i = el.end;
+          continue;
+        }
+      }
+      out += ch;
+      i += 1;
+    }
+    return out;
+  };
+  const bodySlice = cardSource.slice(cardSource.indexOf("export const PIPI_CARD = {")).replace(/^export /gm, "");
+  const compiledJs = stripTypeScriptTypes(lowerTsxJsx(bodySlice));
+  const h = (type: string, props: Record<string, unknown>, ...children: unknown[]): VNode => ({
+    type,
+    props: props ?? {},
+    children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false),
+  });
+  const renderCard = Function(
+    "__h",
+    "Button",
+    "Circle",
+    "HStack",
+    "Image",
+    "Link",
+    "Rectangle",
+    "Spacer",
+    "Text",
+    "VStack",
+    "ZStack",
+    "MEAL_ARTWORK_TOKENS",
+    "PARCEL_LOCK_SCREEN_BOX",
+    "PICKUP_CARD_FOREGROUND",
+    "parcelCardArtwork",
+    "pickupCardAppearance",
+    "pickupCardPalette",
+    "formatCjkSpacing",
+    "parcelPickupShortCode",
+    "parcelPickupSubtitle",
+    "Script",
+    "FileManager",
+    "UIImage",
+    "gradient",
+    `${compiledJs}\nreturn ParcelLiveActivityCard;`,
+  )(
+    h,
+    "Button",
+    "Circle",
+    "HStack",
+    "Image",
+    "Link",
+    "Rectangle",
+    "Spacer",
+    "Text",
+    "VStack",
+    "ZStack",
+    MEAL_ARTWORK_TOKENS,
+    PARCEL_LOCK_SCREEN_BOX,
+    PICKUP_CARD_FOREGROUND,
+    parcelCardArtwork,
+    pickupCardAppearance,
+    pickupCardPalette,
+    formatCjkSpacing,
+    parcelPickupShortCode,
+    parcelPickupSubtitle,
+    { directory: "/bundle" },
+    { isFileSync: () => false },
+    { fromFile: () => null },
+    (_kind: string, spec: unknown) => spec,
+  ) as (props: {
+    data: Record<string, unknown>;
+    imageRoot: string;
+    width?: number;
+    lockScreen?: boolean;
+    lockScreenStyle?: string;
+    expanded?: boolean;
+  }) => VNode;
+
+  const findCodeTextColor = (node: unknown, targetText: string): string | undefined => {
+    if (!node || typeof node !== "object") return undefined;
+    const vnode = node as VNode;
+    if (vnode.type === "Text" && vnode.children.includes(targetText)) {
+      return String(vnode.props.foregroundStyle ?? "");
+    }
+    for (const child of vnode.children ?? []) {
+      const found = findCodeTextColor(child, targetText);
+      if (found) return found;
+    }
+    for (const val of Object.values(vnode.props ?? {})) {
+      if (val && typeof val === "object" && "content" in (val as Record<string, unknown>)) {
+        const found = findCodeTextColor((val as { content: unknown }).content, targetText);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  };
+
+  const mealRules = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
+  for (const [brandId, title] of [
+    ["jpgcoffee", "冷萃"],
+    ["taikechayuan", "招牌奶茶"],
+    ["chayanyuese", "幽兰拿铁"],
+    ["baozhugong", "老红糖珍珠奶茶"],
+    ["kudi", "生椰拿铁"],
+    ["gridcoffee", "黑咖啡"],
+    ["ruixing", "生椰拿铁"],
+    ["xingbake", "拿铁"],
+    ["guming", "芝士葡萄"],
   ] as const) {
-    const lifted = legibleCodeOnDark(hex, 0x000000);
-    const ratio = wcagContrast(lifted, 0x000000);
-    assert.ok(ratio >= 4.5, `${brand} (${hex} -> ${lifted}) contrast ${ratio.toFixed(2)} must be >= 4.5`);
-    assert.notEqual(lifted.toLowerCase(), "#ffffff", `${brand} preserves hue instead of jumping to pure white`);
+    const mealStyle = resolvePickupVisualStyle(mealRules, { brandId, productName: title, evidenceText: "" });
+    const rawCodeColor = mealStyle.codeColor;
+    const data = { kind: "meal" as const, title, location: "测试店", code: "A806", mealBrandId: brandId, mealStyle };
+    const palette = pickupCardPalette(data);
+
+    // Compact Dynamic Island trailing code, lockscreen default, Smart Stack, expanded Island, and black lockscreen all use raw meal.codeColor
+    assert.equal(palette.code, rawCodeColor, `${brandId} palette.code (compact Island & Smart Stack) equals raw codeColor`);
+    assert.equal(pickupCardAppearance(palette, undefined).code, rawCodeColor, `${brandId} default lockscreen code equals raw codeColor`);
+    assert.equal(pickupCardAppearance(palette, "dynamic").code, rawCodeColor, `${brandId} dynamic lockscreen code equals raw codeColor`);
+    assert.equal(pickupCardAppearance(palette, "black").code, rawCodeColor, `${brandId} black lockscreen / expanded Island code equals raw codeColor`);
+
+    const lockDefaultTree = renderCard({ data, imageRoot: "/art", width: 365, lockScreen: true });
+    const smartStackSubtree = (lockDefaultTree.props.background as { content: VNode }).content;
+    const mainCardSubtree = lockDefaultTree.children[0];
+    assert.equal(findCodeTextColor(mainCardSubtree, "A806"), rawCodeColor, `${brandId} rendered lockscreen default code`);
+    assert.equal(findCodeTextColor(smartStackSubtree, "A806"), rawCodeColor, `${brandId} rendered Smart Stack code`);
+
+    const expandedTree = renderCard({ data, imageRoot: "/art", width: 365, expanded: true });
+    assert.equal(findCodeTextColor(expandedTree, "A806"), rawCodeColor, `${brandId} rendered expanded Dynamic Island code`);
+
+    const blackLockTree = renderCard({ data, imageRoot: "/art", width: 365, lockScreen: true, lockScreenStyle: "black" });
+    assert.equal(findCodeTextColor(blackLockTree.children[0], "A806"), rawCodeColor, `${brandId} rendered black lockscreen code`);
+
+    // White lockscreen style stays unchanged: >= 3:1 against white keeps brand codeColor, < 3:1 uses #111111
+    const expectedWhiteCode = wcagContrast(rawCodeColor, 0xffffff) >= 3 ? rawCodeColor : "#111111";
+    assert.equal(pickupCardAppearance(palette, "white").code, expectedWhiteCode, `${brandId} white lockscreen style unchanged`);
   }
-  assert.equal(legibleCodeOnDark("#ffd100", 0x000000), "#ffd100", "bright gold stays unchanged");
-  assert.equal(legibleCodeOnDark("#ffffff", 0x000000), "#ffffff");
+
+  // Express codes equal parcelCardPalette's single 3:1-against-card-surface code without extra 4.5:1 brightening
+  for (const carrierIcon of ["sf", "jd", "yto", "danniao", "ems", "sto", "yd"] as const) {
+    const expressCard = { ...PARCEL_ACTIVITY_PREVIEW, code: "9-2-3018", carrierIcon };
+    const accent = parcelCardArtwork(expressCard).accent!;
+    assert.ok(accent, `expected accent for ${carrierIcon}`);
+    const expectedExpressCode = parcelCardPalette(accent).code;
+    if (carrierIcon === "sf") {
+      assert.equal(expectedExpressCode.toLowerCase(), "#e3373f", "SF keeps #E3373F without extra 4.5:1 lift to #ED7D82");
+    }
+    if (carrierIcon === "jd") {
+      assert.equal(expectedExpressCode.toLowerCase(), "#da4b4c", "JD keeps #DA4B4C without extra 4.5:1 lift to #E37879");
+    }
+    const expressShort = parcelPickupShortCode(expressCard.code);
+    const pal = pickupCardPalette(expressCard);
+    assert.equal(pal.code, expectedExpressCode, `${carrierIcon} compact Island & Smart Stack code equals parcelCardPalette.code`);
+    assert.equal(pickupCardAppearance(pal, undefined).code, expectedExpressCode);
+    assert.equal(pickupCardAppearance(pal, "black").code, expectedExpressCode);
+
+    const lockTree = renderCard({ data: expressCard, imageRoot: "/art", width: 365, lockScreen: true });
+    const smartStackNode = (lockTree.props.background as { content: VNode }).content;
+    assert.equal(findCodeTextColor(lockTree.children[0], expressShort), expectedExpressCode, `${carrierIcon} rendered lockscreen default`);
+    assert.equal(findCodeTextColor(smartStackNode, expressShort), expectedExpressCode, `${carrierIcon} rendered Smart Stack`);
+    const expandedExpress = renderCard({ data: expressCard, imageRoot: "/art", width: 365, expanded: true });
+    assert.equal(findCodeTextColor(expandedExpress, expressShort), expectedExpressCode, `${carrierIcon} rendered expanded Dynamic Island`);
+
+    const whiteCode = pickupCardAppearance(pal, "white").code;
+    if (carrierIcon === "ems" || carrierIcon === "sto" || carrierIcon === "yd") {
+      assert.equal(whiteCode, "#111111", `${carrierIcon} switches to #111111 on white lockscreen`);
+    }
+  }
+});
+
+test("Popup 5 A1 (§6.3): cloud sync express_metadata deliveryEstimate accepts 81..120 code points and omits 121", async () => {
+  const buildEstimateOfLength = (targetCodePoints: number): string => {
+    const prefix = "预计 12 月 05 日送达（如遇天气原因顺延";
+    const suffix = "）送达";
+    const padLen = targetCodePoints - [...prefix].length - [...suffix].length;
+    assert.ok(padLen > 0);
+    const built = `${prefix}${"甲".repeat(padLen)}${suffix}`;
+    assert.equal([...built].length, targetCodePoints);
+    return built;
+  };
+  const estimate81 = buildEstimateOfLength(81);
+  const estimate120 = buildEstimateOfLength(120);
+  const estimate121 = buildEstimateOfLength(121);
+
+  const waybill81 = "SYNTHEST00000081";
+  const waybill120 = "SYNTHEST00000120";
+  const waybill121 = "SYNTHEST00000121";
+  const inbound81 = "SYNTHINB00000081";
+  const inbound120 = "SYNTHINB00000120";
+  const inbound121 = "SYNTHINB00000121";
+
+  memory.clear();
+  resetParcelCloudDeniedBackoffForTests();
+  saveGatewayToken("AbCdEfGh_123-456");
+  const scope = mealCredentialScope()!;
+  const ownerId = "a".repeat(64);
+  const endpointId = `scripting-parcel:${"b".repeat(64)}`;
+  const epoch = "11111111-2222-4333-8444-555555555555";
+  let serverSequence = 0;
+  let serverCursor = 10;
+  const sessionMeta = () => ({
+    ok: true,
+    schemaVersion: 1,
+    enabled: true,
+    ownerId,
+    endpointId,
+    epoch,
+    generation: 1,
+    nextSequence: serverSequence + 1,
+    expressParcelDetailsSupported: true,
+    expressTitleClockSupported: true,
+    cursor: serverCursor,
+  });
+
+  const makeLocalShipment = (waybill: string, estimateText?: string, manualTitle?: string) => ({
+    identity: {
+      id: `interface5:manual:${waybill}`,
+      bindingSource: "interface5" as const,
+      sourceOwner: "manual",
+      sourceId: waybill,
+      courierCode: "YTO",
+      companyName: "圆通速递",
+      manuallyAdded: true,
+      createdAtMs: clock - 3_600_000,
+    },
+    timeline: {
+      provider: "v6_query",
+      waybill,
+      courierCode: "YTO",
+      companyName: "圆通速递",
+      semantic: "TRANSIT" as const,
+      structuredStatus: true,
+      statusEventAtMs: clock - 1_800_000,
+      latestTimeText: "2026-11-26 09:30:00",
+      latestDetail: "快件运输中",
+      successAtMs: clock - 1_800_000,
+      tracks: [{ timeText: "2026-11-26 09:30:00", timeMs: clock - 1_800_000, detail: "快件运输中", statusCode: "TRANSIT", raw: {} }],
+    },
+    ...(estimateText || manualTitle
+      ? {
+          platformFields: {
+            waybill,
+            waybillGeneration: 0,
+            ...(manualTitle ? { manualTitle, manualTitleEditedAtMs: clock - 600_000 } : {}),
+            ...(estimateText ? { estimate: { text: estimateText, source: "pinduoduo" as const, capturedAtMs: clock - 600_000 } } : {}),
+          },
+        }
+      : {}),
+    updatedAtMs: clock - 600_000,
+  });
+
+  saveState({
+    ...emptyState(),
+    shipments: [
+      makeLocalShipment(waybill81, estimate81),
+      makeLocalShipment(waybill120, estimate120),
+      makeLocalShipment(waybill121, estimate121, "保留商品名"),
+      makeLocalShipment(inbound81, estimate81),
+      makeLocalShipment(inbound120, estimate120),
+    ],
+  }, clock);
+
+  const inboundRecords = [
+    [inbound81, estimate81, 1],
+    [inbound120, estimate120, 2],
+  ].map(([waybill, estimate, rev]) => ({
+    recordId: parcelDetailRecordId("parcel-metadata:", String(waybill)),
+    type: "express_metadata",
+    revision: Number(rev),
+    changedAt: clock - 10_000,
+    editedAt: clock - 10_000,
+    lifecycle: "active",
+    historyAt: 0,
+    deleted: false,
+    payload: {
+      waybill,
+      anchorAt: clock - 3_600_000,
+      deliveryEstimate: estimate,
+      deliveryEstimateObservedAt: clock - 10_000,
+    },
+  }));
+
+  const queuedPayloads = new Map<string, Record<string, unknown>>();
+  let snapshotServed = false;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (path.endsWith("/scripting-parcels/session")) {
+      return { ok: true, status: 200, text: async () => JSON.stringify(sessionMeta()) };
+    }
+    if (path.endsWith("/scripting-parcels/pull")) {
+      if (!snapshotServed) {
+        snapshotServed = true;
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              ...sessionMeta(),
+              mode: "snapshot",
+              reset: true,
+              hasMore: false,
+              pageToken: null,
+              records: inboundRecords,
+            }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            ...sessionMeta(),
+            mode: "delta",
+            reset: false,
+            hasMore: false,
+            pageToken: null,
+            records: [],
+          }),
+      };
+    }
+    if (path.endsWith("/scripting-parcels/mutate")) {
+      const [mutation] = body.mutations as Array<Record<string, unknown>>;
+      if (mutation.type === "express_metadata" && mutation.payload) {
+        const payload = mutation.payload as Record<string, unknown>;
+        queuedPayloads.set(String(payload.waybill), payload);
+      }
+      serverSequence = Number(body.sequence);
+      serverCursor += 1;
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            ...sessionMeta(),
+            sequence: serverSequence,
+            nextSequence: serverSequence + 1,
+            results: [{
+              mutationId: mutation.mutationId,
+              recordId: mutation.recordId,
+              revision: serverCursor,
+              deleted: false,
+              cursor: serverCursor,
+              editedAt: mutation.editedAt,
+            }],
+          }),
+      };
+    }
+    throw new Error(`Unhandled route: ${path}`);
+  }) as typeof fetch;
+
+  await synchronizeParcelCloudRecords();
+
+  const localCred = gatewayCredentialForLocalCache()!;
+  assert.equal(readCachedCloudParcelMetadata(localCred.scope, inbound81)?.deliveryEstimate, estimate81);
+  assert.equal(readCachedCloudParcelMetadata(localCred.scope, inbound120)?.deliveryEstimate, estimate120);
+  assert.equal(queuedPayloads.has(inbound81), false, "81-char remote estimate recognized as converged without redundant re-upload");
+  assert.equal(queuedPayloads.has(inbound120), false, "120-char remote estimate recognized as converged without redundant re-upload");
+
+  assert.equal(queuedPayloads.get(waybill81)?.deliveryEstimate, estimate81, "81-char outbound deliveryEstimate synced");
+  assert.equal(queuedPayloads.get(waybill120)?.deliveryEstimate, estimate120, "120-char outbound deliveryEstimate synced");
+  assert.equal(queuedPayloads.get(waybill121)?.productName, "保留商品名", "other metadata fields still sync when estimate > 120");
+  assert.equal(Object.hasOwn(queuedPayloads.get(waybill121) ?? {}, "deliveryEstimate"), false, "121-char outbound deliveryEstimate omitted");
 });
 
 test("Task B #4, #5, #11, #15 & §9.5 #7 ②: HIG layout & Live Activity invariants", () => {

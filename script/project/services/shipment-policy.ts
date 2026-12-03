@@ -58,8 +58,11 @@ import {
   jingDongAnchorEvidence,
   jingDongSignedAnchorAtMs,
   withoutJingDongOrderCompletion,
+  FIRST_TIME_LAGGING_HEADLINE_RAW_KEY,
+  SUPPRESSED_FIRST_HEADLINE_RAW_KEY,
 } from "./status";
 import { incomingStatusAdvances, latestEventEvidence } from "./status";
+import { proseContains } from "./status-labels";
 import { EXPRESS_POLICY } from "../contracts/express-policy.generated";
 import {
   newerWaybillReuseGeneration,
@@ -272,43 +275,47 @@ export function headlineStageAtLeastStatus(
   nodeSemantic: StatusSemantic,
   rowStatus: StatusSemantic,
 ): boolean {
-  if (rowStatus === "UNKNOWN") return true;
+  if (!rowStatus || rowStatus === "UNKNOWN") return false;
+  if (rowStatus === "COMPLETED") return nodeSemantic === "COMPLETED";
+  if (!nodeSemantic || nodeSemantic === "UNKNOWN") return true;
   if (rowStatus === "CANCELLED") return nodeSemantic === "CANCELLED";
   if (nodeSemantic === "CANCELLED") return false;
   return shipmentStageRank(nodeSemantic) >= shipmentStageRank(rowStatus);
 }
 
-function inferFirstHeadlineProseStage(detail: string): StatusSemantic {
-  const base = semanticFromText(detail);
-  if (base !== "UNKNOWN") return base;
-  const clean = String(detail || "").replace(/\s+/g, "");
-  if (!clean) return "UNKNOWN";
-  if (/派件/.test(clean)) return "DELIVERY";
-  if (/离开.*(?:中心|集散|分拨)|正发往|发往/.test(clean)) return "TRANSIT";
-  if (!/等待揽收|待揽收|未揽收/.test(clean) && /揽收|揽件|已收件|收取快件/.test(clean)) return "PICKED";
-  return "UNKNOWN";
-}
-
-function resolveFirstHeadlineTrackStage(
+export function resolveFirstHeadlineTrackStage(
   track: TrackNode,
-  pkg: TimelinePackage,
-  statusAtMs = 0,
-  rowStatus: StatusSemantic = "UNKNOWN",
 ): StatusSemantic {
   const structured = latestTimelineTrackSemantic([track]);
   if (structured !== "UNKNOWN") return structured;
-  const prose = inferFirstHeadlineProseStage(track.detail);
-  if (prose !== "UNKNOWN") return prose;
-  if (statusAtMs > 0 && typeof track.timeMs === "number" && track.timeMs > 0 &&
-      Math.abs(track.timeMs - statusAtMs) <= STATUS_ALIGNMENT_MS) {
-    return rowStatus;
+  const clean = String(track.detail || "").replace(/\s+/g, "");
+  if (!clean) return "UNKNOWN";
+  const excludedFromSigning =
+    /已取消|订单关闭/.test(clean) ||
+    /待取件|代取件|等待取件|待领取|取件码/.test(clean) ||
+    /已(?:派送|送达|放在|将快件送达)[^，,。；;！？!?]*(?:驿站|快递柜|代收点)/.test(clean);
+  if (
+    !excludedFromSigning &&
+    (/已(?:签收|妥投|完成签收|确认收货|完成配送|送货上门)|已由[^，,。；;！？!?]+签收/.test(clean) ||
+      /已(?:派送|送达|将快件送达)(?:至)?【?(?:本人|收件人|家门口)|已放在【?(?:家门口|门口)/.test(clean) ||
+      /已(?:送达|将快件送达)(?:[，,。；;！？!?]|$)/.test(clean))
+  ) {
+    return "COMPLETED";
   }
-  const newest = timedTracks(pkg.tracks).reduce<TrackNode | null>(
-    (latest, item) => (!latest || item.timeMs! > latest.timeMs! ? item : latest),
-    null,
-  );
-  if (newest && track.timeMs === newest.timeMs && pkg.semantic !== "UNKNOWN") {
-    return pkg.semantic;
+  if (
+    !proseContains("timelineStart", "notStartWords", clean) &&
+    proseContains("timelineStart", "pickedWords", clean)
+  ) {
+    return "PICKED";
+  }
+  if (proseContains("timelineStart", "orderedWords", clean)) {
+    return "ORDERED";
+  }
+  if (
+    !excludedFromSigning &&
+    proseContains("timelineStart", "orderCompletionWords", clean)
+  ) {
+    return "COMPLETED";
   }
   return "UNKNOWN";
 }
@@ -994,6 +1001,37 @@ function retainedAlignedCainiaoBaseline(shipment: Shipment): TimelinePackage | n
   return cainiaoPackageSelfAligned(shipment, baseline) ? baseline : null;
 }
 
+function cainiaoFeedHasRealHeadline(shipment: Shipment): boolean {
+  const src = sourceTimeline(shipment);
+  if (!src) return false;
+  const headline = listHeadline(src);
+  return Boolean(headline && !isHeadlinePlaceholder(headline.detail, src.semantic));
+}
+
+function cainiaoCandidateHeadlineSuppressed(
+  shipment: Shipment,
+  candidate: TimelinePackage,
+  headlineProvider?: string,
+): boolean {
+  const detailText = String(candidate.latestDetail || "").trim();
+  if (!detailText || isHeadlinePlaceholder(detailText, candidate.semantic)) return false;
+  const headlineAtMs = cainiaoHeadlineAtMs(shipment, candidate);
+  const isHeadline = (track: TrackNode) =>
+    track.detail === detailText &&
+    (track.timeMs === headlineAtMs || parseProviderTime(track.timeText) === headlineAtMs);
+  const packages = alignmentPackages(shipment);
+  const matches = packages.flatMap((pkg) =>
+    timedTracks(pkg.tracks).filter(isHeadline).map((track) => ({ pkg, track })),
+  );
+  const preferred =
+    matches.find((item) => item.pkg.provider === headlineProvider) ||
+    matches[0] ||
+    (timedTracks(candidate.tracks).find(isHeadline)
+      ? { pkg: candidate, track: timedTracks(candidate.tracks).find(isHeadline)! }
+      : null);
+  return preferred?.track.raw?.[SUPPRESSED_FIRST_HEADLINE_RAW_KEY] === true;
+}
+
 export function cainiaoTimelineMatchesStatus(
   shipment: Shipment,
   presented: TimelinePackage,
@@ -1008,6 +1046,14 @@ export function cainiaoTimelineMatchesStatus(
   const tracks = timedTracks(presented.tracks);
   const detailText = String(presented.latestDetail || "").trim();
   if (!tracks.length || !detailText || isHeadlinePlaceholder(detailText, presented.semantic)) {
+    return false;
+  }
+  if (
+    !retainedBaseline &&
+    isCainiaoV5AutomaticShipment(shipment) &&
+    !cainiaoFeedHasRealHeadline(shipment) &&
+    cainiaoCandidateHeadlineSuppressed(shipment, presented, headlineProvider)
+  ) {
     return false;
   }
   const headlineAtMs = cainiaoHeadlineAtMs(shipment, presented);
@@ -1082,7 +1128,7 @@ export function firstCainiaoHeadlineMatchesStage(
   candidate: TimelinePackage = shipment.timeline,
   headlineProvider: string = candidate.headlineDisplay?.provider || candidate.provider || "none",
 ): boolean {
-  if (candidate.semantic === "UNKNOWN") return true;
+  if (!candidate.semantic || candidate.semantic === "UNKNOWN") return false;
   const detailText = String(candidate.latestDetail || "").trim();
   if (!detailText || isHeadlinePlaceholder(detailText, candidate.semantic)) return true;
   const headlineAtMs = cainiaoHeadlineAtMs(shipment, candidate);
@@ -1098,14 +1144,88 @@ export function firstCainiaoHeadlineMatchesStage(
       : null);
   if (!preferred) return false;
   return headlineStageAtLeastStatus(
-    resolveFirstHeadlineTrackStage(
-      preferred.track,
-      preferred.pkg,
-      Number(candidate.statusEventAtMs) || 0,
-      candidate.semantic,
-    ),
+    resolveFirstHeadlineTrackStage(preferred.track),
     candidate.semantic,
   );
+}
+
+export function withFirstCainiaoDetailPolicy(
+  previous: Shipment,
+  next: Shipment,
+  now = Date.now(),
+): Shipment {
+  if (
+    !isCainiaoV5AutomaticShipment(previous) ||
+    Boolean(forcedCompletedAt(previous)) ||
+    hasRealShipmentHeadline(previous)
+  ) {
+    return next;
+  }
+  if (previous.timeline.semantic === "UNKNOWN" || previous.timeline.semantic === "CANCELLED") {
+    return next;
+  }
+  if (!hasRealShipmentHeadline(next)) {
+    return next;
+  }
+  const stageAccepted = firstCainiaoHeadlineMatchesStage(next);
+  const lagging = !cainiaoCandidateAlignsWithLatestStatus(next, now);
+  const detailText = String(next.timeline.latestDetail || "").trim();
+  const timeText = String(next.timeline.latestTimeText || "").trim();
+  const headlineAtMs = cainiaoHeadlineAtMs(next, next.timeline);
+  const matchesHeadline = (track: TrackNode): boolean =>
+    track.detail === detailText &&
+    (track.timeText === timeText ||
+      track.timeMs === headlineAtMs ||
+      parseProviderTime(track.timeText) === headlineAtMs);
+  if (stageAccepted && !lagging) {
+    const hasStaleMark = (next.manualTimelines || []).some((pkg) =>
+      pkg.tracks.some(
+        (track) =>
+          matchesHeadline(track) &&
+          (track.raw?.[SUPPRESSED_FIRST_HEADLINE_RAW_KEY] === true ||
+            track.raw?.[FIRST_TIME_LAGGING_HEADLINE_RAW_KEY] === true),
+      ),
+    );
+    if (!hasStaleMark) return next;
+    const clearedList = next.manualTimelines?.map((pkg) => ({
+      ...pkg,
+      tracks: pkg.tracks.map((track) => {
+        if (!matchesHeadline(track) || !track.raw) return track;
+        const cleanedRaw = { ...track.raw };
+        delete cleanedRaw[SUPPRESSED_FIRST_HEADLINE_RAW_KEY];
+        delete cleanedRaw[FIRST_TIME_LAGGING_HEADLINE_RAW_KEY];
+        return { ...track, raw: cleanedRaw };
+      }),
+    }));
+    const clearedBase: Shipment = {
+      ...next,
+      ...(clearedList ? { manualTimelines: clearedList } : {}),
+    };
+    return { ...clearedBase, timeline: selectShipmentTimeline(clearedBase) };
+  }
+  const rawFlagKey = !stageAccepted
+    ? SUPPRESSED_FIRST_HEADLINE_RAW_KEY
+    : FIRST_TIME_LAGGING_HEADLINE_RAW_KEY;
+  const markTrack = (track: TrackNode): TrackNode => {
+    if (matchesHeadline(track)) {
+      const cleanedRaw = { ...(track.raw || {}) };
+      delete cleanedRaw[
+        !stageAccepted ? FIRST_TIME_LAGGING_HEADLINE_RAW_KEY : SUPPRESSED_FIRST_HEADLINE_RAW_KEY
+      ];
+      cleanedRaw[rawFlagKey] = true;
+      return { ...track, raw: cleanedRaw };
+    }
+    return track;
+  };
+  const manualList = next.manualTimelines?.map((pkg) => ({
+    ...pkg,
+    tracks: pkg.tracks.map(markTrack),
+  }));
+  const markedBase: Shipment = {
+    ...next,
+    ...(manualList ? { manualTimelines: manualList } : {}),
+  };
+  return { ...markedBase, timeline: selectShipmentTimeline(markedBase) };
 }
 
 export function selectShipmentTimeline(
@@ -1132,6 +1252,20 @@ export function selectShipmentTimeline(
   }
   const presented = retainsAlignedBaseline && retained ? retained : candidate;
   const provider = selectedEvidence.headlineProvider;
+  if (
+    isCainiaoV5AutomaticShipment(shipment) &&
+    !cainiaoFeedHasRealHeadline(shipment) &&
+    !retainsAlignedBaseline &&
+    cainiaoCandidateHeadlineSuppressed(shipment, presented, provider)
+  ) {
+    selectedEvidence.headlineProvider = "none";
+    return {
+      ...presented,
+      latestDetail: "",
+      latestTimeText: "",
+      headlineDisplay: { provider: "suppressed", timeText: "", detail: "" },
+    };
+  }
   const donor = normalizeTimelineSlot(provider) === TIMELINE_SLOT.JT_H5
     ? alignmentPackages(shipment).filter(value => normalizeTimelineSlot(value.provider) === TIMELINE_SLOT.JT_H5)
       .flatMap(value => value.tracks).find(track => track.timeText === presented.latestTimeText && track.detail === presented.latestDetail)

@@ -2113,7 +2113,8 @@ export function isHeadlinePlaceholder(detail: string, semantic?: StatusSemantic)
   return statusRuleSemantic("structuredDescriptions", clean) !== null || STATE_TITLE_PLACEHOLDERS.has(clean);
 }
 
-const FIRST_HEADLINE_ALIGNMENT_MS = 5 * 60_000;
+export const FIRST_TIME_LAGGING_HEADLINE_RAW_KEY = "_pipiFirstTimeLaggingHeadline";
+export const SUPPRESSED_FIRST_HEADLINE_RAW_KEY = "_pipiSuppressedFirstHeadline";
 
 function firstTimeLaggingHeadlineStatusAtMs(
   shipment: Shipment,
@@ -2128,17 +2129,37 @@ function firstTimeLaggingHeadlineStatusAtMs(
   ) {
     return 0;
   }
-  const src = shipment.sourceTimeline;
-  const statusAtMs = validLifecycleTime(src?.statusEventAtMs, now);
-  if (!(statusAtMs > 0) || !(displayedAtMs < statusAtMs - FIRST_HEADLINE_ALIGNMENT_MS)) {
+  const detail = String(shipment.timeline.latestDetail || "").trim();
+  const timeText = String(shipment.timeline.latestTimeText || "").trim();
+  if (!detail || !timeText || isHeadlinePlaceholder(detail, shipment.timeline.semantic)) {
     return 0;
   }
-  if (!src || !isHeadlinePlaceholder(src.latestDetail, src.semantic)) return 0;
-  if (isHeadlinePlaceholder(shipment.timeline.latestDetail, shipment.timeline.semantic)) return 0;
-  const srcHasRealTrack = timedTracks(src.tracks).some(
-    (track) => !isHeadlinePlaceholder(track.detail, src.semantic),
+  const matchesDisplayedHeadline = (track: TrackNode) =>
+    track.detail === detail &&
+    (track.timeText === timeText ||
+      track.timeMs === displayedAtMs ||
+      parseProviderTime(track.timeText) === displayedAtMs);
+  const manualMarked = [
+    ...(shipment.manualTimelines || []).flatMap((pkg) => pkg.tracks),
+    ...shipment.timeline.tracks,
+  ].some(
+    (track) =>
+      matchesDisplayedHeadline(track) &&
+      track.raw?.[FIRST_TIME_LAGGING_HEADLINE_RAW_KEY] === true,
   );
-  return srcHasRealTrack ? 0 : statusAtMs;
+  if (!manualMarked) return 0;
+  const sourceOwnsUnmarked = (shipment.sourceTimeline?.tracks || []).some(
+    (track) =>
+      matchesDisplayedHeadline(track) &&
+      track.raw?.[FIRST_TIME_LAGGING_HEADLINE_RAW_KEY] !== true &&
+      !isHeadlinePlaceholder(track.detail, shipment.sourceTimeline?.semantic),
+  );
+  if (sourceOwnsUnmarked) return 0;
+  return (
+    validLifecycleTime(shipment.timeline.statusEventAtMs, now) ||
+    validLifecycleTime(shipment.sourceTimeline?.statusEventAtMs, now) ||
+    signedAt(shipment, now)
+  );
 }
 
 /**

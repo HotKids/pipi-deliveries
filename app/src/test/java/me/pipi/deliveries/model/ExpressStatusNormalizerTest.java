@@ -65,12 +65,18 @@ public final class ExpressStatusNormalizerTest {
                 StatusSemantic.PICKED, StatusSemantic.PICKED));
         assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
                 StatusSemantic.TRANSIT, StatusSemantic.PICKED));
+        assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.UNKNOWN, StatusSemantic.DELIVERY));
+        assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.UNKNOWN, StatusSemantic.COMPLETED));
         assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
                 StatusSemantic.DELIVERY, StatusSemantic.COMPLETED));
         assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
                 StatusSemantic.COMPLETED, StatusSemantic.COMPLETED));
-        assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+        assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
                 StatusSemantic.ORDERED, StatusSemantic.UNKNOWN));
+        assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.UNKNOWN, StatusSemantic.UNKNOWN));
     }
 
     @Test

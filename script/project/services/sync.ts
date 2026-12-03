@@ -364,16 +364,14 @@ async function runFullRefresh(
         const missingRealHeadline = !hasRealShipmentHeadline(shipment);
         const needsSupplement = cainiaoHasTrajectoryGap(shipment, gapNow) || missingRealHeadline;
         const presentedSemantic = shipmentPresentationStatus(shipment).semantic;
-        const activeParcel =
-          shipment.timeline.semantic !== "COMPLETED" &&
-          shipment.timeline.semantic !== "CANCELLED" &&
-          presentedSemantic !== "COMPLETED" &&
-          presentedSemantic !== "CANCELLED";
+        const cancelledParcel =
+          shipment.timeline.semantic === "CANCELLED" ||
+          presentedSemantic === "CANCELLED";
         // Supplement observed rows whenever saved list status and real tracks still have an unaligned gap or lack a real headline;
-        // omitted Xiaomi parcels are supplemented strictly on explicit Home pull for active bound rows (AGENTS.md §9, 3.4 + Popup 4 A3).
+        // omitted Xiaomi parcels are supplemented strictly on explicit manual pull for bound non-cancelled rows unless frozen (§3.1).
         if ((account.succeeded > 0 && observedInList && needsSupplement) ||
             (explicitHomePull && account.succeeded > 0 && !observedInList &&
-              activeParcel && phoneStillBound &&
+              !cancelledParcel && phoneStillBound &&
               !signedRefreshFrozen(shipment, gapNow) &&
               shouldRefreshShipmentRow(shipment, gapNow) &&
               needsSupplement) ||

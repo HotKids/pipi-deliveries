@@ -515,13 +515,15 @@ assert.notEqual(oct9Geisha.meals[0]?.payload.brandId, "peetscoffee");
 assert.equal(oct9Geisha.meals[0]?.payload.code, "E2040");
 assert.match(oct9Geisha.meals[0]?.artwork.artworkAsset ?? "", /^aod_static_coffee_/);
 
-// B11-1 + I11-1 + I11-7 + I12-1 + I13-1 + I14-1 + B15-1 + B15-2 + P15-8 + B-5 + B-6 + P-16 + I-10: Shared meal brand & category parity fixture (all 48 cases)
+// B11-1 + I11-1 + I11-7 + I12-1 + I13-1 + I14-1 + B15-1 + B15-2 + P15-8 + B-5 + B-6 + P-16 + I-10 + §3.5: Shared meal brand & category parity fixture (all 49 cases)
 const brandParityFixture = JSON.parse(
   readFileSync(new URL("./fixtures/meal-brand-parity.v1.json", import.meta.url), "utf8"),
 ) as {
   schemaVersion: number;
   cases: readonly {
     id: string;
+    localOnly?: boolean;
+    skipBotReason?: string;
     modelBrand?: string;
     merchant?: string;
     productSpec?: string;
@@ -537,7 +539,11 @@ const brandParityFixture = JSON.parse(
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 48);
+assert.equal(brandParityFixture.cases.length, 49);
+assert.deepEqual(
+  brandParityFixture.cases.filter((c) => c.localOnly).map((c) => c.id),
+  ["known_keyword_photo_jpg"],
+);
 assert.deepEqual(
   rules.parsed.onlineBrandMatching.structuredFields,
   ["brandName", "brandContext", "merchantName", "productName", "productSpec"],
@@ -612,6 +618,54 @@ for (const entry of brandParityFixture.cases) {
   assert.equal(meal.payload.brandName, entry.expectedBrandName, `parity case ${entry.id}: brandName`);
   assert.equal(meal.artwork.category, entry.expectedCategory, `parity case ${entry.id}: category`);
 }
+
+// §3.5: Online category classification unifies [brandName, brandContext, productName || productSpec]
+// after per-line imageFilenameRegex stripping while preserving B13-1 and P11-2 = A.
+const b13_1 = mealFromModel(
+  {
+    brand: "小鹿手作",
+    brandContext: "订单详情\n取餐码\n拿铁",
+    pickupCode: "A2060",
+    productName: "白桃乌龙",
+  },
+  now,
+  rules,
+);
+assert.ok(b13_1);
+assert.equal(b13_1.payload.brandId, "pickup");
+assert.equal(b13_1.payload.brandName, "小鹿手作");
+assert.equal(b13_1.artwork.category, "coffee");
+
+const p11_2 = mealFromModel(
+  {
+    brand: "",
+    brandContext: "",
+    pickupCode: "A2061",
+    productName: "香辣鸡腿堡",
+    productSpec: "加浓拿铁",
+  },
+  now,
+  rules,
+);
+assert.ok(p11_2);
+assert.equal(p11_2.payload.brandId, "pickup");
+assert.equal(p11_2.payload.brandName, "取餐码");
+assert.equal(p11_2.artwork.category, "catering");
+
+const filenameInContext = mealFromModel(
+  {
+    brand: "",
+    brandContext: "订单详情\ncoffee.JPG",
+    pickupCode: "A2062",
+    productName: "香辣鸡腿堡",
+  },
+  now,
+  rules,
+);
+assert.ok(filenameInContext);
+assert.equal(filenameInContext.payload.brandId, "pickup");
+assert.equal(filenameInContext.payload.brandName, "取餐码");
+assert.equal(filenameInContext.artwork.category, "catering");
 
 // I12-1: Whole-phrase guard span-coverage never strips single-character guards ("门", "店") inside "金拱门",
 // and respects unmasked second occurrences when a first occurrence is guarded.

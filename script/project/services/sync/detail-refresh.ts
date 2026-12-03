@@ -8,7 +8,7 @@ import type { AccountParcelDto } from "../account-parser";
 import { queryManualForSource, type ManualQueryOutcome } from "../manual-query";
 import { replayPendingShipmentNotifications } from "../notifications";
 import { loadOrderProjectionReference, saveOrderProjectionReferences } from "../routes";
-import { activateCainiaoManualFallback, applyManualShipment, rebaseManualTimelineCaches, applyTargetedAccountShipment, cainiaoAutomaticNeedsH5Supplement, clearCainiaoManualFallback, displayWaybill, FORCED_COMPLETION_REFRESH_WINDOW_MS, forcedCompletedAt, hasCachedKdniaoTimeline, hasEligibleShunFengManualTimeline, hasPickerTimelineStart, hasSettledTimelineHistory, hasUsableShipmentDynamics, hasTimelineStartBeforeKdniao, isJingDongSourceShipment, isShunFengSourceShipment, shipmentDetailCandidateEvidence, jingDongFeedReachedPickup, jingDongSignedGapCompletionAt, jingDongSignedHistoryGap, needsAutomaticManualFallback, needsDetailFallback, selectShipmentDetailTimeline, selectShipmentTimeline, shipmentDetailComplete, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, shouldScheduleManualRefresh, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, usesManualSourceQuery, withDetailSelection, withoutForcedCompletion } from "../shipment-policy";
+import { activateCainiaoManualFallback, applyManualShipment, rebaseManualTimelineCaches, applyTargetedAccountShipment, cainiaoAutomaticNeedsH5Supplement, clearCainiaoManualFallback, displayWaybill, FORCED_COMPLETION_REFRESH_WINDOW_MS, forcedCompletedAt, hasCachedKdniaoTimeline, hasEligibleShunFengManualTimeline, hasPickerTimelineStart, hasSettledTimelineHistory, hasUsableShipmentDynamics, hasTimelineStartBeforeKdniao, isJingDongSourceShipment, isShunFengSourceShipment, shipmentDetailCandidateEvidence, jingDongFeedReachedPickup, jingDongSignedGapCompletionAt, jingDongSignedHistoryGap, needsAutomaticManualFallback, needsDetailFallback, selectShipmentDetailTimeline, selectShipmentTimeline, shipmentDetailComplete, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, shouldScheduleManualRefresh, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, usesManualSourceQuery, withDetailSelection, withFirstCainiaoDetailPolicy, withoutForcedCompletion } from "../shipment-policy";
 import { bindingsForSource, commitTargetShipmentRefresh, loadState, stateRetentionExpired, pruneRoutesForState as safelyPruneRoutes, refreshValueFingerprint as shipmentEffectiveFingerprint } from "../storage";
 import { normalizeWaybill, normalizedProjectedWaybill, containsTimelinePickupTrack, timedTracks, timelineLatestTrackAt } from "../status";
 import { acquireRenewingDurableRefreshLease, durableRefreshLeaseRemainingMs } from "../refresh-runtime-state";
@@ -1150,7 +1150,7 @@ async function runShipmentRefreshFlow(
           budgetMs: stageBudgetMs(cainiaoH5DeadlineAtMs, cainiaoH5StartedAt),
         });
         try {
-          const cainiaoH5 = await runtime.refreshCainiaoH5(
+          const rawCainiaoH5 = await runtime.refreshCainiaoH5(
             enrichmentBase,
             cainiaoRouteUrl,
             cainiaoH5DeadlineAtMs,
@@ -1159,6 +1159,9 @@ async function runShipmentRefreshFlow(
             onQueryAttempted,
             beforeQuery,
           );
+          const cainiaoH5 = rawCainiaoH5
+            ? withFirstCainiaoDetailPolicy(enrichmentBase, rawCainiaoH5, Date.now())
+            : null;
           assertRefreshSignal(signal);
           if (cainiaoH5) {
             querySucceeded = true;

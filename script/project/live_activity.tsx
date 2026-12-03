@@ -13,7 +13,7 @@ import { CompleteParcelActivityIntent } from "./app_intents";
 import { PIPI_CARD, ParcelLiveActivityCard, parcelActivityImage } from "./components/ParcelLiveActivityCard";
 import { PARCEL_ACTIVITY_NAME, type ParcelActivityState } from "./services/parcel-activity-action";
 import { parcelActivityCompactText } from "./services/parcel-pickup";
-import { PARCEL_ACTIVITY_ART, legibleCodeOnDark, parcelCardArtwork, pickupCardPalette } from "./services/parcel-card-appearance";
+import { PARCEL_ACTIVITY_ART, parcelCardArtwork, pickupCardPalette } from "./services/parcel-card-appearance";
 
 export { PARCEL_ACTIVITY_ART };
 
@@ -97,7 +97,7 @@ function registerParcelActivityOnce(): ParcelActivityBuilder {
         data, imageRoot, logoPath, url, preview: !data.linkId,
         completion,
       };
-      const compactCodeColor = legibleCodeOnDark(palette.code, 0x000000);
+      const compactCodeColor = palette.code;
       return (
         <LiveActivityUI
           {...expandedIslandAppearance}

@@ -514,9 +514,13 @@ public final class ExpressRepository {
             // a first-time headline accepted from an older lagging v5_query never pulls back signed retention start (3.3).
             ExpressItem shown = align ? holdCainiaoAlignedBaseline(
                     db, raw, alignHeadlineToStatus(db, raw, item, sidecars, projection.headline, true, now), sidecars) : item;
-            if (ExpressVisibilityPolicy.isExpired(retentionItemForShown(raw, shown), now)) continue;
+            if (ExpressVisibilityPolicy.isExpired(retentionItemForShown(db, raw, shown, sidecars), now)) continue;
             if (shown.headlineDisplay() == null) {
                 shown = shown.withHeadlineDisplay(ExpressTimeline.displayHeadline(shown));
+            }
+            if (ExpressTimeline.displayHeadline(shown).isEmpty() && shown.statusEventTime > 0L) {
+                shown = shown.withHeadline(shown.latestDetail, formatStatusEventTime(shown.statusEventTime))
+                        .withHeadlineDisplay("");
             }
             visible.add(new VisibleRow(raw, projection, shown, sidecars));
         }
@@ -552,20 +556,33 @@ public final class ExpressRepository {
         VisibleProjectionSidecars sidecars = rowProjectionSidecars(db, raw);
         ExpressItem shown = holdCainiaoAlignedBaseline(db, raw, alignHeadlineToStatus(
                 db, raw, projection.item, sidecars, projection.headline), sidecars);
-        return retentionItemForShown(raw, shown);
+        return retentionItemForShown(db, raw, shown, sidecars);
     }
 
-    private static ExpressItem retentionItemForShown(ExpressItem raw, ExpressItem shown) {
+    private static ExpressItem retentionItemForShown(
+            SQLiteDatabase db, ExpressItem raw, ExpressItem shown, VisibleProjectionSidecars sidecars) {
         if (raw == null || shown == null || !isCainiaoV5Automatic(raw)) return shown;
-        if (!ExpressStatusNormalizer.isHeadlinePlaceholder(raw.latestDetail, raw.semantic)) return shown;
         if (ExpressStatusNormalizer.isHeadlinePlaceholder(shown.latestDetail, shown.semantic)) return shown;
-        long shownHeadlineAt = ExpressSourcePolicy.parseEventTime(shown.latestTime);
-        long terminalStatusAt = shown.statusEventTime;
-        if (shownHeadlineAt > 0L && terminalStatusAt > 0L
-                && shownHeadlineAt < terminalStatusAt - STATUS_ALIGNMENT_MILLIS) {
-            return shown.withHeadline(shown.latestDetail, "").withSignedRetainedAt(terminalStatusAt);
+        CainiaoFirstHeadlineFlag flag = cainiaoFirstHeadlineFlag(db, raw, sidecars);
+        if (flag != null && "lagging_accepted".equals(flag.mode)
+                && flag.matches(shown.latestTime, shown.latestDetail)
+                && !sourceOwnsHeadline(raw, flag)) {
+            long terminalStatusAt = shown.statusEventTime > 0L ? shown.statusEventTime : raw.statusEventTime;
+            if (terminalStatusAt > 0L) {
+                return shown.withHeadline(shown.latestDetail, "").withSignedRetainedAt(terminalStatusAt);
+            }
         }
         return shown;
+    }
+
+    private static final java.time.format.DateTimeFormatter STATUS_TIME_FORMATTER =
+            java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT)
+                    .withZone(java.time.ZoneId.of("Asia/Shanghai"));
+
+    private static String formatStatusEventTime(long epochMillis) {
+        return epochMillis <= 0L
+                ? ""
+                : STATUS_TIME_FORMATTER.format(java.time.Instant.ofEpochMilli(epochMillis));
     }
 
     private static long displayedAt(ExpressItem item) {
@@ -639,8 +656,9 @@ public final class ExpressRepository {
                 newestDisplay = coarse.detail;
             }
         }
-        return newest == null ? presented : presented.withHeadline(newest.detail, newest.time)
+        ExpressItem alignedResult = newest == null ? presented : presented.withHeadline(newest.detail, newest.time)
                 .withHeadlineDisplay(newestDisplay);
+        return suppressRejectedCainiaoFirstHeadline(db, raw, alignedResult, sidecars);
     }
 
     private static boolean isShunFeng(ExpressItem row) {
@@ -1041,6 +1059,8 @@ public final class ExpressRepository {
     public static final String LEDGER_STATUS_ALIGNMENT = "status_alignment";
     /** Retained last aligned (status + headline) snapshot for Cainiao interface 5 rows across list/detail gaps. */
     public static final String LEDGER_CAINIAO_ALIGNED_BASELINE = "cainiao_aligned_baseline";
+    /** Persisted first-time lagging headline decision ("lagging_accepted" or "suppressed") for Cainiao interface 5 rows. */
+    public static final String LEDGER_CAINIAO_FIRST_HEADLINE_FLAG = "cainiao_first_headline_flag";
     /** Per-waybill account_detail cooldown and forced-tuple schedule for Cainiao interface 5 supplement. */
     public static final String LEDGER_CAINIAO_SUPPLEMENT = "cainiao_supplement";
     /** The preferences file the status alignment kept its sets in before the ledger; migrated once, then cleared. */
@@ -4219,16 +4239,6 @@ public final class ExpressRepository {
                 // enters its durable incremental slot. CN keeps any valid timed response.
                 if (Kuaidi100TimelinePolicy.hasTimedTracking(result)
                         && (!TimelineSlot.JD_H5.equals(result.timelineProvider) || complete)) {
-                    if (cainiaoBefore != null && TimelineSlot.CN_H5.equals(result.timelineProvider)
-                            && ExpressStatusNormalizer.isHeadlinePlaceholder(
-                                    ExpressTimeline.displayHeadline(cainiaoBefore), cainiaoBefore.semantic)) {
-                        ExpressTimeline.Track newestH5Track = latestTimedTrack(result);
-                        if (newestH5Track == null || !ExpressStatusNormalizer.headlineStageAtLeastStatus(
-                                ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(newestH5Track, result),
-                                cainiaoBefore.semantic)) {
-                            return false;
-                        }
-                    }
                     ManualTimelineAuthorityPolicy.Candidate merged = ManualTimelineAuthorityPolicy.mergeSameProvider(
                             manualTimelineCandidate(db, current, result.timelineProvider),
                             new ManualTimelineAuthorityPolicy.Candidate(result.timelineProvider,
@@ -4241,6 +4251,19 @@ public final class ExpressRepository {
                             SQLiteDatabase.CONFLICT_REPLACE);
                     if (inserted < 0L) throw new IllegalStateException("Automatic detail persistence failed");
                     changed = true;
+                    if (cainiaoBefore != null && TimelineSlot.CN_H5.equals(result.timelineProvider)
+                            && ExpressStatusNormalizer.isHeadlinePlaceholder(
+                                    ExpressTimeline.displayHeadline(cainiaoBefore), cainiaoBefore.semantic)
+                            && cainiaoBefore.semantic != StatusSemantic.UNKNOWN
+                            && cainiaoBefore.semantic != StatusSemantic.CANCELLED) {
+                        ExpressTimeline.Track newestH5Track = latestTimedTrack(merged.result);
+                        long statusAt = cainiaoBefore.statusEventTime;
+                        long trackAt = newestH5Track == null ? 0L : newestH5Track.epochMillis;
+                        boolean h5Lagging = statusAt > 0L && trackAt > 0L
+                                && trackAt < statusAt - STATUS_ALIGNMENT_MILLIS;
+                        recordCainiaoFirstHeadlineFlag(
+                                db, current, cainiaoBefore.semantic, newestH5Track, h5Lagging);
+                    }
                 }
                 if (cainiaoReachedPickup) {
                     ContentValues values = new ContentValues();
@@ -5080,6 +5103,8 @@ public final class ExpressRepository {
             ExpressItem cainiaoBefore = null;
             boolean cainiaoAlreadyAligned = false;
             boolean cainiaoHadRealHeadline = false;
+            StatusSemantic cainiaoTargetStatus = StatusSemantic.UNKNOWN;
+            long cainiaoLatestStatusAt = 0L;
             if (cainiaoV5) {
                 snapshotCainiaoBaselineIfAligned(db, current);
                 VisibleProjectionSidecars beforeSidecars = rowProjectionSidecars(db, current);
@@ -5090,26 +5115,23 @@ public final class ExpressRepository {
                                 cainiaoBefore.semantic);
                 cainiaoAlreadyAligned = !cainiaoHasTrajectoryGap(db, current, beforeSidecars);
                 ExpressItem unheldBefore = unheldAlignedItem(db, current, beforeSidecars);
-                long latestStatusAt = unheldBefore == null ? 0L : unheldBefore.statusEventTime;
-                StatusSemantic targetStatus = unheldBefore != null && unheldBefore.semantic != StatusSemantic.UNKNOWN
+                cainiaoLatestStatusAt = unheldBefore == null ? 0L : unheldBefore.statusEventTime;
+                cainiaoTargetStatus = unheldBefore != null && unheldBefore.semantic != StatusSemantic.UNKNOWN
                         ? unheldBefore.semantic
                         : (cainiaoBefore == null ? current.semantic : cainiaoBefore.semantic);
                 if (Kuaidi100TimelinePolicy.hasRealTracking(cleanedQuery)) {
                     long incomingNewestAt = Kuaidi100TimelinePolicy.latestTimedEventMillis(cleanedQuery);
-                    if (!cainiaoHadRealHeadline && targetStatus != StatusSemantic.UNKNOWN) {
-                        ExpressTimeline.Track newestTrack = latestTimedTrack(cleanedQuery);
-                        boolean stageQualified = newestTrack != null
-                                && ExpressStatusNormalizer.headlineStageAtLeastStatus(
-                                        ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
-                                                newestTrack, cleanedQuery, latestStatusAt, targetStatus),
-                                        targetStatus);
-                        if (!stageQualified) {
+                    boolean effectiveStatusLag = cainiaoLatestStatusAt > 0L && incomingNewestAt > 0L
+                            && incomingNewestAt < cainiaoLatestStatusAt - STATUS_ALIGNMENT_MILLIS;
+                    boolean queryOwnStatusLag = cleanedQuery.semantic != StatusSemantic.UNKNOWN
+                            && cleanedQuery.statusEventTime > 0L && incomingNewestAt > 0L
+                            && incomingNewestAt < cleanedQuery.statusEventTime - STATUS_ALIGNMENT_MILLIS;
+                    if (cainiaoTargetStatus == StatusSemantic.UNKNOWN
+                            || cainiaoTargetStatus == StatusSemantic.CANCELLED) {
+                        if (effectiveStatusLag || queryOwnStatusLag) {
                             return false;
                         }
-                    }
-                    if (cainiaoHadRealHeadline
-                            && latestStatusAt > 0L && incomingNewestAt > 0L
-                            && incomingNewestAt < latestStatusAt - STATUS_ALIGNMENT_MILLIS) {
+                    } else if (cainiaoHadRealHeadline && effectiveStatusLag) {
                         return false;
                     }
                     if (cainiaoHadRealHeadline && cainiaoAlreadyAligned && unheldBefore != null
@@ -5142,6 +5164,17 @@ public final class ExpressRepository {
                         new String[]{ExpressSourcePolicy.normalizeWaybill(result.waybill)});
             }
             if (cainiaoV5) {
+                if (!cainiaoHadRealHeadline
+                        && cainiaoTargetStatus != StatusSemantic.UNKNOWN
+                        && cainiaoTargetStatus != StatusSemantic.CANCELLED
+                        && Kuaidi100TimelinePolicy.hasRealTracking(cleanedQuery)) {
+                    ExpressTimeline.Track newestTrack = latestTimedTrack(cleanedQuery);
+                    long incomingNewestAt = newestTrack == null ? 0L : newestTrack.epochMillis;
+                    boolean laggingQuery = cainiaoLatestStatusAt > 0L && incomingNewestAt > 0L
+                            && incomingNewestAt < cainiaoLatestStatusAt - STATUS_ALIGNMENT_MILLIS;
+                    recordCainiaoFirstHeadlineFlag(
+                            db, current, cainiaoTargetStatus, newestTrack, laggingQuery);
+                }
                 ExpressItem afterRaw = findManualOwner(db, current.rowId);
                 VisibleProjectionSidecars afterSidecars = rowProjectionSidecars(db, afterRaw);
                 if (cainiaoHadRealHeadline && cainiaoAlreadyAligned
@@ -7565,11 +7598,22 @@ public final class ExpressRepository {
         }
     }
 
-    private static ExpressItem anchorSignedRetention(
+    private ExpressItem anchorSignedRetention(
             SQLiteDatabase db, ExpressItem item, long now) {
         if (item == null || item.signedRetainedAt > 0L
                 || item.semantic != StatusSemantic.COMPLETED) return item;
-        long anchor = ExpressLifecycleTimes.signedAt(item, null, now);
+        ExpressItem anchorSubject = item;
+        if (item.rowId > 0L && isCainiaoV5Automatic(item)) {
+            ExpressItem raw = findManualOwner(db, item.rowId);
+            CainiaoFirstHeadlineFlag flag = raw == null
+                    ? null : cainiaoFirstHeadlineFlag(db, raw, null);
+            if (flag != null && "lagging_accepted".equals(flag.mode)
+                    && flag.matches(item.latestTime, item.latestDetail)
+                    && !sourceOwnsHeadline(raw, flag)) {
+                anchorSubject = item.withHeadline(item.latestDetail, "");
+            }
+        }
+        long anchor = ExpressLifecycleTimes.signedAt(anchorSubject, null, now);
         if (anchor <= 0L) anchor = Math.max(1L, now);
         ContentValues values = new ContentValues();
         values.put("signedRetainedAt", anchor);
@@ -8127,9 +8171,12 @@ public final class ExpressRepository {
         boolean sameAccount = cachedOwner != null && cachedOwner.equals(queryOwnerAttribution(database(), owner));
         TimelineProjection result = adoptAttachedCarrierStatus(database(), restoreAccountActivity(presented,
                 sameAccount ? accountQueryPresentation(database(), owner.waybill) : query, query, sameAccount));
-        return result.withItem(result.item
-                .withAccountListMetadata(owner.senderPhone, owner.listOriginAtMs, owner.sender)
-                .withSourceStatusStructured(owner.sourceStatusStructured));
+        ExpressItem projectedItem = suppressRejectedCainiaoFirstHeadline(
+                database(), owner, result.item
+                        .withAccountListMetadata(owner.senderPhone, owner.listOriginAtMs, owner.sender)
+                        .withSourceStatusStructured(owner.sourceStatusStructured),
+                null);
+        return result.withItem(projectedItem);
     }
 
     /**
@@ -8172,9 +8219,12 @@ public final class ExpressRepository {
                 sameAccount ? sidecars.interface5Presentations.get(
                 ExpressSourcePolicy.normalizeWaybill(owner.waybill)) : query, query, sameAccount),
                 sidecars);
-        return result.withItem(result.item
-                .withAccountListMetadata(owner.senderPhone, owner.listOriginAtMs, owner.sender)
-                .withSourceStatusStructured(owner.sourceStatusStructured));
+        ExpressItem projectedItem = suppressRejectedCainiaoFirstHeadline(
+                db, owner, result.item
+                        .withAccountListMetadata(owner.senderPhone, owner.listOriginAtMs, owner.sender)
+                        .withSourceStatusStructured(owner.sourceStatusStructured),
+                sidecars);
+        return result.withItem(projectedItem);
     }
 
     /**
@@ -8598,6 +8648,15 @@ public final class ExpressRepository {
                 if (baseline != null) cainiaoBaselines.put(number(cursor, "owner_row_id"), baseline);
             }
         }
+        Map<Long, CainiaoFirstHeadlineFlag> cainiaoFirstHeadlineFlags = new HashMap<>();
+        try (Cursor cursor = db.query(
+                ExpressDatabase.ROW_LEDGER_TABLE, new String[]{"owner_row_id", "value"},
+                "entry=?", new String[]{LEDGER_CAINIAO_FIRST_HEADLINE_FLAG}, null, null, null)) {
+            while (cursor.moveToNext()) {
+                CainiaoFirstHeadlineFlag flag = CainiaoFirstHeadlineFlag.decode(text(cursor, "value"));
+                if (flag != null) cainiaoFirstHeadlineFlags.put(number(cursor, "owner_row_id"), flag);
+            }
+        }
         Map<String, List<BoundPhoneEntry>> phoneBindingsBySource = new HashMap<>();
         try (Cursor cursor = db.query(
                 ExpressDatabase.PHONE_TABLE, new String[]{"phone", "uuid", "sync_status"},
@@ -8626,7 +8685,7 @@ public final class ExpressRepository {
         }
         return new VisibleProjectionSidecars(
                 projections, manual, interface5, interface5Owners, interface5Presentations,
-                interface5Packets, cainiaoBaselines, phoneBindingsBySource,
+                interface5Packets, cainiaoBaselines, cainiaoFirstHeadlineFlags, phoneBindingsBySource,
                 ownershipByWaybill, frozenOwnerRowIds, true);
     }
 
@@ -8661,14 +8720,18 @@ public final class ExpressRepository {
             }
         }
         Map<Long, CainiaoAlignedBaseline> cainiaoBaselines = new HashMap<>();
+        Map<Long, CainiaoFirstHeadlineFlag> cainiaoFirstHeadlineFlags = new HashMap<>();
         if (raw.rowId > 0L) {
             CainiaoAlignedBaseline baseline = CainiaoAlignedBaseline.decode(
                     ledgerValueReadOnly(db, raw.rowId, LEDGER_CAINIAO_ALIGNED_BASELINE));
             if (baseline != null) cainiaoBaselines.put(raw.rowId, baseline);
+            CainiaoFirstHeadlineFlag flag = CainiaoFirstHeadlineFlag.decode(
+                    ledgerValueReadOnly(db, raw.rowId, LEDGER_CAINIAO_FIRST_HEADLINE_FLAG));
+            if (flag != null) cainiaoFirstHeadlineFlags.put(raw.rowId, flag);
         }
         VisibleProjectionSidecars sidecars = new VisibleProjectionSidecars(
                 new HashMap<>(), manual, interface5, interface5Owners, interface5Presentations,
-                interface5Packets, cainiaoBaselines, Collections.emptyMap(),
+                interface5Packets, cainiaoBaselines, cainiaoFirstHeadlineFlags, Collections.emptyMap(),
                 Collections.emptyMap(), Collections.emptySet(), false);
         if (raw.rowId > 0L) sidecars.rawsByRowId.put(raw.rowId, raw);
         return sidecars;
@@ -8692,6 +8755,7 @@ public final class ExpressRepository {
         final Map<String, ExpressQueryResult> interface5Presentations;
         final Map<String, ExpressQueryResult> interface5Packets;
         final Map<Long, CainiaoAlignedBaseline> cainiaoBaselines;
+        final Map<Long, CainiaoFirstHeadlineFlag> cainiaoFirstHeadlineFlags;
         final Map<String, List<BoundPhoneEntry>> phoneBindingsBySource;
         final Map<String, AutomaticOwnershipState> ownershipByWaybill;
         final Set<Long> frozenOwnerRowIds;
@@ -8707,6 +8771,7 @@ public final class ExpressRepository {
                 Map<String, ExpressQueryResult> interface5Presentations,
                 Map<String, ExpressQueryResult> interface5Packets,
                 Map<Long, CainiaoAlignedBaseline> cainiaoBaselines,
+                Map<Long, CainiaoFirstHeadlineFlag> cainiaoFirstHeadlineFlags,
                 Map<String, List<BoundPhoneEntry>> phoneBindingsBySource,
                 Map<String, AutomaticOwnershipState> ownershipByWaybill,
                 Set<Long> frozenOwnerRowIds,
@@ -8718,6 +8783,7 @@ public final class ExpressRepository {
             this.interface5Presentations = interface5Presentations;
             this.interface5Packets = interface5Packets;
             this.cainiaoBaselines = cainiaoBaselines;
+            this.cainiaoFirstHeadlineFlags = cainiaoFirstHeadlineFlags;
             this.phoneBindingsBySource = phoneBindingsBySource;
             this.ownershipByWaybill = ownershipByWaybill;
             this.frozenOwnerRowIds = frozenOwnerRowIds;
@@ -8859,6 +8925,136 @@ public final class ExpressRepository {
                 return null;
             }
         }
+    }
+
+    private static final class CainiaoFirstHeadlineFlag {
+        final String normalizedWaybill;
+        final String mode;
+        final String time;
+        final String detail;
+        final long epochMillis;
+
+        CainiaoFirstHeadlineFlag(String normalizedWaybill, String mode, String time, String detail) {
+            this.normalizedWaybill = clean(normalizedWaybill);
+            this.mode = clean(mode);
+            this.time = clean(time);
+            this.detail = clean(detail);
+            this.epochMillis = ExpressSourcePolicy.parseEventTime(this.time);
+        }
+
+        boolean matches(String candidateTime, String candidateDetail) {
+            if (!detail.equals(clean(candidateDetail))) return false;
+            String cleanTime = clean(candidateTime);
+            if (time.equals(cleanTime)) return true;
+            long candidateEpoch = ExpressSourcePolicy.parseEventTime(cleanTime);
+            return epochMillis > 0L && candidateEpoch == epochMillis;
+        }
+
+        String encode() {
+            try {
+                return new JSONObject()
+                        .put("waybill", normalizedWaybill)
+                        .put("mode", mode)
+                        .put("time", time)
+                        .put("detail", detail)
+                        .toString();
+            } catch (org.json.JSONException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        }
+
+        static CainiaoFirstHeadlineFlag decode(String rawValue) {
+            if (rawValue == null || rawValue.isEmpty()) return null;
+            try {
+                JSONObject json = new JSONObject(rawValue);
+                String mode = clean(json.optString("mode"));
+                if (!"lagging_accepted".equals(mode) && !"suppressed".equals(mode)) return null;
+                String detail = clean(json.optString("detail"));
+                String time = clean(json.optString("time"));
+                if (detail.isEmpty() || time.isEmpty()) return null;
+                return new CainiaoFirstHeadlineFlag(
+                        clean(json.optString("waybill")), mode, time, detail);
+            } catch (Exception invalid) {
+                return null;
+            }
+        }
+    }
+
+    private static CainiaoFirstHeadlineFlag cainiaoFirstHeadlineFlag(
+            SQLiteDatabase db, ExpressItem raw, VisibleProjectionSidecars sidecars) {
+        if (!isCainiaoV5Automatic(raw) || raw.rowId <= 0L) return null;
+        CainiaoFirstHeadlineFlag flag = sidecars != null && sidecars.cainiaoFirstHeadlineFlags != null
+                ? sidecars.cainiaoFirstHeadlineFlags.get(raw.rowId)
+                : CainiaoFirstHeadlineFlag.decode(
+                        ledgerValueReadOnly(db, raw.rowId, LEDGER_CAINIAO_FIRST_HEADLINE_FLAG));
+        if (flag == null) return null;
+        String waybill = ExpressSourcePolicy.normalizeWaybill(raw.displayWaybill());
+        if (waybill.isEmpty() || !waybill.equals(flag.normalizedWaybill)) return null;
+        return flag;
+    }
+
+    private static boolean sourceOwnsHeadline(ExpressItem raw, CainiaoFirstHeadlineFlag flag) {
+        if (raw == null || flag == null) return false;
+        if (!ExpressStatusNormalizer.isHeadlinePlaceholder(raw.latestDetail, raw.semantic)
+                && flag.matches(raw.latestTime, raw.latestDetail)) {
+            return true;
+        }
+        for (ExpressTimeline.Track track : ExpressTimeline.parse(raw.tracksJson, "", "")) {
+            if (!ExpressStatusNormalizer.isHeadlinePlaceholder(track.detail, raw.semantic)
+                    && flag.matches(track.time, track.detail)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void recordCainiaoFirstHeadlineFlag(
+            SQLiteDatabase db,
+            ExpressItem owner,
+            StatusSemantic targetStatus,
+            ExpressTimeline.Track newestTrack,
+            boolean lagging) {
+        if (owner == null || owner.rowId <= 0L || !isCainiaoV5Automatic(owner)) return;
+        String waybill = ExpressSourcePolicy.normalizeWaybill(owner.displayWaybill());
+        if (waybill.isEmpty() || newestTrack == null) return;
+        boolean stageQualified = ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(newestTrack),
+                targetStatus);
+        if (!stageQualified) {
+            CainiaoFirstHeadlineFlag suppressed = new CainiaoFirstHeadlineFlag(
+                    waybill, "suppressed", newestTrack.time, newestTrack.detail);
+            putLedger(db, owner.rowId, LEDGER_CAINIAO_FIRST_HEADLINE_FLAG, suppressed.encode());
+            return;
+        }
+        if (lagging) {
+            CainiaoFirstHeadlineFlag accepted = new CainiaoFirstHeadlineFlag(
+                    waybill, "lagging_accepted", newestTrack.time, newestTrack.detail);
+            putLedger(db, owner.rowId, LEDGER_CAINIAO_FIRST_HEADLINE_FLAG, accepted.encode());
+            return;
+        }
+        CainiaoFirstHeadlineFlag existing = CainiaoFirstHeadlineFlag.decode(
+                ledgerValueReadOnly(db, owner.rowId, LEDGER_CAINIAO_FIRST_HEADLINE_FLAG));
+        if (existing != null && "suppressed".equals(existing.mode)) {
+            db.delete(ExpressDatabase.ROW_LEDGER_TABLE,
+                    "owner_row_id=? AND entry=?",
+                    new String[]{Long.toString(owner.rowId), LEDGER_CAINIAO_FIRST_HEADLINE_FLAG});
+        }
+    }
+
+    private ExpressItem suppressRejectedCainiaoFirstHeadline(
+            SQLiteDatabase db, ExpressItem raw, ExpressItem presented, VisibleProjectionSidecars sidecars) {
+        if (raw == null || presented == null || !isCainiaoV5Automatic(raw)) return presented;
+        if (!ExpressStatusNormalizer.isHeadlinePlaceholder(
+                ExpressTimeline.displayHeadline(raw), raw.semantic)) {
+            return presented;
+        }
+        if (cainiaoAlignedBaseline(db, raw, sidecars) != null) return presented;
+        CainiaoFirstHeadlineFlag flag = cainiaoFirstHeadlineFlag(db, raw, sidecars);
+        if (flag != null && "suppressed".equals(flag.mode)
+                && flag.matches(presented.latestTime, presented.latestDetail)) {
+            return presented.withHeadline("", "").withHeadlineDisplay("");
+        }
+        return presented;
     }
 
     private CainiaoAlignedBaseline cainiaoAlignedBaseline(
@@ -9157,11 +9353,14 @@ public final class ExpressRepository {
         String generation = bindingGeneration(db, raw.phone, "interface5");
         if (generation.isEmpty()) return null;
         VisibleProjectionSidecars sidecars = rowProjectionSidecars(db, raw);
-        boolean gap = cainiaoHasTrajectoryGap(db, raw, sidecars);
-        if (!cainiaoListUpdated && !gap) return null;
         ExpressItem unheld = unheldAlignedItem(db, raw, sidecars);
         if (unheld == null || unheld.semantic == StatusSemantic.CANCELLED) return null;
         ExpressItem displayed = holdCainiaoAlignedBaseline(db, raw, unheld, sidecars);
+        boolean missingRealHeadline = displayed == null
+                || ExpressStatusNormalizer.isHeadlinePlaceholder(
+                        ExpressTimeline.displayHeadline(displayed), displayed.semantic);
+        boolean gap = cainiaoHasTrajectoryGap(db, raw, sidecars);
+        if (!cainiaoListUpdated && !gap && !missingRealHeadline) return null;
         long statusAt = Math.max(0L, unheld.statusEventTime);
         long headlineAt = displayed == null ? 0L
                 : Math.max(0L, ExpressSourcePolicy.parseEventTime(displayed.latestTime));

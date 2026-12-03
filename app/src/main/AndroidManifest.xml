@@ -41,6 +41,9 @@
             android:name=".notification.NotificationDismissedReceiver"
             android:exported="false" />
         <receiver
+            android:name=".notification.ExpressNotificationDismissReceiver"
+            android:exported="false" />
+        <receiver
             android:name=".background.BootReceiver"
             android:enabled="true"
             android:exported="true">

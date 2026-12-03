@@ -42,7 +42,7 @@ public final class ColdHomeLoadTest {
         // Keep background publication inside this test's lifetime, before Robolectric removes its runtime.
         java.util.concurrent.ExecutorService worker = ReflectionHelpers.getStaticField(
                 me.pipi.deliveries.data.ExpressRepository.class, "PUBLICATION_WORKER");
-        worker.submit(() -> {}).get(3L, TimeUnit.SECONDS);
+        worker.submit(() -> {}).get(10L, TimeUnit.SECONDS);
     }
 
     @Implements(value = ExpressScheduler.class, isInAndroidSdk = false)

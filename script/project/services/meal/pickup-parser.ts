@@ -463,6 +463,31 @@ interface OnlineTextSlot {
   readonly isMerchant: boolean
 }
 
+export function stripOnlineImageFilenameLines(runtime: PickupRuntime, rawValue: string): string {
+  const normalized = normalizePickupText(rawValue)
+  if (!normalized) return ""
+  return normalized
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => Boolean(line) && !runtime.onlineBrandMatching.imageFilename.matches(line))
+    .join("\n")
+}
+
+export function onlineCategoryEvidence(
+  runtime: PickupRuntime,
+  brandName: string,
+  brandContext: string,
+  productName: string,
+  productSpec: string,
+): string {
+  const strippedBrand = stripOnlineImageFilenameLines(runtime, brandName)
+  const strippedContext = stripOnlineImageFilenameLines(runtime, brandContext)
+  const strippedProduct = stripOnlineImageFilenameLines(runtime, productName)
+  const strippedSpec = stripOnlineImageFilenameLines(runtime, productSpec)
+  const productOrSpec = strippedProduct || strippedSpec
+  return [strippedBrand, strippedContext, productOrSpec].filter(Boolean).join("\n")
+}
+
 export function resolveOnlineTextBrand(
   runtime: PickupRuntime,
   input: OnlineBrandResolutionInput,
@@ -479,19 +504,21 @@ export function resolveOnlineTextBrand(
   const rawLines = [
     ...spec.structuredFields.map((field) => rawInputByField[field] ?? ""),
     ...(supplemental.includes("candidateLines") ? input.candidateLines : []),
-  ].map(normalizePickupText).filter(Boolean)
+  ]
+    .map((source) => stripOnlineImageFilenameLines(runtime, source))
+    .filter(Boolean)
   const identity = rawLines.length ? redemptionIdentity(runtime, rawLines.join("\n")) : undefined
-  const stripUsername = (source: string): string => {
-    const normalized = normalizePickupText(source)
-    if (!normalized || !identity?.redemption?.username) return normalized
-    return normalized
+  const stripUsernameAndFilenames = (source: string, stripGreeting: boolean): string => {
+    const filenameStripped = stripOnlineImageFilenameLines(runtime, source)
+    if (!filenameStripped || !stripGreeting || !identity?.redemption?.username) return filenameStripped
+    return filenameStripped
       .split(/\r?\n/u)
       .filter((line) => !line.trim() || !identity.redemption?.username?.matches(line.trim()))
       .join("\n")
       .trim()
   }
 
-  const cleanBrand = stripUsername(input.brandName)
+  const cleanBrand = stripUsernameAndFilenames(input.brandName, true)
   const weakExplicit = onlineBrand(runtime, cleanBrand, true)
   const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(collapseHorizontalSpaces(candidate).toLowerCase())
 
@@ -511,13 +538,13 @@ export function resolveOnlineTextBrand(
   for (const field of spec.structuredFields) {
     const rawValue = rawInputByField[field] ?? ""
     const isMerchant = field === "merchantName"
-    const cleaned = isMerchant ? normalizePickupText(rawValue) : stripUsername(rawValue)
+    const cleaned = stripUsernameAndFilenames(rawValue, !isMerchant)
     if (isMerchant) merchantText = cleaned
     structuredSlots.push(makeSlot(field, cleaned, isMerchant))
   }
 
   const supplementalText = supplemental.includes("candidateLines")
-    ? input.candidateLines.map(stripUsername).filter(Boolean).join("\n")
+    ? input.candidateLines.map((line) => stripUsernameAndFilenames(line, true)).filter(Boolean).join("\n")
     : ""
   const supplementalSlots: OnlineTextSlot[] = supplementalText
     ? [makeSlot("candidateLines", supplementalText, false)]
@@ -568,7 +595,6 @@ export function resolveOnlineTextBrand(
       for (let slotIdx = 0; slotIdx < slots.length; slotIdx += 1) {
         const slot = slots[slotIdx]!
         if (!slot.lowerText) continue
-        if (weakOnly && spec.imageFilename.matches(slot.text)) continue
         if (slot.isMerchant && (!allowMerchant || runtime.nonMerchantCueWordsLower.has(lowerCand))) continue
         if (hasUnmaskedHit(slot.lowerText, slot.guards, candidate)) {
           if (candidate.length > bestLength || (candidate.length === bestLength && slotIdx < bestSlotIdx)) {
@@ -1646,11 +1672,11 @@ function codeBrandRuleMatches(
 }
 
 export function genericBrandNameForText(runtime: PickupRuntime, productName: string, extraText = ""): string {
-  const category = categoryFromText(runtime, productName.trim() || extraText.trim())
+  const category = classifyMealCategory(runtime, productName.trim() || extraText.trim())
   return runtime.genericNameByCategory[category] ?? runtime.genericBrandName
 }
 
-function categoryFromText(runtime: PickupRuntime, text: string): string {
+export function classifyMealCategory(runtime: PickupRuntime, text: string): string {
   const lower = text.toLocaleLowerCase()
   for (const category of ["coffee", "tea"]) {
     for (const keyword of runtime.categoryKeywords.get(category) ?? []) {
@@ -1658,6 +1684,10 @@ function categoryFromText(runtime: PickupRuntime, text: string): string {
     }
   }
   return "catering"
+}
+
+function categoryFromText(runtime: PickupRuntime, text: string): string {
+  return classifyMealCategory(runtime, text)
 }
 
 function tallestIndex(blocks: readonly PickupOcrBlock[]): number {

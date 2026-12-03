@@ -9,8 +9,6 @@ public final class ColorMath {
      * #BCBCBC 0.5029 black). All white-ink capsules clamp above 0.4857 (cw >= 1.96).
      */
     public static final double MAX_CAPSULE_LUMINANCE = 0.4857;
-    /** Neutral translucent capsule fill shared with {@code ExpressPickupCardTokens.BUTTON_COLOR}. */
-    public static final int NEUTRAL_CARD_CAPSULE_BACKGROUND = 0x29ffffff;
 
     private ColorMath() {}
 
@@ -115,26 +113,6 @@ public final class ColorMath {
         double dA = firstLab[1] - secondLab[1];
         double dB = firstLab[2] - secondLab[2];
         return Math.sqrt(dL * dL + dA * dA + dB * dB);
-    }
-
-    /**
-     * Owner 2026-12-03 (I19-2 / 3.14 / Popup 4 A2): shared across meal and express pickup cards.
-     * When a clamped button fill has insufficient contrast and low chroma or perceptual distance
-     * ({@code < 0.12}) against the rendered dark card surface, fall back to
-     * {@link #NEUTRAL_CARD_CAPSULE_BACKGROUND} ({@code 0x29FFFFFF}) while keeping white ink.
-     */
-    public static boolean isCapsuleTooCloseToSurface(int clampedCapsuleArgb, int opaqueSurfaceArgb) {
-        int capsule = opaque(clampedCapsuleArgb);
-        int surface = opaque(opaqueSurfaceArgb);
-        return (contrastRatio(capsule, surface) < 1.55 && oklabChroma(capsule) < 0.12)
-                || oklabDistance(capsule, surface) < 0.12;
-    }
-
-    public static int resolveCardCapsuleBackground(int rawButtonColor, int opaqueSurfaceArgb) {
-        int clamped = clampCapsuleBackground(rawButtonColor);
-        return isCapsuleTooCloseToSurface(clamped, opaqueSurfaceArgb)
-                ? NEUTRAL_CARD_CAPSULE_BACKGROUND
-                : clamped;
     }
 
     private static double[] toOklab(int opaqueColor) {

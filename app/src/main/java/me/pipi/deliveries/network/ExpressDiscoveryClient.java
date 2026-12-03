@@ -322,6 +322,7 @@ public final class ExpressDiscoveryClient {
             }
         }
         boolean listUnavailable = syncedWaybillsByGeneration.isEmpty();
+        long scanNow = nowMillis();
         for (ExpressItem row : repository.listVisibleAsStored("interface5")) {
             if (row == null || !ExpressRepository.isCainiaoV5Automatic(row)
                     || row.semantic == StatusSemantic.CANCELLED || seenRowIds.contains(row.rowId)) {
@@ -335,13 +336,12 @@ public final class ExpressDiscoveryClient {
             boolean missingRealHeadline = ExpressStatusNormalizer.isHeadlinePlaceholder(
                     ExpressTimeline.displayHeadline(row), row.semantic);
             ExpressItem rawOwner = repository.find(row.rowId);
-            boolean activeRow = row.semantic != StatusSemantic.COMPLETED
-                    && row.semantic != StatusSemantic.CANCELLED
-                    && (rawOwner == null || (rawOwner.semantic != StatusSemantic.COMPLETED
-                            && rawOwner.semantic != StatusSemantic.CANCELLED));
-            boolean omittedNeedsSupplement = userPull && !listUnavailable && !observedThisRound && activeRow
+            if (rawOwner != null && rawOwner.semantic == StatusSemantic.CANCELLED) continue;
+            ExpressItem refreshSubject = rawOwner != null ? rawOwner : row;
+            boolean refreshEligible = Kuaidi100TimelinePolicy.shouldRefresh(refreshSubject, null, scanNow);
+            boolean omittedNeedsSupplement = userPull && !listUnavailable && !observedThisRound && refreshEligible
                     && (missingRealHeadline || repository.cainiaoHasTrajectoryGap(row));
-            boolean unavailableNeedsHeadline = userPull && listUnavailable && activeRow && missingRealHeadline;
+            boolean unavailableNeedsHeadline = userPull && listUnavailable && refreshEligible && missingRealHeadline;
             if (!observedThisRound && !omittedNeedsSupplement && !unavailableNeedsHeadline) continue;
             if (seenRowIds.add(row.rowId)) {
                 targets.add(new CainiaoSupplementTarget(row.rowId, normalizedWaybill, generation));

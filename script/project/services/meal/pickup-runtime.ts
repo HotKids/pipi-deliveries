@@ -225,6 +225,7 @@ const DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK = {
     "merchantName"
   ],
   "unlistedInvalidBrandRegex": "^(?:[^\\r\\n]+\\.(?:jpe?g|png|webp|heic|heif|gif|bmp|avif|tiff?)|取餐码|取餐号|取餐号码|取单号|取单码|取杯码|凭证码|口令|取餐口令|咖啡|奶茶|外卖|堂食|自取|到店自取|订单详情)$",
+  "imageFilenameRegex": "^[^\\r\\n]+\\.(?:jpe?g|png|webp|heic|heif|gif|bmp|avif|tiff?)$",
   "evaluationSteps": [
     "explicit_brand_name",
     "structured_trademark_words",
@@ -248,7 +249,6 @@ const DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK = {
 export const KNOWN_ONLINE_EVALUATION_STEPS: ReadonlySet<string> = new Set(
   DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK.evaluationSteps,
 )
-const IMAGE_FILENAME_REGEX = "^[^\\r\\n]+\\.(?:jpe?g|png|webp|heic|heif|gif|bmp|avif|tiff?)$"
 
 export function createPickupRuntime(source: unknown): PickupRuntime {
   const root = objectAt(source, "pickup runtime")
@@ -380,7 +380,17 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
             DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK.unlistedInvalidBrandRegex,
             "onlineBrandMatching.unlistedInvalidBrandRegex",
           ),
-    imageFilename: pattern(IMAGE_FILENAME_REGEX, "onlineBrandMatching.imageFilenameRegex"),
+    imageFilename:
+      onlineMatchingSource && onlineMatchingSource.imageFilenameRegex !== undefined
+        ? requiredPattern(
+            onlineMatchingSource,
+            "imageFilenameRegex",
+            "onlineBrandMatching",
+          )
+        : pattern(
+            DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK.imageFilenameRegex,
+            "onlineBrandMatching.imageFilenameRegex",
+          ),
     evaluationSteps:
       onlineMatchingSource && onlineMatchingSource.evaluationSteps !== undefined
         ? stringsAt(onlineMatchingSource, "evaluationSteps")

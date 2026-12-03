@@ -87,23 +87,6 @@ function contrast(first: number, second: number): number {
   return Math.max(a, b) / Math.min(a, b);
 }
 
-/**
- * Lifts dark brand pickup/tea codes in 5% steps toward white until they meet WCAG AA (4.5:1)
- * against a dark surface such as the Dynamic Island (#000000), preserving brand hue.
- */
-export function legibleCodeOnDark(hex: string, bgRgb = 0x000000, minContrast = 4.5): ColorStringHex {
-  if (hex === "white" || /^#f{6}$/i.test(hex)) return "#ffffff";
-  const brand = Number.parseInt(hex.replace(/^#/, ""), 16);
-  if (!Number.isFinite(brand) || brand < 0 || brand > WHITE) return "#ffffff";
-  if (contrast(brand, bgRgb) >= minContrast) return hex as ColorStringHex;
-  let candidate = brand;
-  for (let step = 1; step <= 20; step++) {
-    candidate = blendStatusColor(brand, WHITE, step * 0.05);
-    if (contrast(candidate, bgRgb) >= minContrast) return asColor(candidate);
-  }
-  return "#ffffff";
-}
-
 function parseRgb(hex: string, fallback: number): number {
   const parsed = Number.parseInt(hex.replace(/^#/, ""), 16);
   return Number.isFinite(parsed) && parsed >= 0 && parsed <= WHITE ? parsed : fallback;
@@ -122,7 +105,7 @@ function expressBrandCapsule(brand: number): ColorStringHex {
       capsule = blendStatusColor(brand, 0, step * 0.01);
     }
   }
-  return asColor(capsule);
+  return clampCapsuleBackgroundHex(asColor(capsule)).toLowerCase() as ColorStringHex;
 }
 
 // Pipi's ExpressPickupCardPresentation.Palette uses the logo on the button and
@@ -131,12 +114,11 @@ export function pickupCardPalette(card: ParcelActivityContent) {
   const meal = card.kind === "meal" ? card.mealStyle : undefined;
   if (meal) {
     const brandCapsule = clampCapsuleBackgroundHex(meal.buttonColor) as ColorStringHex;
-    const surfaceArgb = 0xff000000 + parseRgb(meal.gradientEndColor, RIGHT);
     return {
       gradient: [meal.gradientStartColor as ColorStringHex, meal.gradientEndColor as ColorStringHex] as const,
       code: meal.codeColor as ColorStringHex,
       brandCapsule,
-      capsule: resolveCardCapsule(brandCapsule, surfaceArgb),
+      capsule: resolveCardCapsule(brandCapsule, 0xff000000),
       capsuleForeground: "#FFFFFF" as ColorStringHex,
     };
   }
@@ -165,7 +147,7 @@ export function pickupCardAppearance(palette: ReturnType<typeof pickupCardPalett
     ...(light ? { titleColor: ink, locationColor: "#57575b", dotColor: "rgba(17,17,17,0.18)" } as const
       : PICKUP_CARD_FOREGROUND),
     background: asColor(background),
-    code: contrast(brandCode, background) >= 3 ? palette.code : ink,
+    code: light ? (contrast(brandCode, background) >= 3 ? palette.code : ink) : palette.code,
     ...(surfaceCapsule !== undefined
       ? (light && surfaceCapsule === NEUTRAL_CAPSULE
         ? { capsule: "rgba(0,0,0,0.10)", capsuleForeground: ink } as const
@@ -187,5 +169,5 @@ export function parcelCardPalette(accent?: string) {
   }
   const brandCapsule = expressBrandCapsule(brand);
   return { gradient: [asColor(blendStatusColor(LEFT, brand, OVERLAY)), asColor(right)],
-    code: asColor(code), capsule: resolveCardCapsule(brandCapsule, 0xff000000 + right) };
+    code: asColor(code), capsule: resolveCardCapsule(brandCapsule, 0xff000000) };
 }

@@ -133,6 +133,8 @@
       "code": "A2052",
       "product": "美式咖啡",
       "context": "订单详情\n取餐码\n备餐中\nphoto.JPG",
+      "localOnly": true,
+      "skipBotReason": "Local multiline page OCR case; Bot has online recognition only where filename lines in brandContext are ignored per 2026-12-03 §3.5",
       "expectedBrandId": "jpgcoffee",
       "expectedBrandName": "JPG",
       "expectedCategory": "coffee"
@@ -288,7 +290,7 @@
       "expectedCategory": "tea"
     },
     {
-      "id": "model_substring_photo_jpg_keeps_literal_name",
+      "id": "model_filename_photo_jpg_resolves_generic_coffee",
       "modelBrand": "photo.JPG",
       "code": "A2075",
       "product": "冰美式",
@@ -457,6 +459,17 @@
       "expectedBrandId": "pickup",
       "expectedBrandName": "阿强糖水铺",
       "expectedCategory": "tea"
+    },
+    {
+      "id": "online_brand_context_filename_line_resolves_generic_coffee",
+      "modelBrand": "",
+      "code": "A108",
+      "product": "冰美式",
+      "context": "订单详情\nphoto.JPG",
+      "notes": "2026-12-03 §3.5: Image filename lines inside online brandContext are stripped per-line via onlineBrandMatching.imageFilenameRegex before weak-keyword matching and category classification.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
     }
   ]
 }

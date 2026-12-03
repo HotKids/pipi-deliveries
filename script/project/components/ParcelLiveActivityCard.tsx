@@ -1,10 +1,9 @@
 import { Button, Circle, HStack, Image, Link, Rectangle, Script, Spacer, Text, VStack, ZStack, gradient, type AppIntent, type VirtualNode } from "scripting";
 import type { ParcelActivityCompletion } from "../services/parcel-activity-action";
 import {
-  PARCEL_LOCK_SCREEN_BOX, PICKUP_CARD_FOREGROUND, legibleCodeOnDark, parcelCardArtwork, pickupCardAppearance, pickupCardPalette,
+  PARCEL_LOCK_SCREEN_BOX, PICKUP_CARD_FOREGROUND, parcelCardArtwork, pickupCardAppearance, pickupCardPalette,
   type ParcelLockScreenStyle,
 } from "../services/parcel-card-appearance";
-import { rgbLuminance } from "../services/status";
 import { formatCjkSpacing } from "../services/cjk-spacing";
 import { parcelPickupShortCode, parcelPickupSubtitle, type ParcelActivityContent } from "../services/parcel-pickup";
 import { MEAL_ARTWORK_TOKENS } from "./pickup-card-tokens.generated";
@@ -186,16 +185,8 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
   const mealImagePath = isMeal ? mealPath(assets.meal) : undefined;
   const mealStickerPath = isMeal ? mealPath(assets.mealSticker) : undefined;
   const cardShape = { type: "rect", cornerRadius: card.corner * scale, style: "continuous" } as const;
-  const gradientRightRgb = Number.parseInt(palette.gradient[1].replace(/^#/, ""), 16);
-  const darkSurface = rgbLuminance(gradientRightRgb) < 0.2;
-  const resolvedCodeColor = expanded
-    ? legibleCodeOnDark(palette.code, 0x000000)
-    : lockScreen && lockScreenStyle !== "white" && lockScreenStyle !== "black" && darkSurface
-      ? legibleCodeOnDark(appearance.code, gradientRightRgb)
-      : appearance.code;
-  const smartStackCodeColor = darkSurface
-    ? legibleCodeOnDark(palette.code, gradientRightRgb)
-    : palette.code;
+  const resolvedCodeColor = appearance.code;
+  const smartStackCodeColor = palette.code;
   const cardBackground = gradient("linear", {
     colors: [...palette.gradient], startPoint: "leading", endPoint: "trailing",
   });

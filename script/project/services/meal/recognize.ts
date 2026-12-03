@@ -1,21 +1,23 @@
 import type { MealRules } from "./rules";
 import { visionBoundingBoxToOcrBlock, type VisionBoundingBox } from "./ocr-geometry";
 import {
+  classifyMealCategory,
   cleanMerchant,
   contentBrand,
-  genericBrandNameForText,
   inferBrandFromCode,
   isValidUnlistedBrandName,
   normalizePickupText,
   onlineBrand,
+  onlineCategoryEvidence,
   parseLuckinDraft,
   parsePickupCredentials,
   redemptionIdentity,
   redemptionPage,
   repairSelectedCode,
   resolveOnlineTextBrand,
+  stripOnlineImageFilenameLines,
 } from "./pickup-parser";
-import { resolvePickupVisualStyle } from "./pickup-artwork";
+import { recognizeMealTemperature, resolvePickupVisualStyle } from "./pickup-artwork";
 import { mealOrderMetadata } from "./order-metadata";
 import type { MealObservation, MealPayload } from "./records";
 import { readMealQRs } from "./qr";
@@ -71,15 +73,17 @@ function resolveRedemptionBrand(
   model?: Record<string, unknown>,
   candidates?: readonly Candidate[],
 ) {
-  const rawBrand = model ? modelText(model, "brand", 256) : "";
-  const brandContext = model ? modelText(model, "brandContext", 4096) : "";
-  const product = model ? modelText(model, "productName") : "";
-  const merchant = model ? modelText(model, "merchantName") : "";
+  const cleanField = (value: string) =>
+    model ? stripOnlineImageFilenameLines(runtime, value) : normalizePickupText(value);
+  const rawBrand = model ? cleanField(modelText(model, "brand", 256)) : "";
+  const brandContext = model ? cleanField(modelText(model, "brandContext", 4096)) : "";
+  const product = model ? cleanField(modelText(model, "productName")) : "";
+  const merchant = model ? cleanField(modelText(model, "merchantName")) : "";
   if (model) {
     const explicit = onlineBrand(runtime, rawBrand, false);
     if (explicit) return explicit.redemption ? explicit : undefined;
   }
-  const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
+  const candidateLines = (candidates ?? []).map(item => cleanField(item.content)).filter(Boolean);
   const lines = [rawBrand, brandContext, merchant, product, ...candidateLines].filter(Boolean);
   if (!lines.length) return undefined;
   const identity = redemptionIdentity(runtime, lines.join("\n"));
@@ -107,6 +111,7 @@ function resolveOnlineBrand(
   const product = modelText(fields, "productName");
   const spec = modelText(fields, "productSpec");
   const code = modelText(fields, "pickupCode", 256);
+  const strippedProduct = stripOnlineImageFilenameLines(runtime, product);
   const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
   return resolveOnlineTextBrand(runtime, {
     brandName: rawBrand,
@@ -119,7 +124,7 @@ function resolveOnlineBrand(
     codeFallback: code
       ? (contextText) => inferBrandFromCode(
           repairSelectedCode(code),
-          product,
+          strippedProduct,
           contextText,
           runtime,
           false,
@@ -174,20 +179,60 @@ export function mealFromModel(
   const code = modelText(fields, "pickupCode", 256);
   if (!code) return null;
   const name = modelText(fields, "brand", 256);
+  const brandContext = modelText(fields, "brandContext", 4096);
   const merchant = modelText(fields, "merchantName");
   const product = modelText(fields, "productName");
   const spec = modelText(fields, "productSpec");
   const brand = resolveOnlineBrand(rules.parsed, fields, candidates);
-  const preservedUnlisted = isValidUnlistedBrandName(rules.parsed, name) ? name : "";
+  const strippedBrand = stripOnlineImageFilenameLines(rules.parsed, name);
+  const strippedProduct = stripOnlineImageFilenameLines(rules.parsed, product);
+  const strippedSpec = stripOnlineImageFilenameLines(rules.parsed, spec);
+  const preservedUnlisted = isValidUnlistedBrandName(rules.parsed, strippedBrand)
+    ? (/[\r\n]/u.test(name) ? strippedBrand : name)
+    : "";
+  const onlineCat = classifyMealCategory(
+    rules.parsed,
+    onlineCategoryEvidence(rules.parsed, name, brandContext, product, spec),
+  );
+  const fallbackBrandName = rules.parsed.genericNameByCategory[onlineCat] ?? rules.parsed.genericBrandName;
   const payload: MealPayload = {
     brandId: brand?.id ?? rules.parsed.genericBrandId,
-    brandName: brand?.name ?? (preservedUnlisted || genericBrandNameForText(rules.parsed, product, spec)),
+    brandName: brand?.name ?? (preservedUnlisted || fallbackBrandName),
     code, merchantName: chineseParentheses(cleanMerchant(merchant, rules.parsed)),
     productName: productTitle(product), createdAt: capturedAt, expiresAt: capturedAt + rules.parsed.ttlSeconds * 1000,
     ...onlineMetadata(fields),
   };
   const specEvidence = spec ? (product ? `${product}\n${spec}` : spec) : "";
-  return mealObservation(payload, rules.raw, product, specEvidence);
+  if (brand) {
+    return mealObservation(payload, rules.raw, product, specEvidence);
+  }
+  const rawTemp = recognizeMealTemperature(
+    (rules.raw as Record<string, unknown>).hotColdKeywords,
+    product,
+    specEvidence,
+  );
+  const baseStyleText = strippedProduct || strippedSpec;
+  const localCat = classifyMealCategory(rules.parsed, baseStyleText);
+  const catHint = onlineCat === localCat
+    ? ""
+    : onlineCat === "coffee"
+      ? "咖啡"
+      : onlineCat === "tea"
+        ? "茶饮"
+        : "";
+  const unbrandedStyleText = catHint
+    ? (baseStyleText ? `${baseStyleText} + ${catHint}` : catHint)
+    : baseStyleText;
+  const artwork = resolvePickupVisualStyle(rules.raw, {
+    brandId: payload.brandId,
+    productName: unbrandedStyleText,
+    evidenceText: "",
+    ...(rawTemp ? { drinkTemperature: rawTemp } : {}),
+  });
+  return {
+    payload: artwork.drinkTemperature ? { ...payload, drinkTemperature: artwork.drinkTemperature } : payload,
+    artwork,
+  };
 }
 
 export async function recognizeMealImage(image: UIImage, candidates: readonly Candidate[], capturedAt: number,

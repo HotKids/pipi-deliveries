@@ -427,6 +427,19 @@ public final class CainiaoV5BackgroundSupplementTest {
         assertEquals(StatusSemantic.PICKED, rejectedOrdered.semantic);
         assertEquals("Earlier ORDERED node must be rejected so headless row displays status time",
                 "", ExpressTimeline.displayHeadline(rejectedOrdered));
+        assertNotNull("§3.4: stage-rejected v5_query packet must still be persisted in detail timeline",
+                repository.manualDetailTimelineAuthority(rejectedOrdered));
+        assertTrue(repository.manualDetailTimelineAuthority(rejectedOrdered).result.tracksJson
+                .contains("商品已经下单，等待揽收"));
+        ExpressItem rejectedOrderedListRow = repository.listVisible("interface5").stream()
+                .filter(row -> waybillRejectedOrdered.equals(row.waybill))
+                .findFirst()
+                .orElse(null);
+        assertNotNull("Headless rejected row remains visible on list", rejectedOrderedListRow);
+        assertEquals("", ExpressTimeline.displayHeadline(rejectedOrderedListRow));
+        assertEquals("§3.4 line 199: Lite list row displays status time when first headline is rejected",
+                me.pipi.deliveries.model.ExpressTimeCodec.formatListTime(statusTime),
+                me.pipi.deliveries.model.ExpressTimeCodec.formatListTime(rejectedOrderedListRow.latestTime));
 
         ExpressItem acceptedPicked = repository.findByWaybill(waybillAcceptedPicked, "interface5");
         assertNotNull(acceptedPicked);
@@ -438,12 +451,42 @@ public final class CainiaoV5BackgroundSupplementTest {
         assertNotNull(rejectedDeliveryOnSigned);
         assertEquals("COMPLETED row must reject earlier DELIVERY node",
                 "", ExpressTimeline.displayHeadline(rejectedDeliveryOnSigned));
+        assertNotNull("§3.4: stage-rejected packet on COMPLETED row preserved in detail timeline",
+                repository.manualDetailTimelineAuthority(rejectedDeliveryOnSigned));
+        assertTrue(repository.manualDetailTimelineAuthority(rejectedDeliveryOnSigned).result.tracksJson
+                .contains("快递员正在为您派送"));
+        ExpressItem rejectedSignedListRow = repository.listVisible("interface5").stream()
+                .filter(row -> waybillCompletedRejected.equals(row.waybill))
+                .findFirst()
+                .orElse(null);
+        assertNotNull(rejectedSignedListRow);
+        assertEquals("COMPLETED headless row displays status completion time on list",
+                me.pipi.deliveries.model.ExpressTimeCodec.formatListTime(completedStatusTime),
+                me.pipi.deliveries.model.ExpressTimeCodec.formatListTime(rejectedSignedListRow.latestTime));
 
         ExpressItem acceptedSigned = repository.findByWaybill(waybillCompletedAccepted, "interface5");
         assertNotNull(acceptedSigned);
         assertEquals("您的快件已签收，感谢使用韵达快递", acceptedSigned.latestDetail);
         assertEquals(olderSignedTrackTime, acceptedSigned.latestTime);
         assertTrue("First-time older-timestamp headline (-16d) must NEVER pull back signed retention from status clock (-5d)",
+                repository.listVisible("interface5").stream()
+                        .anyMatch(row -> waybillCompletedAccepted.equals(row.waybill)));
+
+        // §3.4: even AFTER source feed later delivers real earlier transit nodes, persisted ledger flag keeps retention anchored to status clock (-5d)!
+        String earlierFeedTransitTime = TIME.format(Instant.ofEpochMilli(realNowMs - 17L * 24L * 60L * MINUTE));
+        JSONObject feedWithRealTransit = new JSONObject()
+                .put("mailNo", waybillCompletedAccepted)
+                .put("cpCode", "YD")
+                .put("name", "韵达快递")
+                .put("provider", "CaiNiao")
+                .put("phone", PHONE)
+                .put("stateNum", 107)
+                .put("details", new JSONArray()
+                        .put(new JSONObject().put("time", completedStatusTime).put("desc", GENERIC))
+                        .put(new JSONObject().put("time", earlierFeedTransitTime).put("desc", "【上海市】快件到达分拨中心")));
+        repository.saveInterface5(
+                ExpressDiscoveryClient.parseExpress(feedWithRealTransit, "", PHONE, true), PHONE);
+        assertTrue("§3.4: retention clock isolation survives after source feed acquires real nodes",
                 repository.listVisible("interface5").stream()
                         .anyMatch(row -> waybillCompletedAccepted.equals(row.waybill)));
 
@@ -482,22 +525,43 @@ public final class CainiaoV5BackgroundSupplementTest {
     }
 
     @Test
-    public void omittedCainiaoSupplementRunsOnlyOnExplicitUserPullForActiveBoundRows() throws Exception {
+    public void omittedCainiaoSupplementAndListUnavailableRespectBothFreezesAndUserPull() throws Exception {
         String waybillOmittedActive = "SYNTHZTO0005333";
-        String waybillOmittedCompleted = "SYNTHSTO0006622";
+        String waybillOmittedCompletedTimed = "SYNTHSTO0006622";
+        String waybillOmittedCompletedUntimed = "SYNTHSTO0006644";
+        String waybillOmittedTripleFrozen = "SYNTHSF00006633";
+        String waybillOmittedCancelled = "SYNTHYD00006666";
         String waybillObserved = "SYNTHYD0005519";
         String pickedTime = formatOffset(25);
         String olderTrackTime = formatOffset(5);
 
-        // Seed active & COMPLETED headless parcels via initial list round where detail temporarily returns empty:
+        // Seed active, timed COMPLETED, untimed COMPLETED, triple-frozen COMPLETED, and CANCELLED rows:
+        JSONObject untimedCompletedJson = new JSONObject()
+                .put("mailNo", waybillOmittedCompletedUntimed)
+                .put("cpCode", "STO")
+                .put("name", "申通快递")
+                .put("provider", "CaiNiao")
+                .put("phone", PHONE)
+                .put("stateNum", 107)
+                .put("details", new JSONArray());
         gateway.list = new JSONArray()
                 .put(listItem(waybillOmittedActive, 103, pickedTime, GENERIC))
-                .put(listItem(waybillOmittedCompleted, 107, pickedTime, GENERIC));
-        gateway.detailHandler = waybill -> detailResponse(waybill, 103, new String[][]{});
+                .put(listItem(waybillOmittedCompletedTimed, 107, pickedTime, GENERIC))
+                .put(untimedCompletedJson)
+                .put(listItem(waybillOmittedTripleFrozen, 107, pickedTime, "您的快件已签收"))
+                .put(listItem(waybillOmittedCancelled, 111, pickedTime, GENERIC));
+        gateway.detailHandler = waybill -> {
+            if (waybillOmittedTripleFrozen.equals(waybill)) {
+                return detailResponse(waybill, 107, new String[][]{{pickedTime, "您的快件已签收"}});
+            }
+            return detailResponse(waybill, 103, new String[][]{});
+        };
         runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
-        assertEquals(2, gateway.detailRequests.size());
+        assertTrue("Triple-aligned signed row must be in signedFrozenRows",
+                repository.signedFrozenRows("interface5").contains(
+                        repository.findByWaybill(waybillOmittedTripleFrozen, "interface5").rowId));
 
-        // Advance past initial 5m cooldown; now Xiaomi list OMITS both seeded rows and returns only waybillObserved!
+        // Advance past initial 5m cooldown; now Xiaomi list OMITS all 5 seeded rows and returns only waybillObserved!
         nowMs.set(dayBaseMs + 31 * MINUTE);
         gateway.detailRequests.clear();
         gateway.list = new JSONArray().put(listItem(waybillObserved, 104, pickedTime, "【杭州市】快件已发往下一站"));
@@ -505,34 +569,242 @@ public final class CainiaoV5BackgroundSupplementTest {
             if (waybillOmittedActive.equals(waybill)) {
                 return detailResponse(waybill, 103, new String[][]{{olderTrackTime, "【上海市】中通营业部已收件"}});
             }
+            if (waybillOmittedCompletedUntimed.equals(waybill)) {
+                return detailResponse(waybill, 107, new String[][]{{pickedTime, "您的快件已签收，感谢使用申通快递"}});
+            }
             return detailResponse(waybill, 104, new String[][]{{pickedTime, "【杭州市】快件已发往下一站"}});
         };
 
         // 1) Non-manual sync (`userPull = false`) MUST NOT query omitted rows!
         runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
-        assertEquals("Background sync must never query omitted Cainiao rows",
-                0L, gateway.detailRequests.stream().filter(waybillOmittedActive::equals).count());
-        assertEquals("Background sync must never query omitted COMPLETED rows",
-                0L, gateway.detailRequests.stream().filter(waybillOmittedCompleted::equals).count());
+        assertEquals(0L, gateway.detailRequests.stream().filter(waybillOmittedActive::equals).count());
+        assertEquals(0L, gateway.detailRequests.stream().filter(waybillOmittedCompletedUntimed::equals).count());
+        assertEquals(0L, gateway.detailRequests.stream().filter(waybillOmittedCompletedTimed::equals).count());
 
-        // 2) Explicit Home manual pull (`userPull = true`) supplements ONLY active omitted row, excluding COMPLETED (Popup 4 A3)!
+        // 2) Explicit Home manual pull (`userPull = true`): supplements active AND untimed COMPLETED omitted rows,
+        //    while skipping timed COMPLETED (Sept 4 signed freeze), triple-frozen (Oct 2), and CANCELLED rows!
         nowMs.addAndGet(10_000L);
         gateway.detailRequests.clear();
         runSyncEngine(new int[]{0, 0, 0}, true, "list_pull", null);
-        assertEquals("Explicit Home pull must supplement active omitted parcel once",
+        assertEquals("Active omitted parcel supplemented once",
                 1L, gateway.detailRequests.stream().filter(waybillOmittedActive::equals).count());
-        assertEquals("Explicit Home pull must NOT supplement COMPLETED omitted parcel (Popup 4 A3)",
-                0L, gateway.detailRequests.stream().filter(waybillOmittedCompleted::equals).count());
-        ExpressItem afterPull = repository.findByWaybill(waybillOmittedActive, "interface5");
-        assertNotNull(afterPull);
-        assertEquals("【上海市】中通营业部已收件", afterPull.latestDetail);
+        assertEquals("Untimed COMPLETED omitted parcel supplemented once",
+                1L, gateway.detailRequests.stream().filter(waybillOmittedCompletedUntimed::equals).count());
+        assertEquals("Timed COMPLETED omitted parcel frozen by Sept 4 signed freeze",
+                0L, gateway.detailRequests.stream().filter(waybillOmittedCompletedTimed::equals).count());
+        assertEquals("Triple-frozen omitted parcel skipped",
+                0L, gateway.detailRequests.stream().filter(waybillOmittedTripleFrozen::equals).count());
+        assertEquals("CANCELLED omitted parcel skipped",
+                0L, gateway.detailRequests.stream().filter(waybillOmittedCancelled::equals).count());
 
-        // 3) Immediate second Home pull (+30s, inside 5m cooldown) -> must NOT re-query!
+        ExpressItem afterUntimedPull = repository.findByWaybill(waybillOmittedCompletedUntimed, "interface5");
+        assertNotNull(afterUntimedPull);
+        assertEquals("您的快件已签收，感谢使用申通快递", afterUntimedPull.latestDetail);
+
+        // 3) Immediate second Home pull (+30s): neither row is re-queried!
         nowMs.addAndGet(30_000L);
         gateway.detailRequests.clear();
         runSyncEngine(new int[]{0, 0, 0}, true, "list_pull", null);
-        assertEquals("Immediate second Home pull must respect 5m per-parcel cooldown",
-                0L, gateway.detailRequests.stream().filter(waybillOmittedActive::equals).count());
+        assertEquals(0L, gateway.detailRequests.stream().filter(waybillOmittedActive::equals).count());
+        assertEquals(0L, gateway.detailRequests.stream().filter(waybillOmittedCompletedUntimed::equals).count());
+
+        // 4) §3.1 (b) & (c): listUnavailable when userPull == false vs userPull == true!
+        String waybillUnavailableActive = "SYNTHUNAVAIL001";
+        String waybillUnavailableCompletedUntimed = "SYNTHUNAVAIL002";
+        String waybillUnavailableCompletedTimed = "SYNTHUNAVAIL003";
+        JSONObject untimedUnavailableJson = new JSONObject()
+                .put("mailNo", waybillUnavailableCompletedUntimed)
+                .put("cpCode", "YTO")
+                .put("name", "圆通速递")
+                .put("provider", "CaiNiao")
+                .put("phone", PHONE)
+                .put("stateNum", 107)
+                .put("details", new JSONArray());
+        repository.saveInterface5(
+                ExpressDiscoveryClient.parseExpress(
+                        listItem(waybillUnavailableActive, 103, pickedTime, GENERIC), "", PHONE, true),
+                PHONE);
+        repository.saveInterface5(
+                ExpressDiscoveryClient.parseExpress(untimedUnavailableJson, "", PHONE, true),
+                PHONE);
+        repository.saveInterface5(
+                ExpressDiscoveryClient.parseExpress(
+                        listItem(waybillUnavailableCompletedTimed, 107, pickedTime, GENERIC), "", PHONE, true),
+                PHONE);
+
+        nowMs.addAndGet(10 * MINUTE);
+        gateway.failList = true;
+        gateway.detailRequests.clear();
+        gateway.detailHandler = waybill -> detailResponse(waybill, 107,
+                new String[][]{{pickedTime, "【杭州市】派送完成，已签收"}});
+
+        // (c) listUnavailable + userPull == false -> MUST NOT supplement!
+        try {
+            runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+        } catch (RuntimeException expectedAllSourcesFailed) {
+            // ExpressSyncEngine reports AllSourcesFailed when list fails and background skips supplement.
+        }
+        assertTrue("listUnavailable with userPull == false must NOT supplement",
+                gateway.detailRequests.isEmpty());
+
+        // (b) listUnavailable + userPull == true -> supplements non-frozen headless rows (active + untimed COMPLETED),
+        //     skipping timed COMPLETED!
+        nowMs.addAndGet(10_000L);
+        gateway.detailRequests.clear();
+        runSyncEngine(new int[]{0, 0, 0}, true, "list_pull", null);
+        assertEquals("listUnavailable + userPull supplements active headless row",
+                1L, gateway.detailRequests.stream().filter(waybillUnavailableActive::equals).count());
+        assertEquals("listUnavailable + userPull supplements untimed COMPLETED headless row",
+                1L, gateway.detailRequests.stream().filter(waybillUnavailableCompletedUntimed::equals).count());
+        assertEquals("listUnavailable + userPull skips timed COMPLETED row (Sept 4 freeze)",
+                0L, gateway.detailRequests.stream().filter(waybillUnavailableCompletedTimed::equals).count());
+    }
+
+    @Test
+    public void unifiedStageRuleExcludesUnknownRowRejectsNonSignedOnCompletedAndPreservesCnH5Detail() throws Exception {
+        String statusTime = formatOffset(50);
+        String lagTime = formatOffset(10);
+
+        // 1) Extra prose heuristics deleted: non-start/non-signed prose resolves strictly to UNKNOWN
+        for (String prose : new String[]{
+                "快递员正在派件，请保持电话畅通",
+                "快件离开深圳转运中心，正发往杭州集散中心",
+                "包裹遇到问题件异常，正在处理",
+                "包裹正在等待揽收",
+                "快件已送达菜鸟驿站，请凭取件码领取"
+        }) {
+            ExpressTimeline.Track parsed = ExpressTimeline.parse(
+                    new JSONArray().put(new JSONObject().put("time", lagTime).put("context", prose)).toString(),
+                    "", "").get(0);
+            assertEquals("Prose \"" + prose + "\" must resolve to UNKNOWN",
+                    StatusSemantic.UNKNOWN,
+                    me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(parsed));
+        }
+        assertEquals(StatusSemantic.ORDERED,
+                me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
+                        ExpressTimeline.parse(new JSONArray().put(new JSONObject()
+                                .put("time", lagTime).put("context", "商品已经下单，等待揽收")).toString(), "", "").get(0)));
+        assertEquals(StatusSemantic.PICKED,
+                me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
+                        ExpressTimeline.parse(new JSONArray().put(new JSONObject()
+                                .put("time", lagTime).put("context", "【金华市】营业部已揽收")).toString(), "", "").get(0)));
+        assertEquals(StatusSemantic.COMPLETED,
+                me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
+                        ExpressTimeline.parse(new JSONArray().put(new JSONObject()
+                                .put("time", lagTime).put("context", "您的订单已完成")).toString(), "", "").get(0)));
+        assertEquals(StatusSemantic.COMPLETED,
+                me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
+                        ExpressTimeline.parse(new JSONArray().put(new JSONObject()
+                                .put("time", lagTime).put("context", "已签收，本人签收")).toString(), "", "").get(0)));
+
+        // 2) headlineStageAtLeastStatus contract: UNKNOWN row -> false; COMPLETED row -> ONLY COMPLETED; others accept UNKNOWN
+        assertFalse(me.pipi.deliveries.model.ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.PICKED, StatusSemantic.UNKNOWN));
+        assertFalse(me.pipi.deliveries.model.ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.UNKNOWN, StatusSemantic.UNKNOWN));
+        assertFalse(me.pipi.deliveries.model.ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.UNKNOWN, StatusSemantic.COMPLETED));
+        assertFalse(me.pipi.deliveries.model.ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.DELIVERY, StatusSemantic.COMPLETED));
+        assertTrue(me.pipi.deliveries.model.ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.COMPLETED, StatusSemantic.COMPLETED));
+        assertTrue(me.pipi.deliveries.model.ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.UNKNOWN, StatusSemantic.DELIVERY));
+
+        // 3) UNKNOWN row does NOT enter first-time lagging path (0ba69e6b behavior),
+        //    and COMPLETED row with packet stateNum=107 + non-signed lagging track preserves detail while suppressing headline!
+        String waybillUnknownRow = "SYNTHUNK0009001";
+        String waybillCompletedPacket107Lag = "SYNTHCMP0009002";
+        android.content.ContentValues unknownValues = new android.content.ContentValues();
+        unknownValues.put("subPhone", PHONE);
+        unknownValues.put("mailNo", waybillUnknownRow);
+        unknownValues.put("normalizedMailNo", waybillUnknownRow);
+        unknownValues.put("cpCode", "YTO");
+        unknownValues.put("cpName", "圆通速递");
+        unknownValues.put("logsiticsStatus", StatusSemantic.UNKNOWN.storageCode);
+        unknownValues.put("logisticsStatusDesc", StatusSemantic.UNKNOWN.label);
+        unknownValues.put("lastLogisticDetail", "");
+        unknownValues.put("logisticsGmtModified", "");
+        unknownValues.put("packageDyn", "[]");
+        unknownValues.put("fromCp", "INTERFACE5");
+        unknownValues.put("stateOwner", "INTERFACE5");
+        unknownValues.put("data1", "CaiNiao");
+        unknownValues.put("statusEventTime", ExpressTimeline.parseTime(statusTime));
+        unknownValues.put("updatedAt", nowMs.get());
+        unknownValues.put("canShow", 1);
+        unknownValues.put("isDeleted", 0);
+        ((ExpressDatabase) ReflectionHelpers.getField(repository, "helper"))
+                .getWritableDatabase()
+                .insertOrThrow(ExpressDatabase.EXPRESS_TABLE, null, unknownValues);
+        ExpressItem unknownOwner = repository.findByWaybill(waybillUnknownRow, "interface5");
+        assertNotNull(unknownOwner);
+        assertEquals(StatusSemantic.UNKNOWN, unknownOwner.semantic);
+        String unknownLagTracks = new JSONArray()
+                .put(new JSONObject().put("time", lagTime).put("context", "【杭州市】已揽收"))
+                .toString();
+        ExpressQueryResult unknownLagQuery = new ExpressQueryResult(
+                waybillUnknownRow, "YTO", "圆通速递", StatusSemantic.PICKED,
+                ExpressTimeline.parseTime(statusTime), lagTime, "【杭州市】已揽收",
+                unknownLagTracks, "", PHONE, TimelineSlot.V5_QUERY, "", "", "CaiNiao")
+                .withManualStatusEvidence("已揽件", true);
+        assertFalse("§3.4: UNKNOWN status row must NOT enter first-time lagging headline path (0ba69e6b)",
+                repository.saveInterface5Query(
+                        unknownLagQuery, unknownOwner, repository.bindingGeneration(PHONE, "interface5")));
+        ExpressItem afterUnknown = repository.findByWaybill(waybillUnknownRow, "interface5");
+        assertNotNull(afterUnknown);
+        assertEquals(StatusSemantic.UNKNOWN, afterUnknown.semantic);
+        assertEquals("", ExpressTimeline.displayHeadline(afterUnknown));
+
+        gateway.list = new JSONArray()
+                .put(listItem(waybillCompletedPacket107Lag, 107, statusTime, GENERIC));
+        gateway.detailHandler = waybill -> {
+            if (waybillCompletedPacket107Lag.equals(waybill)) {
+                return detailResponse(waybill, 107, new String[][]{{lagTime, "快递员正在派件"}});
+            }
+            return detailResponse(waybill, 0, new String[][]{});
+        };
+        runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+
+        ExpressItem afterCompletedLag = repository.findByWaybill(waybillCompletedPacket107Lag, "interface5");
+        assertNotNull(afterCompletedLag);
+        assertEquals("COMPLETED row must suppress lagging non-signed node even when packet stateNum is 107",
+                "", ExpressTimeline.displayHeadline(afterCompletedLag));
+        assertNotNull("Detail packet preserved on COMPLETED row",
+                repository.manualDetailTimelineAuthority(afterCompletedLag));
+        assertTrue(repository.manualDetailTimelineAuthority(afterCompletedLag).result.tracksJson
+                .contains("快递员正在派件"));
+
+        // 4) cn_h5 capture on a TRANSIT headless Cainiao row with lagging PICKED track saves cn_h5 for detail while suppressing list headline!
+        String waybillCnH5 = "SYNTHCNH5009003";
+        repository.saveInterface5(
+                ExpressDiscoveryClient.parseExpress(
+                        listItem(waybillCnH5, 104, statusTime, GENERIC), "", PHONE, true),
+                PHONE);
+        ExpressItem transitOwner = repository.findByWaybill(waybillCnH5, "interface5");
+        assertNotNull(transitOwner);
+        String cnH5Tracks = new JSONArray()
+                .put(new JSONObject().put("time", lagTime).put("context", "【广州市】中通营业部已揽收"))
+                .toString();
+        ExpressQueryResult cnH5 = new ExpressQueryResult(waybillCnH5, "YTO", "圆通速递",
+                StatusSemantic.UNKNOWN, 0L, lagTime, "【广州市】中通营业部已揽收",
+                cnH5Tracks, "", PHONE, TimelineSlot.CN_H5, "", "", "CaiNiao");
+        assertTrue("§3.4: saveAutomaticDetailTimeline must save cn_h5 even when stage-rejected for headline",
+                repository.saveAutomaticDetailTimeline(
+                        transitOwner, repository.captureManualQueryOwner(transitOwner), cnH5, false));
+        assertNotNull("cn_h5 preserved in detail timeline",
+                repository.manualDetailTimelineAuthority(transitOwner));
+        assertTrue(repository.manualDetailTimelineAuthority(transitOwner).result.tracksJson
+                .contains("【广州市】中通营业部已揽收"));
+
+        ExpressItem cnH5ListRow = repository.listVisible("interface5").stream()
+                .filter(row -> waybillCnH5.equals(row.waybill))
+                .findFirst()
+                .orElse(null);
+        assertNotNull(cnH5ListRow);
+        assertEquals("", ExpressTimeline.displayHeadline(cnH5ListRow));
+        assertEquals("TRANSIT row displays status time on list when cn_h5 headline is stage-rejected",
+                me.pipi.deliveries.model.ExpressTimeCodec.formatListTime(statusTime),
+                me.pipi.deliveries.model.ExpressTimeCodec.formatListTime(cnH5ListRow.latestTime));
     }
 
     private void runSyncEngine(int[] network, boolean userPull, String trigger, Runnable onAccountPhase)
@@ -592,6 +864,7 @@ public final class CainiaoV5BackgroundSupplementTest {
 
     private static final class FakeGateway implements ExpressGatewayTransport {
         JSONArray list = new JSONArray();
+        boolean failList;
         final List<String> detailRequests = new ArrayList<>();
         DetailHandler detailHandler;
         Runnable onDetailRequest;
@@ -610,6 +883,11 @@ public final class CainiaoV5BackgroundSupplementTest {
         public HttpClient.Response post(String path, JSONObject payload,
                 ExpressQueryCancellation cancellation) throws Exception {
             if ("/api/express/accounts/sync".equals(path)) {
+                if (failList) {
+                    return new HttpClient.Response(503,
+                            new JSONObject().put("code", 503).put("msg", "unavailable").toString()
+                                    .getBytes(StandardCharsets.UTF_8));
+                }
                 JSONObject data = new JSONObject().put("expressList", list);
                 return new HttpClient.Response(200,
                         new JSONObject().put("code", 0).put("data", data).toString()

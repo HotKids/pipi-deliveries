@@ -96,11 +96,12 @@ const jpgStyle = resolvePickupVisualStyle(mealRules, {
 });
 const jpgPalette = pickupCardPalette({ ...brandedMeal, mealStyle: jpgStyle });
 assert.equal(jpgPalette.code, "#6E261D", "JPG uses Pipi's configured pickup code color");
-assert.equal("brandCapsule" in jpgPalette ? jpgPalette.brandCapsule : "", jpgStyle.buttonColor);
-assert.equal(jpgPalette.capsule, "rgba(255,255,255,0.16)", "I19-2: JPG #6E261D on #38232d switches to neutral capsule");
+assert.equal("brandCapsule" in jpgPalette ? jpgPalette.brandCapsule : "", clampCapsuleBackgroundHex(jpgStyle.buttonColor));
+assert.equal(jpgPalette.capsule, clampCapsuleBackgroundHex(jpgStyle.buttonColor), "§3.3: JPG #6E261D evaluated against #000000 keeps brand capsule");
 assert.equal(jpgPalette.capsuleForeground, "#FFFFFF");
+assert.equal(parcelCardPalette("#C1E801").capsule.toLowerCase(), "#a2c700", "§3.3: express capsule clamps luminance <= 0.4857");
 
-// I19-2: Black/dark capsule contrast fallback matrix (identical OKLab + contrast math as Pipi ColorMath.java)
+// I19-2 & §3.3: Black/dark capsule contrast fallback matrix evaluated against pure black #000000
 assert.ok(oklabChroma(0xff000000) < 1e-6);
 assert.ok(oklabDistance(0xff000000, 0xff000000) < 1e-6);
 assert.equal(contrastRatioArgb(0xffffffff, 0xff000000), 21);
@@ -126,11 +127,11 @@ for (const [brandId, title] of [
   const style = resolvePickupVisualStyle(mealRules, { brandId, productName: title, evidenceText: "" });
   const clamped = clampCapsuleBackgroundHex(style.buttonColor);
   const pal = pickupCardPalette({ kind: "meal", title, location: "测试店", code: "A001", mealBrandId: brandId, mealStyle: style });
-  assert.equal(pal.capsule, "rgba(255,255,255,0.16)", `I19-2: ${brandId} (${clamped}) switches to neutral capsule on dark card`);
+  const expectedCapsule = brandId === "jpgcoffee" ? clamped : "rgba(255,255,255,0.16)";
+  assert.equal(pal.capsule, expectedCapsule, `§3.3: ${brandId} (${clamped}) resolves to ${expectedCapsule} on default dark card (#000000 check)`);
   assert.equal(pal.capsuleForeground, "#FFFFFF");
   const islandOrBlack = pickupCardAppearance(pal, "black");
-  const expectedOnBlack = clamped === "#6E261D" ? "#6E261D" : "rgba(255,255,255,0.16)";
-  assert.equal(islandOrBlack.capsule, expectedOnBlack, `I19-2: ${brandId} (${clamped}) resolves to ${expectedOnBlack} on #000000`);
+  assert.equal(islandOrBlack.capsule, expectedCapsule, `§3.3: ${brandId} (${clamped}) resolves to ${expectedCapsule} on #000000`);
   assert.equal(islandOrBlack.capsuleForeground, "#FFFFFF");
   if (clamped === "#000000") {
     const whiteLock = pickupCardAppearance(pal, "white");
@@ -184,7 +185,7 @@ assert.equal(whiteAppearance.dotColor, "rgba(17,17,17,0.18)");
 assert.equal(blackAppearance.code, previewPalette.code);
 assert.equal(whiteAppearance.code, previewPalette.code);
 assert.equal(whiteAppearance.capsule, previewPalette.capsule);
-assert.equal(pickupCardAppearance(jpgPalette, "black").code, "#ffffff", "dark meal digits stay readable on pure black");
+assert.equal(pickupCardAppearance(jpgPalette, "black").code, jpgPalette.code, "§3.8: black lockscreen preserves raw meal brand codeColor");
 const neutralPalette = pickupCardPalette({ ...PARCEL_ACTIVITY_PREVIEW, platform: undefined });
 const neutralOnWhite = pickupCardAppearance(neutralPalette, "white");
 assert.equal(neutralOnWhite.code, "#111111");
