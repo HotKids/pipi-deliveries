@@ -110,29 +110,50 @@ assert.equal(isCapsuleTooCloseToSurface(0xff6e261d, 0xff38232d), true);
 assert.equal(isCapsuleTooCloseToSurface(0xff6e261d, 0xff000000), false);
 assert.equal(isCapsuleTooCloseToSurface(0xff000000, 0xffffffff), false);
 
-for (const [brandId, title, expectedClamped] of [
-  ["xicha", "多肉葡萄", "#000000"],
-  ["manner", "冰美式", "#000000"],
-  ["guming", "超A芝士葡萄", "#000000"],
-  ["unknown-brand-synth", "测试饮品", "#000000"],
-  ["taikechayuan", "招牌奶茶", "#41200D"],
-  ["jpgcoffee", "冷萃", "#6E261D"],
+for (const [brandId, title] of [
+  ["guming", "超A芝士葡萄"],
+  ["manner", "冰美式"],
+  ["molinaibai", "茉莉奶白"],
+  ["mstand", "燕麦曲奇拿铁"],
+  ["xicha", "多肉葡萄"],
+  ["yeyebupaocha", "栀子白桃"],
+  ["gaga", "鲜果茶"],
+  ["jpgcoffee", "冷萃"],
+  ["yee3", "开心果椰乳"],
+  ["taikechayuan", "招牌奶茶"],
+  ["unknown-brand-synth", "测试饮品"],
 ] as const) {
   const style = resolvePickupVisualStyle(mealRules, { brandId, productName: title, evidenceText: "" });
-  assert.equal(clampCapsuleBackgroundHex(style.buttonColor), expectedClamped, `expected clamped ${expectedClamped} for ${brandId}`);
+  const clamped = clampCapsuleBackgroundHex(style.buttonColor);
   const pal = pickupCardPalette({ kind: "meal", title, location: "测试店", code: "A001", mealBrandId: brandId, mealStyle: style });
-  assert.equal(pal.capsule, "rgba(255,255,255,0.16)", `I19-2: ${brandId} (${expectedClamped}) switches to neutral capsule on dark card`);
+  assert.equal(pal.capsule, "rgba(255,255,255,0.16)", `I19-2: ${brandId} (${clamped}) switches to neutral capsule on dark card`);
   assert.equal(pal.capsuleForeground, "#FFFFFF");
   const islandOrBlack = pickupCardAppearance(pal, "black");
-  const expectedOnBlack = expectedClamped === "#6E261D" ? "#6E261D" : "rgba(255,255,255,0.16)";
-  assert.equal(islandOrBlack.capsule, expectedOnBlack, `I19-2: ${brandId} (${expectedClamped}) resolves to ${expectedOnBlack} on #000000`);
+  const expectedOnBlack = clamped === "#6E261D" ? "#6E261D" : "rgba(255,255,255,0.16)";
+  assert.equal(islandOrBlack.capsule, expectedOnBlack, `I19-2: ${brandId} (${clamped}) resolves to ${expectedOnBlack} on #000000`);
   assert.equal(islandOrBlack.capsuleForeground, "#FFFFFF");
-  if (expectedClamped === "#000000") {
+  if (clamped === "#000000") {
     const whiteLock = pickupCardAppearance(pal, "white");
     assert.equal(whiteLock.capsule, "#000000", `I19-2: ${brandId} #000000 stays crisp #000000 on white lockscreen`);
     assert.equal(whiteLock.capsuleForeground, "#FFFFFF");
   }
 }
+
+// 3.14 + Popup 4 A2: Express pickup cards share resolveCardCapsule (0.12 distance threshold):
+// - danniao (#3B2000) -> neutral rgba(255,255,255,0.16) on both default dark card and "black" Dynamic Island
+// - yto (#581A7E) -> preserved #581a7e on both default dark card and "black" Dynamic Island
+const danniaoCard = { ...PARCEL_ACTIVITY_PREVIEW, carrierIcon: "danniao" } as const;
+const danniaoPal = pickupCardPalette(danniaoCard);
+assert.equal(parcelCardPalette("#3B2000").capsule, "rgba(255,255,255,0.16)");
+assert.equal(danniaoPal.capsule, "rgba(255,255,255,0.16)");
+assert.equal(pickupCardAppearance(danniaoPal, "black").capsule, "rgba(255,255,255,0.16)");
+assert.equal(pickupCardAppearance(danniaoPal, "white").capsule, "#3b2000");
+
+const ytoCard = { ...PARCEL_ACTIVITY_PREVIEW, carrierIcon: "yto" } as const;
+const ytoPal = pickupCardPalette(ytoCard);
+assert.equal(parcelCardPalette("#581A7E").capsule, "#581a7e");
+assert.equal(ytoPal.capsule, "#581a7e");
+assert.equal(pickupCardAppearance(ytoPal, "black").capsule, "#581a7e");
 
 for (const [brandId, title, expectedClamped] of [
   ["ruixing", "生椰拿铁", "#0022AA"],

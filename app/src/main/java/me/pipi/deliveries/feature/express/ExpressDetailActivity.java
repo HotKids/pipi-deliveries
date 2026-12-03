@@ -273,6 +273,10 @@ public final class ExpressDetailActivity extends AppCompatActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state == null) {
+            me.pipi.deliveries.notification.ExpressNotifications.onNotificationActivityOpened(
+                    this, getIntent());
+        }
         if (getIntent().getBooleanExtra(EXTRA_PREVIEW, false)) {
             persistPreviewOnFinish = getIntent().getBooleanExtra(
                     EXTRA_PERSIST_PREVIEW, false);
@@ -284,6 +288,13 @@ public final class ExpressDetailActivity extends AppCompatActivity {
                     ? "interface5" : "interface6";
             item = previewItem(previewResult);
         }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        me.pipi.deliveries.notification.ExpressNotifications.onNotificationActivityOpened(
+                this, intent);
     }
 
     private void loadInitialDetail() {

@@ -253,11 +253,12 @@ async function run() {
           const remainingForEnrich = budget - (Date.now() - refreshStartedAtMs);
           if (remainingForEnrich > 1_000 && typeof enrichPendingCloudShipments === "function") {
             // Cloud-imported parcels lacking tracks stay hidden until supplemented; disable paid AI carrier
-            // recognition inside the 7s widget budget so an interrupted widget never burns one of the 3 lifetime attempts.
+            // recognition and paid Kdniao fallback inside the 7s widget budget so an interrupted widget never burns lifetime attempts.
             const cloudEnriched = await enrichPendingCloudShipments(undefined, {
               budgetMs: remainingForEnrich,
               backgroundHostSafe: true,
               allowPaidCarrierRecognition: false,
+              allowKdniao: false,
             });
             if (cloudEnriched && (!domestic || cloudEnriched.revision > domestic.revision)) {
               domestic = cloudEnriched;

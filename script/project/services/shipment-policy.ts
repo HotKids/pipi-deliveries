@@ -32,6 +32,7 @@ import {
   listHeadline,
   manualTimelineIsComplete,
   isAccountUpdateSummary,
+  isHeadlinePlaceholder,
   isNonEventDetail,
   headlineTrack,
   isHeldTrack,
@@ -42,8 +43,8 @@ import {
   normalizeWaybill,
   parseProviderTime,
   selectTimelineAuthority,
+  semanticFromText,
   splitJingDongH5Nodes,
-  statusLabel,
   terminalEvidenceAtMs,
   shipmentDetailPresentationStatus,
   shipmentPresentationStatus,
@@ -59,7 +60,6 @@ import {
   withoutJingDongOrderCompletion,
 } from "./status";
 import { incomingStatusAdvances, latestEventEvidence } from "./status";
-import { statusRuleSemantic } from "./status-labels";
 import { EXPRESS_POLICY } from "../contracts/express-policy.generated";
 import {
   newerWaybillReuseGeneration,
@@ -245,29 +245,72 @@ function displayedTimelinePresentation(_shipment: Shipment, value: TimelinePacka
   };
 }
 
-const STATE_TITLE_PLACEHOLDERS = new Set<string>([
-  "取消", "已取消",
-  "问题件", "异常件", "异常", "运输异常",
-  "已下单",
-  "已发货",
-  "揽件", "已揽件", "已揽收",
-  "在途", "运输中",
-  "派件", "派送中",
-  "待取", "待取件", "代取件", "待领取",
-  "签收", "已签收",
-]);
-
-/** A list headline must be a real logistics event, never empty, an update reminder, or a bare state title. */
-export function isHeadlinePlaceholder(detail: string, semantic?: StatusSemantic): boolean {
-  const clean = String(detail || "").replace(/\s+/g, "");
-  if (!clean || isNonEventDetail(clean) || isAccountUpdateSummary(clean)) return true;
-  if (semantic && clean === statusLabel(semantic).replace(/\s+/g, "")) return true;
-  return statusRuleSemantic("structuredDescriptions", clean) !== null || STATE_TITLE_PLACEHOLDERS.has(clean);
-}
+export { isHeadlinePlaceholder };
 
 export function hasRealShipmentHeadline(shipment: Shipment): boolean {
   const headline = listHeadline(shipment.timeline);
   return Boolean(headline && !isHeadlinePlaceholder(headline.detail, shipment.timeline.semantic));
+}
+
+export function shipmentStageRank(semantic: StatusSemantic): number {
+  switch (semantic) {
+    case "UNKNOWN": return 0;
+    case "ORDERED": return 1;
+    case "SHIPPED": return 2;
+    case "PICKED": return 3;
+    case "TRANSIT": return 4;
+    case "DELIVERY": return 5;
+    case "WAITING_PICKUP": return 6;
+    case "DANGER": return 7;
+    case "COMPLETED": return 8;
+    case "CANCELLED": return 9;
+    default: return 0;
+  }
+}
+
+export function headlineStageAtLeastStatus(
+  nodeSemantic: StatusSemantic,
+  rowStatus: StatusSemantic,
+): boolean {
+  if (rowStatus === "UNKNOWN") return true;
+  if (rowStatus === "CANCELLED") return nodeSemantic === "CANCELLED";
+  if (nodeSemantic === "CANCELLED") return false;
+  return shipmentStageRank(nodeSemantic) >= shipmentStageRank(rowStatus);
+}
+
+function inferFirstHeadlineProseStage(detail: string): StatusSemantic {
+  const base = semanticFromText(detail);
+  if (base !== "UNKNOWN") return base;
+  const clean = String(detail || "").replace(/\s+/g, "");
+  if (!clean) return "UNKNOWN";
+  if (/派件/.test(clean)) return "DELIVERY";
+  if (/离开.*(?:中心|集散|分拨)|正发往|发往/.test(clean)) return "TRANSIT";
+  if (!/等待揽收|待揽收|未揽收/.test(clean) && /揽收|揽件|已收件|收取快件/.test(clean)) return "PICKED";
+  return "UNKNOWN";
+}
+
+function resolveFirstHeadlineTrackStage(
+  track: TrackNode,
+  pkg: TimelinePackage,
+  statusAtMs = 0,
+  rowStatus: StatusSemantic = "UNKNOWN",
+): StatusSemantic {
+  const structured = latestTimelineTrackSemantic([track]);
+  if (structured !== "UNKNOWN") return structured;
+  const prose = inferFirstHeadlineProseStage(track.detail);
+  if (prose !== "UNKNOWN") return prose;
+  if (statusAtMs > 0 && typeof track.timeMs === "number" && track.timeMs > 0 &&
+      Math.abs(track.timeMs - statusAtMs) <= STATUS_ALIGNMENT_MS) {
+    return rowStatus;
+  }
+  const newest = timedTracks(pkg.tracks).reduce<TrackNode | null>(
+    (latest, item) => (!latest || item.timeMs! > latest.timeMs! ? item : latest),
+    null,
+  );
+  if (newest && track.timeMs === newest.timeMs && pkg.semantic !== "UNKNOWN") {
+    return pkg.semantic;
+  }
+  return "UNKNOWN";
 }
 
 function accountHeadlineReference(shipment: Shipment): TimelinePackage | null {
@@ -1034,6 +1077,37 @@ export function cainiaoSupplementTimes(
   };
 }
 
+export function firstCainiaoHeadlineMatchesStage(
+  shipment: Shipment,
+  candidate: TimelinePackage = shipment.timeline,
+  headlineProvider: string = candidate.headlineDisplay?.provider || candidate.provider || "none",
+): boolean {
+  if (candidate.semantic === "UNKNOWN") return true;
+  const detailText = String(candidate.latestDetail || "").trim();
+  if (!detailText || isHeadlinePlaceholder(detailText, candidate.semantic)) return true;
+  const headlineAtMs = cainiaoHeadlineAtMs(shipment, candidate);
+  const isHeadline = (track: TrackNode) => track.detail === detailText &&
+    (track.timeMs === headlineAtMs || parseProviderTime(track.timeText) === headlineAtMs);
+  const packages = alignmentPackages(shipment);
+  const matches = packages.flatMap(pkg => timedTracks(pkg.tracks).filter(isHeadline)
+    .map(track => ({ pkg, track })));
+  const preferred = matches.find(item => item.pkg.provider === headlineProvider) ||
+    matches[0] ||
+    (timedTracks(candidate.tracks).find(isHeadline)
+      ? { pkg: candidate, track: timedTracks(candidate.tracks).find(isHeadline)! }
+      : null);
+  if (!preferred) return false;
+  return headlineStageAtLeastStatus(
+    resolveFirstHeadlineTrackStage(
+      preferred.track,
+      preferred.pkg,
+      Number(candidate.statusEventAtMs) || 0,
+      candidate.semantic,
+    ),
+    candidate.semantic,
+  );
+}
+
 export function selectShipmentTimeline(
   shipment: Shipment, evidence?: ShipmentSelectionEvidence,
 ): TimelinePackage {
@@ -1161,8 +1235,7 @@ function alignmentReading(shipment: Shipment, list: TimelinePackage,
   const detail = newestTrack(list);
   const sf = isShunFengSourceShipment(shipment);
   const nonCoarseMatch = packages.some(timeline => !coarseAlignmentPackage(shipment, timeline) &&
-    timedTracks(timeline.tracks).some(track => !isHeadlinePlaceholder(track.detail, list.semantic) &&
-      sameStateNode(track, list.semantic, statusAtMs)));
+    timedTracks(timeline.tracks).some(track => sameStateNode(track, list.semantic, statusAtMs)));
   return { semantic: list.semantic, trustedTime, packages, donors, headline, headlineSemantic, detail, sf,
     times: { statusAtMs, headlineAtMs, detailAtMs: detail?.timeMs || 0,
       statusSemantic: list.semantic,
@@ -1172,10 +1245,9 @@ function alignmentReading(shipment: Shipment, list: TimelinePackage,
 }
 
 function sameStateHeadline(shipment: Shipment, list: TimelinePackage, reading: AlignmentReading): HeadlineEvidence | null {
-  // A held Watch scan or bare state-title / update-summary placeholder is never a donor headline.
+  // A held Watch scan is never a donor headline (isHeldTrack).
   const newest = (packages: readonly TimelinePackage[]) => packages.flatMap(timeline =>
     timedTracks(timeline.tracks).filter(track => !isHeldTrack(track) &&
-      !isHeadlinePlaceholder(track.detail, list.semantic) &&
       sameStateNode(track, list.semantic, reading.times.statusAtMs))
       .map(track => ({ provider: timeline.provider, track })))
     .sort((left, right) => right.track.timeMs! - left.track.timeMs!)[0] || null;

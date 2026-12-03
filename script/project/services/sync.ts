@@ -22,6 +22,7 @@ import {
   signedRefreshFrozen,
 } from "./shipment-policy";
 import { loadState, loadStateSnapshot, readAppStateSnapshot, refreshStoredWatchShipments, saveCloudPddParcels, visibleShipments, type LoadedStateSnapshot } from "./storage";
+import { shipmentPresentationStatus } from "./status";
 import { acquireRenewingDurableRefreshLease, durableRefreshLeaseDiagnostics, recordNetworkRefreshSuccess } from "./refresh-runtime-state";
 import { requestWidgetReload } from "./widgets";
 import { refreshCarrierAuthorityIfNeeded } from "./carrier-authority";
@@ -345,6 +346,7 @@ async function runFullRefresh(
       );
     }
     if (!accountListOnly) {
+      const explicitHomePull = forceManualRefresh && !backgroundHostSafe;
       const listUnavailable = account.succeeded === 0 && account.failed > 0;
       const boundPhones = new Set(
         currentState.bindings
@@ -361,14 +363,22 @@ async function runFullRefresh(
         const phoneStillBound = !shipmentPhone || boundPhones.has(shipmentPhone);
         const missingRealHeadline = !hasRealShipmentHeadline(shipment);
         const needsSupplement = cainiaoHasTrajectoryGap(shipment, gapNow) || missingRealHeadline;
-        // Supplement whenever saved list status and real tracks still have an unaligned gap or lack a real headline,
-        // including active bound Xiaomi parcels omitted from the current list response (AGENTS.md §9, cooldown-gated).
+        const presentedSemantic = shipmentPresentationStatus(shipment).semantic;
+        const activeParcel =
+          shipment.timeline.semantic !== "COMPLETED" &&
+          shipment.timeline.semantic !== "CANCELLED" &&
+          presentedSemantic !== "COMPLETED" &&
+          presentedSemantic !== "CANCELLED";
+        // Supplement observed rows whenever saved list status and real tracks still have an unaligned gap or lack a real headline;
+        // omitted Xiaomi parcels are supplemented strictly on explicit Home pull for active bound rows (AGENTS.md §9, 3.4 + Popup 4 A3).
         if ((account.succeeded > 0 && observedInList && needsSupplement) ||
-            (account.succeeded > 0 && !observedInList && phoneStillBound &&
+            (explicitHomePull && account.succeeded > 0 && !observedInList &&
+              activeParcel && phoneStillBound &&
               !signedRefreshFrozen(shipment, gapNow) &&
               shouldRefreshShipmentRow(shipment, gapNow) &&
               needsSupplement) ||
-            (listUnavailable && !signedRefreshFrozen(shipment, gapNow) &&
+            (listUnavailable && phoneStillBound &&
+              !signedRefreshFrozen(shipment, gapNow) &&
               shouldRefreshShipmentRow(shipment, gapNow) && missingRealHeadline)) {
           cainiaoFollowupIds.add(shipment.identity.id);
         }
@@ -437,6 +447,7 @@ async function runFullRefresh(
       }
     }
 
+    // Popup 3 A4: restore PDD cloud pull before per-item enrichment with >= 4s background gate and 8s budget.
     const canPullCloudPdd = backgroundHostSafe
       ? (enrichmentDeadlineAtMs == null || enrichmentDeadlineAtMs - Date.now() >= 4_000)
       : projectionSceneActive() && !deadlineExpired(enrichmentDeadlineAtMs);
@@ -1112,11 +1123,16 @@ const enrichingPendingCloudShipmentIds = new Set<string>();
  * `pddCloudOrigin` from `express` / `express_pdd_link` and ordinary cloud manual `express`) via the non-WebView manual
  * chain (`pdd_h5` when a PDD session is active in foreground + `phone4` + `v6_query -> v4_query -> kdniao`). Such
  * cloud-imported parcels remain hidden until they receive tracks; widget hosts pass `allowPaidCarrierRecognition: false`
- * so short widget budgets never consume one of the 3 lifetime paid carrier-recognition attempts.
+ * and `allowKdniao: false` so short widget budgets never consume lifetime paid recognition or paid Kdniao attempts.
  */
 export async function enrichPendingCloudShipments(
   publish?: (state: AppState) => void,
-  options?: { budgetMs?: number; backgroundHostSafe?: boolean; allowPaidCarrierRecognition?: boolean },
+  options?: {
+    budgetMs?: number;
+    backgroundHostSafe?: boolean;
+    allowPaidCarrierRecognition?: boolean;
+    allowKdniao?: boolean;
+  },
 ): Promise<AppState | undefined> {
   if (SCRIPT_BUILD_TRACK !== "formal") return undefined;
   const generation = gatewayCredentialGeneration();
@@ -1124,6 +1140,7 @@ export async function enrichPendingCloudShipments(
   const budgetMs = Math.max(1_000, Math.floor(options?.budgetMs ?? 15_000));
   const backgroundHostSafe = Boolean(options?.backgroundHostSafe);
   const allowPaidClassify = options?.allowPaidCarrierRecognition !== false;
+  const allowKdniao = options?.allowKdniao !== false;
   const baseState = loadState();
   const targetRows = baseState.shipments.filter(
     (row) =>
@@ -1194,7 +1211,7 @@ export async function enrichPendingCloudShipments(
         false,
         false,
         controller.signal,
-        {},
+        { allowKdniao },
         false,
         new Set(),
         new CarrierRecognitionBudget(undefined, { syncRound: true, flowId, allowPaidClassify }),

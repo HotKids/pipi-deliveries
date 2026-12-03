@@ -48,9 +48,29 @@ public final class ExpressStatusNormalizerTest {
         assertTrue(ExpressStatusNormalizer.isHeadlinePlaceholder(
                 "待取件", StatusSemantic.TRANSIT));
         assertTrue(ExpressStatusNormalizer.isHeadlinePlaceholder(
+                "已揽收", StatusSemantic.PICKED));
+        assertTrue(ExpressStatusNormalizer.isHeadlinePlaceholder(
+                "已揽收", StatusSemantic.TRANSIT));
+        assertTrue(ExpressStatusNormalizer.isHeadlinePlaceholder(
                 "暂无物流动态", StatusSemantic.UNKNOWN));
         assertFalse(ExpressStatusNormalizer.isHeadlinePlaceholder(
                 "快件到达杭州转运中心", StatusSemantic.TRANSIT));
+    }
+
+    @Test
+    public void firstHeadlineStageComparisonAcceptsOnlySameOrLaterStage() {
+        assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.ORDERED, StatusSemantic.PICKED));
+        assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.PICKED, StatusSemantic.PICKED));
+        assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.TRANSIT, StatusSemantic.PICKED));
+        assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.DELIVERY, StatusSemantic.COMPLETED));
+        assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.COMPLETED, StatusSemantic.COMPLETED));
+        assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                StatusSemantic.ORDERED, StatusSemantic.UNKNOWN));
     }
 
     @Test

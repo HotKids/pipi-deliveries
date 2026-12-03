@@ -33,13 +33,21 @@ public final class ExpressCainiaoTimelineParser {
     private static final String CAINIAO_H5_DETAIL_API = "mtop.cainiao.ld.detail.h5.mailno.rescode.get";
     private static final String CAINIAO_BRAND_PREFS = "pipi_cainiao_brand_v1";
     private static final int MAX_REMEMBERED_BRANDS = 256;
+    static final long BRAND_STAMP_PERSIST_INTERVAL_MS = 5L * 60_000L;
     private static long lastSavedBrandStamp = 0L;
+    private static final java.util.HashMap<String, Long> REMEMBERED_STAMPS = new java.util.HashMap<>();
+    private static final java.util.HashMap<String, Long> LAST_PERSISTED_TOUCH_MS = new java.util.HashMap<>();
 
     private static final LinkedHashMap<String, String> REMEMBERED_BRANDS =
             new LinkedHashMap<String, String>(64, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-                    return size() > MAX_REMEMBERED_BRANDS;
+                    if (size() > MAX_REMEMBERED_BRANDS) {
+                        REMEMBERED_STAMPS.remove(eldest.getKey());
+                        LAST_PERSISTED_TOUCH_MS.remove(eldest.getKey());
+                        return true;
+                    }
+                    return false;
                 }
             };
 
@@ -112,7 +120,10 @@ public final class ExpressCainiaoTimelineParser {
         String norm = normalizeWaybillKey(waybill);
         String code = asJtBrandCode(brandCode);
         if (norm.isEmpty() || code.isEmpty()) return;
+        long stamp = nextBrandStamp();
+        long nowMs = Math.max(1L, System.currentTimeMillis());
         REMEMBERED_BRANDS.put(norm, code);
+        REMEMBERED_STAMPS.put(norm, stamp);
         if (context == null) return;
         String digestKey = waybillDigestKey(norm);
         if (digestKey.isEmpty()) return;
@@ -122,6 +133,19 @@ public final class ExpressCainiaoTimelineParser {
             Map<String, ?> existing = prefs.getAll();
             SharedPreferences.Editor editor = prefs.edit();
             if (existing != null && !existing.containsKey(digestKey) && existing.size() >= MAX_REMEMBERED_BRANDS) {
+                java.util.HashMap<String, Long> inMemoryByDigest = new java.util.HashMap<>();
+                for (Map.Entry<String, Long> mem : REMEMBERED_STAMPS.entrySet()) {
+                    if (norm.equals(mem.getKey())) continue;
+                    String dk = waybillDigestKey(mem.getKey());
+                    if (!dk.isEmpty() && existing.containsKey(dk)) {
+                        inMemoryByDigest.put(dk, mem.getValue());
+                        String memCode = REMEMBERED_BRANDS.get(mem.getKey());
+                        if (memCode != null && !memCode.isEmpty()) {
+                            editor.putString(dk, memCode + "@" + mem.getValue());
+                            LAST_PERSISTED_TOUCH_MS.put(mem.getKey(), nowMs);
+                        }
+                    }
+                }
                 int toEvict = existing.size() - MAX_REMEMBERED_BRANDS + 1;
                 java.util.HashSet<String> evicted = new java.util.HashSet<>();
                 for (int round = 0; round < toEvict; round++) {
@@ -130,11 +154,14 @@ public final class ExpressCainiaoTimelineParser {
                     for (Map.Entry<String, ?> entry : existing.entrySet()) {
                         String key = entry.getKey();
                         if (key == null || evicted.contains(key)) continue;
-                        long stamp = parsePersistedBrandStamp(entry.getValue());
-                        if (oldestKey == null || stamp < oldestStamp
-                                || (stamp == oldestStamp && key.compareTo(oldestKey) < 0)) {
+                        long persistedStamp = parsePersistedBrandStamp(entry.getValue());
+                        Long memStamp = inMemoryByDigest.get(key);
+                        long entryStamp = memStamp != null
+                                ? Math.max(persistedStamp, memStamp) : persistedStamp;
+                        if (oldestKey == null || entryStamp < oldestStamp
+                                || (entryStamp == oldestStamp && key.compareTo(oldestKey) < 0)) {
                             oldestKey = key;
-                            oldestStamp = stamp;
+                            oldestStamp = entryStamp;
                         }
                     }
                     if (oldestKey == null) break;
@@ -142,7 +169,8 @@ public final class ExpressCainiaoTimelineParser {
                     editor.remove(oldestKey);
                 }
             }
-            editor.putString(digestKey, code + "@" + nextBrandStamp()).apply();
+            editor.putString(digestKey, code + "@" + stamp).apply();
+            LAST_PERSISTED_TOUCH_MS.put(norm, nowMs);
         } catch (RuntimeException ignored) {
             // Persistence is best-effort; in-memory LRU still serves the active session.
         }
@@ -153,7 +181,15 @@ public final class ExpressCainiaoTimelineParser {
         if (norm.isEmpty()) return "";
         String inMemory = REMEMBERED_BRANDS.get(norm);
         if (inMemory != null && !inMemory.isEmpty()) {
-            touchPersistedBrandStamp(context, norm, inMemory);
+            long stamp = nextBrandStamp();
+            REMEMBERED_STAMPS.put(norm, stamp);
+            long nowMs = Math.max(1L, System.currentTimeMillis());
+            Long lastPersisted = LAST_PERSISTED_TOUCH_MS.get(norm);
+            if (lastPersisted == null || nowMs - lastPersisted >= BRAND_STAMP_PERSIST_INTERVAL_MS) {
+                if (touchPersistedBrandStamp(context, norm, inMemory, stamp)) {
+                    LAST_PERSISTED_TOUCH_MS.put(norm, nowMs);
+                }
+            }
             return inMemory;
         }
         if (context == null) return "";
@@ -164,8 +200,12 @@ public final class ExpressCainiaoTimelineParser {
                     .getSharedPreferences(CAINIAO_BRAND_PREFS, Context.MODE_PRIVATE);
             String persisted = parsePersistedBrandCode(prefs.getString(digestKey, ""));
             if (!persisted.isEmpty()) {
+                long stamp = nextBrandStamp();
+                long nowMs = Math.max(1L, System.currentTimeMillis());
                 REMEMBERED_BRANDS.put(norm, persisted);
-                prefs.edit().putString(digestKey, persisted + "@" + nextBrandStamp()).apply();
+                REMEMBERED_STAMPS.put(norm, stamp);
+                LAST_PERSISTED_TOUCH_MS.put(norm, nowMs);
+                prefs.edit().putString(digestKey, persisted + "@" + stamp).apply();
             }
             return persisted;
         } catch (RuntimeException ignored) {
@@ -173,18 +213,22 @@ public final class ExpressCainiaoTimelineParser {
         }
     }
 
-    private static void touchPersistedBrandStamp(Context context, String normWaybill, String brandCode) {
-        if (context == null) return;
+    private static boolean touchPersistedBrandStamp(
+            Context context, String normWaybill, String brandCode, long stamp) {
+        if (context == null) return false;
         String digestKey = waybillDigestKey(normWaybill);
-        if (digestKey.isEmpty()) return;
+        if (digestKey.isEmpty()) return false;
         try {
             SharedPreferences prefs = context.getApplicationContext()
                     .getSharedPreferences(CAINIAO_BRAND_PREFS, Context.MODE_PRIVATE);
             if (prefs.contains(digestKey)) {
-                prefs.edit().putString(digestKey, brandCode + "@" + nextBrandStamp()).apply();
+                prefs.edit().putString(digestKey, brandCode + "@" + stamp).apply();
+                return true;
             }
+            return false;
         } catch (RuntimeException ignored) {
             // Best-effort LRU timestamp refresh.
+            return false;
         }
     }
 
@@ -192,6 +236,8 @@ public final class ExpressCainiaoTimelineParser {
         String norm = normalizeWaybillKey(waybill);
         if (norm.isEmpty()) return;
         REMEMBERED_BRANDS.remove(norm);
+        REMEMBERED_STAMPS.remove(norm);
+        LAST_PERSISTED_TOUCH_MS.remove(norm);
         if (context == null) return;
         String digestKey = waybillDigestKey(norm);
         if (digestKey.isEmpty()) return;
@@ -208,6 +254,8 @@ public final class ExpressCainiaoTimelineParser {
 
     public static synchronized void clearAllRememberedBrandCodes(Context context) {
         REMEMBERED_BRANDS.clear();
+        REMEMBERED_STAMPS.clear();
+        LAST_PERSISTED_TOUCH_MS.clear();
         if (context == null) return;
         try {
             context.getApplicationContext()
@@ -222,6 +270,8 @@ public final class ExpressCainiaoTimelineParser {
 
     static synchronized void clearRememberedBrandCodesForTest() {
         REMEMBERED_BRANDS.clear();
+        REMEMBERED_STAMPS.clear();
+        LAST_PERSISTED_TOUCH_MS.clear();
         lastSavedBrandStamp = 0L;
     }
 

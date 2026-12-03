@@ -334,11 +334,14 @@ public final class ExpressDiscoveryClient {
             boolean observedThisRound = observed != null && observed.contains(normalizedWaybill);
             boolean missingRealHeadline = ExpressStatusNormalizer.isHeadlinePlaceholder(
                     ExpressTimeline.displayHeadline(row), row.semantic);
+            ExpressItem rawOwner = repository.find(row.rowId);
             boolean activeRow = row.semantic != StatusSemantic.COMPLETED
-                    && row.semantic != StatusSemantic.CANCELLED;
-            boolean omittedNeedsSupplement = !listUnavailable && !observedThisRound && activeRow
+                    && row.semantic != StatusSemantic.CANCELLED
+                    && (rawOwner == null || (rawOwner.semantic != StatusSemantic.COMPLETED
+                            && rawOwner.semantic != StatusSemantic.CANCELLED));
+            boolean omittedNeedsSupplement = userPull && !listUnavailable && !observedThisRound && activeRow
                     && (missingRealHeadline || repository.cainiaoHasTrajectoryGap(row));
-            boolean unavailableNeedsHeadline = listUnavailable && activeRow && missingRealHeadline;
+            boolean unavailableNeedsHeadline = userPull && listUnavailable && activeRow && missingRealHeadline;
             if (!observedThisRound && !omittedNeedsSupplement && !unavailableNeedsHeadline) continue;
             if (seenRowIds.add(row.rowId)) {
                 targets.add(new CainiaoSupplementTarget(row.rowId, normalizedWaybill, generation));

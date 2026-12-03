@@ -17,10 +17,18 @@ import {
   applyAccountShipment,
   cainiaoHasTrajectoryGap,
   hasRealShipmentHeadline,
+  signedRefreshFrozen,
 } from "../services/shipment-policy";
-import { listHeadline, parseProviderTime, shipmentPresentationStatus, withShipmentNote } from "../services/status";
+import {
+  isHiddenSignedShipment,
+  listHeadline,
+  parseProviderTime,
+  shipmentPresentationStatus,
+  signedRetentionAtMs,
+  withShipmentNote,
+} from "../services/status";
 import { emptyState, loadState, removeShipmentWithCleanup, saveState } from "../services/storage";
-import { enrichPendingCloudShipments, refreshAllShipments, refreshShipmentById } from "../services/sync";
+import { enrichPendingCloudShipments, refreshAllShipments, refreshAllShipmentsForPull, refreshShipmentById } from "../services/sync";
 import { formatListTime } from "../services/time-presentation";
 import { sameForegroundShipmentProjection, sameShipmentRowPresentation } from "../services/ui-state";
 import {
@@ -141,7 +149,7 @@ function evaluateShipmentRowHeader(shipment: Shipment): {
   });
 }
 
-test("4.1 #2: PICKED Cainiao row without real headline accepts older v5_query real tracks on BOTH list sync and detail_open while keeping PICKED status", async () => {
+test("3.3 (I19-1 follow-up): first-time headline rejects earlier-stage nodes, accepts same-or-later stage nodes, and never pulls back signed retention clock", async () => {
   clock = parseProviderTime("2026-12-02 16:10:00")!;
   memory.clear();
   setDiagnosticsEnabled(true);
@@ -150,14 +158,23 @@ test("4.1 #2: PICKED Cainiao row without real headline accepts older v5_query re
   const statusTime = "2026-12-02 16:05:00";
   const olderTrackTime = "2026-12-02 15:40:00"; // 25 minutes older than structured PICKED statusEventTime!
   const seedAt = parseProviderTime("2026-12-02 16:06:00")!;
+  const waybillSameStageList = "SYNTHZTO0008811";
+  const waybillCompletedRejected = "SYNTHSF00009922";
+  const waybillCompletedAccepted = "SYNTHYD00009933";
+  const completedStatusTime = "2026-12-02 16:05:00";
+  const olderSignedTrackTime = "2026-11-20 10:00:00"; // 12 days older than COMPLETED statusEventTime!
 
-  // Seed detail-open target with bare state-title placeholder ("已揽件") and no real tracks:
+  // Seed detail-open target with generic placeholder and no real tracks:
   const detailSeedDto = parseAccountSyncResult("interface5", {
     code: 0,
-    data: { expressList: [cainiaoListEntry(WAYBILL_DETAIL_OPEN, 103, [{ time: statusTime, desc: "已揽件" }], "YTO", "圆通速递")] },
+    data: {
+      expressList: [
+        cainiaoListEntry(WAYBILL_DETAIL_OPEN, 103, [{ time: statusTime, desc: GENERIC_SUMMARY }], "YTO", "圆通速递"),
+      ],
+    },
   }).parcels[0];
   const detailSeedRow = applyAccountShipment(undefined, parcelToShipment(detailSeedDto, [SYNTH_PHONE], seedAt)!, seedAt);
-  assert.equal(hasRealShipmentHeadline(detailSeedRow), false, "bare state-title placeholder is not a real headline");
+  assert.equal(hasRealShipmentHeadline(detailSeedRow), false);
 
   saveState(
     {
@@ -177,8 +194,14 @@ test("4.1 #2: PICKED Cainiao row without real headline accepts older v5_query re
         code: 0,
         data: {
           expressList: [
-            // Observed row in list sync with PICKED @ 16:05 and generic update-summary placeholder:
+            // 1a) PICKED @ 16:05 paired with lagging ORDERED query -> MUST stay headless and display status time!
             cainiaoListEntry(WAYBILL_FIRST_HEADLINE, 103, [{ time: statusTime, desc: GENERIC_SUMMARY }]),
+            // 1b) PICKED @ 16:05 paired with same-stage PICKED query -> MUST populate first headline!
+            cainiaoListEntry(waybillSameStageList, 103, [{ time: statusTime, desc: GENERIC_SUMMARY }], "ZTO", "中通快递"),
+            // 1c) COMPLETED @ 16:05 paired with earlier DELIVERY node -> MUST reject!
+            cainiaoListEntry(waybillCompletedRejected, 107, [{ time: completedStatusTime, desc: GENERIC_SUMMARY }], "SF", "顺丰速运"),
+            // 1d) COMPLETED @ 16:05 paired with same-stage COMPLETED older node -> MUST accept WITHOUT pulling back retention!
+            cainiaoListEntry(waybillCompletedAccepted, 107, [{ time: completedStatusTime, desc: GENERIC_SUMMARY }], "YD", "韵达快递"),
           ],
         },
       });
@@ -187,12 +210,35 @@ test("4.1 #2: PICKED Cainiao row without real headline accepts older v5_query re
       const requestedWaybill = String(body?.record?.waybill || "");
       queriedWaybills.push(requestedWaybill);
       if (requestedWaybill === WAYBILL_FIRST_HEADLINE) {
-        // Older track (15:40 < 16:05) with earlier stage stateNum=101 ("商品已经下单"):
         return jsonResponse({
           code: 0,
           data: cainiaoListEntry(WAYBILL_FIRST_HEADLINE, 101, [
             { time: olderTrackTime, desc: "商品已经下单，等待揽收" },
           ]),
+        });
+      }
+      if (requestedWaybill === waybillSameStageList) {
+        return jsonResponse({
+          code: 0,
+          data: cainiaoListEntry(waybillSameStageList, 103, [
+            { time: olderTrackTime, desc: "【杭州市】中通营业部已完成揽收" },
+          ], "ZTO", "中通快递"),
+        });
+      }
+      if (requestedWaybill === waybillCompletedRejected) {
+        return jsonResponse({
+          code: 0,
+          data: cainiaoListEntry(waybillCompletedRejected, 105, [
+            { time: olderTrackTime, desc: "快递员正在为您派送" },
+          ], "SF", "顺丰速运"),
+        });
+      }
+      if (requestedWaybill === waybillCompletedAccepted) {
+        return jsonResponse({
+          code: 0,
+          data: cainiaoListEntry(waybillCompletedAccepted, 107, [
+            { time: olderSignedTrackTime, desc: "您的快件已签收，感谢使用韵达快递" },
+          ], "YD", "韵达快递"),
         });
       }
       if (requestedWaybill === WAYBILL_DETAIL_OPEN) {
@@ -207,17 +253,46 @@ test("4.1 #2: PICKED Cainiao row without real headline accepts older v5_query re
     return jsonResponse({ code: 0, data: {} });
   }) as typeof fetch;
 
-  // 1) Background list sync (`backgroundHostSafe: true`):
+  // 1) Background list sync:
   await refreshAllShipments(undefined, backgroundRefreshOptions(15_000));
-  const afterListSync = loadState(clock).shipments.find((s) => s.timeline.waybill === WAYBILL_FIRST_HEADLINE);
-  assert.ok(afterListSync, "WAYBILL_FIRST_HEADLINE saved");
-  assert.equal(shipmentPresentationStatus(afterListSync).semantic, "PICKED", "keeps newer structured PICKED status");
-  assert.equal(afterListSync.timeline.latestDetail, "商品已经下单，等待揽收", "stores older real track as first headline");
-  assert.equal(afterListSync.timeline.latestTimeText, olderTrackTime);
-  assert.equal(hasRealShipmentHeadline(afterListSync), true);
-  assert.equal(cainiaoHasTrajectoryGap(afterListSync, clock), true, "remains flagged as lagging so 5m retry catches up later");
+  const afterRejectedOrdered = loadState(clock).shipments.find((s) => s.timeline.waybill === WAYBILL_FIRST_HEADLINE)!;
+  assert.ok(afterRejectedOrdered, "WAYBILL_FIRST_HEADLINE saved");
+  assert.equal(shipmentPresentationStatus(afterRejectedOrdered).semantic, "PICKED");
+  assert.equal(afterRejectedOrdered.timeline.latestDetail, "", "earlier ORDERED node must be rejected for PICKED row");
+  assert.equal(hasRealShipmentHeadline(afterRejectedOrdered), false);
+  const headlessRendered = evaluateShipmentRowHeader(afterRejectedOrdered);
+  assert.equal(headlessRendered.headline, null);
+  assert.ok(headlessRendered.eventTime.endsWith("16:05"), `expected status time 16:05, got ${headlessRendered.eventTime}`);
 
-  // 2) Manual detail open (`trigger: "detail_open"`): seed freshly so detail_open itself performs the first headline recovery
+  const afterAcceptedPicked = loadState(clock).shipments.find((s) => s.timeline.waybill === waybillSameStageList)!;
+  assert.ok(afterAcceptedPicked, "same-stage PICKED row saved");
+  assert.equal(shipmentPresentationStatus(afterAcceptedPicked).semantic, "PICKED");
+  assert.equal(afterAcceptedPicked.timeline.latestDetail, "【杭州市】中通营业部已完成揽收");
+  assert.equal(afterAcceptedPicked.timeline.latestTimeText, olderTrackTime);
+  assert.equal(hasRealShipmentHeadline(afterAcceptedPicked), true);
+  assert.equal(cainiaoHasTrajectoryGap(afterAcceptedPicked, clock), true);
+
+  const afterCompletedRejectedDelivery = loadState(clock).shipments.find((s) => s.timeline.waybill === waybillCompletedRejected)!;
+  assert.equal(afterCompletedRejectedDelivery.timeline.latestDetail, "", "COMPLETED row rejects earlier DELIVERY node");
+  assert.equal(hasRealShipmentHeadline(afterCompletedRejectedDelivery), false);
+
+  const afterCompletedAccepted = loadState(clock).shipments.find((s) => s.timeline.waybill === waybillCompletedAccepted)!;
+  assert.equal(afterCompletedAccepted.timeline.latestDetail, "您的快件已签收，感谢使用韵达快递");
+  assert.equal(afterCompletedAccepted.timeline.latestTimeText, olderSignedTrackTime);
+  const expectedCompletionClock = parseProviderTime(completedStatusTime)!;
+  const checkAt3DaysLater = expectedCompletionClock + 3 * 24 * 60 * 60_000; // 15 days after 11-20 (>14d), only 3 days after 12-02 (<14d)!
+  assert.equal(
+    signedRetentionAtMs(afterCompletedAccepted, checkAt3DaysLater),
+    expectedCompletionClock,
+    "first-time older-timestamp headline NEVER pulls back signed retention start",
+  );
+  assert.equal(
+    isHiddenSignedShipment(afterCompletedAccepted, checkAt3DaysLater),
+    false,
+    "row stays visible at +3d after status completion despite 15d-old lagging first headline",
+  );
+
+  // 2) Manual detail open (`trigger: "detail_open"`) with same-stage PICKED node:
   saveState(
     {
       ...loadState(clock),
@@ -226,7 +301,7 @@ test("4.1 #2: PICKED Cainiao row without real headline accepts older v5_query re
     clock,
   );
   const detailOpenResult = await refreshShipmentById(detailSeedRow.identity.id, { trigger: "detail_open" });
-  assert.equal(detailOpenResult.refreshed, true, "detail_open commits first real headline even when older than statusEventAtMs");
+  assert.equal(detailOpenResult.refreshed, true, "detail_open commits same-stage first real headline even when older than statusEventAtMs");
   assert.equal(shipmentPresentationStatus(detailOpenResult.shipment).semantic, "PICKED");
   assert.equal(detailOpenResult.shipment.timeline.latestDetail, "【金华市】快件已在义乌营业点完成揽收");
   assert.equal(detailOpenResult.shipment.timeline.latestTimeText, olderTrackTime);
@@ -265,26 +340,43 @@ test("4.1 #2: PICKED Cainiao row without real headline accepts older v5_query re
   assert.equal(rejectedLagging.shipment.timeline.latestDetail, "【金华市】快件已在义乌营业点完成揽收");
 });
 
-test("4.1 #3: active Xiaomi Cainiao parcel omitted from current Xiaomi list is supplemented once and respects cooldown on immediate re-run", async () => {
+test("3.4 + Popup 4 A3: omitted Xiaomi Cainiao supplement runs ONLY on explicit Home pull for active bound rows", async () => {
   clock = parseProviderTime("2026-12-02 17:00:00")!;
   memory.clear();
   setDiagnosticsEnabled(true);
   saveGatewayToken("AbCdEfGh_123-456");
 
   const pickedTime = "2026-12-02 16:50:00";
-  const seedDto = parseAccountSyncResult("interface5", {
-    code: 0,
-    data: {
-      expressList: [
-        cainiaoListEntry(WAYBILL_OMITTED, 103, [{ time: pickedTime, desc: GENERIC_SUMMARY }], "ZTO", "中通快递"),
-      ],
-    },
-  }).parcels[0];
-  const omittedSeed = applyAccountShipment(undefined, parcelToShipment(seedDto, [SYNTH_PHONE], clock - 60_000)!, clock - 60_000);
+  const unboundPhone = "13800000009";
+  const waybillUnbound = "SYNTHYTO0006611";
+  const waybillCompletedHeadless = "SYNTHSTO0006622";
+  const waybillFrozenSigned = "SYNTHSF00006633";
+
+  const makeRow = (entry: ReturnType<typeof cainiaoListEntry>, phone = SYNTH_PHONE) => {
+    const dto = parseAccountSyncResult("interface5", { code: 0, data: { expressList: [entry] } }).parcels[0];
+    return applyAccountShipment(undefined, parcelToShipment(dto, [phone], clock - 60_000)!, clock - 60_000);
+  };
+
+  const omittedActive = makeRow(
+    cainiaoListEntry(WAYBILL_OMITTED, 103, [{ time: pickedTime, desc: GENERIC_SUMMARY }], "ZTO", "中通快递"),
+  );
+  const omittedUnbound = makeRow(
+    { ...cainiaoListEntry(waybillUnbound, 103, [{ time: pickedTime, desc: GENERIC_SUMMARY }], "YTO", "圆通速递"), phone: unboundPhone },
+    unboundPhone,
+  );
+  const omittedCompletedHeadless = makeRow(
+    cainiaoListEntry(waybillCompletedHeadless, 107, [{ time: pickedTime, desc: GENERIC_SUMMARY }], "STO", "申通快递"),
+  );
+  const omittedFrozenSigned = makeRow(
+    cainiaoListEntry(waybillFrozenSigned, 107, [{ time: pickedTime, desc: "您的快件已签收" }], "SF", "顺丰速运"),
+  );
+  assert.equal(signedRefreshFrozen(omittedFrozenSigned, clock), true, "precondition: triple-aligned COMPLETED row is signedRefreshFrozen");
+
   saveState(
     {
       ...emptyState(),
-      shipments: [omittedSeed],
+      shipments: [omittedActive, omittedUnbound, omittedCompletedHeadless, omittedFrozenSigned],
+      // Only SYNTH_PHONE is bound (unboundPhone was unbound):
       bindings: [{ source: "interface5", phone: SYNTH_PHONE, boundAtMs: clock - 86_400_000 }],
       feedSlotRebuiltAtMs: clock - 86_400_000,
     },
@@ -295,7 +387,7 @@ test("4.1 #3: active Xiaomi Cainiao parcel omitted from current Xiaomi list is s
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (url.endsWith("/api/express/accounts/sync")) {
-      // Current Xiaomi list returns ONLY WAYBILL_OTHER_ACTIVE, omitting WAYBILL_OMITTED!
+      // Current Xiaomi list returns ONLY WAYBILL_OTHER_ACTIVE, omitting all 4 seeded rows!
       return jsonResponse({
         code: 0,
         data: {
@@ -309,7 +401,6 @@ test("4.1 #3: active Xiaomi Cainiao parcel omitted from current Xiaomi list is s
       const requested = String(body?.record?.waybill || "");
       detailCalls.push(requested);
       if (requested === WAYBILL_OMITTED) {
-        // Return still-lagging track (16:30 < 16:50) so row still has a trajectory gap on Round 2, testing cooldown!
         return jsonResponse({
           code: 0,
           data: cainiaoListEntry(WAYBILL_OMITTED, 103, [
@@ -321,18 +412,37 @@ test("4.1 #3: active Xiaomi Cainiao parcel omitted from current Xiaomi list is s
     return jsonResponse({ code: 0, data: {} });
   }) as typeof fetch;
 
-  // Round 1: WAYBILL_OMITTED is omitted from Xiaomi list, supplemented once!
+  // 1) Non-manual triggers (startup / foreground automatic `refreshAllShipments()`, background / widget / shortcut `backgroundRefreshOptions`)
+  //    MUST NOT query omitted rows!
+  await refreshAllShipments();
+  assert.deepEqual(detailCalls, [WAYBILL_OTHER_ACTIVE], "app launch / foreground auto refresh queries only observed parcel, never omitted rows");
+  detailCalls.length = 0;
+  clock += 10_000;
   await refreshAllShipments(undefined, backgroundRefreshOptions(15_000));
-  const omittedCallsAfterRound1 = detailCalls.filter((w) => w === WAYBILL_OMITTED).length;
-  assert.equal(omittedCallsAfterRound1, 1, "omitted active Xiaomi parcel must be supplemented once");
-  const supplementedOmitted = loadState(clock).shipments.find((s) => s.identity.id === omittedSeed.identity.id)!;
+  assert.deepEqual(detailCalls, [], "background / widget / shortcut refresh must not query omitted rows");
+
+  // 2) Explicit Home manual pull (`refreshAllShipmentsForPull`): supplements ONLY active bound omitted row once,
+  //    skipping unbound-phone, COMPLETED headless (Popup 4 A3), and signedRefreshFrozen rows!
+  clock += 10_000;
+  const pull1 = await refreshAllShipmentsForPull();
+  await pull1.completion;
+  assert.deepEqual(
+    detailCalls.filter((w) => w !== WAYBILL_OTHER_ACTIVE),
+    [WAYBILL_OMITTED],
+    "explicit Home pull queries ONLY active bound omitted parcel, excluding unbound, COMPLETED, and signedRefreshFrozen rows",
+  );
+  const supplementedOmitted = loadState(clock).shipments.find((s) => s.identity.id === omittedActive.identity.id)!;
   assert.equal(supplementedOmitted.timeline.latestDetail, "【上海市】中通营业部已收件");
 
-  // Immediate Round 2 (+15s, inside 5m cooldown): WAYBILL_OMITTED still omitted -> MUST NOT hammer upstream!
+  // 3) Immediate second explicit Home pull (+15s, inside 5m cooldown): respects per-parcel cooldown!
   clock += 15_000;
-  await refreshAllShipments(undefined, backgroundRefreshOptions(15_000));
-  const omittedCallsAfterRound2 = detailCalls.filter((w) => w === WAYBILL_OMITTED).length;
-  assert.equal(omittedCallsAfterRound2, 1, "immediate re-run must respect per-parcel cooldown");
+  const pull2 = await refreshAllShipmentsForPull();
+  await pull2.completion;
+  assert.equal(
+    detailCalls.filter((w) => w === WAYBILL_OMITTED).length,
+    1,
+    "immediate second Home pull must respect per-parcel cooldown",
+  );
 
   // Also verify I-4 integration on storage: deleting a parcel clears remembered Cainiao H5 cpCode!
   rememberCainiaoH5BrandCode("JT0000000053331", "HTKY");
@@ -350,13 +460,14 @@ test("4.1 #3: active Xiaomi Cainiao parcel omitted from current Xiaomi list is s
   clearRememberedCainiaoH5BrandCodes();
 });
 
-test("3.1 Condition #2: Widget pending-cloud supplement disables paid AI carrier recognition while Shortcut allows it", async () => {
+test("3.1 #2 & 3.5: Widget pending-cloud supplement disables BOTH paid AI carrier recognition AND paid Kdniao fallback, while Shortcut allows both", async () => {
   clock = parseProviderTime("2026-12-02 18:00:00")!;
   memory.clear();
   setDiagnosticsEnabled(false);
   saveGatewayToken("AbCdEfGh_123-456");
 
-  const pendingCloudShipment: Shipment = {
+  const waybillKnownCarrierPending = "SYNTHCLOUD0002";
+  const pendingUnknownCarrier: Shipment = {
     identity: {
       id: "interface5:manual:SYNTHCLOUD0001",
       bindingSource: "interface5",
@@ -387,16 +498,50 @@ test("3.1 Condition #2: Widget pending-cloud supplement disables paid AI carrier
     },
     updatedAtMs: clock - 10_000,
   };
-  saveState({ ...emptyState(), shipments: [pendingCloudShipment] }, clock - 10_000);
+  // Known carrier ("STO") where free v6_query + v4_query return empty so fallbackPendingCloudPddShipment reaches the kdniao gate:
+  const pendingKnownCarrier: Shipment = {
+    identity: {
+      id: "interface5:manual:SYNTHCLOUD0002",
+      bindingSource: "interface5",
+      sourceId: waybillKnownCarrierPending,
+      sourceOwner: "manual",
+      courierCode: "STO",
+      rawCourierCode: "STO",
+      companyName: "申通快递",
+      manuallyAdded: true,
+      createdAtMs: clock - 10_000,
+    },
+    cloudExpressOrigin: {
+      waybill: waybillKnownCarrierPending,
+      updatedAtMs: clock - 10_000,
+    },
+    timeline: {
+      provider: "pending",
+      waybill: waybillKnownCarrierPending,
+      courierCode: "STO",
+      companyName: "申通快递",
+      semantic: "UNKNOWN",
+      structuredStatus: false,
+      statusEventAtMs: null,
+      latestTimeText: "",
+      latestDetail: "",
+      tracks: [],
+      successAtMs: 0,
+    },
+    updatedAtMs: clock - 10_000,
+  };
+  saveState({ ...emptyState(), shipments: [pendingUnknownCarrier, pendingKnownCarrier] }, clock - 10_000);
 
   let freeAutoComCalls = 0;
   let paidClassifyCalls = 0;
-  let onlineQueryCalls = 0;
+  let v6OnlineCalls = 0;
+  let v4MotoCalls = 0;
+  let kdniaoCalls = 0;
 
-  globalThis.fetch = (async (url: string) => {
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (url.includes("autonumber/autoComNum")) {
       freeAutoComCalls += 1;
-      // Free stage returns no built-in carrier match:
       return jsonResponse({ auto: [] });
     }
     if (url.endsWith("/api/express/classify")) {
@@ -405,28 +550,52 @@ test("3.1 Condition #2: Widget pending-cloud supplement disables paid AI carrier
         auto: [{ comCode: "STO", name: "申通快递" }],
       });
     }
-    if (url.endsWith("/api/express/online/query") || url.includes("/api/express/query")) {
-      onlineQueryCalls += 1;
+    if (url.endsWith("/api/express/timeline/source") && body?.interface === "v6") {
+      const waybill = String(body?.waybill || "");
+      v6OnlineCalls += 1;
+      if (waybill === waybillKnownCarrierPending || paidClassifyCalls === 0) {
+        // Return empty tracks from free Online while unresolved so Widget keeps pendingUnknownCarrier pending,
+        // and fallbackPendingCloudPddShipment tries Moto -> Kdniao on pendingKnownCarrier!
+        return jsonResponse({ code: 0, value: { mailNo: waybill, tracks: [] } });
+      }
       return jsonResponse({
         code: 0,
-        data: {
+        value: {
           mailNo: WAYBILL_CLOUD_PENDING,
           cpCode: "STO",
           logsiticsStatus: "TRANSPORT",
-          details: [{ time: "2026-12-02 17:55:00", desc: "【深圳市】快件已发往广州转运中心" }],
+          time: "2026-12-02 17:55:00",
+          context: "【深圳市】快件已发往广州转运中心",
         },
+      });
+    }
+    if (url.endsWith("/api/express/timeline/public")) {
+      v4MotoCalls += 1;
+      return jsonResponse({ status: "0", data: { cpCode: "STO", fullTraceDetail: [] } });
+    }
+    if (url.endsWith("/api/express/timeline/fallback")) {
+      const waybill = String(body?.waybill || "");
+      kdniaoCalls += 1;
+      return jsonResponse({
+        success: true,
+        logisticCode: waybill,
+        shipperCode: "STO",
+        state: "2",
+        traces: [{ acceptTime: "2026-12-02 17:58:00", acceptStation: "【上海市】快递鸟兜底轨迹已发车", action: "2" }],
       });
     }
     return jsonResponse({ code: 0, data: {} });
   }) as typeof fetch;
 
-  // 1) Execute real Widget `run()` wiring -> `enrichPendingCloudShipments` with `allowPaidCarrierRecognition: false`:
+  // 1) Execute real Widget `run()` wiring -> `enrichPendingCloudShipments` with `allowPaidCarrierRecognition: false, allowKdniao: false`:
   const widgetSource = readFileSync(new URL("../widget.tsx", import.meta.url), "utf8");
   const widgetRun = widgetSource.slice(
     widgetSource.indexOf("async function run()"),
     widgetSource.lastIndexOf("void run();"),
   );
-  let capturedWidgetOptions: { budgetMs?: number; backgroundHostSafe?: boolean; allowPaidCarrierRecognition?: boolean } | undefined;
+  let capturedWidgetOptions:
+    | { budgetMs?: number; backgroundHostSafe?: boolean; allowPaidCarrierRecognition?: boolean; allowKdniao?: boolean }
+    | undefined;
   await runInNewContext(`${stripTypeScriptTypes(widgetRun)}\nrun()`, {
     Date: { now: () => clock },
     Widget: { family: "systemMedium", present: () => {} },
@@ -452,7 +621,12 @@ test("3.1 Condition #2: Widget pending-cloud supplement disables paid AI carrier
     synchronizeParcelCloudRecords: async () => {},
     enrichPendingCloudShipments: async (
       publish: ((s: ReturnType<typeof loadState>) => void) | undefined,
-      opts?: { budgetMs?: number; backgroundHostSafe?: boolean; allowPaidCarrierRecognition?: boolean },
+      opts?: {
+        budgetMs?: number;
+        backgroundHostSafe?: boolean;
+        allowPaidCarrierRecognition?: boolean;
+        allowKdniao?: boolean;
+      },
     ) => {
       capturedWidgetOptions = opts;
       return enrichPendingCloudShipments(publish, opts);
@@ -472,23 +646,33 @@ test("3.1 Condition #2: Widget pending-cloud supplement disables paid AI carrier
   });
 
   assert.equal(capturedWidgetOptions?.allowPaidCarrierRecognition, false, "widget passes allowPaidCarrierRecognition: false");
-  assert.ok(freeAutoComCalls >= 1, "widget still tries free Kuaidi100 autoComNum detection");
+  assert.equal(capturedWidgetOptions?.allowKdniao, false, "widget passes allowKdniao: false");
+  assert.equal(freeAutoComCalls, 1, "widget tries free Kuaidi100 autoComNum once for unknown carrier");
   assert.equal(paidClassifyCalls, 0, "widget MUST NEVER invoke paid /api/express/classify");
+  assert.equal(v6OnlineCalls, 2, "widget runs free v6_query once per pending cloud parcel");
+  assert.equal(v4MotoCalls, 1, "widget runs free Moto fallback for known-carrier pending parcel");
+  assert.equal(kdniaoCalls, 0, "widget MUST NEVER invoke paid Kdniao fallback");
+  const knownAfterWidget = loadState(clock).shipments.find((s) => s.identity.id === pendingKnownCarrier.identity.id)!;
+  assert.equal(knownAfterWidget.pendingKdniaoAttemptAtMs, undefined, "widget MUST NOT burn pendingKdniaoAttemptAtMs lease");
 
   // 2) Next Shortcut / App open after manual provider cooldown (12m later, past 10m Picker cooldown):
-  //    Because widget left no terminal/cooldown scar on carrier recognition, Shortcut invokes paid classify and resolves!
+  //    Shortcut keeps default allowPaidCarrierRecognition: true & allowKdniao: true!
   clock += 12 * 60_000;
   await enrichPendingCloudShipments(undefined, {
     budgetMs: 8_000,
     backgroundHostSafe: true,
   });
   assert.equal(paidClassifyCalls, 1, "Shortcut supplement invokes paid carrier recognition when free detection cannot match");
-  assert.ok(onlineQueryCalls >= 0);
-  const afterShortcut = loadState(clock).shipments.find((s) => s.identity.id === pendingCloudShipment.identity.id)!;
-  assert.equal(afterShortcut.identity.courierCode, "STO", "Shortcut resolves built-in carrier via paid classify");
+  assert.equal(v6OnlineCalls, 4, "Shortcut runs free Online for both pending parcels");
+  assert.equal(kdniaoCalls, 1, "Shortcut invokes paid Kdniao fallback once for unresolved known-carrier cloud parcel");
+  const afterShortcutUnknown = loadState(clock).shipments.find((s) => s.identity.id === pendingUnknownCarrier.identity.id)!;
+  assert.equal(afterShortcutUnknown.identity.courierCode, "STO", "Shortcut resolves built-in carrier via paid classify");
+  const afterShortcutKnown = loadState(clock).shipments.find((s) => s.identity.id === pendingKnownCarrier.identity.id)!;
+  assert.ok((afterShortcutKnown.pendingKdniaoAttemptAtMs ?? 0) > 0, "Shortcut records durable 1-shot pendingKdniaoAttemptAtMs");
+  assert.equal(afterShortcutKnown.timeline.latestDetail, "【上海市】快递鸟兜底轨迹已发车");
 });
 
-test("4.1 #5 (Popup A4): PDD cloud pull runs BEFORE per-item enrichment with restored >=4s gate and 8s budget", async () => {
+test("4.1 #5 (Popup 3 A4): PDD cloud pull runs BEFORE per-item enrichment with restored >=4s gate and 8s budget", async () => {
   clock = parseProviderTime("2026-12-02 19:00:00")!;
   memory.clear();
   setDiagnosticsEnabled(false);

@@ -118,15 +118,16 @@ public final class ColorMath {
     }
 
     /**
-     * Owner 2026-12-02 (I19-2): when a meal brand's clamped button fill has insufficient contrast
-     * and low chroma or perceptual distance against the rendered dark card surface, fall back to
+     * Owner 2026-12-03 (I19-2 / 3.14 / Popup 4 A2): shared across meal and express pickup cards.
+     * When a clamped button fill has insufficient contrast and low chroma or perceptual distance
+     * ({@code < 0.12}) against the rendered dark card surface, fall back to
      * {@link #NEUTRAL_CARD_CAPSULE_BACKGROUND} ({@code 0x29FFFFFF}) while keeping white ink.
      */
     public static boolean isCapsuleTooCloseToSurface(int clampedCapsuleArgb, int opaqueSurfaceArgb) {
         int capsule = opaque(clampedCapsuleArgb);
         int surface = opaque(opaqueSurfaceArgb);
         return (contrastRatio(capsule, surface) < 1.55 && oklabChroma(capsule) < 0.12)
-                || oklabDistance(capsule, surface) < 0.14;
+                || oklabDistance(capsule, surface) < 0.12;
     }
 
     public static int resolveCardCapsuleBackground(int rawButtonColor, int opaqueSurfaceArgb) {

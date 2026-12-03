@@ -4,10 +4,9 @@ import type { AccountBinding, AppState, BindingSource, RefreshSummary, Shipment,
 import { parcelToShipment, prepareAccountParcelCarrier, refreshAccountParcel } from "../account-sync";
 import type { AccountParcelDto } from "../account-parser";
 import { replayPendingShipmentNotifications } from "../notifications";
-import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, cainiaoTimelineMatchesStatus, displayWaybill, hasRealShipmentHeadline, isCainiaoV5AutomaticShipment, isHeadlinePlaceholder, isShunFengSourceShipment, detailEntryQueryReason, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection } from "../shipment-policy";
+import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, displayWaybill, firstCainiaoHeadlineMatchesStage, hasRealShipmentHeadline, isCainiaoV5AutomaticShipment, isHeadlinePlaceholder, isShunFengSourceShipment, detailEntryQueryReason, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection } from "../shipment-policy";
 import { bindingsForSource, commitTargetShipmentRefresh, loadState, privateHash, refreshValueFingerprint as shipmentEffectiveFingerprint } from "../storage";
-import { isAccountUpdateSummary, isNonEventDetail, latestTimelineTrackSemantic, listHeadline, sortShipments, timedTracks } from "../status";
-import { TIMELINE_SLOT } from "../timeline-slot";
+import { sortShipments, timedTracks } from "../status";
 import { recordRefreshProviderResult, refreshProviderDue, refreshProviderCooldownDetails } from "../refresh-runtime-state";
 import { requestWidgetReload } from "../widgets";
 import { loadAlignmentRecords, parseAlignmentAttempt, rowLedgerKey, saveAlignmentRecords, type AlignmentAttempt } from "../row-ledger";
@@ -152,7 +151,7 @@ function fillsFirstCainiaoHeadline(previous: Shipment, candidate: Shipment, answ
   if (hasRealShipmentHeadline(previous)) return false;
   if (previous.timeline.semantic === "CANCELLED") return false;
   if (!cainiaoHasRealIncomingTracks(answer)) return false;
-  return hasRealShipmentHeadline(candidate);
+  return hasRealShipmentHeadline(candidate) && firstCainiaoHeadlineMatchesStage(candidate);
 }
 
 export async function refreshHomeAccountShipment(

@@ -179,6 +179,7 @@ export async function refreshShipmentEnrichment(
         currentState, source, flowId, commit, job, deadlineAtMs, forceManualRefresh,
         controller.signal, runtimeOverrides.queryManualForSource || queryManualForSource,
         recognitionBudget, backgroundHostSafe, onWorkStarted,
+        runtimeOverrides.allowKdniao !== false,
       );
       if (job.backgroundAlignment) {
         currentSnapshot = loadStateSnapshot(Date.now(), currentSnapshot);

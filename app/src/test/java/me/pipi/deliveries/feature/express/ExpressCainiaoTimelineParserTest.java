@@ -226,9 +226,18 @@ public class ExpressCainiaoTimelineParserTest {
         assertEquals("Other parcel's remembered Cainiao brandCode stays intact",
                 "JT", ExpressCainiaoTimelineParser.rememberedBrandCode(app, surviveTarget));
 
-        // Reuse cleanup via forgetBrandCode & clearAllData:
-        repo.clearAllData();
-        assertEquals("clearAllData clears all remembered Cainiao brandCodes",
+        // 6.7 line 276: repeated in-memory cache hits within 5m must NOT rewrite SharedPreferences!
+        android.content.SharedPreferences brandPrefs =
+                app.getSharedPreferences("pipi_cainiao_brand_v1", Context.MODE_PRIVATE);
+        java.util.Map<String, ?> snapshotBeforeHits = new java.util.HashMap<>(brandPrefs.getAll());
+        assertEquals("JT", ExpressCainiaoTimelineParser.rememberedBrandCode(app, surviveTarget));
+        assertEquals("JT", ExpressCainiaoTimelineParser.rememberedBrandCode(app, surviveTarget));
+        assertEquals("In-memory cache hits within 5m must not rewrite SharedPreferences",
+                snapshotBeforeHits, brandPrefs.getAll());
+
+        // Clear all remembered brandCodes via ExpressCainiaoTimelineParser (6.7 line 272):
+        ExpressCainiaoTimelineParser.clearAllRememberedBrandCodes(app);
+        assertEquals("clearAllRememberedBrandCodes clears all remembered Cainiao brandCodes",
                 "", ExpressCainiaoTimelineParser.rememberedBrandCode(app, surviveTarget));
     }
 

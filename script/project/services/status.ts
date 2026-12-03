@@ -1280,6 +1280,7 @@ export function headlineTrack<Track>(
 }
 
 export function listHeadline(timeline: TimelinePackage, tracksOnly = false): { detail: string; timeText: string } | null {
+  if (!tracksOnly && timeline.headlineDisplay?.provider === "suppressed") return null;
   const usable = (detail: string) => typeof detail === "string" && Boolean(detail.trim()) &&
     !isNonEventDetail(detail) && !isAccountUpdateSummary(detail);
   if (!tracksOnly && usable(timeline.latestDetail)) {
@@ -2092,6 +2093,54 @@ function signedAt(shipment: Shipment, now: number): number {
   return validLifecycleTime(shipment.settledAtMs, now) || terminalEvidenceAtMs(shipment, now);
 }
 
+const STATE_TITLE_PLACEHOLDERS = new Set<string>([
+  "取消", "已取消",
+  "问题件", "异常件", "异常", "运输异常",
+  "已下单",
+  "已发货",
+  "揽件", "已揽件", "已揽收",
+  "在途", "运输中",
+  "派件", "派送中",
+  "待取", "待取件", "代取件", "待领取",
+  "签收", "已签收",
+]);
+
+/** A list headline must be a real logistics event, never empty, an update reminder, or a bare state title. */
+export function isHeadlinePlaceholder(detail: string, semantic?: StatusSemantic): boolean {
+  const clean = String(detail || "").replace(/\s+/g, "");
+  if (!clean || isNonEventDetail(clean) || isAccountUpdateSummary(clean)) return true;
+  if (semantic && clean === statusLabel(semantic).replace(/\s+/g, "")) return true;
+  return statusRuleSemantic("structuredDescriptions", clean) !== null || STATE_TITLE_PLACEHOLDERS.has(clean);
+}
+
+const FIRST_HEADLINE_ALIGNMENT_MS = 5 * 60_000;
+
+function firstTimeLaggingHeadlineStatusAtMs(
+  shipment: Shipment,
+  displayedAtMs: number,
+  now: number,
+): number {
+  if (!(displayedAtMs > 0)) return 0;
+  if (
+    shipment.identity.manuallyAdded ||
+    shipment.identity.bindingSource !== "interface5" ||
+    String(shipment.identity.sourceProvider || "").trim().toLowerCase() !== "cainiao"
+  ) {
+    return 0;
+  }
+  const src = shipment.sourceTimeline;
+  const statusAtMs = validLifecycleTime(src?.statusEventAtMs, now);
+  if (!(statusAtMs > 0) || !(displayedAtMs < statusAtMs - FIRST_HEADLINE_ALIGNMENT_MS)) {
+    return 0;
+  }
+  if (!src || !isHeadlinePlaceholder(src.latestDetail, src.semantic)) return 0;
+  if (isHeadlinePlaceholder(shipment.timeline.latestDetail, shipment.timeline.semantic)) return 0;
+  const srcHasRealTrack = timedTracks(src.tracks).some(
+    (track) => !isHeadlinePlaceholder(track.detail, src.semantic),
+  );
+  return srcHasRealTrack ? 0 : statusAtMs;
+}
+
 /**
  * Local completion is only a fallback when the displayed logistics date is unavailable.
  *
@@ -2105,8 +2154,12 @@ export function signedRetentionAtMs(shipment: Shipment, now = Date.now()): numbe
     return validLifecycleTime(shipment.timeline.statusEventAtMs, now) || signedAt(shipment, now) ||
       validLifecycleTime(shipment.timeline.successAtMs, now);
   }
-  return validLifecycleTime(parseListEventTime(shipment.timeline.latestTimeText), now) ||
-    signedAt(shipment, now);
+  const displayedAt = validLifecycleTime(parseListEventTime(shipment.timeline.latestTimeText), now);
+  const statusAnchorAt = firstTimeLaggingHeadlineStatusAtMs(shipment, displayedAt, now);
+  if (statusAnchorAt > 0) {
+    return statusAnchorAt;
+  }
+  return displayedAt || signedAt(shipment, now);
 }
 
 export function isHiddenSignedShipment(shipment: Shipment, now = Date.now()): boolean {

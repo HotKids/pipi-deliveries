@@ -88,6 +88,82 @@ public final class ExpressStatusNormalizer {
         return StatusSemantic.fromStored("", value) != StatusSemantic.UNKNOWN;
     }
 
+    public static int stageRank(StatusSemantic semantic) {
+        if (semantic == null) return 0;
+        switch (semantic) {
+            case ORDERED: return 1;
+            case SHIPPED: return 2;
+            case PICKED: return 3;
+            case TRANSIT: return 4;
+            case DELIVERY: return 5;
+            case WAITING_PICKUP: return 6;
+            case DANGER: return 7;
+            case COMPLETED: return 8;
+            case CANCELLED: return 9;
+            case UNKNOWN:
+            default: return 0;
+        }
+    }
+
+    public static boolean headlineStageAtLeastStatus(
+            StatusSemantic nodeSemantic, StatusSemantic rowStatus) {
+        if (rowStatus == null || rowStatus == StatusSemantic.UNKNOWN) return true;
+        if (rowStatus == StatusSemantic.CANCELLED) return nodeSemantic == StatusSemantic.CANCELLED;
+        if (nodeSemantic == null || nodeSemantic == StatusSemantic.CANCELLED) return false;
+        return stageRank(nodeSemantic) >= stageRank(rowStatus);
+    }
+
+    public static StatusSemantic resolveFirstHeadlineTrackStage(
+            ExpressTimeline.Track track, ExpressQueryResult packet) {
+        return resolveFirstHeadlineTrackStage(track, packet, 0L, StatusSemantic.UNKNOWN);
+    }
+
+    public static StatusSemantic resolveFirstHeadlineTrackStage(
+            ExpressTimeline.Track track, ExpressQueryResult packet,
+            long statusAtMs, StatusSemantic rowStatus) {
+        if (track != null && track.semantic != null && track.semantic != StatusSemantic.UNKNOWN) {
+            return track.semantic;
+        }
+        StatusSemantic prose = inferFirstHeadlineProseStage(track == null ? "" : track.detail);
+        if (prose != StatusSemantic.UNKNOWN) return prose;
+        long trackAt = track == null ? 0L : ExpressTimeline.parseTime(track.time);
+        if (statusAtMs > 0L && trackAt > 0L && Math.abs(trackAt - statusAtMs) <= 5L * 60_000L
+                && rowStatus != null && rowStatus != StatusSemantic.UNKNOWN) {
+            return rowStatus;
+        }
+        if (packet != null && packet.semantic != null && packet.semantic != StatusSemantic.UNKNOWN
+                && track != null) {
+            long newestAt = 0L;
+            for (ExpressTimeline.Track item : ExpressTimeline.parse(
+                    packet.tracksJson, packet.latestTime, packet.latestDetail)) {
+                long at = ExpressTimeline.parseTime(item.time);
+                if (at > newestAt) newestAt = at;
+            }
+            if (trackAt > 0L && trackAt == newestAt) {
+                return packet.semantic;
+            }
+        }
+        return StatusSemantic.UNKNOWN;
+    }
+
+    private static StatusSemantic inferFirstHeadlineProseStage(String detail) {
+        StatusSemantic base = inferAccountOrderEvent(detail);
+        if (base != StatusSemantic.UNKNOWN) return base;
+        String value = WHITESPACE.matcher(clean(detail)).replaceAll("");
+        if (value.isEmpty()) return StatusSemantic.UNKNOWN;
+        if (containsAny(value, "问题件", "异常件", "运输异常")) return StatusSemantic.DANGER;
+        if (containsAny(value, "派件")) return StatusSemantic.DELIVERY;
+        if (containsAny(value, "正发往", "发往")
+                || (value.contains("离开") && containsAny(value, "中心", "集散", "分拨"))) {
+            return StatusSemantic.TRANSIT;
+        }
+        if (!containsAny(value, "等待揽收", "待揽收", "未揽收")
+                && containsAny(value, "揽收", "揽件", "已收件", "收取快件")) {
+            return StatusSemantic.PICKED;
+        }
+        return StatusSemantic.UNKNOWN;
+    }
+
     /**
      * Last-resort state recovery for account orders whose list record exposes only an order id.
      * This is deliberately scoped to that source; ordinary carrier prose never owns app state.

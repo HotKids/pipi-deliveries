@@ -3,7 +3,12 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  ESTIMATE_AFTER_DISQUALIFIER_PATTERN,
+  ESTIMATE_BEFORE_DISQUALIFIER_PATTERN,
+  ESTIMATE_FORECAST_CAPTURE_PATTERN,
+  MAX_ESTIMATE_LENGTH,
   displayDeliveryEstimate,
+  jsForecastMatchesFunction,
   normalizeParcelDeliveryEstimate,
 } from "../services/platform-parcel-data";
 
@@ -26,8 +31,8 @@ function chinaNoonMs(dateText: string): number {
   return parsed;
 }
 
-test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1 + I15-1 + I15-2 + §3 #6 + §3 #7 + N-4 + N-5 + N-20 + 4.9 + E-1 + E-2: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 65 shared parity cases", () => {
-  assert.equal(fixture.cases.length, 65);
+test("§6.1 + I10-7 + §6.11 + B11-5 + B12-3 + I12-6 + M13-1 + I15-1 + I15-2 + §3 #6 + §3 #7 + N-4 + N-5 + N-20 + 4.9 + E-1 + E-2 + 2026-12-03 §3.7: displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 72 shared parity cases", () => {
+  assert.equal(fixture.cases.length, 72);
   // I-9 architectural boundary: displayDeliveryEstimate() formats stored canonical 预计...送达[。]? values;
   // raw provider track prose with leading station context, multi-sentence 。/\n separators, or trailing
   // service/caveat suffixes after 送达 must first pass through normalizeParcelDeliveryEstimate(), and
@@ -213,4 +218,65 @@ test("I10-7 + §6.1 + B11-5: day-count ranges return empty string while slash M/
     displayDeliveryEstimate("预计3-5日送达，最晚12-1日送达", chinaNoonMs("2026-11-25"), chinaNoonMs("2026-11-25")),
     "预计 3-5 日送达，最晚 12-1 日送达",
   );
+});
+
+test("2026-12-03 §3.7 + §6.7 (I-9 & E-3): same-clause trailing suffix narrowing, 120-char display cap, and generated web forecast helper", () => {
+  const nov30 = chinaNoonMs("2026-11-30");
+
+  // 2026-12-03 §3.7: Comma-separated conditional suffix remains accepted, ASCII (如遇...) is accepted,
+  // while negative markers inside allowed prefixes or any unapproved same-clause suffix are rejected.
+  assert.equal(
+    normalizeParcelDeliveryEstimate("预计 12 月 4 日送达，若未送达请联系客服", nov30),
+    "预计 12 月 4 日送达",
+  );
+  assert.equal(
+    normalizeParcelDeliveryEstimate("预计 12 月 3 日送达(如遇节假日顺延)", nov30), // cjk-spacing-raw
+    "预计 12 月 3 日送达",
+  );
+  for (const rejected of [
+    "预计明天送达因天气原因无法按时送达",
+    "预计明天送达的订单现已取消",
+    "预计明天送达若未送达请联系客服",
+    "预计明天送达 若未送达请联系客服",
+    "预计明天送达 如有延误另行通知",
+    "预计明天送达 如遇暴雨无法按时送达",
+    "预计明天送达 如有疑问若未送达请联系客服",
+  ]) {
+    assert.equal(normalizeParcelDeliveryEstimate(rejected, nov30), "", `normalize ${rejected}`);
+    assert.equal(displayDeliveryEstimate(rejected, nov30, nov30), "", `display ${rejected}`);
+  }
+
+  // I-9 (§6.7 line 273): ~95-char valid compound forecast normalized by normalizeParcelDeliveryEstimate
+  // is within MAX_ESTIMATE_LENGTH (120) and is never silently hidden by displayDeliveryEstimate.
+  assert.equal(MAX_ESTIMATE_LENGTH, 120);
+  const longCompoundRaw =
+    "预计 2026 年 12 月 05 日（周六）上午 9 点至晚上 9 点前后送达，最晚 2026 年 12 月 06 日（周日）下午 6 点至晚上 9 点半之前为您派件准时送达";
+  assert.ok(longCompoundRaw.length > 80 && longCompoundRaw.length <= MAX_ESTIMATE_LENGTH, `len=${longCompoundRaw.length}`);
+  const normalizedLong = normalizeParcelDeliveryEstimate(longCompoundRaw, nov30);
+  assert.equal(normalizedLong, longCompoundRaw);
+  assert.equal(displayDeliveryEstimate(normalizedLong, nov30, nov30), longCompoundRaw);
+
+  // E-3 (§6.7 line 274): platform-web-parcels.ts embeds jsForecastMatchesFunction() generated from shared constants
+  // and produces identical normalized results across all 72 shared parity cases.
+  const webParcelsSource = readFileSync(
+    new URL("../services/platform-web-parcels.ts", import.meta.url),
+    "utf8",
+  );
+  assert.ok(webParcelsSource.includes('jsForecastMatchesFunction("extractForecastMatches")'));
+  const helperCode = jsForecastMatchesFunction("extractForecastMatches");
+  assert.ok(helperCode.includes(JSON.stringify(ESTIMATE_FORECAST_CAPTURE_PATTERN)));
+  assert.ok(helperCode.includes(JSON.stringify(ESTIMATE_BEFORE_DISQUALIFIER_PATTERN)));
+  assert.ok(helperCode.includes(JSON.stringify(ESTIMATE_AFTER_DISQUALIFIER_PATTERN)));
+  const runExtract = new Function(`${helperCode}; return extractForecastMatches;`)() as (s: string) => string[];
+  for (const entry of fixture.cases) {
+    const observedAt = chinaNoonMs(entry.observedDate);
+    const now = chinaNoonMs(entry.nowDate);
+    const candidates = runExtract(entry.raw);
+    const projected = normalizeParcelDeliveryEstimate(candidates.join("，"), observedAt);
+    assert.equal(
+      projected ? displayDeliveryEstimate(projected, observedAt, now) : "",
+      entry.expectedDynamic,
+      `web JS extract -> normalize+display parity on ${entry.id}`,
+    );
+  }
 });

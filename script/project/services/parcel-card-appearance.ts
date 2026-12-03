@@ -109,9 +109,20 @@ function parseRgb(hex: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed >= 0 && parsed <= WHITE ? parsed : fallback;
 }
 
-function resolveMealCapsule(brandCapsule: ColorStringHex, opaqueSurfaceArgb: number): ColorStringHex | typeof NEUTRAL_CAPSULE {
+export function resolveCardCapsule(brandCapsule: ColorStringHex, opaqueSurfaceArgb: number): ColorStringHex | typeof NEUTRAL_CAPSULE {
   const clampedArgb = 0xff000000 + parseRgb(brandCapsule, 0);
   return isCapsuleTooCloseToSurface(clampedArgb, opaqueSurfaceArgb) ? NEUTRAL_CAPSULE : brandCapsule;
+}
+
+function expressBrandCapsule(brand: number): ColorStringHex {
+  let capsule = brand;
+  const brightness = Math.max(brand >> 16, brand >> 8 & 255, brand & 255);
+  if (Math.round(brightness / 255 * 100) > 95) {
+    for (let step = 1; step <= 100 && contrast(WHITE, capsule) < 3; step++) {
+      capsule = blendStatusColor(brand, 0, step * 0.01);
+    }
+  }
+  return asColor(capsule);
 }
 
 // Pipi's ExpressPickupCardPresentation.Palette uses the logo on the button and
@@ -125,11 +136,18 @@ export function pickupCardPalette(card: ParcelActivityContent) {
       gradient: [meal.gradientStartColor as ColorStringHex, meal.gradientEndColor as ColorStringHex] as const,
       code: meal.codeColor as ColorStringHex,
       brandCapsule,
-      capsule: resolveMealCapsule(brandCapsule, surfaceArgb),
+      capsule: resolveCardCapsule(brandCapsule, surfaceArgb),
       capsuleForeground: "#FFFFFF" as ColorStringHex,
     };
   }
-  return { ...parcelCardPalette(parcelCardArtwork(card).accent), capsuleForeground: "white" as const };
+  const accent = parcelCardArtwork(card).accent;
+  const base = parcelCardPalette(accent);
+  const brandCapsule = accent ? expressBrandCapsule(Number.parseInt(accent.slice(1), 16)) : undefined;
+  return {
+    ...base,
+    ...(brandCapsule ? { brandCapsule } : {}),
+    capsuleForeground: "white" as const,
+  };
 }
 
 export function pickupCardAppearance(palette: ReturnType<typeof pickupCardPalette>, style?: ParcelLockScreenStyle) {
@@ -141,17 +159,17 @@ export function pickupCardAppearance(palette: ReturnType<typeof pickupCardPalett
   const ink = light ? "#111111" : "#ffffff";
   const brandCode = palette.code === "white" ? WHITE : Number.parseInt(palette.code.slice(1), 16);
   const brandCapsule = "brandCapsule" in palette ? palette.brandCapsule : undefined;
-  const mealSurfaceCapsule = brandCapsule ? resolveMealCapsule(brandCapsule, 0xff000000 + background) : undefined;
+  const surfaceCapsule = brandCapsule ? resolveCardCapsule(brandCapsule, 0xff000000 + background) : undefined;
   return {
     ...palette,
     ...(light ? { titleColor: ink, locationColor: "#57575b", dotColor: "rgba(17,17,17,0.18)" } as const
       : PICKUP_CARD_FOREGROUND),
     background: asColor(background),
     code: contrast(brandCode, background) >= 3 ? palette.code : ink,
-    ...(mealSurfaceCapsule !== undefined
-      ? (light && mealSurfaceCapsule === NEUTRAL_CAPSULE
+    ...(surfaceCapsule !== undefined
+      ? (light && surfaceCapsule === NEUTRAL_CAPSULE
         ? { capsule: "rgba(0,0,0,0.10)", capsuleForeground: ink } as const
-        : { capsule: mealSurfaceCapsule, capsuleForeground: "#FFFFFF" as ColorStringHex })
+        : { capsule: surfaceCapsule, capsuleForeground: palette.capsuleForeground })
       : light && palette.capsule === NEUTRAL_CAPSULE
         ? { capsule: "rgba(0,0,0,0.10)", capsuleForeground: ink } as const
         : {}),
@@ -167,13 +185,7 @@ export function parcelCardPalette(accent?: string) {
   for (let step = 1; step <= 20 && contrast(code, right) < 3; step++) {
     code = blendStatusColor(brand, WHITE, step * 0.05);
   }
-  let capsule = brand;
-  const brightness = Math.max(brand >> 16, brand >> 8 & 255, brand & 255);
-  if (Math.round(brightness / 255 * 100) > 95) {
-    for (let step = 1; step <= 100 && contrast(WHITE, capsule) < 3; step++) {
-      capsule = blendStatusColor(brand, 0, step * 0.01);
-    }
-  }
+  const brandCapsule = expressBrandCapsule(brand);
   return { gradient: [asColor(blendStatusColor(LEFT, brand, OVERLAY)), asColor(right)],
-    code: asColor(code), capsule: asColor(capsule) };
+    code: asColor(code), capsule: resolveCardCapsule(brandCapsule, 0xff000000 + right) };
 }

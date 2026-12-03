@@ -36,7 +36,7 @@ const pickup = { brand: "Synthetic", pickupCode: "0123", productName: null, merc
 const result = { pickup, express: null, train: null, flight: null, movie: null };
 const extraction = JSON.stringify(result);
 assert.deepEqual(parseRecognitionResult(extraction), { family: "pickup", fields: pickup });
-// I-10 / Popup 2 A2: brandContext is wired in the pickup schema and optional in json_object responses.
+// I-10 / Popup 3 A2: brandContext is wired in the pickup schema and optional in json_object responses.
 const pickupWithContext = { ...pickup, brandContext: "喜茶GO\n订单详情" };
 assert.deepEqual(
   parseRecognitionResult(JSON.stringify({ ...result, pickup: pickupWithContext })),

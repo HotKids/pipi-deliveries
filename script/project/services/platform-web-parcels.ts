@@ -6,7 +6,7 @@ import {
   type PlatformSession, type WebPlatform,
 } from "./platform-accounts";
 import {
-  deliveryForecast, normalizeParcelDeliveryEstimate, objectList, pddParcelDetailPath, productTitle, uniqueDeliveryForecast,
+  deliveryForecast, jsForecastMatchesFunction, normalizeParcelDeliveryEstimate, objectList, pddParcelDetailPath, productTitle, uniqueDeliveryForecast,
   type PddTrace, type PlatformParcel,
 } from "./platform-parcel-data";
 import { deliveryEstimateApplies, displayedPlatformFields } from "./platform-parcel-merge";
@@ -176,14 +176,10 @@ const CAPTURE_JD_FORECASTS = `(() => {
   function beforeRecommendations(raw) {
     return typeof raw === 'string' ? raw.split(recHeadingRe, 1)[0] : '';
   }
+  ${jsForecastMatchesFunction("extractForecastMatches")}
   function addEstimate(raw) {
     const clipped = beforeRecommendations(raw);
-    if (!clipped || !clipped.includes('预计') || !clipped.includes('送达')) return;
-    const badBeforeRe = /(?:(?:如|若|万一|超过|逾期|晚于|力争|争取|尽量|努力|原|(?:变更|改期|调整)前)\\s*$|(?:如|若|万一)\\s*(?:遇|未能|未按时|无法|不能|延误|延迟|受阻|超时|逾期)|(?:超过|逾期|晚于)|(?:无法|未能|不能|未按|没能|难以))/;
-    for (const item of clipped.matchAll(/预计(?:(?!预计)[^，,\\r\\n"<>。；;]){1,40}?(?:送达)?[，,]\\s*(?:最晚|最迟|最快|(?:(?:变更|改期|调整)后\\s*)?预计)(?![^，,\\r\\n"<>。；;]*(?:未送达|未到达|未抵达|无法|未能|不能|力争|争取|尽量|努力|\\d{5,}|\\d{3,4}-\\d{5,}))[^，,\\r\\n"<>。；;]{1,50}?送达|预计(?:(?!预计)[^，,\\r\\n"<>。；;]){1,70}?送达/g)) {
-      const pre = clipped.slice(0, item.index || 0).split(/[，,。；;\\r\\n]/).pop() || '';
-      if (badBeforeRe.test(pre)) continue;
-      const text = item[0].trim();
+    for (const text of extractForecastMatches(clipped)) {
       if (text && !output.includes(text) && output.length < 32) output.push(text);
     }
   }
@@ -372,13 +368,10 @@ function readJdParcel(order: string) {
       : (text.match(/我要催单\s*([\s\S]{4,160}?)\s*(?:\d+\s*件|国内承运人|承运人|运单号|$)/)?.[1] || '').trim();
     const codes = new Set(Array.from(text.matchAll(/(?:取件码|提货码|取货码|凭码|自提码)[:：\s]*([A-Za-z0-9-]{3,12})(?![A-Za-z0-9-])/g), item => item[1]));
     const estimates = new Set();
+    ` + jsForecastMatchesFunction("extractForecastMatches") + String.raw`
     const collectEstimates = raw => {
-      if (typeof raw !== 'string' || !raw) return;
-      const badBeforeRe = /(?:(?:如|若|万一|超过|逾期|晚于|力争|争取|尽量|努力|原|(?:变更|改期|调整)前)\s*$|(?:如|若|万一)\s*(?:遇|未能|未按时|无法|不能|延误|延迟|受阻|超时|逾期)|(?:超过|逾期|晚于)|(?:无法|未能|不能|未按|没能|难以))/;
-      for (const match of raw.matchAll(/预计(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?(?:送达)?[，,]\s*(?:最晚|最迟|最快|(?:(?:变更|改期|调整)后\s*)?预计)(?![^，,\r\n"<>。；;]*(?:未送达|未到达|未抵达|无法|未能|不能|力争|争取|尽量|努力|\d{5,}|\d{3,4}-\d{5,}))[^，,\r\n"<>。；;]{1,50}?送达|预计(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?送达/g)) {
-        const pre = raw.slice(0, match.index || 0).split(/[，,。；;\r\n]/).pop() || '';
-        if (badBeforeRe.test(pre)) continue;
-        estimates.add(match[0].trim());
+      for (const candidate of extractForecastMatches(raw)) {
+        estimates.add(candidate);
       }
     };
     if (Array.isArray(window.__pipiDeliveriesJdForecasts) &&

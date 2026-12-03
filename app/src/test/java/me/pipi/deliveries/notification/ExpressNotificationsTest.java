@@ -340,7 +340,7 @@ public final class ExpressNotificationsTest {
 
     @Test
     @Config(qualifiers = "notnight")
-    public void groupedNotificationsReconcileSummaryAndOmitChildColorOnlyOnSdk37Plus() {
+    public void nonSamsungSdk37GroupsWithColoredStatusWordDedicatedSummaryAndTapReconciliation() {
         Context context = RuntimeEnvironment.getApplication();
         Shadows.shadowOf((Application) context)
                 .grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
@@ -353,44 +353,114 @@ public final class ExpressNotificationsTest {
         ExpressItem second = new ExpressItem(102L, "", "SYNTHSTO0000102", "STO", "申通快递",
                 StatusSemantic.TRANSIT, StatusSemantic.TRANSIT.label,
                 "【杭州市】快件已发往上海转运中心", "2026-12-02 15:00:00", "[]", "", "INTERFACE5", "");
+        ExpressItem third = new ExpressItem(103L, "", "SYNTHZTO0000103", "ZTO", "中通快递",
+                StatusSemantic.WAITING_PICKUP, StatusSemantic.WAITING_PICKUP.label,
+                "包裹已放入丰巢智能柜，请及时领取", "2026-12-02 16:00:00", "[]", "", "INTERFACE5", "");
 
-        // 1) Single active ordinary notification (< 2): grouped with GROUP_ALERT_CHILDREN, keeps accent color on SDK 31, NO summary posted!
-        assertTrue(ExpressNotifications.post(context, first));
-        Notification n1 = Shadows.shadowOf(manager).getNotification(101);
-        org.junit.Assert.assertNotNull(n1);
-        assertEquals(ExpressNotifications.STATUS_GROUP_KEY, n1.getGroup());
-        assertEquals(Notification.GROUP_ALERT_CHILDREN, n1.getGroupAlertBehavior());
-        assertTrue("SDK < 37 keeps status accent color", n1.color != 0);
-        assertNull("Single active notification must not post group summary",
-                Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
-
-        // 2) Second active ordinary notification (>= 2): posts explicit GROUP_SUMMARY notification!
-        assertTrue(ExpressNotifications.post(context, second));
-        Notification summary = Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
-        org.junit.Assert.assertNotNull("2+ active notifications must reconcile STATUS_SUMMARY_ID", summary);
-        assertEquals(ExpressNotifications.STATUS_GROUP_KEY, summary.getGroup());
-        assertTrue((summary.flags & Notification.FLAG_GROUP_SUMMARY) != 0);
-        assertEquals(Notification.GROUP_ALERT_CHILDREN, summary.getGroupAlertBehavior());
-        assertEquals(0, summary.color);
-
-        // 3) Cancelling one child leaves < 2 active -> cancels STATUS_SUMMARY_ID!
-        ExpressNotifications.cancel(context, 101L);
-        assertNull("Summary must be cancelled once fewer than 2 children remain",
-                Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
-
-        // 4) On SDK >= 37, ordinary express notifications omit setColor(accent) so summary.color == child.color == 0!
         int savedSdk = android.os.Build.VERSION.SDK_INT;
         try {
+            // (b1) SDK 36 (non-Samsung): NO group, NO summary, plain String title, per-status builder.setColor(accent)!
+            org.robolectric.util.ReflectionHelpers.setStaticField(
+                    android.os.Build.VERSION.class, "SDK_INT", 36);
+            ExpressNotifications.setManufacturerOverrideForTest("Google");
+            assertTrue(ExpressNotifications.post(context, first));
+            assertTrue(ExpressNotifications.post(context, second));
+            Notification n1Sdk36 = Shadows.shadowOf(manager).getNotification(101);
+            org.junit.Assert.assertNotNull(n1Sdk36);
+            assertNull("SDK <= 36 must omit explicit status group", n1Sdk36.getGroup());
+            assertEquals(me.pipi.deliveries.feature.express.ExpressStatusColors.accent(context, first),
+                    n1Sdk36.color);
+            CharSequence sdk36Title = n1Sdk36.extras.getCharSequence(Notification.EXTRA_TITLE);
+            assertFalse("SDK <= 36 keeps plain title without ForegroundColorSpan",
+                    sdk36Title instanceof android.text.Spanned);
+            assertNull("SDK <= 36 must not post STATUS_SUMMARY_ID",
+                    Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+            assertNull("SDK <= 36 must not register CHANNEL_GROUP_SUMMARY",
+                    manager.getNotificationChannel(ExpressNotifications.CHANNEL_GROUP_SUMMARY));
+
+            // (b2) Samsung SDK 37 (e.g. Fold 8 / S26U): ALSO omits group & summary and keeps per-status color!
+            manager.cancelAll();
             org.robolectric.util.ReflectionHelpers.setStaticField(
                     android.os.Build.VERSION.class, "SDK_INT", 37);
+            ExpressNotifications.setManufacturerOverrideForTest("samsung");
+            assertTrue(ExpressNotifications.post(context, first));
+            assertTrue(ExpressNotifications.post(context, second));
+            Notification n1Samsung37 = Shadows.shadowOf(manager).getNotification(101);
+            org.junit.Assert.assertNotNull(n1Samsung37);
+            assertNull("Samsung SDK 37 must omit explicit status group", n1Samsung37.getGroup());
+            assertEquals(me.pipi.deliveries.feature.express.ExpressStatusColors.accent(context, first),
+                    n1Samsung37.color);
+            assertNull("Samsung SDK 37 must not post STATUS_SUMMARY_ID",
+                    Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+            assertNull("Samsung SDK 37 must not register CHANNEL_GROUP_SUMMARY",
+                    manager.getNotificationChannel(ExpressNotifications.CHANNEL_GROUP_SUMMARY));
+
+            // (a) Non-Samsung SDK 37: explicit group, dedicated silent summary channel, identical smallIcon,
+            //     color == 0 on summary & children, and ForegroundColorSpan(accent) on status word!
+            manager.cancelAll();
+            ExpressNotifications.setManufacturerOverrideForTest("Google");
             assertTrue(ExpressNotifications.post(context, first));
             Notification n1Sdk37 = Shadows.shadowOf(manager).getNotification(101);
             org.junit.Assert.assertNotNull(n1Sdk37);
-            assertEquals("SDK >= 37 omits setColor so LEFT_ICON_APPLICATOR keeps courier largeIcon on left",
-                    0, n1Sdk37.color);
-            org.junit.Assert.assertNotNull("Summary re-appears when 2nd child is re-posted on SDK 37",
+            assertEquals(ExpressNotifications.STATUS_GROUP_KEY, n1Sdk37.getGroup());
+            assertEquals(Notification.GROUP_ALERT_CHILDREN, n1Sdk37.getGroupAlertBehavior());
+            assertEquals(0, n1Sdk37.color);
+            assertNull("Single active notification must not post group summary",
                     Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+
+            CharSequence title1 = n1Sdk37.extras.getCharSequence(Notification.EXTRA_TITLE);
+            assertTrue("Non-Samsung SDK 37 title must be Spanned", title1 instanceof android.text.Spanned);
+            android.text.Spanned spanned1 = (android.text.Spanned) title1;
+            android.text.style.ForegroundColorSpan[] spans = spanned1.getSpans(
+                    0, spanned1.length(), android.text.style.ForegroundColorSpan.class);
+            assertEquals(1, spans.length);
+            assertEquals(me.pipi.deliveries.feature.express.ExpressStatusColors.accent(context, first),
+                    spans[0].getForegroundColor());
+            assertEquals("已揽件",
+                    spanned1.subSequence(spanned1.getSpanStart(spans[0]), spanned1.getSpanEnd(spans[0])).toString());
+
+            assertTrue(ExpressNotifications.post(context, second));
+            Notification n2Sdk37 = Shadows.shadowOf(manager).getNotification(102);
+            Notification summary = Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
+            org.junit.Assert.assertNotNull("2+ active notifications must post STATUS_SUMMARY_ID", summary);
+            assertEquals(ExpressNotifications.CHANNEL_GROUP_SUMMARY, summary.getChannelId());
+            android.app.NotificationChannel summaryChannel =
+                    manager.getNotificationChannel(ExpressNotifications.CHANNEL_GROUP_SUMMARY);
+            org.junit.Assert.assertNotNull(summaryChannel);
+            assertEquals(NotificationManager.IMPORTANCE_LOW, summaryChannel.getImportance());
+            assertNull(summaryChannel.getSound());
+            assertFalse(summaryChannel.shouldVibrate());
+            assertEquals(ExpressNotifications.STATUS_GROUP_KEY, summary.getGroup());
+            assertTrue((summary.flags & Notification.FLAG_GROUP_SUMMARY) != 0);
+            assertEquals(Notification.GROUP_ALERT_CHILDREN, summary.getGroupAlertBehavior());
+            assertEquals(0, summary.color);
+            assertEquals(0, n2Sdk37.color);
+            assertEquals(me.pipi.deliveries.R.drawable.ic_local_shipping, summary.getSmallIcon().getResId());
+            assertEquals(summary.getSmallIcon().getResId(), n1Sdk37.getSmallIcon().getResId());
+            assertEquals(summary.getSmallIcon().getResId(), n2Sdk37.getSmallIcon().getResId());
+
+            // (c) Tapping 1 of 3 keeps summary; tapping 1 of remaining 2 auto-cancels tapped child & cancels summary!
+            assertTrue(ExpressNotifications.post(context, third));
+            android.content.Intent tapThird = Shadows.shadowOf(
+                    Shadows.shadowOf(manager).getNotification(103).contentIntent).getSavedIntent();
+            assertEquals(103, tapThird.getIntExtra(
+                    ExpressNotifications.EXTRA_TAPPED_STATUS_NOTIFICATION_ID, 0));
+            ExpressNotifications.onNotificationActivityOpened(context, tapThird);
+            assertNull("Tapped child #103 must be cancelled", Shadows.shadowOf(manager).getNotification(103));
+            org.junit.Assert.assertNotNull("2 children still remain so summary stays active",
+                    Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+
+            android.content.Intent tapFirst = Shadows.shadowOf(n1Sdk37.contentIntent).getSavedIntent();
+            assertEquals(101, tapFirst.getIntExtra(
+                    ExpressNotifications.EXTRA_TAPPED_STATUS_NOTIFICATION_ID, 0));
+            ExpressNotifications.onNotificationActivityOpened(context, tapFirst);
+            assertNull("Tapped child #101 must be cancelled", Shadows.shadowOf(manager).getNotification(101));
+            assertNull("Summary must be cancelled once fewer than 2 children remain after tap",
+                    Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+            org.junit.Assert.assertNotNull("Untapped child #102 remains active",
+                    Shadows.shadowOf(manager).getNotification(102));
         } finally {
+            ExpressNotifications.setManufacturerOverrideForTest(null);
             org.robolectric.util.ReflectionHelpers.setStaticField(
                     android.os.Build.VERSION.class, "SDK_INT", savedSdk);
         }

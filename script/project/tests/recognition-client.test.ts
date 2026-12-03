@@ -67,6 +67,11 @@ function pending(): Handler {
 
 const PROMPT_URL = "https://pipiassistant.app/api/recognition/prompt";
 const prompt = "Synthetic extraction rules";
+// I-10 / Popup 3 A2 (2026-12-03 §6.4): recognitionRequest appends PICKUP_BRAND_CONTEXT_INSTRUCTION after the prompt.
+const PICKUP_BRAND_CONTEXT_INSTRUCTION = "For pickup, also include optional string|null field brandContext "
+  + "with visible brand, loyalty, mini-program, or redemption headings/cues belonging to this same pickup order "
+  + "when present outside brand/merchantName/productName; never include account, contact, phone, address, order number, "
+  + "or payment data; use null when none.";
 const promptPayload = (version = createHash("sha256").update(prompt).digest("hex")) =>
   JSON.stringify({ schemaVersion: 1, prompt, version });
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
@@ -172,7 +177,10 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
     assert.equal(init.headers["Accept-Encoding"], "identity");
     const sent = JSON.parse(init.body!);
     assert.equal(sent.contents[0].parts[0].inlineData.data, jpeg.toString("base64"));
-    assert.equal(sent.systemInstruction.parts[0].text.endsWith("\n\n" + prompt), true);
+    assert.equal(
+      sent.systemInstruction.parts[0].text.endsWith("\n\n" + prompt + "\n\n" + PICKUP_BRAND_CONTEXT_INSTRUCTION),
+      true,
+    );
     assert.deepEqual(sent.generationConfig.thinkingConfig, thinking ? { thinkingLevel: "low" } : undefined);
   }
   assert.equal(completed.level, "info");

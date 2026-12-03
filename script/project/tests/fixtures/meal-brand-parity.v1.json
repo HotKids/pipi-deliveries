@@ -288,14 +288,14 @@
       "expectedCategory": "tea"
     },
     {
-      "id": "model_filename_photo_jpg_falls_back_to_weak_jpg",
+      "id": "model_substring_photo_jpg_keeps_literal_name",
       "modelBrand": "photo.JPG",
       "code": "A2075",
       "product": "冰美式",
       "context": "订单详情\n取餐码\n备餐中",
-      "notes": "B-11 / P-16: Image filenames like photo.JPG are rejected as unlisted brand names by unlistedInvalidBrandRegex so they fall through to weak_brand_keywords (or structured_product_cue_words when a product cue is present).",
-      "expectedBrandId": "jpgcoffee",
-      "expectedBrandName": "JPG",
+      "notes": "2026-12-03 §3.8: Image filenames like photo.JPG are neither preserved as unlisted shop names nor matched at weak_brand_keywords, resolving to the product's generic category card.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
       "expectedCategory": "coffee"
     },
     {

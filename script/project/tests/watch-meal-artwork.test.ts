@@ -15,6 +15,7 @@ import {
   type ParcelLockScreenStyle,
 } from "../services/parcel-card-appearance";
 import { PARCEL_ACTIVITY_PREVIEW, parcelPickupShortCode, parcelPickupSubtitle, type ParcelActivityContent } from "../services/parcel-pickup";
+import { formatCjkSpacing } from "../services/cjk-spacing";
 import { rgbLuminance } from "../services/status";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -670,7 +671,225 @@ test("[L-3]: copyFileSync throwing specifically on -watch.png never blocks iPhon
   assert.equal(updateCalls, 1, "LiveActivity.update executes once even when copying -watch.png throws");
 });
 
-test("I-1 & I-2: Watch small card keeps 68pt cup / 58pt column, verifies 52×52 watch stickers, and proves 3 : 2 : 2 : 3 vertical whitespace bands", () => {
+type RenderedVNode = {
+  type: string;
+  props: Record<string, unknown>;
+  children: unknown[];
+};
+
+function findMatchingBrace(source: string, openBraceIndex: number): number {
+  let depth = 0;
+  let i = openBraceIndex;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (quote === "`" && source[i] === "$" && source[i + 1] === "{") {
+          i = findMatchingBrace(source, i + 1) + 1;
+          continue;
+        }
+        if (source[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      const nl = source.indexOf("\n", i + 2);
+      i = nl === -1 ? source.length : nl + 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      const end = source.indexOf("*/", i + 2);
+      i = end === -1 ? source.length : end + 2;
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  throw new Error(`Unclosed brace at ${openBraceIndex}`);
+}
+
+function lowerTsxJsx(source: string): string {
+  const parseElement = (start: number): { code: string; end: number } | null => {
+    if (source.startsWith("<>", start)) {
+      const children = parseChildren(start + 2, "");
+      return { code: `__h("Fragment", {}, ${children.items.join(", ")})`, end: children.end };
+    }
+    const tagMatch = /^<([A-Z][A-Za-z0-9]*)\b/.exec(source.slice(start));
+    if (!tagMatch) return null;
+    const tagName = tagMatch[1];
+    let i = start + tagMatch[0].length;
+    const propParts: string[] = [];
+    let currentObjEntries: string[] = [];
+    const flushObj = () => {
+      if (currentObjEntries.length > 0) {
+        propParts.push(`{ ${currentObjEntries.join(", ")} }`);
+        currentObjEntries = [];
+      }
+    };
+    while (i < source.length) {
+      while (i < source.length && /\s/.test(source[i])) i += 1;
+      if (source.startsWith("/>", i)) {
+        flushObj();
+        const propsExpr = propParts.length === 0 ? "{}" : propParts.length === 1 ? propParts[0] : `Object.assign({}, ${propParts.join(", ")})`;
+        return { code: `__h(${tagName}, ${propsExpr})`, end: i + 2 };
+      }
+      if (source[i] === ">") {
+        flushObj();
+        const propsExpr = propParts.length === 0 ? "{}" : propParts.length === 1 ? propParts[0] : `Object.assign({}, ${propParts.join(", ")})`;
+        const children = parseChildren(i + 1, tagName);
+        const childSuffix = children.items.length > 0 ? `, ${children.items.join(", ")}` : "";
+        return { code: `__h(${tagName}, ${propsExpr}${childSuffix})`, end: children.end };
+      }
+      if (source.startsWith("{...", i)) {
+        flushObj();
+        const close = findMatchingBrace(source, i);
+        propParts.push(lowerTsxJsx(source.slice(i + 4, close)));
+        i = close + 1;
+        continue;
+      }
+      const attrMatch = /^([A-Za-z_][A-Za-z0-9_]*)/.exec(source.slice(i));
+      if (!attrMatch) throw new Error(`Unexpected JSX attribute near: ${source.slice(i, i + 40)}`);
+      const attrName = attrMatch[1];
+      i += attrName.length;
+      if (source[i] === "=") {
+        i += 1;
+        if (source[i] === "{") {
+          const close = findMatchingBrace(source, i);
+          const expr = lowerTsxJsx(source.slice(i + 1, close));
+          currentObjEntries.push(`${attrName}: (${expr})`);
+          i = close + 1;
+        } else if (source[i] === '"' || source[i] === "'") {
+          const q = source[i];
+          let endQ = i + 1;
+          while (endQ < source.length && source[endQ] !== q) {
+            if (source[endQ] === "\\") endQ += 2;
+            else endQ += 1;
+          }
+          currentObjEntries.push(`${attrName}: ${source.slice(i, endQ + 1)}`);
+          i = endQ + 1;
+        } else {
+          throw new Error(`Unsupported JSX attribute value near: ${source.slice(i, i + 30)}`);
+        }
+      } else {
+        currentObjEntries.push(`${attrName}: true`);
+      }
+    }
+    throw new Error(`Unclosed JSX opening tag <${tagName}`);
+  };
+
+  const parseChildren = (start: number, expectedTag: string): { items: string[]; end: number } => {
+    const closeToken = expectedTag ? `</${expectedTag}>` : "</>";
+    const items: string[] = [];
+    let i = start;
+    let textStart = start;
+    const flushText = (endIdx: number) => {
+      const raw = source.slice(textStart, endIdx);
+      const trimmed = raw.replace(/^\s*\n\s*/g, "").replace(/\s*\n\s*$/g, "");
+      if (trimmed) items.push(JSON.stringify(trimmed));
+    };
+    while (i < source.length) {
+      if (source.startsWith(closeToken, i)) {
+        flushText(i);
+        return { items, end: i + closeToken.length };
+      }
+      if (source[i] === "{") {
+        flushText(i);
+        const close = findMatchingBrace(source, i);
+        const inner = source.slice(i + 1, close).trim();
+        if (inner && !/^\/\*[\s\S]*\*\/$/.test(inner)) {
+          items.push(`(${lowerTsxJsx(inner)})`);
+        }
+        i = close + 1;
+        textStart = i;
+        continue;
+      }
+      if (source[i] === "<" && (source.startsWith("<>", i) || /^<[A-Z]/.test(source.slice(i)))) {
+        flushText(i);
+        const childEl = parseElement(i);
+        if (!childEl) throw new Error(`Failed to parse child JSX at ${source.slice(i, i + 30)}`);
+        items.push(childEl.code);
+        i = childEl.end;
+        textStart = i;
+        continue;
+      }
+      i += 1;
+    }
+    throw new Error(`Missing closing tag ${closeToken}`);
+  };
+
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const q = ch;
+      let j = i + 1;
+      while (j < source.length) {
+        if (source[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (q === "`" && source[j] === "$" && source[j + 1] === "{") {
+          const close = findMatchingBrace(source, j + 1);
+          out += source.slice(i, j + 2) + lowerTsxJsx(source.slice(j + 2, close)) + "}";
+          i = close + 1;
+          j = i;
+          continue;
+        }
+        if (source[j] === q) {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      out += source.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      const nl = source.indexOf("\n", i + 2);
+      const end = nl === -1 ? source.length : nl + 1;
+      out += source.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      const endComment = source.indexOf("*/", i + 2);
+      const end = endComment === -1 ? source.length : endComment + 2;
+      out += source.slice(i, end);
+      i = end;
+      continue;
+    }
+    const prev = i > 0 ? source[i - 1] : "";
+    if (ch === "<" && !/[A-Za-z0-9_$]/.test(prev) && (source.startsWith("<>", i) || /^<[A-Z][A-Za-z0-9]*\b/.test(source.slice(i)))) {
+      const el = parseElement(i);
+      if (el) {
+        out += el.code;
+        i = el.end;
+        continue;
+      }
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+test("I-1 & I-2: Watch small card renders actual ParcelLiveActivityCard Smart Stack JSX tree with 68pt cup / 58pt column, 52×52 watch stickers, and 3 : 2 : 2 : 3 vertical whitespace props", () => {
   const mealAssetDir = new URL("../assets/meal-pickup/", import.meta.url);
   const files = readdirSync(mealAssetDir);
   const stickerFiles = files.filter(
@@ -688,71 +907,195 @@ test("I-1 & I-2: Watch small card keeps 68pt cup / 58pt column, verifies 52×52 
     assert.deepEqual([width, height], [52, 52], `${watchStickerName} must be exact 52×52`);
   }
 
+  // Compile and execute the REAL unmodified ParcelLiveActivityCard component JSX tree:
   const cardSource = readFileSync(new URL("../components/ParcelLiveActivityCard.tsx", import.meta.url), "utf8");
-  assert.match(cardSource, /const SMART_STACK_ART_COLUMN_WIDTH = 58;/, "keeps 58pt Watch left column width");
-  assert.match(cardSource, /const SMART_STACK_ART_WIDTH = 68;/, "keeps 68pt Watch cup width");
+  const bodySlice = cardSource.slice(cardSource.indexOf("export const PIPI_CARD = {")).replace(/^export /gm, "");
+  const loweredJsx = lowerTsxJsx(bodySlice);
+  const compiledJs = stripTypeScriptTypes(loweredJsx);
 
-  const constBlockStart = cardSource.indexOf("export const PIPI_CARD = {");
-  const helperEnd = cardSource.indexOf("export type ParcelLiveActivityCardProps");
-  const helperJs = stripTypeScriptTypes(cardSource.slice(constBlockStart, helperEnd).replace(/^export /gm, ""), {
-    mode: "transform",
+  const existingFiles = new Set<string>([
+    "/app-group/art/aod_static_coffee_xingbake_hot.png",
+    "/app-group/art/aod_static_coffee_xingbake_hot-watch.png",
+    "/app-group/art/xingbake.png",
+    "/app-group/art/xingbake-watch.png",
+  ]);
+  const h = (type: string, props: Record<string, unknown>, ...children: unknown[]): RenderedVNode => ({
+    type,
+    props: props ?? {},
+    children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false),
   });
-  const { PIPI_CARD, computeSmartStackVerticalBands } = Function(
+
+  const renderCard = Function(
+    "__h",
+    "Button",
+    "Circle",
+    "HStack",
+    "Image",
+    "Link",
+    "Rectangle",
+    "Spacer",
+    "Text",
+    "VStack",
+    "ZStack",
+    "MEAL_ARTWORK_TOKENS",
+    "PARCEL_LOCK_SCREEN_BOX",
+    "PICKUP_CARD_FOREGROUND",
+    "legibleCodeOnDark",
+    "parcelCardArtwork",
+    "pickupCardAppearance",
+    "pickupCardPalette",
+    "rgbLuminance",
+    "formatCjkSpacing",
+    "parcelPickupShortCode",
+    "parcelPickupSubtitle",
+    "Script",
+    "FileManager",
     "UIImage",
-    `${helperJs}\nreturn { PIPI_CARD, computeSmartStackVerticalBands };`,
-  )({ fromFile: () => null }) as {
-    PIPI_CARD: { artWidth: number; artHeight: number; dotDiameter: number };
-    computeSmartStackVerticalBands: (hasCjkPickupCode: boolean, cardHeight?: number) => {
-      cardHeight: number;
-      topMargin: number;
-      titleToDotsGap: number;
-      dotsToCodeGap: number;
-      bottomMargin: number;
-      rowGap: number;
-      dividerInkOffset: number;
-      textOffsetY: number;
-    };
+    "gradient",
+    `${compiledJs}\nreturn ParcelLiveActivityCard;`,
+  )(
+    h,
+    "Button",
+    "Circle",
+    "HStack",
+    "Image",
+    "Link",
+    "Rectangle",
+    "Spacer",
+    "Text",
+    "VStack",
+    "ZStack",
+    MEAL_ARTWORK_TOKENS,
+    PARCEL_LOCK_SCREEN_BOX,
+    PICKUP_CARD_FOREGROUND,
+    legibleCodeOnDark,
+    parcelCardArtwork,
+    pickupCardAppearance,
+    pickupCardPalette,
+    rgbLuminance,
+    formatCjkSpacing,
+    parcelPickupShortCode,
+    parcelPickupSubtitle,
+    { directory: "/bundle" },
+    { isFileSync: (p: string) => existingFiles.has(p) },
+    { fromFile: (p: string) => (existingFiles.has(p) ? { uiImage: p } : null) },
+    (_kind: string, spec: unknown) => spec,
+  ) as (props: {
+    data: ParcelActivityContent;
+    imageRoot: string;
+    width?: number;
+    lockScreen?: boolean;
+  }) => RenderedVNode;
+
+  const rawRules = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
+  const starbucksStyle = resolvePickupVisualStyle(rawRules, {
+    brandId: "xingbake",
+    productName: "太妃榛果拿铁",
+    evidenceText: "热",
+  });
+
+  const assertSmartStackTree = (
+    code: string,
+    codeMetrics: { lineHeight: number; topBlank: number; inkHeight: number; bottomBlank: number },
+    expectedTop: number,
+    expectedMid: number,
+  ) => {
+    const rootZStack = renderCard({
+      data: {
+        kind: "meal",
+        title: "太妃榛果拿铁",
+        location: "海岸城店",
+        code,
+        mealBrandId: "xingbake",
+        mealStyle: starbucksStyle,
+      },
+      imageRoot: "/app-group/art",
+      width: 365,
+      lockScreen: true,
+    });
+    assert.equal(rootZStack.type, "ZStack");
+    const bgProp = rootZStack.props.background as { alignment: string; content: RenderedVNode };
+    assert.equal(bgProp.alignment, "center");
+    const smartStack = bgProp.content;
+    assert.equal(smartStack.type, "HStack");
+    assert.equal(smartStack.props.spacing, 4.6);
+    assert.deepEqual(smartStack.props.padding, { trailing: 10 });
+
+    const [leftColumn, rightColumn] = smartStack.children as [RenderedVNode, RenderedVNode];
+    // 1) Left artwork column rendered props: 58pt column, 68pt x 79.56pt cup ZStack, -watch.png cup & 52x52 sticker
+    assert.equal(leftColumn.type, "Rectangle");
+    const leftFrame = leftColumn.props.frame as { width: number; height: number };
+    assert.equal(leftFrame.width, 58, "rendered Watch left column width is 58pt");
+    assert.ok(Math.abs(leftFrame.height - 79.56) < 1e-6, "rendered Watch card height is 79.56pt");
+    const cupZStack = (leftColumn.props.overlay as { alignment: string; content: RenderedVNode }).content;
+    assert.equal(cupZStack.type, "ZStack");
+    const cupFrame = cupZStack.props.frame as { width: number; height: number };
+    assert.equal(cupFrame.width, 68, "rendered Watch cup artwork width is 68pt");
+    assert.ok(Math.abs(cupFrame.height - 79.56) < 1e-6);
+    const [cupImage, stickerImage] = cupZStack.children as [RenderedVNode, RenderedVNode];
+    assert.equal(cupImage.type, "Image");
+    assert.equal(cupImage.props.filePath, "/app-group/art/aod_static_coffee_xingbake_hot-watch.png");
+    assert.equal(stickerImage.type, "Image");
+    assert.equal(stickerImage.props.filePath, "/app-group/art/xingbake-watch.png");
+
+    // 2) Right text column rendered props (`spacing: 0`, `offset.y`, title `Text`, divider `HStack`, code `Text`):
+    assert.equal(rightColumn.type, "VStack");
+    assert.equal(rightColumn.props.spacing, 0);
+    const textOffsetY = (rightColumn.props.offset as { x: number; y: number }).y;
+    const [titleNode, dividerNode, codeNode] = rightColumn.children as [RenderedVNode, RenderedVNode, RenderedVNode];
+    assert.equal(titleNode.type, "Text");
+    assert.equal(titleNode.props.font, 16);
+    assert.deepEqual(titleNode.children, ["太妃榛果拿铁"]);
+
+    assert.equal(dividerNode.type, "HStack");
+    const dividerFrame = dividerNode.props.frame as { minHeight: number; maxHeight: number };
+    assert.equal(dividerFrame.minHeight, dividerFrame.maxHeight);
+    const renderedRowGap = dividerFrame.minHeight;
+    const renderedDividerOffsetY = (dividerNode.props.offset as { x: number; y: number }).y;
+    const firstDotHolder = dividerNode.children[0] as RenderedVNode;
+    const firstCircle = firstDotHolder.children[0] as RenderedVNode;
+    assert.equal(firstCircle.type, "Circle");
+    const dotDiameter = (firstCircle.props.frame as { width: number; height: number }).height;
+    assert.equal(dotDiameter, 2.7);
+
+    assert.equal(codeNode.type, "Text");
+    assert.equal(codeNode.props.font, 29);
+    assert.deepEqual(codeNode.props.frame, { minHeight: 32, alignment: "leading" });
+    assert.deepEqual(codeNode.children, [code]);
+
+    // 3) Reconstruct the 4 optical whitespace bands strictly from the rendered component props:
+    const titleLineH = 22.4;
+    const titleTopBlank = 3.696;
+    const titleInk = 15.056;
+    const titleBotBlank = 3.648;
+    const cardHeight = leftFrame.height;
+    const vstackHeight = titleLineH + renderedRowGap + codeMetrics.lineHeight;
+    const vstackTop = (cardHeight - vstackHeight) / 2 + textOffsetY;
+    const topBand = vstackTop + titleTopBlank;
+    const upperGap = titleBotBlank + (renderedRowGap - dotDiameter) / 2 + renderedDividerOffsetY;
+    const lowerGap = (renderedRowGap - dotDiameter) / 2 - renderedDividerOffsetY + codeMetrics.topBlank;
+    const bottomBand = cardHeight - (vstackTop + vstackHeight) + codeMetrics.bottomBlank;
+
+    assert.ok(Math.abs(topBand - expectedTop) < 1e-3, `expected topBand ~${expectedTop}, got ${topBand}`);
+    assert.ok(Math.abs(upperGap - expectedMid) < 1e-3, `expected upperGap ~${expectedMid}, got ${upperGap}`);
+    assert.ok(Math.abs(lowerGap - expectedMid) < 1e-3, `expected lowerGap ~${expectedMid}, got ${lowerGap}`);
+    assert.ok(Math.abs(bottomBand - expectedTop) < 1e-3, `expected bottomBand ~${expectedTop}, got ${bottomBand}`);
+    assert.ok(Math.abs(topBand / 3 - upperGap / 2) < 1e-9);
+    assert.ok(Math.abs(upperGap - lowerGap) < 1e-9);
+    assert.ok(Math.abs(bottomBand / 3 - lowerGap / 2) < 1e-9);
+    assert.ok(Math.abs(topBand + titleInk + upperGap + dotDiameter + lowerGap + codeMetrics.inkHeight + bottomBand - cardHeight) < 1e-9);
   };
 
-  const asciiBands = computeSmartStackVerticalBands(false);
-  assert.ok(Math.abs(asciiBands.cardHeight - 79.56) < 1e-6);
-  // Prove exact 3 : 2 : 2 : 3 ratio on ASCII meal pickup codes (12.23pt : 8.16pt : 8.16pt : 12.23pt):
-  const asciiUnit = (asciiBands.topMargin + asciiBands.titleToDotsGap + asciiBands.dotsToCodeGap + asciiBands.bottomMargin) / 10;
-  assert.ok(Math.abs(asciiBands.topMargin - 3 * asciiUnit) < 1e-9);
-  assert.ok(Math.abs(asciiBands.titleToDotsGap - 2 * asciiUnit) < 1e-9);
-  assert.ok(Math.abs(asciiBands.dotsToCodeGap - 2 * asciiUnit) < 1e-9);
-  assert.ok(Math.abs(asciiBands.bottomMargin - 3 * asciiUnit) < 1e-9);
-  assert.ok(Math.abs(asciiBands.topMargin - 12.2328) < 1e-3);
-  assert.ok(Math.abs(asciiBands.titleToDotsGap - 8.1552) < 1e-3);
-  assert.ok(Math.abs(asciiBands.dotsToCodeGap - 8.1552) < 1e-3);
-  assert.ok(Math.abs(asciiBands.bottomMargin - 12.2328) < 1e-3);
-
-  // Also verify from independent geometry reconstruction (`cardHeight`, `vstackHeight`, `textOffsetY`, `rowGap`, `dividerInkOffset`):
-  const titleTopBlank = 3.696;
-  const titleInk = 15.056;
-  const titleBotBlank = 3.648;
-  const titleLineH = 22.4;
-  const asciiTopBlank = 7.307;
-  const asciiInk = 21.028;
-  const asciiBotBlank = 5.819;
-  const asciiLineH = 34.154;
-  const vstackTop = (asciiBands.cardHeight - (titleLineH + asciiBands.rowGap + asciiLineH)) / 2 + asciiBands.textOffsetY;
-  const actualTop = vstackTop + titleTopBlank;
-  const actualUpperGap = titleBotBlank + (asciiBands.rowGap - PIPI_CARD.dotDiameter) / 2 + asciiBands.dividerInkOffset;
-  const actualLowerGap = (asciiBands.rowGap - PIPI_CARD.dotDiameter) / 2 - asciiBands.dividerInkOffset + asciiTopBlank;
-  const actualBottom = asciiBands.cardHeight - (vstackTop + titleLineH + asciiBands.rowGap + asciiLineH) + asciiBotBlank;
-  assert.ok(Math.abs(actualTop / 3 - actualUpperGap / 2) < 1e-9);
-  assert.ok(Math.abs(actualUpperGap - actualLowerGap) < 1e-9);
-  assert.ok(Math.abs(actualBottom / 3 - actualLowerGap / 2) < 1e-9);
-  assert.ok(Math.abs(actualTop + titleInk + actualUpperGap + PIPI_CARD.dotDiameter + actualLowerGap + asciiInk + actualBottom - asciiBands.cardHeight) < 1e-9);
-
-  // Prove exact 3 : 2 : 2 : 3 ratio on CJK meal pickup codes too (10.39pt : 6.93pt : 6.93pt : 10.39pt):
-  const cjkBands = computeSmartStackVerticalBands(true);
-  const cjkUnit = (cjkBands.topMargin + cjkBands.titleToDotsGap + cjkBands.dotsToCodeGap + cjkBands.bottomMargin) / 10;
-  assert.ok(Math.abs(cjkBands.topMargin - 3 * cjkUnit) < 1e-9);
-  assert.ok(Math.abs(cjkBands.titleToDotsGap - 2 * cjkUnit) < 1e-9);
-  assert.ok(Math.abs(cjkBands.dotsToCodeGap - 2 * cjkUnit) < 1e-9);
-  assert.ok(Math.abs(cjkBands.bottomMargin - 3 * cjkUnit) < 1e-9);
-  assert.ok(Math.abs(cjkBands.topMargin - 10.3893) < 1e-3);
-  assert.ok(Math.abs(cjkBands.titleToDotsGap - 6.9262) < 1e-3);
+  assertSmartStackTree(
+    "A018",
+    { lineHeight: 34.154, topBlank: 7.307, inkHeight: 21.028, bottomBlank: 5.819 },
+    12.2328,
+    8.1552,
+  );
+  assertSmartStackTree(
+    "96.笑一个吧",
+    { lineHeight: 40.6, topBlank: 6.699, inkHeight: 27.173, bottomBlank: 6.728 },
+    10.3893,
+    6.9262,
+  );
 });

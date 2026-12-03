@@ -510,10 +510,11 @@ public final class ExpressRepository {
                 if (hiddenNoItemOrder(db, item, raw, sidecars, emptyOrderPages)) continue;
             }
             // 用户 2026-10-02 刷回前列表头条临时取状态所在包的最新节点: display only. Retention reads the time the list shows
-            // (用户 2026-09-16, the JD signed-headline exception included), so it reads the aligned headline too.
+            // (用户 2026-09-16, the JD signed-headline exception included), so it reads the aligned headline too;
+            // a first-time headline accepted from an older lagging v5_query never pulls back signed retention start (3.3).
             ExpressItem shown = align ? holdCainiaoAlignedBaseline(
                     db, raw, alignHeadlineToStatus(db, raw, item, sidecars, projection.headline, true, now), sidecars) : item;
-            if (ExpressVisibilityPolicy.isExpired(shown, now)) continue;
+            if (ExpressVisibilityPolicy.isExpired(retentionItemForShown(raw, shown), now)) continue;
             if (shown.headlineDisplay() == null) {
                 shown = shown.withHeadlineDisplay(ExpressTimeline.displayHeadline(shown));
             }
@@ -549,8 +550,22 @@ public final class ExpressRepository {
         if (!sameOwnerIdentity(raw, projected)) return projected;
         TimelineProjection projection = projectTimelineProjection(raw);
         VisibleProjectionSidecars sidecars = rowProjectionSidecars(db, raw);
-        return holdCainiaoAlignedBaseline(db, raw, alignHeadlineToStatus(
+        ExpressItem shown = holdCainiaoAlignedBaseline(db, raw, alignHeadlineToStatus(
                 db, raw, projection.item, sidecars, projection.headline), sidecars);
+        return retentionItemForShown(raw, shown);
+    }
+
+    private static ExpressItem retentionItemForShown(ExpressItem raw, ExpressItem shown) {
+        if (raw == null || shown == null || !isCainiaoV5Automatic(raw)) return shown;
+        if (!ExpressStatusNormalizer.isHeadlinePlaceholder(raw.latestDetail, raw.semantic)) return shown;
+        if (ExpressStatusNormalizer.isHeadlinePlaceholder(shown.latestDetail, shown.semantic)) return shown;
+        long shownHeadlineAt = ExpressSourcePolicy.parseEventTime(shown.latestTime);
+        long terminalStatusAt = shown.statusEventTime;
+        if (shownHeadlineAt > 0L && terminalStatusAt > 0L
+                && shownHeadlineAt < terminalStatusAt - STATUS_ALIGNMENT_MILLIS) {
+            return shown.withHeadline(shown.latestDetail, "").withSignedRetainedAt(terminalStatusAt);
+        }
+        return shown;
     }
 
     private static long displayedAt(ExpressItem item) {
@@ -4204,6 +4219,16 @@ public final class ExpressRepository {
                 // enters its durable incremental slot. CN keeps any valid timed response.
                 if (Kuaidi100TimelinePolicy.hasTimedTracking(result)
                         && (!TimelineSlot.JD_H5.equals(result.timelineProvider) || complete)) {
+                    if (cainiaoBefore != null && TimelineSlot.CN_H5.equals(result.timelineProvider)
+                            && ExpressStatusNormalizer.isHeadlinePlaceholder(
+                                    ExpressTimeline.displayHeadline(cainiaoBefore), cainiaoBefore.semantic)) {
+                        ExpressTimeline.Track newestH5Track = latestTimedTrack(result);
+                        if (newestH5Track == null || !ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                                ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(newestH5Track, result),
+                                cainiaoBefore.semantic)) {
+                            return false;
+                        }
+                    }
                     ManualTimelineAuthorityPolicy.Candidate merged = ManualTimelineAuthorityPolicy.mergeSameProvider(
                             manualTimelineCandidate(db, current, result.timelineProvider),
                             new ManualTimelineAuthorityPolicy.Candidate(result.timelineProvider,
@@ -5066,8 +5091,22 @@ public final class ExpressRepository {
                 cainiaoAlreadyAligned = !cainiaoHasTrajectoryGap(db, current, beforeSidecars);
                 ExpressItem unheldBefore = unheldAlignedItem(db, current, beforeSidecars);
                 long latestStatusAt = unheldBefore == null ? 0L : unheldBefore.statusEventTime;
+                StatusSemantic targetStatus = unheldBefore != null && unheldBefore.semantic != StatusSemantic.UNKNOWN
+                        ? unheldBefore.semantic
+                        : (cainiaoBefore == null ? current.semantic : cainiaoBefore.semantic);
                 if (Kuaidi100TimelinePolicy.hasRealTracking(cleanedQuery)) {
                     long incomingNewestAt = Kuaidi100TimelinePolicy.latestTimedEventMillis(cleanedQuery);
+                    if (!cainiaoHadRealHeadline && targetStatus != StatusSemantic.UNKNOWN) {
+                        ExpressTimeline.Track newestTrack = latestTimedTrack(cleanedQuery);
+                        boolean stageQualified = newestTrack != null
+                                && ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                                        ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
+                                                newestTrack, cleanedQuery, latestStatusAt, targetStatus),
+                                        targetStatus);
+                        if (!stageQualified) {
+                            return false;
+                        }
+                    }
                     if (cainiaoHadRealHeadline
                             && latestStatusAt > 0L && incomingNewestAt > 0L
                             && incomingNewestAt < latestStatusAt - STATUS_ALIGNMENT_MILLIS) {
@@ -6829,33 +6868,6 @@ public final class ExpressRepository {
         if (!deletedProjected.isEmpty()) {
             me.pipi.deliveries.feature.express.ExpressCainiaoTimelineParser.forgetBrandCode(context, deletedProjected);
         }
-        publishChange();
-    }
-
-    public synchronized void clearAllData() {
-        SQLiteDatabase db = database();
-        db.beginTransaction();
-        try {
-            db.delete(ExpressDatabase.EXPRESS_TABLE, null, null);
-            db.delete(ExpressDatabase.AUTOMATIC_OWNERSHIP_TABLE, null, null);
-            db.delete(ExpressDatabase.AUTOMATIC_OBSERVATION_TABLE, null, null);
-            db.delete(ExpressDatabase.ACCOUNT_V5_TIMELINE_TABLE, null, null);
-            db.delete(ExpressDatabase.ACCOUNT_V6_TIMELINE_TABLE, null, null);
-            db.delete(ExpressDatabase.KUAIDI100_TIMELINE_TABLE, null, null);
-            db.delete(ExpressDatabase.KUAIDI100_PENDING_TABLE, null, null);
-            db.delete(ExpressDatabase.OWNER_MANUAL_TIMELINE_TABLE, null, null);
-            db.delete(ExpressDatabase.OWNER_MANUAL_ROUTE_TABLE, null, null);
-            db.delete(ExpressDatabase.OWNER_MANUAL_RETRY_TABLE, null, null);
-            db.delete(ExpressDatabase.ROW_LEDGER_TABLE, null, null);
-            db.delete(ExpressDatabase.NOTIFICATION_OUTBOX_TABLE, null, null);
-            db.delete(ExpressDatabase.HELD_ORDER_PROJECTION_TABLE, null, null);
-            db.delete(ExpressDatabase.UNBOUND_ASSOCIATION_TABLE, null, null);
-            db.delete(ExpressDatabase.PHONE_TABLE, null, null);
-            db.setTransactionSuccessful();
-        } finally {
-            db.endTransaction();
-        }
-        me.pipi.deliveries.feature.express.ExpressCainiaoTimelineParser.clearAllRememberedBrandCodes(context);
         publishChange();
     }
 

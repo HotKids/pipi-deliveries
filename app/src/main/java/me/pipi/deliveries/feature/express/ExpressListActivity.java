@@ -264,6 +264,10 @@ public final class ExpressListActivity extends AppCompatActivity {
             swipeRefresh.postDelayed(pullRefreshHardTimeout, 60_000L);
         });
         requestNotificationPermission();
+        if (state == null) {
+            me.pipi.deliveries.notification.ExpressNotifications.onNotificationActivityOpened(
+                    this, getIntent());
+        }
         focusQueryIfRequested(getIntent());
         if (state != null && state.getBoolean(STATE_PHONE_TAIL_DIALOG, false)) {
             showPhoneTailDialog(
@@ -278,6 +282,8 @@ public final class ExpressListActivity extends AppCompatActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        me.pipi.deliveries.notification.ExpressNotifications.onNotificationActivityOpened(
+                this, intent);
         focusQueryIfRequested(intent);
     }
 
@@ -293,6 +299,8 @@ public final class ExpressListActivity extends AppCompatActivity {
     protected void onStart() {
         super.onStart();
         STARTED_HOMES.incrementAndGet();
+        me.pipi.deliveries.notification.ExpressNotifications.onNotificationActivityOpened(
+                this, getIntent());
         me.pipi.deliveries.notification.ExpressLiveNotifications.restoreOnForeground(this);
         ExpressRepository.get(this).requestPendingNotificationReplay();
         ExpressScheduler.requestForeground(this);

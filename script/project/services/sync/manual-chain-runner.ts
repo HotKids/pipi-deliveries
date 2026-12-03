@@ -264,6 +264,7 @@ async function fallbackPendingCloudPddShipment(input: {
   forceManualRefresh: boolean;
   moto: boolean;
   paid: boolean;
+  allowKdniao: boolean;
   signal: AbortSignal;
   runQuery: typeof queryManualForSource;
   primaryOutcome: Awaited<ReturnType<typeof queryManualForSource>>;
@@ -281,6 +282,7 @@ async function fallbackPendingCloudPddShipment(input: {
     forceManualRefresh,
     moto,
     paid,
+    allowKdniao,
     signal,
     runQuery,
     primaryOutcome,
@@ -315,7 +317,7 @@ async function fallbackPendingCloudPddShipment(input: {
   if (motoOutcome?.shipment && timedTracks(motoOutcome.shipment.timeline.tracks).length) {
     return { outcome: motoOutcome, reserved };
   }
-  if (deadlineExpired(taskDeadline)) return { outcome: primaryOutcome, reserved };
+  if (!allowKdniao || deadlineExpired(taskDeadline)) return { outcome: primaryOutcome, reserved };
   // AGENTS.md §9 (2026-10-23 "每票后台最多尝试一次，后续手动补查"): unresolved `pending` manual / cloud-imported
   // parcels spend at most one durable paid KDNiao attempt per parcel lifecycle across background / list-pull /
   // post-cloud-sync enrichment, reserved after ordinary KDNiao cooldown check and before paid network I/O.
@@ -400,6 +402,7 @@ export async function refreshOnlineShipment(
   backgroundHostSafe = false,
   /** C1: called once this task is past its cooldown and lease gates, right before it queries. */
   onQueryStarted: () => void = () => {},
+  allowKdniao = true,
 ): Promise<RefreshSummary> {
   let currentState = state;
   let attempted = 0, succeeded = 0, failed = 0;
@@ -410,7 +413,8 @@ export async function refreshOnlineShipment(
   let schedule = manualProviderSchedule({ source, waybill: displayWaybill(current),
     rawCourierCode: current.identity.rawCourierCode, phoneTail: current.identity.phoneTail,
     sourceProvider: current.identity.sourceProvider });
-  const provider = manualBackgroundProvider(current, backgroundHostSafe && !forceManualRefresh, forceManualRefresh);
+  const rawProvider = manualBackgroundProvider(current, backgroundHostSafe && !forceManualRefresh, forceManualRefresh);
+  const provider = !allowKdniao && rawProvider === TIMELINE_SLOT.KDNIAO ? TIMELINE_SLOT.V6_QUERY : rawProvider;
   const moto = provider === TIMELINE_SLOT.V4_QUERY;
   const paid = provider === TIMELINE_SLOT.KDNIAO;
   const scheduleProvider = moto ? "moto" : paid ? "kdniao" : "picker";
@@ -514,6 +518,7 @@ export async function refreshOnlineShipment(
       forceManualRefresh,
       moto,
       paid,
+      allowKdniao,
       signal,
       runQuery: query,
       primaryOutcome: outcome,

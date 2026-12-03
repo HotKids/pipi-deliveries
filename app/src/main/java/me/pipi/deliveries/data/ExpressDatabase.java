@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 
 import java.io.File;
 import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -80,6 +80,7 @@ public final class ExpressDatabase extends SQLiteOpenHelper {
         }
     }
 
+    @android.annotation.SuppressLint("WrongConstant")
     public ExpressDatabase(Context context) {
         super(context, DATABASE, null, VERSION);
         Context application = context.getApplicationContext();
@@ -303,7 +304,7 @@ public final class ExpressDatabase extends SQLiteOpenHelper {
         }
         try {
             return Files.readAttributes(
-                    Path.of(path), BasicFileAttributes.class).fileKey();
+                    Paths.get(path), BasicFileAttributes.class).fileKey();
         } catch (Exception missing) {
             return null;
         }

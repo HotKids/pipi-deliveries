@@ -568,6 +568,7 @@ export function resolveOnlineTextBrand(
       for (let slotIdx = 0; slotIdx < slots.length; slotIdx += 1) {
         const slot = slots[slotIdx]!
         if (!slot.lowerText) continue
+        if (weakOnly && spec.imageFilename.matches(slot.text)) continue
         if (slot.isMerchant && (!allowMerchant || runtime.nonMerchantCueWordsLower.has(lowerCand))) continue
         if (hasUnmaskedHit(slot.lowerText, slot.guards, candidate)) {
           if (candidate.length > bestLength || (candidate.length === bestLength && slotIdx < bestSlotIdx)) {

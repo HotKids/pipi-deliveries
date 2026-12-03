@@ -46,8 +46,8 @@ import org.robolectric.util.ReflectionHelpers;
 @Config(sdk = 31, manifest = Config.NONE, application = Application.class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 public final class CainiaoV5BackgroundSupplementTest {
-    private static final String PHONE = "13900001888";
-    private static final String WAYBILL = "YT2611160000188";
+    private static final String PHONE = "13800000008";
+    private static final String WAYBILL = "SYNTHYT00000188";
     private static final String GENERIC = "快递状态已更新，点击查看>>";
     private static final long MINUTE = 60_000L;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
@@ -380,42 +380,86 @@ public final class CainiaoV5BackgroundSupplementTest {
     }
 
     @Test
-    public void firstRealHeadlineBypassesAlignmentRejectionOnBothListSyncAndDetailOpen() throws Exception {
-        String waybillList = "SYNTHSTO0009604";
+    public void firstRealHeadlineAcceptsOnlySameOrLaterStageAndNeverPullsBackSignedRetention() throws Exception {
+        String waybillRejectedOrdered = "SYNTHSTO0009604";
+        String waybillAcceptedPicked = "SYNTHZTO0008811";
         String waybillDetailOpen = "SYNTHYTO0007976";
+        String waybillCompletedRejected = "SYNTHSF00009922";
+        String waybillCompletedAccepted = "SYNTHYD00009933";
         String statusTime = formatOffset(30);
         String olderTrackTime = formatOffset(5); // 25 minutes older than PICKED statusEventTime!
+        long realNowMs = System.currentTimeMillis();
+        String completedStatusTime = TIME.format(Instant.ofEpochMilli(realNowMs - 5L * 24L * 60L * MINUTE));
+        String olderSignedTrackTime = TIME.format(Instant.ofEpochMilli(realNowMs - 16L * 24L * 60L * MINUTE));
 
-        // 1) List sync supplement: PICKED @ +30m with placeholder summary accepts older real track @ +5m while keeping PICKED:
+        // 1) List sync supplement:
+        //    - PICKED @ +30m + lagging ORDERED (101) node -> REJECTED, headline stays empty so UI shows status time!
+        //    - PICKED @ +30m + same-stage PICKED (103) older node -> ACCEPTED as first headline!
+        //    - COMPLETED (-5d) + earlier DELIVERY (105) node -> REJECTED!
+        //    - COMPLETED (-5d) + same-stage COMPLETED (107) older node (-16d > 14d!) -> ACCEPTED WITHOUT pulling back retention!
         gateway.list = new JSONArray()
-                .put(listItem(waybillList, 103, statusTime, GENERIC))
-                .put(listItem(waybillDetailOpen, 103, statusTime, "已揽件"));
+                .put(listItem(waybillRejectedOrdered, 103, statusTime, GENERIC))
+                .put(listItem(waybillAcceptedPicked, 103, statusTime, GENERIC))
+                .put(listItem(waybillDetailOpen, 103, statusTime, "已揽收"))
+                .put(listItem(waybillCompletedRejected, 107, completedStatusTime, GENERIC))
+                .put(listItem(waybillCompletedAccepted, 107, completedStatusTime, GENERIC));
         gateway.detailHandler = waybill -> {
-            if (waybillList.equals(waybill)) {
+            if (waybillRejectedOrdered.equals(waybill)) {
                 return detailResponse(waybill, 101, new String[][]{{olderTrackTime, "商品已经下单，等待揽收"}});
             }
-            // Simulate temporary empty response for waybillDetailOpen during list sync so we can test manual detail open below:
+            if (waybillAcceptedPicked.equals(waybill)) {
+                return detailResponse(waybill, 103, new String[][]{{olderTrackTime, "【杭州市】中通营业部已完成揽收"}});
+            }
+            if (waybillCompletedRejected.equals(waybill)) {
+                return detailResponse(waybill, 105, new String[][]{{olderTrackTime, "快递员正在为您派送"}});
+            }
+            if (waybillCompletedAccepted.equals(waybill)) {
+                return detailResponse(waybill, 107, new String[][]{{olderSignedTrackTime, "您的快件已签收，感谢使用韵达快递"}});
+            }
+            // Simulate temporary empty response for waybillDetailOpen during list sync so we test manual detail open below:
             return detailResponse(waybill, 103, new String[][]{});
         };
 
         runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
 
-        ExpressItem afterList = repository.findByWaybill(waybillList, "interface5");
-        assertNotNull(afterList);
-        assertEquals(StatusSemantic.PICKED, afterList.semantic);
-        assertEquals("商品已经下单，等待揽收", afterList.latestDetail);
-        assertEquals(olderTrackTime, afterList.latestTime);
+        ExpressItem rejectedOrdered = repository.findByWaybill(waybillRejectedOrdered, "interface5");
+        assertNotNull(rejectedOrdered);
+        assertEquals(StatusSemantic.PICKED, rejectedOrdered.semantic);
+        assertEquals("Earlier ORDERED node must be rejected so headless row displays status time",
+                "", ExpressTimeline.displayHeadline(rejectedOrdered));
 
-        // 2) Manual detail open (`querySingle` -> `saveInterface5Query`): waybillDetailOpen has bare state-title placeholder "已揽件"
-        //    and accepts older real track @ +5m while keeping PICKED status!
+        ExpressItem acceptedPicked = repository.findByWaybill(waybillAcceptedPicked, "interface5");
+        assertNotNull(acceptedPicked);
+        assertEquals(StatusSemantic.PICKED, acceptedPicked.semantic);
+        assertEquals("【杭州市】中通营业部已完成揽收", acceptedPicked.latestDetail);
+        assertEquals(olderTrackTime, acceptedPicked.latestTime);
+
+        ExpressItem rejectedDeliveryOnSigned = repository.findByWaybill(waybillCompletedRejected, "interface5");
+        assertNotNull(rejectedDeliveryOnSigned);
+        assertEquals("COMPLETED row must reject earlier DELIVERY node",
+                "", ExpressTimeline.displayHeadline(rejectedDeliveryOnSigned));
+
+        ExpressItem acceptedSigned = repository.findByWaybill(waybillCompletedAccepted, "interface5");
+        assertNotNull(acceptedSigned);
+        assertEquals("您的快件已签收，感谢使用韵达快递", acceptedSigned.latestDetail);
+        assertEquals(olderSignedTrackTime, acceptedSigned.latestTime);
+        assertTrue("First-time older-timestamp headline (-16d) must NEVER pull back signed retention from status clock (-5d)",
+                repository.listVisible("interface5").stream()
+                        .anyMatch(row -> waybillCompletedAccepted.equals(row.waybill)));
+
+        // 2) Manual detail open (`saveInterface5Query`): waybillDetailOpen has bare state-title placeholder "已揽收"
+        //    and accepts same-stage older PICKED track @ +5m while keeping PICKED status!
         ExpressItem beforeDetail = repository.findByWaybill(waybillDetailOpen, "interface5");
         assertNotNull(beforeDetail);
         assertEquals(StatusSemantic.PICKED, beforeDetail.semantic);
+        assertTrue("Bare status word 已揽收 is treated as a headline placeholder",
+                me.pipi.deliveries.model.ExpressStatusNormalizer.isHeadlinePlaceholder(
+                        ExpressTimeline.displayHeadline(beforeDetail), beforeDetail.semantic));
         gateway.detailHandler = waybill -> detailResponse(waybill, 103,
                 new String[][]{{olderTrackTime, "【金华市】快件已在义乌营业点完成揽收"}});
         ExpressQueryResult detailOpenQuery = client.refreshKnown(context, beforeDetail, true);
         assertNotNull(detailOpenQuery);
-        assertTrue("First-time real headline on detail open must not be rejected for being older than statusEventTime",
+        assertTrue("Same-stage first real headline on detail open must be accepted even when older than statusEventTime",
                 repository.saveInterface5Query(detailOpenQuery, repository.find(beforeDetail.rowId),
                         repository.bindingGeneration(PHONE, "interface5")));
 
@@ -438,42 +482,57 @@ public final class CainiaoV5BackgroundSupplementTest {
     }
 
     @Test
-    public void activeCainiaoParcelOmittedFromCurrentXiaomiListSupplementsOnceAndRespectsCooldown() throws Exception {
-        String waybillOmitted = "SYNTHZTO0005333";
+    public void omittedCainiaoSupplementRunsOnlyOnExplicitUserPullForActiveBoundRows() throws Exception {
+        String waybillOmittedActive = "SYNTHZTO0005333";
+        String waybillOmittedCompleted = "SYNTHSTO0006622";
         String waybillObserved = "SYNTHYD0005519";
         String pickedTime = formatOffset(25);
         String olderTrackTime = formatOffset(5);
 
-        // Seed waybillOmitted via initial list round where detail temporarily returns empty:
-        gateway.list = new JSONArray().put(listItem(waybillOmitted, 103, pickedTime, GENERIC));
+        // Seed active & COMPLETED headless parcels via initial list round where detail temporarily returns empty:
+        gateway.list = new JSONArray()
+                .put(listItem(waybillOmittedActive, 103, pickedTime, GENERIC))
+                .put(listItem(waybillOmittedCompleted, 107, pickedTime, GENERIC));
         gateway.detailHandler = waybill -> detailResponse(waybill, 103, new String[][]{});
         runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
-        assertEquals(1, gateway.detailRequests.size());
+        assertEquals(2, gateway.detailRequests.size());
 
-        // Advance past initial 5m cooldown; now Xiaomi list OMITS waybillOmitted and returns only waybillObserved!
+        // Advance past initial 5m cooldown; now Xiaomi list OMITS both seeded rows and returns only waybillObserved!
         nowMs.set(dayBaseMs + 31 * MINUTE);
         gateway.detailRequests.clear();
         gateway.list = new JSONArray().put(listItem(waybillObserved, 104, pickedTime, "【杭州市】快件已发往下一站"));
         gateway.detailHandler = waybill -> {
-            if (waybillOmitted.equals(waybill)) {
+            if (waybillOmittedActive.equals(waybill)) {
                 return detailResponse(waybill, 103, new String[][]{{olderTrackTime, "【上海市】中通营业部已收件"}});
             }
             return detailResponse(waybill, 104, new String[][]{{pickedTime, "【杭州市】快件已发往下一站"}});
         };
 
+        // 1) Non-manual sync (`userPull = false`) MUST NOT query omitted rows!
         runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
-        long round1OmittedCount = gateway.detailRequests.stream().filter(waybillOmitted::equals).count();
-        assertEquals("Omitted active Xiaomi parcel must be supplemented once", 1L, round1OmittedCount);
-        ExpressItem afterRound1 = repository.findByWaybill(waybillOmitted, "interface5");
-        assertNotNull(afterRound1);
-        assertEquals("【上海市】中通营业部已收件", afterRound1.latestDetail);
+        assertEquals("Background sync must never query omitted Cainiao rows",
+                0L, gateway.detailRequests.stream().filter(waybillOmittedActive::equals).count());
+        assertEquals("Background sync must never query omitted COMPLETED rows",
+                0L, gateway.detailRequests.stream().filter(waybillOmittedCompleted::equals).count());
 
-        // Immediate re-run (+30s, inside 5m cooldown) with waybillOmitted still omitted -> must NOT re-query!
+        // 2) Explicit Home manual pull (`userPull = true`) supplements ONLY active omitted row, excluding COMPLETED (Popup 4 A3)!
+        nowMs.addAndGet(10_000L);
+        gateway.detailRequests.clear();
+        runSyncEngine(new int[]{0, 0, 0}, true, "list_pull", null);
+        assertEquals("Explicit Home pull must supplement active omitted parcel once",
+                1L, gateway.detailRequests.stream().filter(waybillOmittedActive::equals).count());
+        assertEquals("Explicit Home pull must NOT supplement COMPLETED omitted parcel (Popup 4 A3)",
+                0L, gateway.detailRequests.stream().filter(waybillOmittedCompleted::equals).count());
+        ExpressItem afterPull = repository.findByWaybill(waybillOmittedActive, "interface5");
+        assertNotNull(afterPull);
+        assertEquals("【上海市】中通营业部已收件", afterPull.latestDetail);
+
+        // 3) Immediate second Home pull (+30s, inside 5m cooldown) -> must NOT re-query!
         nowMs.addAndGet(30_000L);
         gateway.detailRequests.clear();
-        runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
-        long round2OmittedCount = gateway.detailRequests.stream().filter(waybillOmitted::equals).count();
-        assertEquals("Immediate re-run must respect 5m per-parcel cooldown", 0L, round2OmittedCount);
+        runSyncEngine(new int[]{0, 0, 0}, true, "list_pull", null);
+        assertEquals("Immediate second Home pull must respect 5m per-parcel cooldown",
+                0L, gateway.detailRequests.stream().filter(waybillOmittedActive::equals).count());
     }
 
     private void runSyncEngine(int[] network, boolean userPull, String trigger, Runnable onAccountPhase)

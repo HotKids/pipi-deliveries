@@ -25,6 +25,7 @@ public class ExpressLiveNotificationsTest {
     Context context;
     NotificationManager manager;
     @Before public void setup() {
+        ExpressNotifications.setManufacturerOverrideForTest(null);
         context = RuntimeEnvironment.getApplication();
         Shadows.shadowOf((Application) context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
         context.getSharedPreferences("express_live_settings", 0).edit().clear().commit();
@@ -151,8 +152,9 @@ public class ExpressLiveNotificationsTest {
                 assertTrue(ExpressNotifications.post(context, item(2, StatusSemantic.WAITING_PICKUP)));
                 assertTrue(ExpressLiveNotifications.sync(context, List.of(item(2, StatusSemantic.WAITING_PICKUP))));
                 assertNotNull(Shadows.shadowOf(manager).getNotification(1));
-                assertNotNull(Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
-                assertEquals(4, manager.getActiveNotifications().length);
+                assertNull("SDK < 37 restores 0ba69e6b ungrouped behavior (no group summary)",
+                        Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+                assertEquals(3, manager.getActiveNotifications().length);
 
                 assertTrue(ExpressNotifications.post(context, item(1, StatusSemantic.DELIVERY)));
                 assertNull(Shadows.shadowOf(manager).getNotification(1));
@@ -161,6 +163,29 @@ public class ExpressLiveNotificationsTest {
                 assertTrue(ExpressNotifications.post(context, item(1, StatusSemantic.DELIVERY)));
                 assertEquals(2, manager.getActiveNotifications().length);
             }
+        }
+
+        int savedSdk = android.os.Build.VERSION.SDK_INT;
+        try {
+            manager.cancelAll();
+            ExpressLiveNotifications.setDeliveryEnabled(context, true);
+            assertTrue(ExpressLiveNotifications.sync(context, List.of(item(2, StatusSemantic.WAITING_PICKUP))));
+            org.robolectric.util.ReflectionHelpers.setStaticField(
+                    android.os.Build.VERSION.class, "SDK_INT", 37);
+            ExpressNotifications.setManufacturerOverrideForTest("Google");
+            assertTrue(ExpressNotifications.post(context, item(1, StatusSemantic.TRANSIT)));
+            assertTrue(ExpressNotifications.post(context, item(2, StatusSemantic.WAITING_PICKUP)));
+            assertNotNull(Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+            assertEquals(4, manager.getActiveNotifications().length);
+
+            assertTrue(ExpressNotifications.post(context, item(1, StatusSemantic.DELIVERY)));
+            assertNull(Shadows.shadowOf(manager).getNotification(1));
+            assertNull(Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+            assertEquals(2, manager.getActiveNotifications().length);
+        } finally {
+            ExpressNotifications.setManufacturerOverrideForTest(null);
+            org.robolectric.util.ReflectionHelpers.setStaticField(
+                    android.os.Build.VERSION.class, "SDK_INT", savedSdk);
         }
     }
 

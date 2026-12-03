@@ -520,6 +520,62 @@
       "nowDate": "2026-11-30",
       "expectedDynamic": "预计 3—5 天送达，最晚明天送达",
       "expectedStatic": "预计 3—5 天送达，最晚 12 月 1 日送达"
+    },
+    {
+      "id": "s37_same_clause_weather_unable_hidden",
+      "raw": "预计明天送达因天气原因无法按时送达",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "s37_same_clause_order_cancelled_hidden",
+      "raw": "预计明天送达的订单现已取消",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "s37_same_clause_adjacent_ruo_unsent_hidden",
+      "raw": "预计明天送达若未送达请联系客服",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "s37_same_clause_spaced_ruo_unsent_hidden",
+      "raw": "预计明天送达 若未送达请联系客服",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "s37_same_clause_spaced_ruyou_delay_hidden",
+      "raw": "预计明天送达 如有延误另行通知",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "s37_same_clause_service_inquiry_accepted",
+      "raw": "预计明天送达如有疑问请致电客服",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天送达",
+      "expectedStatic": "预计 12 月 1 日送达"
+    },
+    {
+      "id": "s37_same_clause_ruyu_weather_caveat_accepted",
+      "raw": "预计明天送达 如遇恶劣天气顺延",
+      "observedDate": "2026-11-30",
+      "nowDate": "2026-11-30",
+      "expectedDynamic": "预计明天送达",
+      "expectedStatic": "预计 12 月 1 日送达"
     }
   ]
 }

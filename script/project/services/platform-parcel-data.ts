@@ -197,28 +197,56 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
   return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
 }
 
+export const MAX_ESTIMATE_LENGTH = 120;
 const ESTIMATE_DURATION_DAYS_RE =
   /(?<![:\d月/-])(?:\d{1,2}\s*[-~～至到—―–]\s*)?\d{1,2}\s*(?:个)?(?:天|日|号|工作日|自然日)/gu;
 const ESTIMATE_DURATION_HOURS_RE =
   /(?<![:\d])(?:\d{1,2}\s*[-~～至到—―–]\s*)?\d{1,2}\s*(?:个)?(?:小时|分钟)/gu;
 const ESTIMATE_TIME_OF_DAY_RE =
   /(?<!\d)(?:(?:[01]?\d|2[0-3]):[0-5]\d|24:00)(?!\d)|(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜间|今晚|明晚)?\s*(?:[01]?\d|2[0-4])\s*(?:点(?:半|\d{1,2}分)?|时\d{0,2}分?)|中午|傍晚|午夜|凌晨/gu;
-const ESTIMATE_PHONE_OR_LONG_DIGITS_RE = /(?:\d{3,4}-\d{5,}|\d{5,})/u;
+export const ESTIMATE_PHONE_OR_LONG_DIGITS_PATTERN = "(?:\\d{3,4}-\\d{5,}|\\d{5,})";
+const ESTIMATE_PHONE_OR_LONG_DIGITS_RE = new RegExp(ESTIMATE_PHONE_OR_LONG_DIGITS_PATTERN, "u");
 const ESTIMATE_NON_DELIVERY_ACTION_RE =
   /(?:发货|揽收|发出|出库|处理|审核|揽件|寄出|配货|打包|清关|退回|退款|售后|联系|详询|客服)/u;
 const ESTIMATE_PURE_PRE_COMMA_RESIDUE_RE = /(?:将于|于|在|内|左右|前后|前|[-~～至到—―–]|\s)+/gu;
-const ESTIMATE_BEFORE_DISQUALIFIER_RE =
-  /(?:(?:如|若|万一|超过|逾期|晚于|力争|争取|尽量|努力|原|(?:变更|改期|调整)前)\s*$|(?:如|若|万一)\s*(?:遇|未能|未按时|无法|不能|延误|延迟|受阻|超时|逾期)|(?:超过|逾期|晚于)|(?:无法|未能|不能|未按|没能|难以))/u;
-const ESTIMATE_SPAN_DISQUALIFIER_RE =
-  /(?:未(?:送达|到达|抵达)|无法|未能|不能|未按|没能|难以|取消|不再|暂不|待定|未知|另行通知|力争|争取|尽量|努力|超过|逾期|晚于|万一|(?:如|若)(?!今|期|常|无意外|约|实|初|旧))/u;
-const ESTIMATE_AFTER_DISQUALIFIER_RE =
-  /^\s*(?:时间|日期)?\s*(?:已|有|暂)?\s*[:：]?\s*(?:待定|未知|取消|另行通知|不再|暂不|无法|未能|不能)/u;
+export const ESTIMATE_BEFORE_DISQUALIFIER_PATTERN =
+  "(?:(?:如|若|万一|超过|逾期|晚于|力争|争取|尽量|努力|原|(?:变更|改期|调整)前)\\s*$|(?:如|若|万一)\\s*(?:遇|未能|未按时|无法|不能|延误|延迟|受阻|超时|逾期)|(?:超过|逾期|晚于)|(?:无法|未能|不能|未按|没能|难以))";
+const ESTIMATE_BEFORE_DISQUALIFIER_RE = new RegExp(ESTIMATE_BEFORE_DISQUALIFIER_PATTERN, "u");
+export const ESTIMATE_SPAN_DISQUALIFIER_PATTERN =
+  "(?:未(?:送达|到达|抵达)|无法|未能|不能|未按|没能|难以|取消|不再|暂不|待定|未知|另行通知|力争|争取|尽量|努力|超过|逾期|晚于|万一|(?:如|若)(?!今|期|常|无意外|约|实|初|旧))";
+const ESTIMATE_SPAN_DISQUALIFIER_RE = new RegExp(ESTIMATE_SPAN_DISQUALIFIER_PATTERN, "u");
+const ESTIMATE_ALLOWED_AFTER_PREFIX_PATTERN = "\\s*(?:如有疑问|如需|[（(]?如遇)";
+export const ESTIMATE_AFTER_DISQUALIFIER_PATTERN =
+  `^(?:${ESTIMATE_ALLOWED_AFTER_PREFIX_PATTERN}|(?!${ESTIMATE_ALLOWED_AFTER_PREFIX_PATTERN}))[\\s\\S]*?(?:${ESTIMATE_SPAN_DISQUALIFIER_PATTERN})`;
+const ESTIMATE_AFTER_DISQUALIFIER_RE = new RegExp(ESTIMATE_AFTER_DISQUALIFIER_PATTERN, "u");
+export const ESTIMATE_FORECAST_CAPTURE_PATTERN =
+  "预计(?:(?!预计)[^，,\\r\\n\"<>。；;]){1,40}?(?:送达)?[，,]\\s*" +
+  "(?:最晚|最迟|最快|(?:(?:变更|改期|调整)后\\s*)?预计)" +
+  `(?!(?:(?!送达)[^，,\\r\\n"<>。；;])*(?:${ESTIMATE_SPAN_DISQUALIFIER_PATTERN}|${ESTIMATE_PHONE_OR_LONG_DIGITS_PATTERN}))` +
+  "[^，,\\r\\n\"<>。；;]{1,50}?送达" +
+  "|预计(?:(?!预计)[^，,\\r\\n\"<>。；;]){1,70}?送达";
 const PRIMARY_ESTIMATE_SINGLE_RE = /^预计(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?送达$/u;
 const COMPOUND_ESTIMATE_LATEST_RE =
   /^预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)$/u;
 const MULTI_YUJI_SPLIT_RE = /[，,]\s*(?:(?:变更|改期|调整)后\s*)?(?=预计)/u;
 const PRIMARY_ESTIMATE_SCAN_RE =
   /预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)|预计(?<single>(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?)送达/gu;
+
+export function jsForecastMatchesFunction(fnName = "pipiForecastMatches"): string {
+  return (
+    `function ${fnName}(s){` +
+    `if(typeof s!=='string'||!s.includes('预计')||!s.includes('送达'))return [];` +
+    `var pattern=new RegExp(${JSON.stringify(ESTIMATE_FORECAST_CAPTURE_PATTERN)},'g'),` +
+    `badBefore=new RegExp(${JSON.stringify(ESTIMATE_BEFORE_DISQUALIFIER_PATTERN)}),` +
+    `badAfter=new RegExp(${JSON.stringify(ESTIMATE_AFTER_DISQUALIFIER_PATTERN)}),` +
+    `m,kept=[];` +
+    `while((m=pattern.exec(s))!==null){` +
+    `var pre=s.slice(0,m.index).split(/[，,。；;\\r\\n]/).pop()||'';` +
+    `var post=s.slice(m.index+m[0].length).split(/[，,。；;\\r\\n]/,1)[0]||'';` +
+    `if(!badBefore.test(pre)&&!badAfter.test(post))kept.push(m[0].trim());` +
+    `}return kept;}`
+  );
+}
 
 function isPureForecastPreComma(preComma: string): boolean {
   const trimmed = preComma.replace(/送达\s*$/u, "").trim();
@@ -347,7 +375,7 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
   if (
     capturedAt <= 0 ||
     capturedAt > now ||
-    text.length > 80 ||
+    text.length > MAX_ESTIMATE_LENGTH ||
     !/^预计[^\r\n。；;]+送达$/u.test(text) ||
     hasConditionalEstimateClause(text)
   ) {

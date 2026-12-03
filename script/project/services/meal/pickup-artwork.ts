@@ -415,7 +415,7 @@ export function isCapsuleTooCloseToSurface(
   return (
     (contrastRatioArgb(clampedCapsuleArgb, opaqueSurfaceArgb) < 1.55
       && oklabChroma(clampedCapsuleArgb) < 0.12)
-    || oklabDistance(clampedCapsuleArgb, opaqueSurfaceArgb) < 0.14
+    || oklabDistance(clampedCapsuleArgb, opaqueSurfaceArgb) < 0.12
   )
 }
 

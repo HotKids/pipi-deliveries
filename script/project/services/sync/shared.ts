@@ -276,6 +276,7 @@ export type ManualRefreshTask = { id: string; lastAttemptAtMs: number; accountDe
 export type EnrichmentRuntime = Readonly<{
   refreshAccountParcel?: typeof refreshAccountParcel;
   queryManualForSource: typeof queryManualForSource;
+  allowKdniao?: boolean;
 }>;
 
 export function isCainiaoAutomaticShipment(shipment: Shipment): boolean {

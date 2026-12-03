@@ -11,7 +11,12 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.drawable.Icon;
 import android.os.Build;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 
+import java.lang.ref.WeakReference;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Objects;
@@ -34,6 +39,9 @@ public final class ExpressNotifications {
     static final String LEGACY_CHANNEL = "express_status";
     static final String STATUS_GROUP_KEY = "me.pipi.deliveries.express.STATUS_GROUP";
     static final int STATUS_SUMMARY_ID = 0x43fffffe;
+    static final String CHANNEL_GROUP_SUMMARY = "express_group_summary";
+    public static final String EXTRA_TAPPED_STATUS_NOTIFICATION_ID =
+            "express_tapped_status_notification_id";
     static final String GROUP_IMPORTANT = "express_important";
     static final String GROUP_REGULAR = "express_regular";
     static final String CHANNEL_PICKED = "express_picked";
@@ -46,14 +54,36 @@ public final class ExpressNotifications {
     static final String CHANNEL_TRANSIT = "express_transit";
     static final String CHANNEL_COMPLETED = "express_completed";
 
-    private static boolean channelsInitialized;
+    private static WeakReference<NotificationManager> initializedChannelManager;
+    private static volatile boolean initializedChannelGrouped;
+    static volatile String manufacturerOverrideForTest;
 
     private ExpressNotifications() {}
 
+    static void setManufacturerOverrideForTest(String manufacturer) {
+        manufacturerOverrideForTest = manufacturer;
+    }
+
+    static boolean isSamsungDevice() {
+        String override = manufacturerOverrideForTest;
+        String manufacturer = override != null ? override : Build.MANUFACTURER;
+        return manufacturer != null && "samsung".equalsIgnoreCase(manufacturer.trim());
+    }
+
+    static boolean usesExplicitStatusGroup() {
+        return Build.VERSION.SDK_INT >= 37 && !isSamsungDevice();
+    }
+
     public static synchronized void ensureChannels(Context context) {
-        if (channelsInitialized) return;
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
+        boolean grouped = usesExplicitStatusGroup();
+        if (initializedChannelManager != null
+                && initializedChannelManager.get() == manager
+                && initializedChannelGrouped == grouped
+                && (grouped == (manager.getNotificationChannel(CHANNEL_GROUP_SUMMARY) != null))) {
+            return;
+        }
         manager.createNotificationChannelGroup(new NotificationChannelGroup(
                 GROUP_IMPORTANT, context.getString(R.string.notification_group_important)));
         manager.createNotificationChannelGroup(new NotificationChannelGroup(
@@ -85,8 +115,20 @@ public final class ExpressNotifications {
         createChannel(manager, context, CHANNEL_COMPLETED,
                 R.string.notification_channel_completed, GROUP_REGULAR,
                 NotificationManager.IMPORTANCE_DEFAULT);
+        if (grouped) {
+            NotificationChannel summaryChannel = new NotificationChannel(
+                    CHANNEL_GROUP_SUMMARY, "快递通知汇总", NotificationManager.IMPORTANCE_LOW);
+            summaryChannel.setDescription("多条快递状态通知的折叠汇总头");
+            summaryChannel.setGroup(GROUP_REGULAR);
+            summaryChannel.setSound(null, null);
+            summaryChannel.enableVibration(false);
+            manager.createNotificationChannel(summaryChannel);
+        } else {
+            manager.deleteNotificationChannel(CHANNEL_GROUP_SUMMARY);
+        }
         manager.deleteNotificationChannel(LEGACY_CHANNEL);
-        channelsInitialized = true;
+        initializedChannelGrouped = grouped;
+        initializedChannelManager = new WeakReference<>(manager);
     }
 
     static void clearReplacedDeliveryNotifications(Context context) {
@@ -125,28 +167,37 @@ public final class ExpressNotifications {
         ensureChannels(context);
         int notificationId = (int) (item.rowId & 0x7fffffff);
         Intent open = new Intent(context, ExpressDetailActivity.class)
-                .putExtra(ExpressDetailActivity.EXTRA_ROW_ID, item.rowId);
+                .putExtra(ExpressDetailActivity.EXTRA_ROW_ID, item.rowId)
+                .putExtra(EXTRA_TAPPED_STATUS_NOTIFICATION_ID, notificationId);
         PendingIntent content = PendingIntent.getActivity(
                 context, notificationId, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String rawDetail = ExpressTimeline.displayHeadline(item);
         String detail = CjkSpacing.format(
                 rawDetail == null || rawDetail.trim().isEmpty() ? "物流状态已更新" : rawDetail);
+        int accent = ExpressStatusColors.accent(context, item);
+        boolean grouped = usesExplicitStatusGroup();
+        String plainTitle = notificationTitle(item);
+        CharSequence contentTitle = grouped
+                ? semanticTitle(plainTitle, item.displayStatus(), accent)
+                : plainTitle;
         Notification.Builder builder = new Notification.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_local_shipping)
                 .setColorized(false)
-                .setContentTitle(notificationTitle(item))
+                .setContentTitle(contentTitle)
                 .setContentText(breakableText(detail))
                 .setStyle(new Notification.BigTextStyle().bigText(breakableText(detail)))
                 .setContentIntent(content)
                 .setWhen(item.statusEventTime > 0L ? item.statusEventTime : item.updatedAt)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
-                .setGroup(STATUS_GROUP_KEY)
-                .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
                 .setCategory(Notification.CATEGORY_STATUS);
-        int accent = ExpressStatusColors.accent(context, item);
-        if (Build.VERSION.SDK_INT < 37 && accent != 0) builder.setColor(accent);
+        if (grouped) {
+            builder.setGroup(STATUS_GROUP_KEY)
+                    .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN);
+        } else if (accent != 0) {
+            builder.setColor(accent);
+        }
         int logo = item.displayIconResource();
         if (logo != R.drawable.ic_card_express_cp_default) {
             builder.setLargeIcon(Icon.createWithResource(context, logo));
@@ -155,7 +206,11 @@ public final class ExpressNotifications {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) throw new IllegalStateException("Notification service unavailable");
         manager.notify(notificationId, notification);
-        reconcileStatusGroupSummary(context, manager, notificationId, java.util.Collections.emptySet());
+        if (grouped) {
+            reconcileStatusGroupSummary(context, manager, notificationId, Collections.emptySet());
+        } else {
+            manager.cancel(STATUS_SUMMARY_ID);
+        }
         return true;
     }
 
@@ -164,7 +219,24 @@ public final class ExpressNotifications {
         if (manager == null) return;
         int cancelledId = (int) (rowId & 0x7fffffff);
         manager.cancel(cancelledId);
-        reconcileStatusGroupSummary(context, manager, 0, java.util.Collections.singleton(cancelledId));
+        reconcileStatusGroupSummary(context, manager, 0, Collections.singleton(cancelledId));
+    }
+
+    public static void onNotificationActivityOpened(Context context, Intent intent) {
+        if (context == null) return;
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        int tappedId = intent == null ? 0 : intent.getIntExtra(EXTRA_TAPPED_STATUS_NOTIFICATION_ID, 0);
+        if (tappedId != 0) {
+            intent.removeExtra(EXTRA_TAPPED_STATUS_NOTIFICATION_ID);
+            try {
+                manager.cancel(tappedId);
+            } catch (RuntimeException ignored) {
+            }
+            reconcileStatusGroupSummary(context, manager, 0, Collections.singleton(tappedId));
+        } else if (usesExplicitStatusGroup()) {
+            reconcileStatusGroupSummary(context, manager, 0, Collections.emptySet());
+        }
     }
 
     private static void reconcileStatusGroupSummary(
@@ -173,6 +245,13 @@ public final class ExpressNotifications {
             int newlyPostedId,
             Set<Integer> newlyCancelledIds) {
         if (context == null || manager == null) return;
+        if (!usesExplicitStatusGroup()) {
+            try {
+                manager.cancel(STATUS_SUMMARY_ID);
+            } catch (RuntimeException ignored) {
+            }
+            return;
+        }
         android.service.notification.StatusBarNotification[] active;
         try {
             active = manager.getActiveNotifications();
@@ -212,7 +291,7 @@ public final class ExpressNotifications {
             PendingIntent pending = PendingIntent.getActivity(
                     context, STATUS_SUMMARY_ID, openList,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification summary = new Notification.Builder(context, CHANNEL_TRANSIT)
+            Notification summary = new Notification.Builder(context, CHANNEL_GROUP_SUMMARY)
                     .setSmallIcon(R.drawable.ic_local_shipping)
                     .setColorized(false)
                     .setGroup(STATUS_GROUP_KEY)
@@ -361,6 +440,19 @@ public final class ExpressNotifications {
 
     static String notificationTitle(ExpressItem item) {
         return CjkSpacing.format(rawNotificationTitle(item));
+    }
+
+    static CharSequence semanticTitle(String title, String statusLabel, int accent) {
+        if (title == null || title.isEmpty()) return "";
+        String formattedStatus = CjkSpacing.format(statusLabel == null ? "" : statusLabel.trim());
+        if (accent == 0 || formattedStatus.isEmpty() || !title.endsWith(formattedStatus)) {
+            return title;
+        }
+        int start = title.length() - formattedStatus.length();
+        SpannableString spannable = new SpannableString(title);
+        spannable.setSpan(new ForegroundColorSpan(accent), start, title.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return spannable;
     }
 
     private static String rawNotificationTitle(ExpressItem item) {

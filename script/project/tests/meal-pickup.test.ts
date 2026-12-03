@@ -648,6 +648,35 @@ assert.equal(contentBrand(rules.parsed, "金拱门\n喜茶")?.id, "maidanglao", 
   const { weakBrandKeywords: _omitted, ...legacyRulePack } = raw as Record<string, unknown>;
   const legacyParsed = createPickupRuntime(legacyRulePack);
   assert.equal(legacyParsed.weakBrandKeywords.size, 0, "rule packs prior to v6 parse cleanly with an empty weak set");
+
+  // 2026-12-03 §6.7: rev 7 Worker payload with onlineBrandMatching missing rev 8 evaluationSteps /
+  // unlistedInvalidBrandRegex falls back per-field cleanly, while unknown evaluationSteps fail at load time.
+  const rev7RulePack = {
+    ...(raw as Record<string, unknown>),
+    onlineBrandMatching: {
+      structuredFields: ["brandName", "brandContext", "merchantName", "productName", "productSpec"],
+      platformSupplementalSources: { pipi: ["rawText", "hostApp"], ios: ["candidateLines"], bot: ["codePrefix", "productLogoText"] },
+      unlistedNamePreservationFields: ["brandName", "merchantName"],
+    },
+  };
+  const rev7Parsed = createPickupRuntime(rev7RulePack);
+  assert.equal(rev7Parsed.onlineBrandMatching.evaluationSteps.length, 16);
+  assert.equal(rev7Parsed.onlineBrandMatching.unlistedInvalidBrand.matches("photo.JPG"), true);
+
+  const futureUnknownStepPack = {
+    ...(raw as Record<string, unknown>),
+    onlineBrandMatching: {
+      ...(raw as { onlineBrandMatching: Record<string, unknown> }).onlineBrandMatching,
+      evaluationSteps: [
+        ...(raw as { onlineBrandMatching: { evaluationSteps: string[] } }).onlineBrandMatching.evaluationSteps,
+        "future_unknown_step",
+      ],
+    },
+  };
+  assert.throws(
+    () => createPickupRuntime(futureUnknownStepPack),
+    /Unknown pickup runtime onlineBrandMatching evaluationStep: future_unknown_step/,
+  );
 }
 
 // I11-7: onlineBrand has no hardcoded peetscoffee code fallback when brand name is empty
@@ -744,14 +773,15 @@ assert.equal(
   "qiudashu",
 );
 
-// B-11 / P-16: Image filename "photo.JPG" is rejected as an unlisted shop name so it yields to product cues (茉莉初雪 -> naixue) or weak JPG
+// B15-2 + 2026-12-03 §3.8: Image filename "photo.JPG" is neither preserved as an unlisted shop name nor matched
+// at weak_brand_keywords, resolving to the generic coffee card while still yielding to strong cues (茉莉初雪 -> naixue).
 const onlinePhotoJpgFilename = mealFromModel(
   { brand: "photo.JPG", pickupCode: "A2052", productName: "美式咖啡" },
   now,
   rules,
 );
-assert.equal(onlinePhotoJpgFilename?.payload.brandId, "jpgcoffee");
-assert.equal(onlinePhotoJpgFilename?.payload.brandName, "JPG");
+assert.equal(onlinePhotoJpgFilename?.payload.brandId, "pickup");
+assert.equal(onlinePhotoJpgFilename?.payload.brandName, "咖啡");
 assert.equal(
   mealFromModel(
     { brand: "photo.JPG", pickupCode: "A2040", productName: "茉莉初雪" },

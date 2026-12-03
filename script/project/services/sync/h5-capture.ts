@@ -3,7 +3,7 @@ import type { AbortSignal } from "scripting";
 import { normalizeTimelineSlot } from "../timeline-slot";
 import type { Shipment } from "../../models";
 import { loadOrderProjectionReference, loadShipmentRoute } from "../routes";
-import { applySameSourceTimeline, displayWaybill, unprojectedAccountOrder } from "../shipment-policy";
+import { applySameSourceTimeline, displayWaybill, firstCainiaoHeadlineMatchesStage, hasRealShipmentHeadline, isCainiaoV5AutomaticShipment, unprojectedAccountOrder } from "../shipment-policy";
 import { timedTracks } from "../status";
 import { acquireRenewingDurableRefreshLease, type DurableRefreshLease } from "../refresh-runtime-state";
 import { assertWithinDeadline, deadlineAfter, waitForRefresh } from "../deadline";
@@ -159,7 +159,11 @@ export async function refreshCainiaoH5(
     beforeQuery,
   }, observe), deadlineAtMs, signal);
   assertRefreshSignal(signal);
-  return timeline && timedTracks(timeline.tracks).length
-    ? applySameSourceTimeline(shipment, timeline, now)
-    : null;
+  if (!timeline || !timedTracks(timeline.tracks).length) return null;
+  const merged = applySameSourceTimeline(shipment, timeline, now);
+  if (isCainiaoV5AutomaticShipment(shipment) && !hasRealShipmentHeadline(shipment) &&
+      !firstCainiaoHeadlineMatchesStage(merged)) {
+    return null;
+  }
+  return merged;
 }
