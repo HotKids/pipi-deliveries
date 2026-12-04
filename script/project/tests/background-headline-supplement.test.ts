@@ -39,6 +39,8 @@ import {
 } from "../services/status";
 import { emptyState, forceCompleteShipment, loadState, removeShipmentWithCleanup, saveState } from "../services/storage";
 import { enrichPendingCloudShipments, refreshAllShipments, refreshAllShipmentsForPull, refreshShipmentById } from "../services/sync";
+import { refreshHomeAccountShipment } from "../services/sync/cainiao-v5-supplement";
+import { createSyncRuntimeState } from "../services/sync/shared";
 import { formatListTime } from "../services/time-presentation";
 import { sameForegroundShipmentProjection, sameShipmentRowPresentation } from "../services/ui-state";
 import {
@@ -527,6 +529,26 @@ test("§3.1: omitted Xiaomi Cainiao supplement runs on manual pull for bound non
   assert.ok((manualTripleSignedRow.forcedCompletedAtMs ?? 0) > 0, "precondition: row carries <72h manual sign-off latch");
   assert.equal(signedTripleReached(manualTripleSignedRow, clock), true, "precondition: Oct 2 source 3-clock signed state reached");
   assert.equal(signedRefreshFrozen(manualTripleSignedRow, clock), true, "precondition: Oct 2 triple-freeze freezes <72h manual sign-off row");
+
+  // A saved presentation can still be missing its headline while the retained source
+  // package has already reached all three signing clocks. Exercise the detail gate
+  // directly so the outer pull filter cannot hide a removal of this freeze.
+  const gapWithSignedSource: Shipment = {
+    ...manualTripleSignedRow,
+    sourceTimeline: manualTripleSignedRow.sourceTimeline ?? manualTripleSignedRow.timeline,
+    timeline: { ...manualTripleSignedRow.timeline, latestDetail: GENERIC_SUMMARY, tracks: [] },
+  };
+  assert.equal(hasRealShipmentHeadline(gapWithSignedSource), false);
+  assert.equal(signedTripleReached(gapWithSignedSource, clock), true);
+  let detailStarted = false;
+  const frozenDetail = await refreshHomeAccountShipment(
+    createSyncRuntimeState(), { ...loadState(clock), shipments: [gapWithSignedSource] },
+    "interface5", "synthetic-frozen-supplement", state => state,
+    { id: gapWithSignedSource.identity.id, lastAttemptAtMs: 0, cainiaoFollowup: true, cainiaoListUpdated: true },
+    undefined, new AbortController().signal, async () => null, () => { detailStarted = true; },
+  );
+  assert.equal(detailStarted, false, "source triple-signing stops a per-parcel request even with a stored headline gap");
+  assert.equal(frozenDetail.attempted, 0);
 
   const detailCalls: string[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -1064,6 +1086,11 @@ test("§3.4: unified 3-source stage rule, UNKNOWN excluded, COMPLETED within <=5
     "UNKNOWN",
     "§6.2 #1: fullwidth space inside 已　签收 is NOT stripped in completion prose check",
   );
+  for (const detail of ["已\u3000揽收", "已\u3000下单"]) {
+    assert.equal(resolveFirstHeadlineTrackStage({
+      timeText: "2026-12-02 18:00:00", timeMs: clock - 3_600_000, detail, raw: {},
+    }), "UNKNOWN", detail);
+  }
   assert.equal(
     resolveFirstHeadlineTrackStage({ timeText: "2026-12-02 18:00:00", timeMs: clock - 3_600_000, detail: "已签收，签收人凭取货码签收", raw: {} }),
     "COMPLETED",

@@ -65,7 +65,7 @@ public final class ExpressWidgetPresentation {
     /**
      * The row's status word, from the one status display function (audit L5, user defaults of
      * 2026-09-25): the same word the list, detail and notification title show — 已完成 for an
-     * unprojected order, 待派送 for that subtype — never a widget-only copy.
+     * unprojected order, 待上门 for that subtype — never a widget-only copy.
      */
     static String statusText(ExpressItem item) {
         return CjkSpacing.format(item.displayStatus());

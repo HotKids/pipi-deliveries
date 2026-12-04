@@ -9,6 +9,7 @@ import {
   resetStatusLabelTableForTesting,
   samsungDescriptorOverride,
   statusDisplay,
+  textConfirmsCompletion,
 } from "../services/status-labels";
 import {
   buildWidgetSnapshot,
@@ -28,6 +29,9 @@ const NOW = Date.UTC(2026, 8, 25, 0, 0, 0);
 assert.deepEqual(JSON.parse(JSON.stringify(BOOTSTRAP_STATUS_LABEL_TABLE)), shared.table,
   "the bundled table equals the Worker's");
 assert.deepEqual(parseStatusLabelTable(shared.table), BOOTSTRAP_STATUS_LABEL_TABLE);
+for (const { detail, confirms } of shared.signedProseCases) {
+  assert.equal(textConfirmsCompletion(detail), confirms, detail);
+}
 
 {
   const { statusRules: _statusRules, ...withoutRules } = BOOTSTRAP_STATUS_LABEL_TABLE;

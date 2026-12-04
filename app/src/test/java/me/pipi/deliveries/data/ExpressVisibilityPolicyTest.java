@@ -14,6 +14,16 @@ import org.junit.Test;
 public final class ExpressVisibilityPolicyTest {
     private static final long NOW = 1_800_000_000_000L;
 
+    @Test public void proseOnlySigningWithoutListTimeCannotStartRetention() {
+        long old = NOW - 22 * 86_400_000L;
+        ExpressItem value = new ExpressItem(1L, "", "TEST123", "ZTO", "Test",
+                StatusSemantic.COMPLETED, "已签收", "已签收", "", "[]", "",
+                "INTERFACE5", "", old, old, "INTERFACE5", "").withStatusStructured(false);
+        assertEquals(0L, ExpressLifecycleTimes.signedAt(value, null, NOW));
+        assertFalse(ExpressVisibilityPolicy.isExpired(value, NOW));
+        assertFalse(ExpressVisibilityPolicy.shouldDelete(value, NOW));
+    }
+
     @Test
     public void displayedTimeOwnsBothBoundariesDespiteNewerStoredOrStatusTime() {
         long displayedAt = NOW - ExpressVisibilityPolicy.SIGNED_VISIBLE_MS + 37_000L;

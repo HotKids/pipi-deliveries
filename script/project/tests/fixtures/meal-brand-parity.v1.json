@@ -443,7 +443,7 @@
       "id": "starbucks_feikuai_tab_nbsp_phrase_code",
       "code": "28.春日来信",
       "product": "美式咖啡",
-      "context": "订单详情\n啡快\t\u00a0口令\n备餐中",
+      "context": "订单详情\n啡快\t 口令\n备餐中",
       "expectedBrandId": "xingbake",
       "expectedBrandName": "Starbucks",
       "expectedCategory": "coffee"
@@ -567,7 +567,7 @@
       "code": "A2098",
       "product": "香辣鸡腿堡",
       "context": "订单详情\n取餐码\n备餐中",
-      "notes": "2026-12-04 §3.7 #2: Fullwidth filename ｐｈｏｔｏ．ＪＰＧ folds fullwidth ASCII before imageFilenameRegex matching and resolves to generic 取餐码 card instead of JPG.",
+      "notes": "A fullwidth image filename is removed before matching or shop-name preservation, leaving the generic catering card.",
       "expectedBrandId": "pickup",
       "expectedBrandName": "取餐码",
       "expectedCategory": "catering"
@@ -579,6 +579,168 @@
       "product": "冰美式",
       "context": "订单详情\n取餐码\n备餐中",
       "notes": "2026-12-04 §3.7 #3: Multiline model brand strips filename line photo.jpg and preserves unlisted shop name 小城咖啡.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "小城咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "partial_bawang_keeps_unlisted_name",
+      "modelBrand": "霸王",
+      "code": "A6000",
+      "product": "合成小食",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "霸王",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "partial_cha_keeps_unlisted_name",
+      "modelBrand": "茶",
+      "code": "A6001",
+      "product": "合成小食",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "茶",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "partial_shouzuo_keeps_unlisted_name",
+      "modelBrand": "手作",
+      "code": "A6002",
+      "product": "白桃乌龙",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "手作",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "category_literal_naicha_is_generic",
+      "modelBrand": "奶茶",
+      "code": "A6003",
+      "product": "合成小食",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "奶茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "multiline_product_keeps_coffee_priority",
+      "modelBrand": "",
+      "code": "A6004",
+      "product": "冰美式\n白桃乌龙",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "product_with_tab_keeps_tea_category",
+      "modelBrand": "",
+      "code": "A6005",
+      "product": "白桃乌龙\t大杯",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "奶茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "fullwidth_filename_removed_from_multiline_product",
+      "modelBrand": "",
+      "code": "A6006",
+      "product": "ｐｈｏｔｏ．ＪＰＧ\n冰美式",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "multiline_merchant_recognizes_luckin",
+      "modelBrand": "",
+      "code": "A6007",
+      "product": "冰美式",
+      "merchant": "瑞幸咖啡\n(测试店)",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "fullwidth_kfc_matches_brand",
+      "modelBrand": "ＫＦＣ",
+      "code": "A6008",
+      "product": "合成小食",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "kendeji",
+      "expectedBrandName": "肯德基",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "fullwidth_jpg_matches_brand",
+      "modelBrand": "ＪＰＧ",
+      "code": "A6009",
+      "product": "合成小食",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "jpgcoffee",
+      "expectedBrandName": "JPG",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "fullwidth_m_stand_matches_brand",
+      "modelBrand": "Ｍ　Ｓｔａｎｄ",
+      "code": "A6010",
+      "product": "合成小食",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "mstand",
+      "expectedBrandName": "M Stand",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "fullwidth_yidiandian_matches_brand",
+      "modelBrand": "１点点",
+      "code": "A6011",
+      "product": "合成小食",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "yidiandian",
+      "expectedBrandName": "1点点",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "fullwidth_kfc_merchant_matches_brand",
+      "modelBrand": "",
+      "code": "A6012",
+      "product": "合成小食",
+      "merchant": "ＫＦＣ（测试店）",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "kendeji",
+      "expectedBrandName": "肯德基",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "explicit_kendeji_id_matches_brand",
+      "modelBrand": "kendeji",
+      "code": "A6013",
+      "product": "合成小食",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "kendeji",
+      "expectedBrandName": "肯德基",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "fullwidth_filename_line_removed_from_context",
+      "modelBrand": "",
+      "code": "A6014",
+      "product": "冰美式",
+      "context": "订单详情\nｐｈｏｔｏ．ＪＰＧ",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "lone_cr_separates_filename_from_brand",
+      "modelBrand": "photo.jpg\r小城咖啡",
+      "code": "A6015",
+      "product": "冰美式",
+      "context": "订单详情\n取餐码\n备餐中",
       "expectedBrandId": "pickup",
       "expectedBrandName": "小城咖啡",
       "expectedCategory": "coffee"

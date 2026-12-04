@@ -540,7 +540,7 @@ const brandParityFixture = JSON.parse(
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 59);
+assert.equal(brandParityFixture.cases.length, 75);
 assert.deepEqual(
   brandParityFixture.cases.filter((c) => c.localOnly).map((c) => c.id),
   ["known_keyword_photo_jpg"],

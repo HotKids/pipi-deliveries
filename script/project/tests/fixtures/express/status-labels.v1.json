@@ -1118,5 +1118,23 @@
         "label": "已取消"
       }
     }
+  ],
+  "signedProseCases": [
+    {
+      "detail": "配送完成",
+      "confirms": true
+    },
+    {
+      "detail": "派送中，配送完成",
+      "confirms": false
+    },
+    {
+      "detail": "您的订单已完成",
+      "confirms": false
+    },
+    {
+      "detail": "订单已完成配送，感谢您的使用",
+      "confirms": true
+    }
   ]
 }

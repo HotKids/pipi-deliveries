@@ -13,8 +13,11 @@ export function mealRedemption({ brandId, code, qrPayload }: MealPayload) {
 function mealStyleFor(payload: MealPayload, stored: MealSnapshot["style"][string] | undefined) {
   if (stored && (!payload.drinkTemperature || stored.drinkTemperature === payload.drinkTemperature)) return stored;
   const rules = cachedMealRules();
+  const category = (["coffee", "tea"] as const)
+    .find(value => rules?.parsed.genericNameByCategory[value] === payload.brandName?.trim());
   return rules ? resolvePickupVisualStyle(rules.raw, {
-    brandId: payload.brandId, productName: payload.productName ?? "", evidenceText: "", drinkTemperature: payload.drinkTemperature,
+    brandId: payload.brandId, productName: payload.productName ?? "", evidenceText: "",
+    category, drinkTemperature: payload.drinkTemperature,
   }) : undefined;
 }
 

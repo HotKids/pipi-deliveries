@@ -42,6 +42,22 @@ public final class StatusLabelTableFixtureTest {
     private ExpressDatabase database;
     private ExpressRepository repository;
 
+    @Test public void signedProseUsesSharedCasesAndIgnoresAnInvalidRemotePattern() throws Exception {
+        JSONObject shared = SharedExpressFixtures.load("status-labels.v1.json");
+        JSONArray cases = shared.getJSONArray("signedProseCases");
+        JSONObject remote = shared.getJSONObject("table");
+        remote.getJSONObject("proseRules").getJSONArray("iosTextFallback")
+                .put(new JSONObject().put("semantic", "COMPLETED")
+                        .put("patterns", new JSONArray().put("[")));
+        ExpressStatusLabels table = ExpressStatusLabels.parse(remote);
+        assertNotNull(table);
+        for (int index = 0; index < cases.length(); index++) {
+            JSONObject entry = cases.getJSONObject(index);
+            String detail = entry.getString("detail");
+            assertEquals(detail, entry.getBoolean("confirms"), table.textConfirmsCompletion(detail));
+        }
+    }
+
     @Before public void setUp() {
         context = RuntimeEnvironment.getApplication();
         context.deleteDatabase(ExpressDatabase.DATABASE);

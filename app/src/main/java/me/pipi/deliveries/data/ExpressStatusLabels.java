@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 import me.pipi.deliveries.model.StatusSemantic;
 
@@ -101,19 +102,25 @@ public final class ExpressStatusLabels {
                             if (!(item instanceof String)) continue;
                             String regex = ((String) item).trim();
                             if (regex.isEmpty()) continue;
+                            Pattern pattern;
+                            try {
+                                pattern = Pattern.compile(regex);
+                            } catch (PatternSyntaxException invalidPattern) {
+                                continue;
+                            }
                             if (sem == StatusSemantic.CANCELLED) {
-                                cancelled.add(Pattern.compile(regex));
+                                cancelled.add(pattern);
                             } else if (sem == StatusSemantic.WAITING_PICKUP) {
-                                waitingPickup.add(Pattern.compile(regex));
+                                waitingPickup.add(pattern);
                             } else if (sem == StatusSemantic.COMPLETED && !seenNonterminal) {
-                                explicitSigned.add(Pattern.compile(regex));
+                                explicitSigned.add(pattern);
                             } else if (sem == StatusSemantic.DELIVERY
                                     || sem == StatusSemantic.PICKED
                                     || sem == StatusSemantic.TRANSIT
                                     || sem == StatusSemantic.SHIPPED
                                     || sem == StatusSemantic.ORDERED) {
                                 seenNonterminal = true;
-                                nonterminal.add(Pattern.compile(regex));
+                                nonterminal.add(pattern);
                             }
                         }
                     }
@@ -202,7 +209,7 @@ public final class ExpressStatusLabels {
         return value == null ? "" : value;
     }
 
-    /** A Worker-owned subtype of one semantic (for example 待派送), or "". */
+    /** A Worker-owned subtype of one semantic (for example 待上门), or "". */
     public String subtypeLabel(StatusSemantic semantic, String code) {
         String wanted = code == null ? "" : code;
         for (Subtype subtype : subtypes) {

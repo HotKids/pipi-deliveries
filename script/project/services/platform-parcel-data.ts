@@ -229,6 +229,7 @@ const PRIMARY_ESTIMATE_SINGLE_RE = /^预计(?:(?!预计)[^，,\r\n"<>。；;]){1
 const COMPOUND_ESTIMATE_LATEST_RE =
   /^预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)$/u;
 const MULTI_YUJI_SPLIT_RE = /[，,]\s*(?:(?:变更|改期|调整)后\s*)?(?=预计)/u;
+const WRAP_BEFORE_DELIVERY_RE = /[ \t]*[\r\n]+[ \t]*(?=送达)/gu;
 const PRIMARY_ESTIMATE_SCAN_RE =
   /预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)|预计(?<single>(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?)送达/gu;
 
@@ -236,6 +237,7 @@ export function jsForecastMatchesFunction(fnName = "pipiForecastMatches"): strin
   return (
     `function ${fnName}(s){` +
     `if(typeof s!=='string'||!s.includes('预计')||!s.includes('送达'))return [];` +
+    `s=s.replace(${WRAP_BEFORE_DELIVERY_RE},'');` +
     `var pattern=new RegExp(${JSON.stringify(ESTIMATE_FORECAST_CAPTURE_PATTERN)},'g'),` +
     `badBefore=new RegExp(${JSON.stringify(ESTIMATE_BEFORE_DISQUALIFIER_PATTERN)}),` +
     `badAfter=new RegExp(${JSON.stringify(ESTIMATE_AFTER_DISQUALIFIER_PATTERN)}),` +
@@ -371,7 +373,7 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
 }
 
 export function displayDeliveryEstimate(rawText: string, capturedAt: number, now = Date.now()): string {
-  const text = rawText.replace(/。$/, "");
+  const text = rawText.replace(WRAP_BEFORE_DELIVERY_RE, "").replace(/。$/, "");
   if (
     capturedAt <= 0 ||
     capturedAt > now ||
@@ -393,7 +395,7 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
 }
 
 export function normalizeParcelDeliveryEstimate(raw: unknown, now = Date.now()): string {
-  const cleaned = cleanScalarText(raw);
+  const cleaned = cleanScalarText(raw).replace(WRAP_BEFORE_DELIVERY_RE, "");
   if (!cleaned) return "";
   let chosen = "";
   for (const match of cleaned.matchAll(PRIMARY_ESTIMATE_SCAN_RE)) {

@@ -486,13 +486,18 @@ interface OnlineTextSlot {
   readonly isMerchant: boolean
 }
 
-export function stripOnlineImageFilenameLines(runtime: PickupRuntime, rawValue: string): string {
-  const normalized = normalizePickupText(rawValue)
-  if (!normalized) return ""
-  return normalized
-    .split(/\r?\n/u)
+export function stripOnlineImageFilenameLines(
+  runtime: PickupRuntime,
+  rawValue: string,
+  { keepText = false }: { keepText?: boolean } = {},
+): string {
+  return rawValue
+    .split(/\r\n?|\n/u)
+    .map((line) => keepText ? line : normalizePickupText(line))
     .map((line) => line.trim())
-    .filter((line) => Boolean(line) && !runtime.onlineBrandMatching.imageFilename.matches(foldFullwidthAscii(line)))
+    .filter((line) => Boolean(line) && !runtime.onlineBrandMatching.imageFilename.matches(
+      foldFullwidthAscii(keepText ? normalizePickupText(line) : line),
+    ))
     .join("\n")
 }
 

@@ -490,7 +490,7 @@ public final class ExpressItem {
      * L5, user defaults of 2026-09-25): every word comes from the shared status label table
      * ({@link CarrierRegistry#statusLabels()}, served by the Worker with the carrier snapshot), so
      * DANGER reads 异常件 and UNKNOWN reads 暂无状态 whatever text a Worker once stored on the row.
-     * The Worker projection still selects a subtype (待派送) and, on an order row without a real
+     * The Worker projection still selects a subtype (待上门) and, on an order row without a real
      * waybill, the completion word (已完成); a projected JD parcel reads the ordinary word (已签收).
      * Orders and shipments share the cancellation word (已取消).
      */
