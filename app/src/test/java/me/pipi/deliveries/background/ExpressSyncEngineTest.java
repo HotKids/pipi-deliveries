@@ -141,7 +141,8 @@ public final class ExpressSyncEngineTest {
                 9L, "13800138000", "JD0000000000009", "JD", "京东快递",
                 StatusSemantic.COMPLETED, "已签收", "已签收",
                 "2026-09-08 10:00:00", "[]", "", "interface5", "", signedAt, signedAt,
-                "interface5", "");
+                "interface5", "").withStatusStructured(true);
+        ExpressItem proseOnlySigned = signed.withStatusStructured(false);
         ExpressItem missingTime = new ExpressItem(
                 9L, "13800138000", "JD0000000000009", "JD", "京东快递",
                 StatusSemantic.COMPLETED, "已签收", "已签收", "", "[]", "", "interface5", "");
@@ -152,6 +153,7 @@ public final class ExpressSyncEngineTest {
                 "2026-09-08 10:00:00", "[]", "", "interface5", "");
         for (boolean missingCache : new boolean[]{false, true}) {
             assertFalse(ExpressSyncEngine.shouldRefreshMissingAccountRow(signed, missingCache, now, false));
+            assertTrue(ExpressSyncEngine.shouldRefreshMissingAccountRow(proseOnlySigned, missingCache, now, false));
             assertTrue(ExpressSyncEngine.shouldRefreshMissingAccountRow(missingTime, missingCache, now, false));
             assertTrue(ExpressSyncEngine.shouldRefreshMissingAccountRow(textOnly, missingCache, now, false));
         }

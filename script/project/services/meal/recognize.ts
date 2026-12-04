@@ -45,7 +45,7 @@ function productTitle(value: string): string {
 function modelText(fields: Record<string, unknown>, key: string, limit = 512) {
   const field = fields[key];
   const value = typeof field === "string" ? field.trim() : "";
-  const forbiddenControl = key === "brandContext" || key === "productSpec"
+  const forbiddenControl = key === "brand" || key === "brandContext" || key === "productSpec"
     ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u
     : /[\u0000-\u001f\u007f]/u;
   return value.length <= limit && !forbiddenControl.test(value) ? value : "";
@@ -211,22 +211,11 @@ export function mealFromModel(
     product,
     specEvidence,
   );
-  const baseStyleText = strippedProduct || strippedSpec;
-  const localCat = classifyMealCategory(rules.parsed, baseStyleText);
-  const catHint = onlineCat === localCat
-    ? ""
-    : onlineCat === "coffee"
-      ? "咖啡"
-      : onlineCat === "tea"
-        ? "茶饮"
-        : "";
-  const unbrandedStyleText = catHint
-    ? (baseStyleText ? `${baseStyleText} + ${catHint}` : catHint)
-    : baseStyleText;
   const artwork = resolvePickupVisualStyle(rules.raw, {
     brandId: payload.brandId,
-    productName: unbrandedStyleText,
+    productName: strippedProduct || strippedSpec,
     evidenceText: "",
+    category: onlineCat,
     ...(rawTemp ? { drinkTemperature: rawTemp } : {}),
   });
   return {

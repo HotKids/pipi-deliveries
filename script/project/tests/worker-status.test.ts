@@ -39,10 +39,10 @@ for (const projection of [status, unknown]) {
     assert.equal(shipment.timeline.statusEventAtMs, projection.eventAtMs || null);
     assert.deepEqual(shipment.timeline.normalizedStatus, projection);
     // Audit L5 / user default #2 (2026-09-25): the label comes from the status label table, never from
-    // the Worker's text; the subtype code still selects 待派送. A Worker UNKNOWN keeps the Worker's
+    // the Worker's text; the subtype code selects 待上门 (2026-12-04 §C). A Worker UNKNOWN keeps the Worker's
     // own text: default #2's 暂无状态 conflicts with the user's 2026-09-09 rule for the Home list and
     // is pending the user's decision.
-    const label = projection.semantic === "UNKNOWN" ? projection.text : "待派送";
+    const label = projection.semantic === "UNKNOWN" ? projection.text : "待上门";
     assert.equal(shipmentPresentationStatus(shipment).text, label);
     const persisted = JSON.parse(JSON.stringify(shipment));
     assert.equal(shipmentPresentationStatus(persisted).text, label);

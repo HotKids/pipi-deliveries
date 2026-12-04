@@ -255,7 +255,7 @@ public class ExpressLiveNotificationsTest {
                         true, true, true).accent);
         assertEquals(0xFFF6AA00,
                 me.pipi.deliveries.feature.express.ExpressStatusColors.capsule(
-                        StatusSemantic.DELIVERY, "待派送", true));
+                        StatusSemantic.DELIVERY, "待上门", true));
         assertEquals(0xFFF0AD00, SamsungNowBarCompat.clampChipBackgroundForWhiteText(0xFFFFBC0D));
         assertEquals(0xFFA2C700, SamsungNowBarCompat.clampChipBackgroundForWhiteText(0xFFC1E801));
         assertEquals(0xFFDDB430, SamsungNowBarCompat.clampChipBackgroundForWhiteText(0xFFE3BA38));

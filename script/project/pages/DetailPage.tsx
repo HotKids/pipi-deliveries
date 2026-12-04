@@ -1237,16 +1237,28 @@ export function DetailPage(props: {
 
       {pickup ? (
         <Section>
-          <VStack spacing={3} alignment="leading" frame={{ maxWidth: "infinity", alignment: "leading" }}
-            padding={{ vertical: 6 }} contentShape="rect"
+          <VStack alignment="leading" spacing={4} padding={{ vertical: 8 }}
+            frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect"
             onTapGesture={() => {
               if (!pickup.code.trim()) return;
               void copyText(pickup.code).then((result) => {
                 setNotice(result === "copied" ? EXPRESS_TOAST_COPY.pickupCodeCopied : EXPRESS_TOAST_COPY.copyFailed);
               });
             }}>
-            <Text font={15} fontWeight="semibold" monospacedDigit>取件码 {pickup.code}</Text>
-            {pickup.location ? <Text font={13} foregroundStyle="secondaryLabel">{formatCjkSpacing(pickup.location)}</Text> : null}
+            <HStack alignment="firstTextBaseline" spacing={6}>
+              <Text font="subheadline" fontWeight="regular" foregroundStyle="secondaryLabel"
+                fixedSize={{ horizontal: true, vertical: false }}>取件码</Text>
+              <Text font="body" fontWeight="semibold" foregroundStyle="label" monospacedDigit
+                fixedSize={{ horizontal: false, vertical: true }}>{pickup.code}</Text>
+            </HStack>
+            {pickup.location ? (
+              <HStack alignment="firstTextBaseline" spacing={4}>
+                <Image systemName="house.fill" font="footnote" imageScale="small"
+                  foregroundStyle="secondaryLabel" accessibilityHidden />
+                <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel"
+                  fixedSize={{ horizontal: false, vertical: true }}>{formatCjkSpacing(pickup.location)}</Text>
+              </HStack>
+            ) : null}
           </VStack>
         </Section>
       ) : null}

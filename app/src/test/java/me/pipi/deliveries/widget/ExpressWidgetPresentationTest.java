@@ -186,7 +186,8 @@ public final class ExpressWidgetPresentationTest {
     /**
      * Audit L5 (user defaults 2026-09-25): the widget shows the list's word, not a fixed widget copy
      * — an order that completed without a real waybill reads 已完成 on the list, so it does on the
-     * widget too (it used to read 已签收 there); the 待派送 subtype (STA_DELIVERING) likewise.
+     * widget too (it used to read 已签收 there); the 待上门 subtype (STA_DELIVERING, owner 2026-12-04
+     * 「待派送（即驿站派送中） 统一修改成 待上门」) likewise.
      */
     @Test
     public void theWidgetShowsTheListWordForOrdersAndSubtypes() throws Exception {
@@ -204,7 +205,7 @@ public final class ExpressWidgetPresentationTest {
         ExpressItem parcel = new ExpressItem(2L, "", "YT7000000000001", "YTO", "圆通速递",
                 StatusSemantic.DELIVERY, "", "", "", station, "", "INTERFACE5", "", 5L, 5L,
                 "INTERFACE5", "");
-        assertEquals("待派送", ExpressWidgetPresentation.statusText(parcel));
+        assertEquals("待上门", ExpressWidgetPresentation.statusText(parcel));
     }
 
     private static ExpressItem item(long id, StatusSemantic semantic) {

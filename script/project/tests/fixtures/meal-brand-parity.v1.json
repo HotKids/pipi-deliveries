@@ -470,6 +470,118 @@
       "expectedBrandId": "pickup",
       "expectedBrandName": "咖啡",
       "expectedCategory": "coffee"
+    },
+    {
+      "id": "online_category_unlisted_brand_context_latte_beats_tea_product",
+      "modelBrand": "小鹿手作",
+      "code": "A2090",
+      "product": "白桃乌龙",
+      "context": "订单详情\n取餐码\n拿铁",
+      "notes": "2026-12-04 §3.6 #1 (B13-1): Unbranded/unlisted online category evaluates [brandName, brandContext, productName || productSpec] with coffee priority.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "小鹿手作",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "online_category_empty_brand_context_latte_beats_tea_product",
+      "modelBrand": "",
+      "code": "A2091",
+      "product": "白桃乌龙",
+      "context": "订单详情\n取餐码\n拿铁",
+      "notes": "2026-12-04 §3.6 #2: Empty brand + 拿铁 in brandContext + 白桃乌龙 product resolves to generic 咖啡.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "online_category_unlisted_tea_brand_with_burger_product",
+      "modelBrand": "阿强奶茶",
+      "code": "A2092",
+      "product": "汉堡",
+      "context": "",
+      "notes": "2026-12-04 §3.6 #3: Unlisted tea shop name 阿强奶茶 + 汉堡 product resolves category tea.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "阿强奶茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "online_category_unlisted_coffee_brand_beats_tea_product",
+      "modelBrand": "小城咖啡",
+      "code": "A2093",
+      "product": "柠檬茶",
+      "context": "",
+      "notes": "2026-12-04 §3.6 #4: Unlisted coffee shop name 小城咖啡 + 柠檬茶 product resolves category coffee.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "小城咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "online_category_empty_brand_context_coffee_beats_tea_product",
+      "modelBrand": "",
+      "code": "A2094",
+      "product": "柠檬茶",
+      "context": "美式咖啡馆",
+      "notes": "2026-12-04 §3.6 #5: Empty brand + 美式咖啡馆 context + 柠檬茶 product resolves generic 咖啡.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "online_category_empty_brand_context_tea_with_burger_product",
+      "modelBrand": "",
+      "code": "A2095",
+      "product": "汉堡",
+      "context": "奶茶店",
+      "notes": "2026-12-04 §3.6 #6: Empty brand + 奶茶店 context + 汉堡 product resolves generic 奶茶.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "奶茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "online_category_empty_brand_context_tea_with_hot_spec_only",
+      "modelBrand": "",
+      "code": "A2096",
+      "product": "",
+      "productSpec": "热",
+      "context": "奶茶",
+      "notes": "2026-12-04 §3.6 #7: Empty brand + 奶茶 context + empty product + spec 热 resolves generic 奶茶 with hot drink temperature.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "奶茶",
+      "expectedCategory": "tea",
+      "expectedDrinkTemperature": "hot"
+    },
+    {
+      "id": "model_category_word_coffee_resolves_generic_coffee",
+      "modelBrand": "咖啡",
+      "code": "A2097",
+      "product": "汉堡",
+      "context": "订单详情\n取餐码\n备餐中",
+      "notes": "2026-12-04 §3.7 #1: Model brand 咖啡 does not substring-match 挪瓦咖啡 and resolves to generic 咖啡 card.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "model_fullwidth_filename_photo_jpg_resolves_generic_card",
+      "modelBrand": "ｐｈｏｔｏ．ＪＰＧ",
+      "code": "A2098",
+      "product": "香辣鸡腿堡",
+      "context": "订单详情\n取餐码\n备餐中",
+      "notes": "2026-12-04 §3.7 #2: Fullwidth filename ｐｈｏｔｏ．ＪＰＧ folds fullwidth ASCII before imageFilenameRegex matching and resolves to generic 取餐码 card instead of JPG.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "取餐码",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "model_multiline_filename_and_unlisted_brand_keeps_store_name",
+      "modelBrand": "photo.jpg\n小城咖啡",
+      "code": "A2099",
+      "product": "冰美式",
+      "context": "订单详情\n取餐码\n备餐中",
+      "notes": "2026-12-04 §3.7 #3: Multiline model brand strips filename line photo.jpg and preserves unlisted shop name 小城咖啡.",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "小城咖啡",
+      "expectedCategory": "coffee"
     }
   ]
 }

@@ -21,7 +21,7 @@ export const GENERATED_STATUS_LABEL_TABLE = {
     {
       "semantic": "DELIVERY",
       "code": "STA_DELIVERING",
-      "label": "待派送",
+      "label": "待上门",
       "priority": 1
     },
     {

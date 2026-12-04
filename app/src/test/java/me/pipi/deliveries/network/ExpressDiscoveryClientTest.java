@@ -757,13 +757,16 @@ public final class ExpressDiscoveryClientTest {
                 9L, "13800138000", "JD0000000000009", "JD", "京东快递",
                 StatusSemantic.COMPLETED, "已签收", "您的快件已签收，签收人：本人",
                 "2026-09-02 18:33:00", "[]", "", "interface5", "", signedAt, signedAt,
-                "interface5", "");
+                "interface5", "").withStatusStructured(true);
         assertFalse(ExpressDiscoveryClient.shouldQueryDetails(
                 "unchanged", "unchanged", completed, now - 7L * hour, now, true));
         assertFalse(ExpressDiscoveryClient.shouldQueryDetails(
                 "changed", "unchanged", completed, now - 1L, now, true));
         assertFalse(ExpressDiscoveryClient.shouldQueryDetails(
                 "unchanged", "unchanged", completed, now - 7L * hour, now, false));
+        ExpressItem proseOnlyCompleted = completed.withStatusStructured(false);
+        assertTrue(ExpressDiscoveryClient.shouldQueryDetails(
+                "changed", "unchanged", proseOnlyCompleted, now - 7L * hour, now, false));
         ExpressItem unknownTime = new ExpressItem(
                 9L, "13800138000", "JD0000000000009", "JD", "京东快递",
                 StatusSemantic.COMPLETED, "已签收", "已签收", "", "[]", "", "interface5", "");

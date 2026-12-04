@@ -1,3 +1,5 @@
+import { classifyMealCategory, type MealCategory } from "./pickup-parser"
+
 type JsonObject = Record<string, unknown>
 export type MealTemperature = "hot" | "cold"
 
@@ -19,6 +21,7 @@ export type PickupVisualInput = {
   readonly brandId: string
   readonly productName: string
   readonly evidenceText: string
+  readonly category?: MealCategory
   readonly drinkTemperature?: MealTemperature
 }
 
@@ -50,7 +53,7 @@ export function resolvePickupVisualStyle(
   const styleText = clean(input.productName) || clean(input.evidenceText)
   const category = brand
     ? clean(brand.category)
-    : categoryFromText(runtime, styleText)
+    : (input.category ?? classifyMealCategory(runtime, styleText))
   const temperature = input.drinkTemperature ?? resolveTemperature(runtime, input.productName, input.evidenceText)
   const fallbackTemperature = defaultTemperature(runtime)
   const artwork = resolveArtwork(runtime, unknown, brand, category, styleText, temperature)
@@ -206,18 +209,6 @@ function resolveArtwork(
     backgroundAsset: clean(cupDefault[temperatureKey]),
     aodAsset: clean(aodDefault[temperatureKey]),
   }
-}
-
-function categoryFromText(runtime: JsonObject, source: string): string {
-  const unknown = objectField(runtime, "unknownBrandDefaults")
-  const categoryKeywords = optionalObject(unknown.categoryKeywords)
-  const lower = clean(source).toLowerCase()
-  for (const category of ["coffee", "tea"] as const) {
-    for (const keyword of strings(categoryKeywords[category])) {
-      if (lower.includes(keyword.toLowerCase())) return category
-    }
-  }
-  return "catering"
 }
 
 function stripIngredients(hotCold: JsonObject, source: string): string {

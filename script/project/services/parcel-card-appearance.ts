@@ -158,15 +158,96 @@ export function pickupCardAppearance(palette: ReturnType<typeof pickupCardPalett
   };
 }
 
+function srgbChannelToLinear(channel: number): number {
+  return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+}
+
+function rgbIntToOklab(rgb: number): readonly [number, number, number] {
+  const lr = srgbChannelToLinear(((rgb >> 16) & 255) / 255);
+  const lg = srgbChannelToLinear(((rgb >> 8) & 255) / 255);
+  const lb = srgbChannelToLinear((rgb & 255) / 255);
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+  ];
+}
+
+function inOklchSrgbGamut(L: number, c: number, cosH: number, sinH: number): boolean {
+  const a = c * cosH;
+  const b = c * sinH;
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+  if (l_ < 0 || m_ < 0 || s_ < 0) return false;
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+  const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+  return lr >= 0 && lr <= 1 && lg >= 0 && lg <= 1 && lb >= 0 && lb <= 1;
+}
+
+function linearSrgbToByte(linearChannel: number): number {
+  const clamped = Math.max(0, Math.min(1, linearChannel));
+  const encoded = clamped <= 0.0031308
+    ? 12.92 * clamped
+    : 1.055 * (clamped ** (1 / 2.4)) - 0.055;
+  return Math.min(255, Math.max(0, Math.round(encoded * 255)));
+}
+
+function oklchToRgbInt(L: number, C: number, cosH: number, sinH: number): number {
+  let cUse = C;
+  if (!inOklchSrgbGamut(L, C, cosH, sinH)) {
+    let lo = 0;
+    let hi = C;
+    for (let step = 0; step < 24; step++) {
+      const mid = 0.5 * (lo + hi);
+      if (inOklchSrgbGamut(L, mid, cosH, sinH)) lo = mid;
+      else hi = mid;
+    }
+    cUse = lo;
+  }
+  const a = cUse * cosH;
+  const b = cUse * sinH;
+  const l_ = Math.max(0, L + 0.3963377774 * a + 0.2158037573 * b);
+  const m_ = Math.max(0, L - 0.1055613458 * a - 0.0638541728 * b);
+  const s_ = Math.max(0, L - 0.0894841775 * a - 1.2914855480 * b);
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+  const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+  return (linearSrgbToByte(lr) << 16) | (linearSrgbToByte(lg) << 8) | linearSrgbToByte(lb);
+}
+
+export function liftCodeColorForContrast(brand: number, surface: number, minContrast = 3): number {
+  if (contrast(brand, surface) >= minContrast) return brand;
+  const [L0, a0, b0] = rgbIntToOklab(brand);
+  const C0 = Math.hypot(a0, b0);
+  const cosH = C0 < 1e-7 ? 1 : a0 / C0;
+  const sinH = C0 < 1e-7 ? 0 : b0 / C0;
+  let lo = L0;
+  let hi = 1.0;
+  for (let step = 0; step < 32; step++) {
+    const mid = 0.5 * (lo + hi);
+    if (contrast(oklchToRgbInt(mid, C0, cosH, sinH), surface) >= minContrast) hi = mid;
+    else lo = mid;
+  }
+  return oklchToRgbInt(hi, C0, cosH, sinH);
+}
+
 export function parcelCardPalette(accent?: string) {
   if (!accent) return { gradient: [asColor(LEFT), asColor(RIGHT)], code: "white",
     capsule: NEUTRAL_CAPSULE } as const;
   const brand = Number.parseInt(accent.slice(1), 16);
   const right = blendStatusColor(RIGHT, brand, OVERLAY);
-  let code = brand;
-  for (let step = 1; step <= 20 && contrast(code, right) < 3; step++) {
-    code = blendStatusColor(brand, WHITE, step * 0.05);
-  }
+  const code = liftCodeColorForContrast(brand, right);
   const brandCapsule = expressBrandCapsule(brand);
   return { gradient: [asColor(blendStatusColor(LEFT, brand, OVERLAY)), asColor(right)],
     code: asColor(code), capsule: resolveCardCapsule(brandCapsule, 0xff000000) };

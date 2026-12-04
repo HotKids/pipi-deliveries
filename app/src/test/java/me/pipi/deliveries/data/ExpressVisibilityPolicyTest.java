@@ -77,7 +77,8 @@ public final class ExpressVisibilityPolicyTest {
         long signedAt = NOW - ExpressVisibilityPolicy.SIGNED_VISIBLE_MS;
         ExpressQueryResult result = new ExpressQueryResult("TEST123", "ZTO", "Test",
                 StatusSemantic.COMPLETED, signedAt, "", "Signed", "[]", "", "",
-                "interface5", "", "", "CaiNiao");
+                "interface5", "", "", "CaiNiao")
+                .withManualStatusEvidence("Signed", true);
         assertFalse(ExpressVisibilityPolicy.isExpiredResult(result, NOW));
         assertFalse(ExpressVisibilityPolicy.isExpiredResult(result,
                 signedAt + ExpressVisibilityPolicy.SIGNED_DELETE_MS - 1L));
@@ -115,7 +116,8 @@ public final class ExpressVisibilityPolicyTest {
                 + "\"context\":\"包裹已签收\"}]";
         ExpressItem item = new ExpressItem(1L, "", "TEST123", "ZTO", "中通快递",
                 StatusSemantic.COMPLETED, "已签收", "", "", tracks, "", "INTERFACE5", "",
-                oldStatusTime, oldStatusTime, "INTERFACE5", "");
+                oldStatusTime, oldStatusTime, "INTERFACE5", "")
+                .withStatusStructured(true);
 
         assertTrue(ExpressVisibilityPolicy.isExpired(item, NOW));
     }
@@ -125,7 +127,8 @@ public final class ExpressVisibilityPolicyTest {
         long old = NOW - ExpressVisibilityPolicy.SIGNED_VISIBLE_MS;
         ExpressItem value = new ExpressItem(1L, "", "TEST123", "ZTO", "Test",
                 StatusSemantic.COMPLETED, "已签收", "售后提醒", "2027-01-14 00:00:00",
-                "[]", "", "INTERFACE5", "", old, old, "INTERFACE5", "");
+                "[]", "", "INTERFACE5", "", old, old, "INTERFACE5", "")
+                .withStatusStructured(true);
         assertEquals(ExpressSourcePolicy.parseEventTime(value.latestTime),
                 ExpressLifecycleTimes.signedAt(value, null, NOW));
         assertEquals(old, ExpressLifecycleTimes.signedEvidenceAt(value, null, NOW));
@@ -244,7 +247,8 @@ public final class ExpressVisibilityPolicyTest {
     private static ExpressItem displayedItem(long displayedAt, long statusAt) {
         return new ExpressItem(1L, "", "TEST123", "ZTO", "Test",
                 StatusSemantic.COMPLETED, "Signed", "Signed", time(displayedAt), "[]", "",
-                "INTERFACE5", "", statusAt, statusAt, "INTERFACE5", "");
+                "INTERFACE5", "", statusAt, statusAt, "INTERFACE5", "")
+                .withStatusStructured(true);
     }
 
     private static String time(long at) {
@@ -256,7 +260,8 @@ public final class ExpressVisibilityPolicyTest {
             StatusSemantic semantic, long eventTime, String source) {
         return new ExpressItem(1L, "", "TEST123", "ZTO", "中通快递",
                 semantic, semantic.label, "", "", "[]", "", source, "",
-                eventTime, eventTime, source, "");
+                eventTime, eventTime, source, "")
+                .withStatusStructured(semantic != StatusSemantic.UNKNOWN);
     }
 
     private static ExpressItem accountOrder(

@@ -340,7 +340,7 @@ public final class ExpressNotificationsTest {
 
     @Test
     @Config(qualifiers = "notnight")
-    public void nonSamsungSdk37GroupsWithColoredStatusWordDedicatedSummaryAndTapReconciliation() {
+    public void nonSamsungSdk37GroupsWithColoredStatusWordDedicatedSummaryAndTapReconciliation() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         Shadows.shadowOf((Application) context)
                 .grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
@@ -431,6 +431,7 @@ public final class ExpressNotificationsTest {
             assertEquals("已揽件",
                     spanned1.subSequence(spanned1.getSpanStart(spans[0]), spanned1.getSpanEnd(spans[0])).toString());
 
+            advancePostClock();
             assertTrue(ExpressNotifications.post(context, second));
             Notification n2Sdk37 = Shadows.shadowOf(manager).getNotification(102);
             Notification summary = Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
@@ -447,6 +448,7 @@ public final class ExpressNotificationsTest {
             assertEquals(summary.getSmallIcon().getResId(), n2Sdk37.getSmallIcon().getResId());
 
             // Posting third (WAITING_PICKUP) moves summary channel to newest active child (CHANNEL_WAITING_PICKUP)!
+            advancePostClock();
             assertTrue(ExpressNotifications.post(context, third));
             Notification summaryAfterThird = Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
             org.junit.Assert.assertNotNull(summaryAfterThird);
@@ -474,12 +476,55 @@ public final class ExpressNotificationsTest {
                 manager.createNotificationChannel(completedCh);
             }
 
-            // (c1) Swiping away #103 via ExpressNotificationDismissReceiver keeps summary on remaining newest child (#102 CHANNEL_TRANSIT):
+            // (c) Tapping 1 of 3 keeps summary on remaining newest child; tapping 1 of remaining 2 cancels tapped child & summary while keeping untapped child active (§6.2 #11)!
+            android.content.Intent tapThird = Shadows.shadowOf(
+                    Shadows.shadowOf(manager).getNotification(103).contentIntent).getSavedIntent();
+            assertEquals(103, tapThird.getIntExtra(
+                    ExpressNotifications.EXTRA_TAPPED_STATUS_NOTIFICATION_ID, 0));
+            ExpressNotifications.onNotificationActivityOpened(context, tapThird);
+            assertNull("Tapped child #103 must be cancelled", Shadows.shadowOf(manager).getNotification(103));
+            org.junit.Assert.assertNotNull("Untapped child #101 remains active",
+                    Shadows.shadowOf(manager).getNotification(101));
+            org.junit.Assert.assertNotNull("Untapped child #102 remains active",
+                    Shadows.shadowOf(manager).getNotification(102));
+            Notification summaryAfterTapThird =
+                    Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
+            org.junit.Assert.assertNotNull("2 children still remain so summary stays active",
+                    summaryAfterTapThird);
+            assertEquals("Summary moves back to remaining newest child's channel (CHANNEL_TRANSIT)",
+                    ExpressNotifications.CHANNEL_TRANSIT, summaryAfterTapThird.getChannelId());
+
+            android.content.Intent tapFirst = Shadows.shadowOf(
+                    Shadows.shadowOf(manager).getNotification(101).contentIntent).getSavedIntent();
+            assertEquals(101, tapFirst.getIntExtra(
+                    ExpressNotifications.EXTRA_TAPPED_STATUS_NOTIFICATION_ID, 0));
+            ExpressNotifications.onNotificationActivityOpened(context, tapFirst);
+            assertNull("Tapped child #101 must be cancelled", Shadows.shadowOf(manager).getNotification(101));
+            assertNull("Summary must be cancelled once fewer than 2 children remain after tap",
+                    Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
+            org.junit.Assert.assertNotNull("Untapped child #102 remains active",
+                    Shadows.shadowOf(manager).getNotification(102));
+
+            // (d1) Repost all 3, then swipe away #103 via ExpressNotificationDismissReceiver -> keeps summary on #102 (CHANNEL_TRANSIT):
+            manager.cancelAll();
+            assertTrue(ExpressNotifications.post(context, first));
+            advancePostClock();
+            assertTrue(ExpressNotifications.post(context, second));
+            advancePostClock();
+            assertTrue(ExpressNotifications.post(context, third));
+            Notification n1SwipeSeed = Shadows.shadowOf(manager).getNotification(101);
+            Notification n2SwipeSeed = Shadows.shadowOf(manager).getNotification(102);
+
             ExpressNotificationDismissReceiver dismissReceiver = new ExpressNotificationDismissReceiver();
             android.content.Intent swipeThird = Shadows.shadowOf(
                     Shadows.shadowOf(manager).getNotification(103).deleteIntent).getSavedIntent();
             dismissReceiver.onReceive(context, swipeThird);
+            ExpressNotifications.awaitDismissReconciliationForTest();
             assertNull("Swiped child #103 must be cancelled", Shadows.shadowOf(manager).getNotification(103));
+            org.junit.Assert.assertNotNull("Untouched child #101 remains active after swipe",
+                    Shadows.shadowOf(manager).getNotification(101));
+            org.junit.Assert.assertNotNull("Untouched child #102 remains active after swipe",
+                    Shadows.shadowOf(manager).getNotification(102));
             Notification summaryAfterSwipeThird =
                     Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
             org.junit.Assert.assertNotNull("2 children remain after swipe so summary stays active",
@@ -487,39 +532,93 @@ public final class ExpressNotificationsTest {
             assertEquals("Summary moves back to remaining newest child's channel (CHANNEL_TRANSIT)",
                     ExpressNotifications.CHANNEL_TRANSIT, summaryAfterSwipeThird.getChannelId());
 
-            // (c2) Swiping away #102 leaves only 1 child (#101), cancelling orphan summary!
-            android.content.Intent swipeSecond = Shadows.shadowOf(n2Sdk37.deleteIntent).getSavedIntent();
+            // (d2) Swiping away #102 leaves only 1 child (#101), cancelling orphan summary!
+            android.content.Intent swipeSecond = Shadows.shadowOf(n2SwipeSeed.deleteIntent).getSavedIntent();
             dismissReceiver.onReceive(context, swipeSecond);
+            ExpressNotifications.awaitDismissReconciliationForTest();
             assertNull("Swiped child #102 must be cancelled", Shadows.shadowOf(manager).getNotification(102));
             assertNull("Orphan summary must be cancelled when < 2 children remain after swipe",
                     Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
             org.junit.Assert.assertNotNull("Remaining child #101 stays active",
                     Shadows.shadowOf(manager).getNotification(101));
 
-            // (c3) Stale swipe intent after #101 is reposted must NOT cancel the newer #101 notification,
-            //      and tapping 1 of 2 children still cancels summary as before:
+            // (d3) Stale swipe intent after #101 is reposted must NOT cancel the newer #101 notification:
             android.content.Intent staleSwipeFirst =
-                    new android.content.Intent(Shadows.shadowOf(n1Sdk37.deleteIntent).getSavedIntent());
+                    new android.content.Intent(Shadows.shadowOf(n1SwipeSeed.deleteIntent).getSavedIntent());
             ExpressItem firstUpdated = new ExpressItem(101L, "", "SYNTHYTO0000101", "YTO", "圆通速递",
                     StatusSemantic.COMPLETED, StatusSemantic.COMPLETED.label,
                     "已签收", "2026-12-02 17:00:00", "[]", "", "INTERFACE5", "");
+            advancePostClock();
             assertTrue(ExpressNotifications.post(context, firstUpdated));
+            advancePostClock();
             assertTrue(ExpressNotifications.post(context, second));
             dismissReceiver.onReceive(context, staleSwipeFirst);
+            ExpressNotifications.awaitDismissReconciliationForTest();
             org.junit.Assert.assertNotNull("Stale swipe token must not cancel newly reposted #101",
                     Shadows.shadowOf(manager).getNotification(101));
             org.junit.Assert.assertNotNull("Summary stays active when stale swipe ignored",
-                    Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
-
-            android.content.Intent tapSecond = Shadows.shadowOf(
-                    Shadows.shadowOf(manager).getNotification(102).contentIntent).getSavedIntent();
-            ExpressNotifications.onNotificationActivityOpened(context, tapSecond);
-            assertNull("Summary must be cancelled once fewer than 2 children remain after tap",
                     Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID));
         } finally {
             ExpressNotifications.setManufacturerOverrideForTest(null);
             org.robolectric.util.ReflectionHelpers.setStaticField(
                     android.os.Build.VERSION.class, "SDK_INT", savedSdk);
         }
+    }
+
+    @Test
+    @Config(qualifiers = "notnight")
+    public void summaryChannelSurvivesProcessRestartUsingPostTimeWithoutInProcessSequence() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        Shadows.shadowOf((Application) context)
+                .grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS);
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        manager.cancelAll();
+
+        int savedSdk = android.os.Build.VERSION.SDK_INT;
+        try {
+            org.robolectric.util.ReflectionHelpers.setStaticField(
+                    android.os.Build.VERSION.class, "SDK_INT", 37);
+            ExpressNotifications.setManufacturerOverrideForTest("Google");
+
+            long baseEventTimeMs = 1_796_200_000_000L;
+            // Active notifications posted BEFORE a process restart (higher ID #205, older postTime,
+            // newer carrier when, and even carrying a high legacy express_status_post_seq extra):
+            ExpressItem preRestartOlder = new ExpressItem(205L, "", "SYNTHZTO0000205", "ZTO", "中通快递",
+                    StatusSemantic.WAITING_PICKUP, StatusSemantic.WAITING_PICKUP.label,
+                    "包裹已放入快递柜", "2026-12-02 15:00:00", "[]", "", "INTERFACE5", "",
+                    baseEventTimeMs + 30_000L, baseEventTimeMs + 30_000L, "INTERFACE5", "");
+            assertTrue(ExpressNotifications.post(context, preRestartOlder));
+            Notification n205 = Shadows.shadowOf(manager).getNotification(205);
+            org.junit.Assert.assertNotNull(n205);
+            assertFalse("Popup 6 A4: new posts must not attach legacy express_status_post_seq",
+                    n205.extras.containsKey("express_status_post_seq"));
+            // Simulate pre-restart notification from an earlier postTime that even had a huge legacy sequence number:
+            n205.extras.putLong("express_status_post_seq", 999_999L);
+            advancePostClock();
+
+            // After process restart, a newly posted notification (#99 < #205) arrives on CHANNEL_ORDERED with newer postTime
+            // (and older carrier event when, proving postTime descending governs):
+            ExpressItem postRestartNewer = new ExpressItem(99L, "", "SYNTHSF00000099", "SF", "顺丰速运",
+                    StatusSemantic.ORDERED, StatusSemantic.ORDERED.label,
+                    "商品已经下单", "2026-12-02 14:00:00", "[]", "", "INTERFACE5", "",
+                    baseEventTimeMs, baseEventTimeMs, "INTERFACE5", "");
+            assertTrue(ExpressNotifications.post(context, postRestartNewer));
+            Notification n99 = Shadows.shadowOf(manager).getNotification(99);
+            org.junit.Assert.assertNotNull(n99);
+            assertTrue("Test precondition: #99 has older carrier when than #205", n99.when < n205.when);
+            Notification summary = Shadows.shadowOf(manager).getNotification(ExpressNotifications.STATUS_SUMMARY_ID);
+            org.junit.Assert.assertNotNull(summary);
+            assertEquals("Popup 6 A4 & §6.2 #10: newly posted notification after restart wins by postTime",
+                    ExpressNotifications.CHANNEL_ORDERED, summary.getChannelId());
+        } finally {
+            ExpressNotifications.setManufacturerOverrideForTest(null);
+            org.robolectric.util.ReflectionHelpers.setStaticField(
+                    android.os.Build.VERSION.class, "SDK_INT", savedSdk);
+        }
+    }
+
+    private static void advancePostClock() throws InterruptedException {
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(5));
+        Thread.sleep(2L);
     }
 }

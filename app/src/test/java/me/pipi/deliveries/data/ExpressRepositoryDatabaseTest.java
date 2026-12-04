@@ -452,8 +452,8 @@ public final class ExpressRepositoryDatabaseTest {
      * The Worker names the 驿站派送中 subtype by its code STA_DELIVERING (shared fixture
      * status-labels.v1.json); since audit L5 the word comes from the status label table by that code,
      * no longer from the stored text, so the subtype fixture carries the Worker's real code. The
-     * fixture keeps the older stored text 驿站派送中; the table shows that code as 待派送 (用户
-     * 2026-10-02「驿站派送中 统一映射成 待派送」).
+     * fixture keeps the older stored text 驿站派送中; the table shows that code as 待上门 (用户
+     * 2026-10-02「驿站派送中 统一映射成 待派送」, 2026-12-04「待派送（即驿站派送中） 统一修改成 待上门」).
      */
     private static me.pipi.deliveries.model.WorkerStatusProjection workerStatus(
             StatusSemantic semantic, String text, int priority, long time) throws Exception {
@@ -484,8 +484,8 @@ public final class ExpressRepositoryDatabaseTest {
         repository.saveInterface5(feed, phone);
         ExpressItem selected = repository.findByWaybill(waybill, "interface5");
         assertEquals(StatusSemantic.DELIVERY, selected.semantic);
-        assertEquals("待派送", selected.displayStatus());
-        assertEquals("待派送", repository.listVisible("interface5").get(0).displayStatus());
+        assertEquals("待上门", selected.displayStatus());
+        assertEquals("待上门", repository.listVisible("interface5").get(0).displayStatus());
         assertEquals(event, selected.statusEventTime);
         assertEquals("Query delivery", selected.latestDetail);
     }
@@ -536,7 +536,7 @@ public final class ExpressRepositoryDatabaseTest {
         repository.saveOwnerManualTimeline(owner, h5, owner.phone, "interface5", 2000, true);
         database.close(); database = new ExpressDatabase(context); repository = new ExpressRepository(context, database);
         ExpressItem result = repository.findByWaybill(owner.waybill, "interface5");
-        assertEquals("待派送", result.displayStatus());
+        assertEquals("待上门", result.displayStatus());
         assertEquals("H5 history", result.latestDetail);
         assertEquals(TimelineSlot.K100_H5, result.manualTimelineProvider);
         assertEquals(event, result.statusEventTime);
@@ -566,11 +566,11 @@ public final class ExpressRepositoryDatabaseTest {
             repository = new ExpressRepository(context, database);
             ExpressItem shown = repository.find(owner.rowId);
             assertEquals(StatusSemantic.DELIVERY, shown.semantic);
-            assertEquals("待派送", shown.displayStatus());
+            assertEquals("待上门", shown.displayStatus());
             assertEquals(event, shown.statusEventTime);
             assertEquals(hasH5 ? "k100_h5" : "v4_query", shown.manualTimelineProvider);
             assertEquals(hasH5 ? 14 : 4, me.pipi.deliveries.model.ExpressTimeline.parse(shown.tracksJson, "", "").size());
-            assertEquals("待派送", repository.listVisible("interface5").stream()
+            assertEquals("待上门", repository.listVisible("interface5").stream()
                     .filter(item -> item.rowId == owner.rowId).findFirst().get().displayStatus());
             assertEquals(hasH5 ? "k100_h5" : "v4_query", repository.manualDetailTimelineAuthority(shown).provider);
             assertEquals(StatusSemantic.TRANSIT, repository.manualTimelineCandidate(shown, "v6_query").result.semantic);
@@ -596,9 +596,9 @@ public final class ExpressRepositoryDatabaseTest {
         ExpressItem shown = repository.find(owner.rowId);
         assertEquals("v6_query", shown.manualTimelineProvider);
         assertEquals(StatusSemantic.DELIVERY, shown.semantic);
-        assertEquals("待派送", shown.displayStatus());
+        assertEquals("待上门", shown.displayStatus());
         assertEquals(14, me.pipi.deliveries.model.ExpressTimeline.parse(shown.tracksJson, "", "").size());
-        assertEquals("待派送", repository.listVisible("interface5").get(0).displayStatus());
+        assertEquals("待上门", repository.listVisible("interface5").get(0).displayStatus());
         assertEquals(0, repository.manualTimelineCandidate(shown, "v6_query").result.workerStatus.priority);
         assertEquals(StatusSemantic.TRANSIT, repository.manualTimelineCandidate(shown, "k100_h5").result.semantic);
     }
@@ -4331,7 +4331,8 @@ public final class ExpressRepositoryDatabaseTest {
                 "2026-08-28 10:03:49",
                 "[{\"time\":\"2026-08-28 10:03:49\",\"context\":\"您的快件已送达，签收人：家门口\"},"
                         + "{\"time\":\"2026-08-28 08:12:00\",\"context\":\"派送中\"}]",
-                "", "interface5", "", signedAt, signedAt, "interface5", "");
+                "", "interface5", "", signedAt, signedAt, "interface5", "")
+                .withStatusStructured(true);
         ExpressQueryResult summary = new ExpressQueryResult(
                 "73724083630238", "ZTO", "中通快递", StatusSemantic.COMPLETED,
                 "", "已签收", "[]");

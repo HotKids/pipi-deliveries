@@ -64,7 +64,7 @@ function carrier(semantic: StatusSemantic, time: string, normalizedStatus?: Norm
   assert.equal(selected.semantic, "DELIVERY");
   assert.equal(selected.normalizedStatus?.code, "STA_DELIVERING", "the higher-priority subtype is adopted");
   assert.equal(selected.latestDetail, `订单节点 ${own}`, "an older carrier headline does not replace a newer one");
-  assert.equal(shipmentPresentationStatus({ ...shipment, timeline: selected }).text, "待派送");
+  assert.equal(shipmentPresentationStatus({ ...shipment, timeline: selected }).text, "待上门");
 }
 
 // Same status, lower priority: never taken, even with a newer event.

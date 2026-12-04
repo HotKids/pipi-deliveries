@@ -107,19 +107,6 @@ public final class ExpressStatusNormalizer {
         }
     }
 
-    private static final Pattern EXCLUDED_SIGNING_CANCELLED =
-            Pattern.compile("已取消|订单关闭");
-    private static final Pattern EXCLUDED_SIGNING_PICKUP =
-            Pattern.compile("待取件|代取件|等待取件|待领取|取件码");
-    private static final Pattern EXCLUDED_SIGNING_STATION =
-            Pattern.compile("已(?:派送|送达|放在|将快件送达)[^，,。；;！？!?]*(?:驿站|快递柜|代收点)");
-    private static final Pattern ACCEPTED_SIGNING_DIRECT =
-            Pattern.compile("已(?:签收|妥投|完成签收|确认收货|完成配送|送货上门)|已由[^，,。；;！？!?]+签收");
-    private static final Pattern ACCEPTED_SIGNING_DOOR =
-            Pattern.compile("已(?:派送|送达|将快件送达)(?:至)?【?(?:本人|收件人|家门口)|已放在【?(?:家门口|门口)");
-    private static final Pattern ACCEPTED_SIGNING_TERMINAL_DELIVERED =
-            Pattern.compile("已(?:送达|将快件送达)(?:[，,。；;！？!?]|$)");
-
     public static boolean headlineStageAtLeastStatus(
             StatusSemantic nodeSemantic, StatusSemantic rowStatus) {
         if (rowStatus == null || rowStatus == StatusSemantic.UNKNOWN) return false;
@@ -134,28 +121,20 @@ public final class ExpressStatusNormalizer {
         if (track != null && track.semantic != null && track.semantic != StatusSemantic.UNKNOWN) {
             return track.semantic;
         }
-        String value = WHITESPACE.matcher(clean(track == null ? "" : track.detail)).replaceAll("");
-        if (value.isEmpty()) return StatusSemantic.UNKNOWN;
-        boolean excludedFromSigning = EXCLUDED_SIGNING_CANCELLED.matcher(value).find()
-                || EXCLUDED_SIGNING_PICKUP.matcher(value).find()
-                || EXCLUDED_SIGNING_STATION.matcher(value).find();
-        if (!excludedFromSigning
-                && (ACCEPTED_SIGNING_DIRECT.matcher(value).find()
-                || ACCEPTED_SIGNING_DOOR.matcher(value).find()
-                || ACCEPTED_SIGNING_TERMINAL_DELIVERED.matcher(value).find())) {
+        String detail = clean(track == null ? "" : track.detail);
+        if (detail.isEmpty()) return StatusSemantic.UNKNOWN;
+        ExpressStatusLabels rules = ExpressStatusLabels.rules();
+        if (rules.textConfirmsCompletion(detail)) {
             return StatusSemantic.COMPLETED;
         }
-        ExpressStatusLabels rules = ExpressStatusLabels.rules();
+        String value = WHITESPACE.matcher(detail).replaceAll("");
+        if (value.isEmpty()) return StatusSemantic.UNKNOWN;
         if (!rules.proseContains("timelineStart", "notStartWords", value)
                 && rules.proseContains("timelineStart", "pickedWords", value)) {
             return StatusSemantic.PICKED;
         }
         if (rules.proseContains("timelineStart", "orderedWords", value)) {
             return StatusSemantic.ORDERED;
-        }
-        if (!excludedFromSigning
-                && rules.proseContains("timelineStart", "orderCompletionWords", value)) {
-            return StatusSemantic.COMPLETED;
         }
         return StatusSemantic.UNKNOWN;
     }

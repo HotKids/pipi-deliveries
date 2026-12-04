@@ -536,10 +536,11 @@ const brandParityFixture = JSON.parse(
     expectedBrandId: string;
     expectedBrandName: string;
     expectedCategory: string;
+    expectedDrinkTemperature?: string;
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 49);
+assert.equal(brandParityFixture.cases.length, 59);
 assert.deepEqual(
   brandParityFixture.cases.filter((c) => c.localOnly).map((c) => c.id),
   ["known_keyword_photo_jpg"],
@@ -593,6 +594,9 @@ for (const entry of brandParityFixture.cases) {
     assert.equal(meal.payload.brandId, entry.expectedBrandId, `parity case ${entry.id}: brandId`);
     assert.equal(meal.payload.brandName, entry.expectedBrandName, `parity case ${entry.id}: brandName`);
     assert.equal(meal.artwork.category, entry.expectedCategory, `parity case ${entry.id}: category`);
+    if (entry.expectedDrinkTemperature !== undefined) {
+      assert.equal(meal.payload.drinkTemperature, entry.expectedDrinkTemperature, `parity case ${entry.id}: drinkTemperature`);
+    }
     continue;
   }
 
@@ -666,6 +670,36 @@ assert.ok(filenameInContext);
 assert.equal(filenameInContext.payload.brandId, "pickup");
 assert.equal(filenameInContext.payload.brandName, "取餐码");
 assert.equal(filenameInContext.artwork.category, "catering");
+
+// §3.7 & §6.3 #10: Fullwidth filename in brandContext strips per-line, category words never substring-match
+// brand.name, multiline brand strips filename lines while keeping unlisted brandName, and resolvePickupVisualStyle
+// accepts explicit category directly without string concatenation.
+const fullwidthFilenameInContext = mealFromModel(
+  {
+    brand: "",
+    brandContext: "订单详情\nｐｈｏｔｏ．ＪＰＧ",
+    pickupCode: "A2063",
+    productName: "冰美式",
+  },
+  now,
+  rules,
+);
+assert.ok(fullwidthFilenameInContext);
+assert.equal(fullwidthFilenameInContext.payload.brandId, "pickup");
+assert.equal(fullwidthFilenameInContext.payload.brandName, "咖啡");
+assert.equal(fullwidthFilenameInContext.artwork.category, "coffee");
+assert.equal(onlineBrand(rules.parsed, "咖啡", false), undefined);
+assert.equal(onlineBrand(rules.parsed, "咖啡", true), undefined);
+assert.equal(onlineBrand(rules.parsed, "手作", true), undefined);
+assert.equal(
+  resolvePickupVisualStyle(raw, {
+    brandId: "pickup",
+    productName: "白桃乌龙",
+    evidenceText: "",
+    category: "coffee",
+  }).category,
+  "coffee",
+);
 
 // I12-1: Whole-phrase guard span-coverage never strips single-character guards ("门", "店") inside "金拱门",
 // and respects unmasked second occurrences when a first occurrence is guarded.

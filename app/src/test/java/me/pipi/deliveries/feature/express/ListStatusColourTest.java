@@ -25,8 +25,8 @@ public final class ListStatusColourTest {
 
     @Test public void darkAndSubtypeLabelsTakeTheirOwnPair() {
         assertEquals(0xFFFFB74D, ExpressStatusColors.accent(StatusSemantic.DELIVERY, "派送中", true));
-        assertEquals(0xFFFF6F00, ExpressStatusColors.accent(StatusSemantic.DELIVERY, "待派送", false));
-        assertEquals(0xFFFFD54F, ExpressStatusColors.accent(StatusSemantic.DELIVERY, "待派送", true));
+        assertEquals(0xFFFF6F00, ExpressStatusColors.accent(StatusSemantic.DELIVERY, "待上门", false));
+        assertEquals(0xFFFFD54F, ExpressStatusColors.accent(StatusSemantic.DELIVERY, "待上门", true));
         assertEquals(0xFF455A64, ExpressStatusColors.accent(StatusSemantic.COMPLETED, "已完成", false));
         assertEquals(0xFF90A4AE, ExpressStatusColors.accent(StatusSemantic.COMPLETED, "已完成", true));
         assertEquals(0xFFE0E0E0, ExpressStatusColors.accent(StatusSemantic.UNKNOWN, "", true));

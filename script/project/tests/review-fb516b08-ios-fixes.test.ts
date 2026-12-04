@@ -769,10 +769,10 @@ test("I2-4 / R10: root foreground projection and HomePage row equality detect st
 
   const transitions: Array<[string, Shipment, Shipment]> = [
     [
-      "待派送 -> 派送中",
+      "待上门 -> 派送中",
       withNormalized("DELIVERY", {
         version: 1, scope: "SHIPMENT", semantic: "DELIVERY", code: "STA_DELIVERING",
-        text: "待派送", priority: 1, eventAtMs: NOW - 10_000, structured: true,
+        text: "待上门", priority: 1, eventAtMs: NOW - 10_000, structured: true,
       }),
       withNormalized("DELIVERY", {
         version: 1, scope: "SHIPMENT", semantic: "DELIVERY", code: "DELIVERING",

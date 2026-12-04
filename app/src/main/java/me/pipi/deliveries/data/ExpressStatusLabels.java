@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import me.pipi.deliveries.model.StatusSemantic;
 
@@ -52,6 +53,113 @@ public final class ExpressStatusLabels {
     private final Map<StatusSemantic, StatusSemantic> unprojectedOrderSemantics;
     private final JSONObject statusRules;
     private final JSONObject proseRules;
+    private final CompletionProsePatterns completionProse;
+
+    private static final Pattern ASCII_WHITESPACE = Pattern.compile("[ \\t\\r\\n\\f\\x0B]+");
+
+    private static final class CompletionProsePatterns {
+        final List<Pattern> cancelled;
+        final List<Pattern> waitingPickup;
+        final List<Pattern> explicitSigned;
+        final List<Pattern> nonterminal;
+        final List<String> deliveryCompletedWords;
+
+        CompletionProsePatterns(
+                List<Pattern> cancelled,
+                List<Pattern> waitingPickup,
+                List<Pattern> explicitSigned,
+                List<Pattern> nonterminal,
+                List<String> deliveryCompletedWords) {
+            this.cancelled = cancelled;
+            this.waitingPickup = waitingPickup;
+            this.explicitSigned = explicitSigned;
+            this.nonterminal = nonterminal;
+            this.deliveryCompletedWords = deliveryCompletedWords;
+        }
+
+        static CompletionProsePatterns from(JSONObject proseRules) {
+            List<Pattern> cancelled = new ArrayList<>();
+            List<Pattern> waitingPickup = new ArrayList<>();
+            List<Pattern> explicitSigned = new ArrayList<>();
+            List<Pattern> nonterminal = new ArrayList<>();
+            List<String> deliveryCompletedWords = new ArrayList<>();
+            if (proseRules != null) {
+                Object fallbackRaw = proseRules.opt("iosTextFallback");
+                if (fallbackRaw instanceof JSONArray) {
+                    JSONArray fallback = (JSONArray) fallbackRaw;
+                    boolean seenNonterminal = false;
+                    for (int i = 0; i < fallback.length(); i++) {
+                        Object entryRaw = fallback.opt(i);
+                        if (!(entryRaw instanceof JSONObject)) continue;
+                        JSONObject entry = (JSONObject) entryRaw;
+                        StatusSemantic sem = semantic(entry.optString("semantic", ""));
+                        Object patternsRaw = entry.opt("patterns");
+                        if (sem == null || !(patternsRaw instanceof JSONArray)) continue;
+                        JSONArray patterns = (JSONArray) patternsRaw;
+                        for (int p = 0; p < patterns.length(); p++) {
+                            Object item = patterns.opt(p);
+                            if (!(item instanceof String)) continue;
+                            String regex = ((String) item).trim();
+                            if (regex.isEmpty()) continue;
+                            if (sem == StatusSemantic.CANCELLED) {
+                                cancelled.add(Pattern.compile(regex));
+                            } else if (sem == StatusSemantic.WAITING_PICKUP) {
+                                waitingPickup.add(Pattern.compile(regex));
+                            } else if (sem == StatusSemantic.COMPLETED && !seenNonterminal) {
+                                explicitSigned.add(Pattern.compile(regex));
+                            } else if (sem == StatusSemantic.DELIVERY
+                                    || sem == StatusSemantic.PICKED
+                                    || sem == StatusSemantic.TRANSIT
+                                    || sem == StatusSemantic.SHIPPED
+                                    || sem == StatusSemantic.ORDERED) {
+                                seenNonterminal = true;
+                                nonterminal.add(Pattern.compile(regex));
+                            }
+                        }
+                    }
+                }
+                JSONObject startObj = objectAt(proseRules, "timelineStart");
+                if (startObj != null) {
+                    Object completionRaw = startObj.opt("orderCompletionWords");
+                    if (completionRaw instanceof JSONArray) {
+                        JSONArray completionArr = (JSONArray) completionRaw;
+                        for (int i = 0; i < completionArr.length(); i++) {
+                            Object wordObj = completionArr.opt(i);
+                            if (!(wordObj instanceof String)) continue;
+                            String word = ((String) wordObj).trim();
+                            // 2026-12-04 §3.3: "订单已完成" is order completion, not parcel signing proof;
+                            // retain only delivery-completion phrases (e.g. "配送完成").
+                            if (!word.isEmpty() && !word.contains("订单")) {
+                                deliveryCompletedWords.add(word);
+                            }
+                        }
+                    }
+                }
+            }
+            return new CompletionProsePatterns(
+                    cancelled, waitingPickup, explicitSigned, nonterminal, deliveryCompletedWords);
+        }
+
+        boolean confirmsCompletion(String detail) {
+            if (detail == null) return false;
+            String text = ASCII_WHITESPACE.matcher(detail).replaceAll("");
+            if (text.isEmpty()) return false;
+            if (matchesAny(cancelled, text) || matchesAny(waitingPickup, text)) return false;
+            if (matchesAny(explicitSigned, text)) return true;
+            if (matchesAny(nonterminal, text)) return false;
+            for (String word : deliveryCompletedWords) {
+                if (text.contains(word)) return true;
+            }
+            return false;
+        }
+
+        private static boolean matchesAny(List<Pattern> patterns, String text) {
+            for (Pattern pattern : patterns) {
+                if (pattern.matcher(text).find()) return true;
+            }
+            return false;
+        }
+    }
 
     private ExpressStatusLabels(
             Map<StatusSemantic, String> labels, Map<StatusSemantic, String> orderLabels,
@@ -68,6 +176,17 @@ public final class ExpressStatusLabels {
                 : Collections.unmodifiableMap(new EnumMap<>(unprojectedOrderSemantics));
         this.statusRules = statusRules;
         this.proseRules = proseRules;
+        this.completionProse = CompletionProsePatterns.from(proseRules);
+    }
+
+    /**
+     * Shared explicit signing-prose check (2026-12-04 §3.3, §6.2 #1/#2): derived from
+     * {@code proseRules.iosTextFallback} and {@code proseRules.timelineStart.orderCompletionWords}
+     * in {@link StatusLabelRulesJson}. Excludes order-only completion ("订单已完成") and rejects
+     * "配送完成" when preceded/accompanied by nonterminal prose; strips ASCII whitespace only.
+     */
+    public boolean textConfirmsCompletion(String detail) {
+        return completionProse.confirmsCompletion(detail);
     }
 
     /** The word for one semantic; a valid table has one for every semantic, UNKNOWN included. */

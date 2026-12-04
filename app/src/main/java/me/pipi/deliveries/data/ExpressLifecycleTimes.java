@@ -22,20 +22,34 @@ final class ExpressLifecycleTimes {
     }
 
     static long signedEvidenceAt(ExpressItem item, ExpressQueryResult cached, long now) {
-        WorkerStatusProjection itemStatus = item == null ? null : WorkerStatusProjection.cached(item.tracksJson);
-        if (itemStatus != null && !itemStatus.matches(item.semantic, item.statusEventTime)) itemStatus = null;
-        long signedAt = itemStatus == null ? valid(item == null ? 0L : item.statusEventTime, now)
-                : workerSignedAt(itemStatus, now);
-        // A newer headline or sidecar must not replace the owner's structured signature.
-        if (signedAt > 0L) return signedAt;
-        if (cached != null) {
-            signedAt = cached.workerStatus == null ? valid(cached.statusEventTime, now)
-                    : workerSignedAt(cached.workerStatus, now);
+        if (item != null && item.semantic == StatusSemantic.COMPLETED) {
+            WorkerStatusProjection itemStatus = WorkerStatusProjection.cached(item.tracksJson);
+            if (itemStatus != null && !itemStatus.matches(item.semantic, item.statusEventTime)) {
+                itemStatus = null;
+            }
+            long signedAt = itemStatus != null
+                    ? workerSignedAt(itemStatus, now)
+                    : hasStructuredCompletedStatus(item)
+                    ? valid(item.statusEventTime, now) : 0L;
+            // A newer headline or sidecar must not replace the owner's structured signature.
             if (signedAt > 0L) return signedAt;
         }
-        // No structured status time: no signed evidence. Text such as 签收 / 妥投 / 订单已完成 is not
-        // guessed into one (audit D10, user 2026-09-25: 冻结要有依据，不靠猜; as on iOS and Pipi).
+        if (cached != null && cached.semantic == StatusSemantic.COMPLETED) {
+            long signedAt = cached.workerStatus != null
+                    ? workerSignedAt(cached.workerStatus, now)
+                    : valid(cached.statusEventTime, now);
+            if (signedAt > 0L) return signedAt;
+        }
+        // No structured status or no reliable status time: no signed evidence. Text such as
+        // 签收 / 妥投 / 订单已完成 is not guessed into one (audit D10, user 2026-09-25;
+        // 2026-12-04 §6.2 #6: structured status required, matching iOS terminalEvidenceAtMs).
         return 0L;
+    }
+
+    private static boolean hasStructuredCompletedStatus(ExpressItem item) {
+        return item != null && item.semantic == StatusSemantic.COMPLETED
+                && (item.statusStructured
+                || (item.sourceStatusStructured && item.sourceSemantic == StatusSemantic.COMPLETED));
     }
 
     private static long workerSignedAt(WorkerStatusProjection status, long now) {

@@ -156,6 +156,128 @@ export function proseContains(group: string, field: string, compactText: string)
   return proseWords(group, field).some((word) => text.includes(word));
 }
 
+type CompiledFallbackEntry = Readonly<{
+  semantic: StatusSemantic;
+  patterns: readonly RegExp[];
+}>;
+
+type CompiledProseRules = Readonly<{
+  fallbackEntries: readonly CompiledFallbackEntry[];
+  cancelled: readonly RegExp[];
+  waitingPickup: readonly RegExp[];
+  explicitSigned: readonly RegExp[];
+  nonterminal: readonly RegExp[];
+  deliveryCompletedWords: readonly string[];
+}>;
+
+const ASCII_WHITESPACE = /[ \t\r\n\f\v]+/g;
+const compiledProseCache = new WeakMap<StatusLabelTable, CompiledProseRules>();
+
+function compileProseRules(table: StatusLabelTable): CompiledProseRules {
+  const cached = compiledProseCache.get(table);
+  if (cached) return cached;
+  const fallbackEntries: CompiledFallbackEntry[] = [];
+  const cancelled: RegExp[] = [];
+  const waitingPickup: RegExp[] = [];
+  const explicitSigned: RegExp[] = [];
+  const nonterminal: RegExp[] = [];
+  const deliveryCompletedWords: string[] = [];
+
+  const fallbackRaw = table.proseRules?.iosTextFallback;
+  if (Array.isArray(fallbackRaw)) {
+    let seenNonterminal = false;
+    for (const rawEntry of fallbackRaw) {
+      if (!isObject(rawEntry) || !isSemantic(rawEntry.semantic) || !Array.isArray(rawEntry.patterns)) {
+        continue;
+      }
+      const sem = rawEntry.semantic;
+      const compiledPatterns: RegExp[] = [];
+      for (const rawPattern of rawEntry.patterns) {
+        if (typeof rawPattern !== "string" || !rawPattern.trim()) continue;
+        try {
+          const regex = new RegExp(rawPattern.trim());
+          compiledPatterns.push(regex);
+          if (sem === "CANCELLED") {
+            cancelled.push(regex);
+          } else if (sem === "WAITING_PICKUP") {
+            waitingPickup.push(regex);
+          } else if (sem === "COMPLETED" && !seenNonterminal) {
+            explicitSigned.push(regex);
+          } else if (
+            sem === "DELIVERY" ||
+            sem === "PICKED" ||
+            sem === "TRANSIT" ||
+            sem === "SHIPPED" ||
+            sem === "ORDERED"
+          ) {
+            seenNonterminal = true;
+            nonterminal.push(regex);
+          }
+        } catch {
+          // Ignore malformed regex entries rather than crashing runtime evaluation.
+        }
+      }
+      if (compiledPatterns.length) {
+        fallbackEntries.push(Object.freeze({ semantic: sem, patterns: Object.freeze(compiledPatterns) }));
+      }
+    }
+  }
+
+  const startRaw = table.proseRules?.timelineStart;
+  if (isObject(startRaw) && Array.isArray(startRaw.orderCompletionWords)) {
+    for (const item of startRaw.orderCompletionWords) {
+      if (typeof item !== "string") continue;
+      const word = item.trim();
+      // 2026-12-04 §3.3: "订单已完成" is order completion, not parcel signing proof;
+      // retain only delivery-completion phrases (e.g. "配送完成").
+      if (word && !word.includes("订单")) {
+        deliveryCompletedWords.push(word);
+      }
+    }
+  }
+
+  const compiled: CompiledProseRules = Object.freeze({
+    fallbackEntries: Object.freeze(fallbackEntries),
+    cancelled: Object.freeze(cancelled),
+    waitingPickup: Object.freeze(waitingPickup),
+    explicitSigned: Object.freeze(explicitSigned),
+    nonterminal: Object.freeze(nonterminal),
+    deliveryCompletedWords: Object.freeze(deliveryCompletedWords),
+  });
+  compiledProseCache.set(table, compiled);
+  return compiled;
+}
+
+function matchesAny(patterns: readonly RegExp[], text: string): boolean {
+  return patterns.some((pattern) => pattern.test(text));
+}
+
+/** Evaluates `proseRules.iosTextFallback` in table order on whitespace-compacted text. */
+export function iosTextFallbackSemantic(compactText: string): StatusSemantic {
+  const text = String(compactText ?? "");
+  if (!text) return "UNKNOWN";
+  for (const entry of compileProseRules(activeTable).fallbackEntries) {
+    if (matchesAny(entry.patterns, text)) return entry.semantic;
+  }
+  return "UNKNOWN";
+}
+
+/**
+ * Shared explicit signing-prose check (2026-12-04 §3.3, §6.2 #1/#2): derived from
+ * `proseRules.iosTextFallback` and `proseRules.timelineStart.orderCompletionWords`.
+ * Excludes order-only completion ("订单已完成"), rejects "配送完成" when accompanied by
+ * nonterminal prose, and strips ASCII whitespace only to match Pipi & Lite.
+ */
+export function textConfirmsCompletion(detail: string): boolean {
+  const text = String(detail ?? "").replace(ASCII_WHITESPACE, "");
+  if (!text) return false;
+  const rules = compileProseRules(activeTable);
+  if (matchesAny(rules.cancelled, text) || matchesAny(rules.waitingPickup, text)) return false;
+  if (matchesAny(rules.explicitSigned, text)) return true;
+  if (matchesAny(rules.nonterminal, text)) return false;
+  return rules.deliveryCompletedWords.some((word) => text.includes(word));
+}
+
 /** Whole-token lookup in `statusRules[group]` (semantic → string[]). Missing rules return null. */
 export function statusRuleSemantic(group: string, code: string): StatusSemantic | null {
   const token = String(code ?? "").trim().toUpperCase();

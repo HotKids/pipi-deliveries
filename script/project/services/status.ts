@@ -24,6 +24,7 @@ import {
 } from "./status-tones.generated";
 import {
   activeStatusLabelTable,
+  iosTextFallbackSemantic,
   jtLabelSemantic,
   proseContains,
   statusDisplay,
@@ -445,31 +446,7 @@ export function semanticFromEventCode(code: string): StatusSemantic {
 export function semanticFromText(value: string): StatusSemantic {
   const text = String(value || "").replace(/\s+/g, "");
   if (!text) return "UNKNOWN";
-  if (/已取消|订单关闭/.test(text)) return "CANCELLED";
-  // Collection context precedes completion prose; callers keep valid returned states authoritative.
-  if (/待取件|代取件|等待取件|待领取|取件码/.test(text) ||
-    /已(?:派送|送达|放在|将快件送达)[^，,。；;！？!?]*(?:驿站|快递柜|代收点)/.test(text)) {
-    return "WAITING_PICKUP";
-  }
-  if (/已(?:签收|妥投|完成签收|确认收货|完成配送|送货上门)|已由[^，,。；;！？!?]+签收/.test(text) ||
-    /已(?:派送|送达|将快件送达)(?:至)?【?(?:本人|收件人|家门口)|已放在【?(?:家门口|门口)/.test(text) ||
-    /已(?:送达|将快件送达)(?:[，,。；;！？!?]|$)/.test(text)) {
-    return "COMPLETED";
-  }
-  if (/派送中|正在派送|配送中|正在配送/.test(text)) return "DELIVERY";
-  // 顺丰的揽收节点写「顺丰速运 已收取快件」(2026-09-05 三端同补)，否则那包永远判不完整。
-  if (/已揽收|已揽件|揽收完成|揽件成功|揽收成功|已收寄|收取快件/.test(text)) return "PICKED";
-  if (/运输中|转运|分拨|已发往|已到达/.test(text)) return "TRANSIT";
-  if (/已发货|商家已发货/.test(text)) return "SHIPPED";
-  if (/已下单|已经下单|订单已创建|订单已提交|提交了订单|等待出库|正在打包|拣货/.test(text)) {
-    return "ORDERED";
-  }
-  // 「订单已完成配送」「配送完成」是送完了，不是刚下单（Fold7 2026-09-02 实测那行的结构化字段就是
-  // 签收 / 订单完成）。2026-09-08 从上面那支挪到这里：位置不动，所以「已放至驿站请及时领取」这类
-  // 复合文案照旧先落在待取件支上，只是这两个词不再冒充「已下单」。
-  if (/订单.*已完成|订单完成|配送完成/.test(text)) return "COMPLETED";
-  if (/异常|问题件/.test(text)) return "DANGER";
-  return "UNKNOWN";
+  return iosTextFallbackSemantic(text);
 }
 
 export function semanticFromStored(

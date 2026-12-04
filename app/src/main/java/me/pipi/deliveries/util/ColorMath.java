@@ -101,21 +101,7 @@ public final class ColorMath {
         return oklabToOpaqueArgb(lo, lab[1], lab[2]);
     }
 
-    public static double oklabChroma(int color) {
-        double[] lab = toOklab(0xff000000 | color);
-        return Math.hypot(lab[1], lab[2]);
-    }
-
-    public static double oklabDistance(int first, int second) {
-        double[] firstLab = toOklab(0xff000000 | first);
-        double[] secondLab = toOklab(0xff000000 | second);
-        double dL = firstLab[0] - secondLab[0];
-        double dA = firstLab[1] - secondLab[1];
-        double dB = firstLab[2] - secondLab[2];
-        return Math.sqrt(dL * dL + dA * dA + dB * dB);
-    }
-
-    private static double[] toOklab(int opaqueColor) {
+    static double[] toOklab(int opaqueColor) {
         double lr = linear(red(opaqueColor) / 255.0);
         double lg = linear(green(opaqueColor) / 255.0);
         double lb = linear(blue(opaqueColor) / 255.0);

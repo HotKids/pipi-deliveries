@@ -123,7 +123,7 @@ assert.equal(statusTextAccent("COMPLETED"), 0x546e7a);
 assert.equal(statusCapsuleAccent("COMPLETED"), 0x677f8a);
 assert.equal(statusTextAccent("COMPLETED", "已完成", true), 0x90a4ae);
 assert.equal(statusTextAccent("DELIVERY"), 0xe65100);
-assert.equal(statusTextAccent("DELIVERY", "待派送", true), 0xffd54f);
+assert.equal(statusTextAccent("DELIVERY", "待上门", true), 0xffd54f);
 assert.equal(statusTextAccent("ORDERED"), 0x00838f);
 assert.equal(statusTextAccent("CANCELLED"), 0x7e3a3a);
 assert.equal(statusTextAccent("TRANSIT", "清关中"), 0x00695c);
@@ -1051,11 +1051,11 @@ for (const historyStatus of ["UNKNOWN", "DELIVERY"] as const) {
   assert.equal(detail.semantic, "DELIVERY");
   assert.equal(detail.statusEventAtMs, stationAt);
   assert.deepEqual(shipmentDetailPresentationStatus(value, detail),
-    { semantic: "DELIVERY", text: "待派送" });
+    { semantic: "DELIVERY", text: "待上门" });
   const displayed = { ...value, timeline: selected };
   assert.deepEqual(shipmentPresentationStatus(displayed),
-    { semantic: "DELIVERY", text: "待派送" });
-  assert.equal(buildWidgetSnapshot([displayed], NOW).rows[0].statusLabel, "待派送");
+    { semantic: "DELIVERY", text: "待上门" });
+  assert.equal(buildWidgetSnapshot([displayed], NOW).rows[0].statusLabel, "待上门");
   assert.equal(shipmentPresentationStatus({ ...displayed, timeline: {
     ...selected, statusEventAtMs: NOW + 1,
   } }).text, "派送中", "a different status event cannot inherit the former subtype");

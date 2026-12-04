@@ -126,6 +126,44 @@ public final class Kuaidi100TimelinePolicyTest {
     }
 
     @Test
+    public void proseInferredCompletedRowOrResultDoesNotFreezeRefresh() throws Exception {
+        ExpressItem proseItem = new ExpressItem(1L, "", "SYNTHPROSE001", "ZTO", "中通快递",
+                StatusSemantic.COMPLETED, StatusSemantic.COMPLETED.label, "您的订单已签收",
+                "2026-09-19 20:00:00", "[]", "", "I5-JD", "",
+                NOW - 60_000L, NOW - 60_000L, "I5-JD", "");
+        assertFalse(proseItem.statusStructured);
+        assertFalse(proseItem.sourceStatusStructured);
+        assertEquals(0L, ExpressLifecycleTimes.signedEvidenceAt(proseItem, null, NOW));
+        assertTrue(Kuaidi100TimelinePolicy.shouldRefresh(proseItem, null, NOW));
+
+        me.pipi.deliveries.model.WorkerStatusProjection unstructuredProjection =
+                me.pipi.deliveries.model.WorkerStatusProjection.read(new JSONObject()
+                        .put("normalizedStatus", new JSONObject()
+                                .put("version", 1)
+                                .put("scope", "SHIPMENT")
+                                .put("semantic", "COMPLETED")
+                                .put("code", "SIGN")
+                                .put("text", "已签收")
+                                .put("structured", false)
+                                .put("priority", 0)
+                                .put("eventAtMs", NOW - 60_000L)));
+        ExpressItem workerProseItem = new ExpressItem(2L, "", "SYNTHPROSE002", "ZTO", "中通快递",
+                StatusSemantic.COMPLETED, "已签收", "已签收", "2026-09-19 20:00:00",
+                me.pipi.deliveries.model.WorkerStatusProjection.attach("[]", unstructuredProjection),
+                "", "INTERFACE6", "", NOW - 60_000L, NOW - 60_000L, "INTERFACE6", "");
+        assertEquals(0L, ExpressLifecycleTimes.signedEvidenceAt(workerProseItem, null, NOW));
+        assertTrue(Kuaidi100TimelinePolicy.shouldRefresh(workerProseItem, null, NOW));
+
+        ExpressQueryResult proseCached = new ExpressQueryResult(
+                "SYNTHPROSE003", "ZTO", "中通快递", StatusSemantic.COMPLETED,
+                NOW - 60_000L, "2026-09-19 20:00:00", "已签收", "[]",
+                "", "", "v6_query", "", "", "")
+                .withManualStatusEvidence("已签收", false);
+        assertFalse(proseCached.structuredStatusEvidence);
+        assertTrue(Kuaidi100TimelinePolicy.shouldRefresh(null, proseCached, NOW));
+    }
+
+    @Test
     public void refreshIsMergedIncrementallyAndRevisesSameTimestamp() {
         ExpressQueryResult cached = result(StatusSemantic.TRANSIT,
                 "2026-08-15 10:00:00", "运输中",
@@ -487,7 +525,8 @@ public final class Kuaidi100TimelinePolicyTest {
     private static ExpressItem item(StatusSemantic semantic, long eventTime) {
         return new ExpressItem(1L, "", "TEST123", "ZTO", "中通快递",
                 semantic, semantic.label, "", "", "[]", "", "INTERFACE5", "",
-                eventTime, eventTime, "INTERFACE5", "");
+                eventTime, eventTime, "INTERFACE5", "")
+                .withStatusStructured(semantic != StatusSemantic.UNKNOWN);
     }
 
     private static ExpressQueryResult result(
@@ -501,6 +540,9 @@ public final class Kuaidi100TimelinePolicyTest {
             String time, String detail, String tracks) {
         return new ExpressQueryResult(
                 "TEST123", "ZTO", "中通快递", semantic, statusEventTime,
-                time, detail, tracks, "", "", "kuaidi100", "", "", "");
+                time, detail, tracks, "", "", "kuaidi100", "", "", "")
+                .withManualStatusEvidence(
+                        semantic == null ? "" : semantic.label,
+                        semantic != null && semantic != StatusSemantic.UNKNOWN);
     }
 }

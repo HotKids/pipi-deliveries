@@ -456,7 +456,8 @@ public final class ExpressSignedRetentionTest {
         String text = state.label;
         return new ExpressQueryResult(id, "ZTO", "中通快递", state, at, date, text,
                 at <= 0L ? "[]" : "[{\"time\":\"" + date + "\",\"context\":\"" + text + "\"}]",
-                "", phone, "interface5", "", "", "CaiNiao");
+                "", phone, "interface5", "", "", "CaiNiao")
+                .withManualStatusEvidence(text, state != StatusSemantic.UNKNOWN);
     }
     private static String time(long at) {
         SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT);

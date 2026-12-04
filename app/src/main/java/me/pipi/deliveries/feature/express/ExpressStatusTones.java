@@ -14,7 +14,7 @@ final class ExpressStatusTones {
             case "已揽件" -> dark ? 0xFF1382DE : 0xFF0083DF;
             case "运输中" -> dark ? 0xFF1A9F94 : 0xFF009388;
             case "清关中" -> dark ? 0xFF007466 : 0xFF006B5E;
-            case "待派送" -> dark ? 0xFFF6AA00 : 0xFFE5A800;
+            case "待上门" -> dark ? 0xFFF6AA00 : 0xFFE5A800;
             case "派送中" -> dark ? 0xFFF38400 : 0xFFE78200;
             case "待取件" -> dark ? 0xFFEC4912 : 0xFFE94000;
             case "已签收" -> dark ? 0xFF5B7885 : 0xFF677F8A;
@@ -33,7 +33,7 @@ final class ExpressStatusTones {
             case "已揽件" -> dark ? 0xFF64B5F6 : 0xFF1565C0;
             case "运输中" -> dark ? 0xFF4DB6AC : 0xFF00796B;
             case "清关中" -> dark ? 0xFF26A69A : 0xFF00695C;
-            case "待派送" -> dark ? 0xFFFFD54F : 0xFFFF6F00;
+            case "待上门" -> dark ? 0xFFFFD54F : 0xFFFF6F00;
             case "派送中" -> dark ? 0xFFFFB74D : 0xFFE65100;
             case "待取件" -> dark ? 0xFFFF8A65 : 0xFFBF360C;
             case "已签收" -> dark ? 0xFFB0BEC5 : 0xFF546E7A;
@@ -52,7 +52,7 @@ final class ExpressStatusTones {
             case "已揽件" -> me.pipi.deliveries.R.drawable.widget_express_status_picked_bg;
             case "运输中" -> me.pipi.deliveries.R.drawable.widget_express_status_transit_bg;
             case "清关中" -> me.pipi.deliveries.R.drawable.widget_express_status_customs_bg;
-            case "待派送" -> me.pipi.deliveries.R.drawable.widget_express_status_waiting_delivery_bg;
+            case "待上门" -> me.pipi.deliveries.R.drawable.widget_express_status_waiting_delivery_bg;
             case "派送中" -> me.pipi.deliveries.R.drawable.widget_express_status_delivery_bg;
             case "待取件" -> me.pipi.deliveries.R.drawable.widget_express_status_waiting_bg;
             case "已签收" -> me.pipi.deliveries.R.drawable.widget_express_status_completed_bg;

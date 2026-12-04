@@ -3908,9 +3908,9 @@ console.log("Home repair request, freeze and cancellation partition tests passed
   const restored = loadState(NOW + 1).shipments[0];
   assert.deepEqual(restored.timeline.normalizedStatus, projected);
   assert.deepEqual(restored.manualTimelines?.[0].normalizedStatus, projected);
-  // The widget word comes from the label table by the subtype code (用户 2026-10-02「驿站派送中 统一映射成
-  // 待派送」), not from the persisted Worker text.
-  assert.equal(loadWidgetSnapshot(NOW + 1).rows[0].statusLabel, "待派送");
+  // The widget word comes from the label table by the subtype code (2026-12-04 §C: STA_DELIVERING -> 待上门),
+  // not from the persisted Worker text.
+  assert.equal(loadWidgetSnapshot(NOW + 1).rows[0].statusLabel, "待上门");
 }
 console.log("Worker projection persistence tests passed");
 

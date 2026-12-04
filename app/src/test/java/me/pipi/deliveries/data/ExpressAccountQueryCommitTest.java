@@ -337,7 +337,10 @@ public final class ExpressAccountQueryCommitTest {
     @Test
     public void signedBackgroundQueryStopsBeforeCacheAgeChecks() throws Exception {
         String now = time(1000);
-        repository.saveInterface5(result(real, StatusSemantic.COMPLETED, now, "已签收", "[]"), phone);
+        repository.saveInterface5(
+                result(real, StatusSemantic.COMPLETED, now, "已签收", "[]")
+                        .withManualStatusEvidence("已签收", true),
+                phone);
         ExpressItem owner = repository.findByWaybill(real, "interface5");
         assertNotNull(owner);
         Method gate = Class.forName("me.pipi.deliveries.network.ExpressDiscoveryClient")

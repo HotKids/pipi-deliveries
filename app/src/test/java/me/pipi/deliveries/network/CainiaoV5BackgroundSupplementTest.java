@@ -597,6 +597,10 @@ public final class CainiaoV5BackgroundSupplementTest {
         assertEquals("CANCELLED omitted parcel skipped",
                 0L, gateway.detailRequests.stream().filter(waybillOmittedCancelled::equals).count());
 
+        ExpressItem afterPull = repository.findByWaybill(waybillOmittedActive, "interface5");
+        assertNotNull(afterPull);
+        assertEquals("【上海市】中通营业部已收件", afterPull.latestDetail);
+
         ExpressItem afterUntimedPull = repository.findByWaybill(waybillOmittedCompletedUntimed, "interface5");
         assertNotNull(afterUntimedPull);
         assertEquals("您的快件已签收，感谢使用申通快递", afterUntimedPull.latestDetail);
@@ -688,10 +692,27 @@ public final class CainiaoV5BackgroundSupplementTest {
                 me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
                         ExpressTimeline.parse(new JSONArray().put(new JSONObject()
                                 .put("time", lagTime).put("context", "【金华市】营业部已揽收")).toString(), "", "").get(0)));
-        assertEquals(StatusSemantic.COMPLETED,
+        // 2026-12-04 §3.3 & §6.2 #1/#2: order-only completion, nonterminal+配送完成, and fullwidth space do NOT confirm signing!
+        assertEquals(StatusSemantic.UNKNOWN,
                 me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
                         ExpressTimeline.parse(new JSONArray().put(new JSONObject()
                                 .put("time", lagTime).put("context", "您的订单已完成")).toString(), "", "").get(0)));
+        assertEquals(StatusSemantic.UNKNOWN,
+                me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
+                        ExpressTimeline.parse(new JSONArray().put(new JSONObject()
+                                .put("time", lagTime).put("context", "派送中，配送完成")).toString(), "", "").get(0)));
+        assertEquals(StatusSemantic.COMPLETED,
+                me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
+                        ExpressTimeline.parse(new JSONArray().put(new JSONObject()
+                                .put("time", lagTime).put("context", "配送完成")).toString(), "", "").get(0)));
+        assertEquals(StatusSemantic.COMPLETED,
+                me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
+                        ExpressTimeline.parse(new JSONArray().put(new JSONObject()
+                                .put("time", lagTime).put("context", "订单已完成配送，感谢使用")).toString(), "", "").get(0)));
+        assertEquals(StatusSemantic.UNKNOWN,
+                me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
+                        ExpressTimeline.parse(new JSONArray().put(new JSONObject()
+                                .put("time", lagTime).put("context", "已\u3000签收")).toString(), "", "").get(0)));
         assertEquals(StatusSemantic.COMPLETED,
                 me.pipi.deliveries.model.ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
                         ExpressTimeline.parse(new JSONArray().put(new JSONObject()
@@ -773,6 +794,51 @@ public final class CainiaoV5BackgroundSupplementTest {
                 repository.manualDetailTimelineAuthority(afterCompletedLag));
         assertTrue(repository.manualDetailTimelineAuthority(afterCompletedLag).result.tracksJson
                 .contains("快递员正在派件"));
+
+        // §3.3 & §6.2 #1 (second bullet):
+        // - COMPLETED row rejects "您的订单已完成" and "派送中，配送完成"
+        // - PICKED row whose v5_query packet itself advances structured status to TRANSIT while carrying only a lagging PICKED node
+        //   compares against merged TRANSIT status and suppresses headline!
+        String waybillOrderDoneRejected = "SYNTHCMP0009011";
+        String waybillNonterminalDoneRejected = "SYNTHCMP0009012";
+        String waybillQueryAdvancesStatus = "SYNTHQRY0009013";
+        gateway.list = new JSONArray()
+                .put(listItem(waybillOrderDoneRejected, 107, statusTime, GENERIC))
+                .put(listItem(waybillNonterminalDoneRejected, 107, statusTime, GENERIC))
+                .put(listItem(waybillQueryAdvancesStatus, 103, lagTime, GENERIC));
+        gateway.detailHandler = waybill -> {
+            if (waybillOrderDoneRejected.equals(waybill)) {
+                return detailResponse(waybill, 107, new String[][]{{lagTime, "您的订单已完成"}});
+            }
+            if (waybillNonterminalDoneRejected.equals(waybill)) {
+                return detailResponse(waybill, 107, new String[][]{{lagTime, "派送中，配送完成"}});
+            }
+            if (waybillQueryAdvancesStatus.equals(waybill)) {
+                return detailResponse(waybill, 104, new String[][]{
+                        {statusTime, GENERIC},
+                        {lagTime, "【义乌市】营业部已揽收"}
+                });
+            }
+            return detailResponse(waybill, 0, new String[][]{});
+        };
+        runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+
+        ExpressItem afterOrderDone = repository.findByWaybill(waybillOrderDoneRejected, "interface5");
+        assertNotNull(afterOrderDone);
+        assertEquals("§3.3: COMPLETED row must reject 您的订单已完成",
+                "", ExpressTimeline.displayHeadline(afterOrderDone));
+        ExpressItem afterNonterminalDone = repository.findByWaybill(waybillNonterminalDoneRejected, "interface5");
+        assertNotNull(afterNonterminalDone);
+        assertEquals("§3.3: COMPLETED row must reject 派送中，配送完成",
+                "", ExpressTimeline.displayHeadline(afterNonterminalDone));
+        ExpressItem afterQueryAdvances = repository.findByWaybill(waybillQueryAdvancesStatus, "interface5");
+        assertNotNull(afterQueryAdvances);
+        assertEquals(StatusSemantic.TRANSIT, afterQueryAdvances.semantic);
+        assertEquals("§6.2 #1: PICKED node compared against merged TRANSIT status and suppressed",
+                "", ExpressTimeline.displayHeadline(afterQueryAdvances));
+        assertNotNull(repository.manualDetailTimelineAuthority(afterQueryAdvances));
+        assertTrue(repository.manualDetailTimelineAuthority(afterQueryAdvances).result.tracksJson
+                .contains("【义乌市】营业部已揽收"));
 
         // 4) cn_h5 capture on a TRANSIT headless Cainiao row with lagging PICKED track saves cn_h5 for detail while suppressing list headline!
         String waybillCnH5 = "SYNTHCNH5009003";

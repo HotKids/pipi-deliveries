@@ -198,7 +198,12 @@ export interface PickupRuntime {
   readonly local: PickupLocalPolicy
 }
 
-// Verified by tools/generate_pickup_runtime.mjs --check against tools/pickup_runtime_overrides.json.
+// Deliveries iOS does not bundle pickup-rules.json inside pipi-deliveries.scripting; it caches the formal
+// Worker's /api/express/carriers mealRules offer on disk (carrier-authority-v2.json, 24h refresh interval).
+// Until a device's cached pre-rev-9 Worker offer refreshes, missing onlineBrandMatching fields fall back to
+// this generated projection of tools/pickup_runtime_overrides.json (owned by tools/generate_pickup_runtime.mjs;
+// removable once pre-rev-9 cached offers on disk have aged out).
+// BEGIN GENERATED ONLINE BRAND MATCHING FALLBACK
 const DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK = {
   "structuredFields": [
     "brandName",
@@ -245,6 +250,7 @@ const DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK = {
     "weak_brand_keywords"
   ]
 } as const
+// END GENERATED ONLINE BRAND MATCHING FALLBACK
 
 export const KNOWN_ONLINE_EVALUATION_STEPS: ReadonlySet<string> = new Set(
   DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK.evaluationSteps,
@@ -338,9 +344,10 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
   const weakBrandKeywords = root.weakBrandKeywords !== undefined
     ? new Set(stringsAt(objectField(root, "weakBrandKeywords"), "words").map((word) => word.trim().toLowerCase()))
     : new Set<string>()
-  // Live formal Worker may serve rev 6 (no onlineBrandMatching) and beta Worker may serve rev 7
-  // (onlineBrandMatching without unlistedInvalidBrandRegex / evaluationSteps). Parse present fields
-  // strictly and fall back per-field to DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK, rejecting unknown steps on load.
+  // A cached pre-rev-9 Worker mealRules offer in carrier-authority-v2.json on disk (before the next
+  // 24h /api/express/carriers refresh) may omit onlineBrandMatching or newer keys such as
+  // imageFilenameRegex / unlistedInvalidBrandRegex / evaluationSteps. Parse present fields strictly
+  // and fall back per-field to the generated DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK projection.
   const onlineMatchingSource = root.onlineBrandMatching !== undefined
     ? objectField(root, "onlineBrandMatching")
     : null

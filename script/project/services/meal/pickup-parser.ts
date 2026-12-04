@@ -196,6 +196,17 @@ function collapseHorizontalSpaces(value: string): string {
   return value.replace(HORIZONTAL_SPACES_RE, " ").trim()
 }
 
+function foldFullwidthAscii(value: string): string {
+  let out = ""
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code >= 0xff01 && code <= 0xff5e) out += String.fromCodePoint(code - 0xfee0)
+    else if (code === 0x3000) out += " "
+    else out += ch
+  }
+  return out
+}
+
 export function isValidUnlistedBrandName(runtime: PickupRuntime, rawName: string): boolean {
   const candidate = collapseHorizontalSpaces(normalizePickupText(rawName))
   if (!candidate) return false
@@ -203,7 +214,9 @@ export function isValidUnlistedBrandName(runtime: PickupRuntime, rawName: string
   return !(
     runtime.weakBrandKeywords.has(lower) ||
     runtime.productCueWordsLower.has(lower) ||
-    runtime.onlineBrandMatching.unlistedInvalidBrand.matches(candidate)
+    runtime.onlineBrandMatching.unlistedInvalidBrand.matches(
+      collapseHorizontalSpaces(foldFullwidthAscii(candidate)),
+    )
   )
 }
 
@@ -220,17 +233,27 @@ export function onlineBrand(
   const isWeak = (value: string) => runtime.weakBrandKeywords.has(collapseHorizontalSpaces(value).toLowerCase())
   const expectedIsWeak = isWeak(expected)
   if (!includeWeak && expectedIsWeak) return undefined
-  return runtime.brands.find(brand => {
-    const brandNameNorm = collapseHorizontalSpaces(brand.name)
-    return (
-      (!isWeak(brandNameNorm) && containsIgnoreCase(brandNameNorm, expected)) ||
-      (includeWeak && expectedIsWeak && brandNameNorm.toLowerCase() === lower) ||
-      [brand.id, ...brand.keywords, ...brand.miniLabels].some(rawValue => {
-        const value = collapseHorizontalSpaces(rawValue)
-        return (!isWeak(value) || (includeWeak && expectedIsWeak)) && value.toLowerCase() === lower
-      })
-    )
+  const matched = runtime.brands.find(brand => {
+    const candidates = [
+      brand.name,
+      brand.id,
+      ...brand.miniLabels,
+      ...brand.keywords.filter(keyword => !runtime.productCueWords.has(keyword)),
+    ]
+    return candidates.some(rawValue => {
+      const value = collapseHorizontalSpaces(rawValue)
+      return Boolean(value) && (!isWeak(value) || (includeWeak && expectedIsWeak)) && value.toLowerCase() === lower
+    })
   })
+  if (matched) return matched
+  for (const [rawLabel, brandId] of runtime.miniLabelToBrand) {
+    const label = collapseHorizontalSpaces(rawLabel)
+    if (label && (!isWeak(label) || (includeWeak && expectedIsWeak)) && label.toLowerCase() === lower) {
+      const mapped = runtime.brandsById.get(brandId)
+      if (mapped) return mapped
+    }
+  }
+  return undefined
 }
 
 export function normalizePickupText(value: string): string {
@@ -469,7 +492,7 @@ export function stripOnlineImageFilenameLines(runtime: PickupRuntime, rawValue: 
   return normalized
     .split(/\r?\n/u)
     .map((line) => line.trim())
-    .filter((line) => Boolean(line) && !runtime.onlineBrandMatching.imageFilename.matches(line))
+    .filter((line) => Boolean(line) && !runtime.onlineBrandMatching.imageFilename.matches(foldFullwidthAscii(line)))
     .join("\n")
 }
 
@@ -708,7 +731,7 @@ export function resolveOnlineTextBrand(
           !cleanBrand &&
           cleanedMerchant &&
           !isWeak(cleanedMerchant) &&
-          !spec.unlistedInvalidBrand.matches(cleanedMerchant)
+          !spec.unlistedInvalidBrand.matches(collapseHorizontalSpaces(foldFullwidthAscii(cleanedMerchant)))
         ) {
           return undefined
         }
@@ -825,7 +848,7 @@ function hasConfiguredCodeBrandEvidence(
   text: string,
   visibleBrand: PickupBrandRule | undefined,
 ): boolean {
-  const category = visibleBrand?.category ?? categoryFromText(runtime, text)
+  const category = visibleBrand?.category ?? classifyMealCategory(runtime, text)
   for (const token of text.split(/\s+/u)) {
     for (const field of runtime.base.pickupCode) {
       for (const extracted of field.regex.extractAll(token, field.groupIndex)) {
@@ -1640,6 +1663,8 @@ function isStepRow(runtime: PickupRuntime, line: string): boolean {
   return false
 }
 
+export type MealCategory = "coffee" | "tea" | "catering"
+
 export function inferBrandFromCode(
   code: string,
   product: string,
@@ -1647,7 +1672,7 @@ export function inferBrandFromCode(
   runtime: PickupRuntime,
   strongOverrideOnly: boolean,
 ): PickupBrandRule | undefined {
-  const category = categoryFromText(runtime, `${product}\n${text}`)
+  const category = classifyMealCategory(runtime, `${product}\n${text}`)
   for (const rule of runtime.codeBrandRules) {
     if (strongOverrideOnly && (!rule.requiredProduct || !rule.requiredText)) continue
     if (codeBrandRuleMatches(rule, code.toUpperCase(), product, text, category)) {
@@ -1676,18 +1701,33 @@ export function genericBrandNameForText(runtime: PickupRuntime, productName: str
   return runtime.genericNameByCategory[category] ?? runtime.genericBrandName
 }
 
-export function classifyMealCategory(runtime: PickupRuntime, text: string): string {
-  const lower = text.toLocaleLowerCase()
-  for (const category of ["coffee", "tea"]) {
-    for (const keyword of runtime.categoryKeywords.get(category) ?? []) {
+export function classifyMealCategory(
+  runtime: PickupRuntime | { readonly unknownBrandDefaults?: unknown },
+  text: string,
+): MealCategory {
+  const lower = text.trim().toLocaleLowerCase()
+  const keywordsFor = "categoryKeywords" in runtime && runtime.categoryKeywords instanceof Map
+    ? (category: "coffee" | "tea") => runtime.categoryKeywords.get(category) ?? []
+    : (category: "coffee" | "tea") => {
+        const unknown = "unknownBrandDefaults" in runtime
+          ? runtime.unknownBrandDefaults
+          : undefined
+        const rawMap = unknown && typeof unknown === "object" && "categoryKeywords" in unknown
+          ? (unknown as Record<string, unknown>).categoryKeywords
+          : undefined
+        const rawList = rawMap && typeof rawMap === "object"
+          ? (rawMap as Record<string, unknown>)[category]
+          : undefined
+        return Array.isArray(rawList)
+          ? rawList.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).map((item) => item.trim())
+          : []
+      }
+  for (const category of ["coffee", "tea"] as const) {
+    for (const keyword of keywordsFor(category)) {
       if (lower.includes(keyword.toLocaleLowerCase())) return category
     }
   }
   return "catering"
-}
-
-function categoryFromText(runtime: PickupRuntime, text: string): string {
-  return classifyMealCategory(runtime, text)
 }
 
 function tallestIndex(blocks: readonly PickupOcrBlock[]): number {

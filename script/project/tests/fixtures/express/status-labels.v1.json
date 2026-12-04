@@ -23,7 +23,7 @@
       {
         "semantic": "DELIVERY",
         "code": "STA_DELIVERING",
-        "label": "待派送",
+        "label": "待上门",
         "priority": 1
       },
       {
@@ -979,11 +979,11 @@
       "semantic": "DELIVERY",
       "code": "STA_DELIVERING",
       "projectedWaybill": false,
-      "workerText": "待派送",
+      "workerText": "待上门",
       "workerPriority": 1,
       "display": {
         "semantic": "DELIVERY",
-        "label": "待派送"
+        "label": "待上门"
       }
     },
     {

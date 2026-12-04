@@ -8,6 +8,6 @@ import android.content.Intent;
 public final class ExpressNotificationDismissReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        ExpressNotifications.onStatusNotificationDismissed(context, intent);
+        ExpressNotifications.dispatchStatusNotificationDismissed(this, context, intent);
     }
 }

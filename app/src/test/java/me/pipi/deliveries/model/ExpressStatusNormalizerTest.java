@@ -73,10 +73,42 @@ public final class ExpressStatusNormalizerTest {
                 StatusSemantic.DELIVERY, StatusSemantic.COMPLETED));
         assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
                 StatusSemantic.COMPLETED, StatusSemantic.COMPLETED));
+        // Rows with UNKNOWN structured status do not enter the first-headline stage gate
+        // (callers skip UNKNOWN rows up front); this helper fails closed with false so future
+        // callers cannot accidentally treat an UNKNOWN row status like an UNKNOWN node stage.
         assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
                 StatusSemantic.ORDERED, StatusSemantic.UNKNOWN));
         assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
                 StatusSemantic.UNKNOWN, StatusSemantic.UNKNOWN));
+    }
+
+    @Test
+    public void completionProseMatchesSharedRulesWithoutAcceptingOrderCompletionOrFullwidthSpace() {
+        assertEquals(StatusSemantic.UNKNOWN, firstHeadlineStageFromProse("您的订单已完成"));
+        assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                firstHeadlineStageFromProse("您的订单已完成"), StatusSemantic.COMPLETED));
+
+        assertEquals(StatusSemantic.UNKNOWN, firstHeadlineStageFromProse("派送中，配送完成"));
+        assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                firstHeadlineStageFromProse("派送中，配送完成"), StatusSemantic.COMPLETED));
+
+        assertEquals(StatusSemantic.COMPLETED, firstHeadlineStageFromProse("配送完成"));
+        assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                firstHeadlineStageFromProse("配送完成"), StatusSemantic.COMPLETED));
+
+        assertEquals(StatusSemantic.COMPLETED, firstHeadlineStageFromProse("订单已完成配送，感谢使用"));
+        assertTrue(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                firstHeadlineStageFromProse("订单已完成配送，感谢使用"), StatusSemantic.COMPLETED));
+
+        assertEquals(StatusSemantic.UNKNOWN, firstHeadlineStageFromProse("已\u3000签收"));
+        assertFalse(ExpressStatusNormalizer.headlineStageAtLeastStatus(
+                firstHeadlineStageFromProse("已\u3000签收"), StatusSemantic.COMPLETED));
+    }
+
+    private static StatusSemantic firstHeadlineStageFromProse(String detail) {
+        String json = "[{\"time\":\"2026-12-02 18:00:00\",\"context\":\"" + detail + "\"}]";
+        return ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(
+                ExpressTimeline.parse(json, "", "").get(0));
     }
 
     @Test

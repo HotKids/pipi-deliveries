@@ -62,7 +62,7 @@ import {
   SUPPRESSED_FIRST_HEADLINE_RAW_KEY,
 } from "./status";
 import { incomingStatusAdvances, latestEventEvidence } from "./status";
-import { proseContains } from "./status-labels";
+import { proseContains, textConfirmsCompletion } from "./status-labels";
 import { EXPRESS_POLICY } from "../contracts/express-policy.generated";
 import {
   newerWaybillReuseGeneration,
@@ -288,20 +288,13 @@ export function resolveFirstHeadlineTrackStage(
 ): StatusSemantic {
   const structured = latestTimelineTrackSemantic([track]);
   if (structured !== "UNKNOWN") return structured;
-  const clean = String(track.detail || "").replace(/\s+/g, "");
-  if (!clean) return "UNKNOWN";
-  const excludedFromSigning =
-    /已取消|订单关闭/.test(clean) ||
-    /待取件|代取件|等待取件|待领取|取件码/.test(clean) ||
-    /已(?:派送|送达|放在|将快件送达)[^，,。；;！？!?]*(?:驿站|快递柜|代收点)/.test(clean);
-  if (
-    !excludedFromSigning &&
-    (/已(?:签收|妥投|完成签收|确认收货|完成配送|送货上门)|已由[^，,。；;！？!?]+签收/.test(clean) ||
-      /已(?:派送|送达|将快件送达)(?:至)?【?(?:本人|收件人|家门口)|已放在【?(?:家门口|门口)/.test(clean) ||
-      /已(?:送达|将快件送达)(?:[，,。；;！？!?]|$)/.test(clean))
-  ) {
+  const rawDetail = String(track.detail || "").trim();
+  if (!rawDetail) return "UNKNOWN";
+  if (textConfirmsCompletion(rawDetail)) {
     return "COMPLETED";
   }
+  const clean = rawDetail.replace(/[ \t\r\n\f\v]+/g, "");
+  if (!clean) return "UNKNOWN";
   if (
     !proseContains("timelineStart", "notStartWords", clean) &&
     proseContains("timelineStart", "pickedWords", clean)
@@ -310,12 +303,6 @@ export function resolveFirstHeadlineTrackStage(
   }
   if (proseContains("timelineStart", "orderedWords", clean)) {
     return "ORDERED";
-  }
-  if (
-    !excludedFromSigning &&
-    proseContains("timelineStart", "orderCompletionWords", clean)
-  ) {
-    return "COMPLETED";
   }
   return "UNKNOWN";
 }
@@ -1154,24 +1141,28 @@ export function withFirstCainiaoDetailPolicy(
   next: Shipment,
   now = Date.now(),
 ): Shipment {
+  const unforcedPrevious = withoutForcedCompletion(previous);
   if (
     !isCainiaoV5AutomaticShipment(previous) ||
-    Boolean(forcedCompletedAt(previous)) ||
-    hasRealShipmentHeadline(previous)
+    hasRealShipmentHeadline(unforcedPrevious)
   ) {
     return next;
   }
-  if (previous.timeline.semantic === "UNKNOWN" || previous.timeline.semantic === "CANCELLED") {
+  if (
+    unforcedPrevious.timeline.semantic === "UNKNOWN" ||
+    unforcedPrevious.timeline.semantic === "CANCELLED"
+  ) {
     return next;
   }
-  if (!hasRealShipmentHeadline(next)) {
+  const unforcedNext = withoutForcedCompletion(next);
+  if (!hasRealShipmentHeadline(unforcedNext)) {
     return next;
   }
-  const stageAccepted = firstCainiaoHeadlineMatchesStage(next);
-  const lagging = !cainiaoCandidateAlignsWithLatestStatus(next, now);
-  const detailText = String(next.timeline.latestDetail || "").trim();
-  const timeText = String(next.timeline.latestTimeText || "").trim();
-  const headlineAtMs = cainiaoHeadlineAtMs(next, next.timeline);
+  const stageAccepted = firstCainiaoHeadlineMatchesStage(unforcedNext);
+  const lagging = !cainiaoCandidateAlignsWithLatestStatus(unforcedNext, now);
+  const detailText = String(unforcedNext.timeline.latestDetail || "").trim();
+  const timeText = String(unforcedNext.timeline.latestTimeText || "").trim();
+  const headlineAtMs = cainiaoHeadlineAtMs(unforcedNext, unforcedNext.timeline);
   const matchesHeadline = (track: TrackNode): boolean =>
     track.detail === detailText &&
     (track.timeText === timeText ||

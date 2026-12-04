@@ -1088,7 +1088,7 @@ test("§3.8: raw brand meal pickup codes across all dark/default/island surfaces
       assert.equal(expectedExpressCode.toLowerCase(), "#e3373f", "SF keeps #E3373F without extra 4.5:1 lift to #ED7D82");
     }
     if (carrierIcon === "jd") {
-      assert.equal(expectedExpressCode.toLowerCase(), "#da4b4c", "JD keeps #DA4B4C without extra 4.5:1 lift to #E37879");
+      assert.equal(expectedExpressCode.toLowerCase(), "#df3936", "JD uses OKLCH 3:1 lift #DF3936 without extra 4.5:1 lift");
     }
     const expressShort = parcelPickupShortCode(expressCard.code);
     const pal = pickupCardPalette(expressCard);

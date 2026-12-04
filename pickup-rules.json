@@ -3813,7 +3813,7 @@
     ]
   },
   "onlineBrandMatching": {
-    "_source": "用户 2026-12-02 §10.4 七 原话「是的判定规则应该也要统一」、弹窗 A3、0ba69e6b 审查 4.10/B-6/P-16 原话「A3 允许差异」及 2026-12-03 954fe394 §3.5 选 B（三端按 evaluationSteps 同一顺序逐级判定，在线识别先按 imageFilenameRegex 逐行剔除文件名行再进入品牌/弱关键词匹配与饮品分类；未命中强证据时对有效未收录 brandName 直接保留而不被整页补充 OCR 覆盖）",
+    "_source": "用户 2026-12-02 §10.4 七 原话「是的判定规则应该也要统一」、弹窗 A3、0ba69e6b 审查 4.10/B-6/P-16 原话「A3 允许差异」及 2026-12-03 954fe394 §3.5 选 B（三端按 evaluationSteps 同一顺序逐级判定，在线识别先按 imageFilenameRegex 逐行剔除文件名行再进入品牌/弱关键词匹配与饮品分类：先按 structuredFields 顺序比对强品牌证据，未命中时对有效未收录 brandName 直接保留而不被整页补充 OCR 覆盖，仅当 brandName 为空或为无效文件名/弱词/噪声时才查看各端已登记的补充来源与弱关键词）",
     "structuredFields": [
       "brandName",
       "brandContext",

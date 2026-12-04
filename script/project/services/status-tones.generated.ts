@@ -21,7 +21,7 @@ export const PARCEL_STATUS_CAPSULE_TONES = {
     27486,
     29798
   ],
-  "待派送": [
+  "待上门": [
     15050752,
     16165376
   ],
@@ -75,7 +75,7 @@ export const PARCEL_STATUS_TONES = {
     26972,
     2533018
   ],
-  "待派送": [
+  "待上门": [
     16740096,
     16766287
   ],

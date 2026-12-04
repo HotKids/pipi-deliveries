@@ -6,6 +6,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationChannelGroup;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -18,11 +19,15 @@ import android.text.style.ForegroundColorSpan;
 import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import me.pipi.deliveries.R;
 import me.pipi.deliveries.data.ExpressStructuredNodeStatus;
@@ -49,7 +54,6 @@ public final class ExpressNotifications {
     static final String EXTRA_DISMISSED_STATUS_NOTIFICATION_ID =
             "express_dismissed_status_notification_id";
     static final String EXTRA_STATUS_POST_TOKEN = "express_status_post_token";
-    static final String EXTRA_STATUS_POST_SEQ = "express_status_post_seq";
     static final String GROUP_IMPORTANT = "express_important";
     static final String GROUP_REGULAR = "express_regular";
     static final String CHANNEL_PICKED = "express_picked";
@@ -62,7 +66,12 @@ public final class ExpressNotifications {
     static final String CHANNEL_TRANSIT = "express_transit";
     static final String CHANNEL_COMPLETED = "express_completed";
 
-    private static final AtomicLong POST_SEQUENCE = new AtomicLong();
+    private static final ExecutorService DISMISS_EXECUTOR =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "deliveries-status-notification-dismiss");
+                thread.setDaemon(true);
+                return thread;
+            });
     private static WeakReference<NotificationManager> initializedChannelManager;
     static volatile String manufacturerOverrideForTest;
 
@@ -185,9 +194,7 @@ public final class ExpressNotifications {
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
                 .setCategory(Notification.CATEGORY_STATUS);
-        long postSeq = 0L;
         if (grouped) {
-            postSeq = POST_SEQUENCE.incrementAndGet();
             String postToken = UUID.randomUUID().toString();
             Intent dismiss = new Intent(context, ExpressNotificationDismissReceiver.class)
                     .setAction(ACTION_STATUS_NOTIFICATION_DISMISSED)
@@ -198,7 +205,6 @@ public final class ExpressNotifications {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             android.os.Bundle statusExtras = new android.os.Bundle();
             statusExtras.putString(EXTRA_STATUS_POST_TOKEN, postToken);
-            statusExtras.putLong(EXTRA_STATUS_POST_SEQ, postSeq);
             builder.setGroup(STATUS_GROUP_KEY)
                     .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
                     .setDeleteIntent(deleteIntent)
@@ -213,10 +219,11 @@ public final class ExpressNotifications {
         Notification notification = builder.build();
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) throw new IllegalStateException("Notification service unavailable");
+        long postTimeMs = System.currentTimeMillis();
         manager.notify(notificationId, notification);
         if (grouped) {
             reconcileStatusGroupSummary(
-                    context, manager, notificationId, channelId, postSeq, Collections.emptySet());
+                    context, manager, notificationId, channelId, postTimeMs, Collections.emptySet());
         } else {
             manager.cancel(STATUS_SUMMARY_ID);
         }
@@ -248,6 +255,41 @@ public final class ExpressNotifications {
         } else if (usesExplicitStatusGroup()) {
             reconcileStatusGroupSummary(context, manager, 0, null, 0L, Collections.emptySet());
         }
+    }
+
+    static void dispatchStatusNotificationDismissed(
+            BroadcastReceiver receiver, Context context, Intent intent) {
+        if (context == null || intent == null
+                || !ACTION_STATUS_NOTIFICATION_DISMISSED.equals(intent.getAction())) {
+            return;
+        }
+        Context application = context.getApplicationContext();
+        Context app = application != null ? application : context;
+        Intent snapshot = new Intent(intent);
+        BroadcastReceiver.PendingResult pending = null;
+        if (receiver != null) {
+            try {
+                pending = receiver.goAsync();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        BroadcastReceiver.PendingResult asyncResult = pending;
+        DISMISS_EXECUTOR.execute(() -> {
+            try {
+                onStatusNotificationDismissed(app, snapshot);
+            } finally {
+                if (asyncResult != null) {
+                    try {
+                        asyncResult.finish();
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    static void awaitDismissReconciliationForTest() throws Exception {
+        DISMISS_EXECUTOR.submit(() -> {}).get(5, TimeUnit.SECONDS);
     }
 
     public static void onStatusNotificationDismissed(Context context, Intent intent) {
@@ -293,12 +335,24 @@ public final class ExpressNotifications {
                 replacedByNewerPost ? Collections.emptySet() : Collections.singleton(dismissedId));
     }
 
+    private static final class ActiveChildSummaryCandidate {
+        final int id;
+        final String channelId;
+        final long postTimeMs;
+
+        ActiveChildSummaryCandidate(int id, String channelId, long postTimeMs) {
+            this.id = id;
+            this.channelId = channelId;
+            this.postTimeMs = postTimeMs;
+        }
+    }
+
     private static void reconcileStatusGroupSummary(
             Context context,
             NotificationManager manager,
             int newlyPostedId,
             String newlyPostedChannelId,
-            long newlyPostedSeq,
+            long newlyPostedPostTimeMs,
             Set<Integer> newlyCancelledIds) {
         if (context == null || manager == null) return;
         if (!usesExplicitStatusGroup()) {
@@ -316,14 +370,9 @@ public final class ExpressNotifications {
         }
         String packageName = context.getPackageName();
         Set<Integer> cancelled = newlyCancelledIds == null ? Collections.emptySet() : newlyCancelledIds;
-        Set<Integer> activeChildIds = new HashSet<>();
+        Map<Integer, ActiveChildSummaryCandidate> activeChildren = new LinkedHashMap<>();
         boolean summaryActive = false;
-        String existingSummaryChannelId = null;
-        String newestChildChannelId = null;
-        long newestSeq = Long.MIN_VALUE;
-        long newestPostTime = Long.MIN_VALUE;
-        long newestWhen = Long.MIN_VALUE;
-        int newestId = Integer.MIN_VALUE;
+        String existingSummaryChannelId = "";
         if (active != null) {
             for (android.service.notification.StatusBarNotification sbn : active) {
                 if (sbn == null || sbn.getTag() != null
@@ -333,7 +382,9 @@ public final class ExpressNotifications {
                 if (sbn.getId() == STATUS_SUMMARY_ID) {
                     summaryActive = true;
                     Notification summaryNotif = sbn.getNotification();
-                    existingSummaryChannelId = summaryNotif == null ? null : summaryNotif.getChannelId();
+                    existingSummaryChannelId = summaryNotif == null
+                            || summaryNotif.getChannelId() == null
+                            ? "" : summaryNotif.getChannelId();
                     continue;
                 }
                 if (cancelled.contains(sbn.getId())) {
@@ -344,43 +395,50 @@ public final class ExpressNotifications {
                         && STATUS_GROUP_KEY.equals(notification.getGroup())
                         && (notification.flags & Notification.FLAG_GROUP_SUMMARY) == 0) {
                     String childChannel = notification.getChannelId();
-                    if (childChannel == null
-                            || childChannel.isEmpty()
-                            || channelBlocked(manager, childChannel)) {
-                        continue;
-                    }
-                    activeChildIds.add(sbn.getId());
-                    long seq = notification.extras == null
-                            ? 0L : notification.extras.getLong(EXTRA_STATUS_POST_SEQ, 0L);
                     long postTime = sbn.getPostTime();
-                    long when = notification.when;
-                    if (newestChildChannelId == null
-                            || seq > newestSeq
-                            || (seq == newestSeq && postTime > newestPostTime)
-                            || (seq == newestSeq && postTime == newestPostTime && when > newestWhen)
-                            || (seq == newestSeq && postTime == newestPostTime && when == newestWhen
-                                    && sbn.getId() > newestId)) {
-                        newestChildChannelId = childChannel;
-                        newestSeq = seq;
-                        newestPostTime = postTime;
-                        newestWhen = when;
-                        newestId = sbn.getId();
+                    if (sbn.getId() == newlyPostedId
+                            && newlyPostedChannelId != null
+                            && !newlyPostedChannelId.isEmpty()) {
+                        childChannel = newlyPostedChannelId;
+                    }
+                    if (childChannel != null
+                            && !childChannel.isEmpty()
+                            && !channelBlocked(manager, childChannel)) {
+                        activeChildren.put(
+                                sbn.getId(),
+                                new ActiveChildSummaryCandidate(sbn.getId(), childChannel, postTime));
                     }
                 }
             }
         }
         if (newlyPostedId != 0
                 && !cancelled.contains(newlyPostedId)
+                && !activeChildren.containsKey(newlyPostedId)
                 && newlyPostedChannelId != null
                 && !newlyPostedChannelId.isEmpty()
                 && !channelBlocked(manager, newlyPostedChannelId)) {
-            activeChildIds.add(newlyPostedId);
-            if (newestChildChannelId == null || newlyPostedSeq > newestSeq) {
-                newestChildChannelId = newlyPostedChannelId;
-                newestSeq = newlyPostedSeq;
-            }
+            long fallbackPostTime = newlyPostedPostTimeMs > 0L
+                    ? newlyPostedPostTimeMs : System.currentTimeMillis();
+            activeChildren.put(
+                    newlyPostedId,
+                    new ActiveChildSummaryCandidate(
+                            newlyPostedId, newlyPostedChannelId, fallbackPostTime));
         }
-        if (activeChildIds.size() >= 2 && newestChildChannelId != null) {
+        for (Integer cancelledId : cancelled) {
+            if (cancelledId != null) activeChildren.remove(cancelledId);
+        }
+        if (activeChildren.size() >= 2) {
+            ActiveChildSummaryCandidate newest = null;
+            for (ActiveChildSummaryCandidate candidate : activeChildren.values()) {
+                if (newest == null
+                        || candidate.postTimeMs > newest.postTimeMs
+                        || (candidate.postTimeMs == newest.postTimeMs
+                                && candidate.id > newest.id)) {
+                    newest = candidate;
+                }
+            }
+            if (newest == null) return;
+            String newestChildChannelId = newest.channelId;
             if (summaryActive && Objects.equals(newestChildChannelId, existingSummaryChannelId)) {
                 return;
             }

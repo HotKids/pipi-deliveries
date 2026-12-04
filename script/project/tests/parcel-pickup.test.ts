@@ -5,7 +5,8 @@ import { runInNewContext } from "node:vm";
 import type { ParcelHandoffRecord, PickupCodeRecord, Shipment } from "../models";
 import { MEAL_ARTWORK_TOKENS, PICKUP_STICKER_ENTRANCE } from "../components/pickup-card-tokens.generated";
 import { PICKUP_TAB_TITLE, activePickupCards, applyRecognizedPickup, handoffActivityContent, independentPickupContent, mealCompactCode, nextPickupArtwork, PARCEL_ACTIVITY_PREVIEW, parcelActivityCompactText, parcelActivityContent, parcelCardKey, parcelPickupShortCode, parcelPickupSubtitle, pickupDateSections, withPickupArtwork, type ParcelActivityContent } from "../services/parcel-pickup";
-import { PARCEL_LOCK_SCREEN_BOX, parcelCardArtwork, parcelCardPalette, pickupCardAppearance, pickupCardPalette, type ParcelLockScreenStyle } from "../services/parcel-card-appearance";
+import { PARCEL_LOCK_SCREEN_BOX, liftCodeColorForContrast, parcelCardArtwork, parcelCardPalette, pickupCardAppearance, pickupCardPalette, type ParcelLockScreenStyle } from "../services/parcel-card-appearance";
+import { rgbLuminance } from "../services/status";
 import {
   clampCapsuleBackgroundHex,
   contrastRatioArgb,
@@ -90,6 +91,75 @@ assert.notEqual(parcelCardPalette("#3259a8").code, "#3259a8");
 assert.equal(parcelCardPalette("#3259a8").capsule, "#3259a8");
 assert.notEqual(parcelCardPalette("#ffd100").capsule, "#ffd100");
 assert.equal(parcelCardPalette("#ffd100").code, "#ffd100");
+
+// 2026-12-04 §D: Shared deterministic OKLCH lightness-only 3:1 code lift cases (Pipi + iOS parity)
+const oklchLiftFixture = JSON.parse(
+  readFileSync(new URL("../../../../tools/parcel_code_oklch_lift_cases.json", import.meta.url), "utf8"),
+) as {
+  schemaVersion: number;
+  minContrastRatio: number;
+  cases: ReadonlyArray<{ id: string; brand: string; surface: string; expectedCode: string }>;
+};
+assert.equal(oklchLiftFixture.schemaVersion, 1);
+assert.ok(oklchLiftFixture.cases.length >= 10);
+for (const testCase of oklchLiftFixture.cases) {
+  const brandInt = Number.parseInt(testCase.brand.slice(1), 16);
+  const surfaceInt = Number.parseInt(testCase.surface.slice(1), 16);
+  const actualHex = `#${liftCodeColorForContrast(brandInt, surfaceInt, oklchLiftFixture.minContrastRatio)
+    .toString(16).padStart(6, "0").toUpperCase()}`;
+  assert.equal(actualHex, testCase.expectedCode, `§D shared OKLCH lift case ${testCase.id}`);
+}
+
+// 2026-12-04 §D: All 6 affected dark iOS express carriers preserve hue (<= 2 deg), chroma (>= 95%),
+// reach >= 3:1 against card right surface, and reach >= 4.3:1 on both black and white lockscreens.
+function testRgbToOklab(rgb: number): readonly [number, number, number] {
+  const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  const lr = lin(((rgb >> 16) & 255) / 255);
+  const lg = lin(((rgb >> 8) & 255) / 255);
+  const lb = lin((rgb & 255) / 255);
+  const l = Math.cbrt(0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb);
+  const m = Math.cbrt(0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb);
+  const s = Math.cbrt(0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb);
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+  ];
+}
+function testWcagContrast(rgbA: number, rgbB: number): number {
+  const l1 = rgbLuminance(rgbA) + 0.05;
+  const l2 = rgbLuminance(rgbB) + 0.05;
+  return Math.max(l1, l2) / Math.min(l1, l2);
+}
+for (const [carrierIcon, expectedBrandHex] of [
+  ["danniao", "#3B2000"],
+  ["dbl", "#00519E"],
+  ["jd", "#D32B2C"],
+  ["kysy", "#762E97"],
+  ["uc", "#72388A"],
+  ["yto", "#581A7E"],
+] as const) {
+  const card = { ...PARCEL_ACTIVITY_PREVIEW, carrierIcon } as const;
+  const accent = parcelCardArtwork(card).accent;
+  assert.equal(accent, expectedBrandHex, `${carrierIcon} carrier accent`);
+  const pal = pickupCardPalette(card);
+  const brandInt = Number.parseInt(expectedBrandHex.slice(1), 16);
+  const liftedInt = Number.parseInt(pal.code.slice(1), 16);
+  const rightInt = Number.parseInt(pal.gradient[1].slice(1), 16);
+  const [, a0, b0] = testRgbToOklab(brandInt);
+  const [, a1, b1] = testRgbToOklab(liftedInt);
+  const c0 = Math.hypot(a0, b0);
+  const c1 = Math.hypot(a1, b1);
+  let hueDeltaDeg = Math.abs(Math.atan2(b1, a1) - Math.atan2(b0, a0)) * (180 / Math.PI);
+  if (hueDeltaDeg > 180) hueDeltaDeg = 360 - hueDeltaDeg;
+  assert.ok(hueDeltaDeg <= 2, `${carrierIcon} OKLab hue delta ${hueDeltaDeg.toFixed(3)} deg <= 2 deg`);
+  assert.ok(c1 >= 0.95 * c0, `${carrierIcon} OKLab chroma ${(c1 / c0 * 100).toFixed(2)}% >= 95%`);
+  assert.ok(testWcagContrast(liftedInt, rightInt) >= 3, `${carrierIcon} contrast against right surface >= 3:1`);
+  assert.ok(testWcagContrast(liftedInt, 0x000000) >= 4.3, `${carrierIcon} contrast against black lockscreen >= 4.3:1`);
+  assert.ok(testWcagContrast(liftedInt, 0xffffff) >= 4.3, `${carrierIcon} contrast against white lockscreen >= 4.3:1`);
+  assert.equal(pickupCardAppearance(pal, "black").code, pal.code, `${carrierIcon} black lockscreen keeps lifted code`);
+  assert.equal(pickupCardAppearance(pal, "white").code, pal.code, `${carrierIcon} white lockscreen keeps lifted code instead of #111111`);
+}
 const mealRules = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
 const jpgStyle = resolvePickupVisualStyle(mealRules, {
   brandId: brandedMeal.mealBrandId, productName: brandedMeal.title, evidenceText: "",

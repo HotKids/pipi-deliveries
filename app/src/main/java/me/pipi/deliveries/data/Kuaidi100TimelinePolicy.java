@@ -256,15 +256,23 @@ public final class Kuaidi100TimelinePolicy {
                 item.tracksJson, "", item.phone, provider, "", "", item.sourceProvider));
     }
 
-    /** A trusted signature freezes automatic refresh, including rows whose history is missing. */
+    /**
+     * A trusted structured signature with a reliable completion timestamp freezes automatic
+     * refresh, including rows whose history is missing (2026-09-04; 2026-12-04 §6.2 #6).
+     */
     public static boolean shouldRefresh(
             ExpressItem item, ExpressQueryResult cached, long now) {
-        boolean completed = item != null && item.semantic == StatusSemantic.COMPLETED;
-        if (cached != null && cached.semantic == StatusSemantic.COMPLETED) {
-            completed = true;
+        if (item != null && item.semantic == StatusSemantic.COMPLETED
+                && ExpressLifecycleTimes.signedEvidenceAt(item, null, now) > 0L) {
+            return false;
         }
-        if (!completed) return true;
-        return ExpressLifecycleTimes.signedEvidenceAt(item, cached, now) <= 0L;
+        if (cached != null && cached.semantic == StatusSemantic.COMPLETED
+                && (cached.workerStatus != null
+                        ? cached.workerStatus.structured : cached.structuredStatusEvidence)
+                && ExpressLifecycleTimes.signedEvidenceAt(null, cached, now) > 0L) {
+            return false;
+        }
+        return true;
     }
 
     /** Keeps historical nodes and applies this refresh's additions or node revisions. */
