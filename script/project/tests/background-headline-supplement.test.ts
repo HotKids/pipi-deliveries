@@ -33,6 +33,7 @@ import {
   isHiddenSignedShipment,
   listHeadline,
   parseProviderTime,
+  shouldRefreshShipment,
   shipmentPresentationStatus,
   signedRetentionAtMs,
   withShipmentNote,
@@ -40,7 +41,7 @@ import {
 import { emptyState, forceCompleteShipment, loadState, removeShipmentWithCleanup, saveState } from "../services/storage";
 import { enrichPendingCloudShipments, refreshAllShipments, refreshAllShipmentsForPull, refreshShipmentById } from "../services/sync";
 import { refreshHomeAccountShipment } from "../services/sync/cainiao-v5-supplement";
-import { createSyncRuntimeState } from "../services/sync/shared";
+import { canPlanUnobservedCainiaoDetail, createSyncRuntimeState } from "../services/sync/shared";
 import { formatListTime } from "../services/time-presentation";
 import { sameForegroundShipmentProjection, sameShipmentRowPresentation } from "../services/ui-state";
 import {
@@ -540,6 +541,21 @@ test("§3.1: omitted Xiaomi Cainiao supplement runs on manual pull for bound non
   };
   assert.equal(hasRealShipmentHeadline(gapWithSignedSource), false);
   assert.equal(signedTripleReached(gapWithSignedSource, clock), true);
+  // A saved, stale presentation remains directly refreshable by the legacy display gate.
+  // The source's three signing clocks must separately stop both plans.
+  const ordinaryGapWithSignedSource: Shipment = {
+    ...gapWithSignedSource,
+    forcedCompletedAtMs: undefined,
+    timeline: { ...gapWithSignedSource.timeline, semantic: "TRANSIT", structuredStatus: false },
+  };
+  assert.equal(shouldRefreshShipment(ordinaryGapWithSignedSource, clock), true);
+  assert.equal(hasRealShipmentHeadline(ordinaryGapWithSignedSource), false);
+  assert.equal(signedTripleReached(ordinaryGapWithSignedSource, clock), true);
+  assert.equal(shouldRefreshShipmentRow(ordinaryGapWithSignedSource, clock), false,
+    "the ordinary per-row plan uses source signing evidence even with a stale presentation");
+  assert.equal(canPlanUnobservedCainiaoDetail(ordinaryGapWithSignedSource, clock), false,
+    "the omitted-list plan keeps signed rows out before scheduling their detail");
+  assert.equal(canPlanUnobservedCainiaoDetail(omittedActive, clock), true);
   let detailStarted = false;
   const frozenDetail = await refreshHomeAccountShipment(
     createSyncRuntimeState(), { ...loadState(clock), shipments: [gapWithSignedSource] },

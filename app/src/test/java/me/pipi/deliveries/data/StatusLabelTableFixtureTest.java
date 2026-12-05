@@ -46,9 +46,14 @@ public final class StatusLabelTableFixtureTest {
         JSONObject shared = SharedExpressFixtures.load("status-labels.v1.json");
         JSONArray cases = shared.getJSONArray("signedProseCases");
         JSONObject remote = shared.getJSONObject("table");
-        remote.getJSONObject("proseRules").getJSONArray("iosTextFallback")
-                .put(new JSONObject().put("semantic", "COMPLETED")
-                        .put("patterns", new JSONArray().put("[")));
+        JSONArray patterns = remote.getJSONObject("proseRules").getJSONArray("iosTextFallback");
+        for (int index = 0; index < patterns.length(); index++) {
+            JSONObject rule = patterns.getJSONObject(index);
+            if ("COMPLETED".equals(rule.getString("semantic"))) {
+                rule.getJSONArray("patterns").put("[");
+                break;
+            }
+        }
         ExpressStatusLabels table = ExpressStatusLabels.parse(remote);
         assertNotNull(table);
         for (int index = 0; index < cases.length(); index++) {

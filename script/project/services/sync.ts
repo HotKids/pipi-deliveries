@@ -18,8 +18,6 @@ import {
   cainiaoHasTrajectoryGap,
   hasRealShipmentHeadline,
   isHomeAccountQuerySource,
-  shouldRefreshShipmentRow,
-  signedRefreshFrozen,
 } from "./shipment-policy";
 import { loadState, loadStateSnapshot, readAppStateSnapshot, refreshStoredWatchShipments, saveCloudPddParcels, visibleShipments, type LoadedStateSnapshot } from "./storage";
 import { shipmentPresentationStatus } from "./status";
@@ -42,6 +40,7 @@ import { FULL_REFRESH_FINALIZATION_RESERVE_MS, fullRefreshHostPolicy } from "./r
 import { onProjectionSceneChange, projectionSceneActive, projectionViewportHostAvailable } from "./projection-viewport";
 import {
   cainiaoListHasUpdate,
+  canPlanUnobservedCainiaoDetail,
   createSyncRuntimeState,
   FULL_REFRESH_COORDINATION_WAIT_MS,
   isCainiaoAutomaticShipment,
@@ -372,12 +371,10 @@ async function runFullRefresh(
         if ((account.succeeded > 0 && observedInList && needsSupplement) ||
             (explicitHomePull && account.succeeded > 0 && !observedInList &&
               !cancelledParcel && phoneStillBound &&
-              !signedRefreshFrozen(shipment, gapNow) &&
-              shouldRefreshShipmentRow(shipment, gapNow) &&
+              canPlanUnobservedCainiaoDetail(shipment, gapNow) &&
               needsSupplement) ||
             (listUnavailable && phoneStillBound &&
-              !signedRefreshFrozen(shipment, gapNow) &&
-              shouldRefreshShipmentRow(shipment, gapNow) && missingRealHeadline)) {
+              canPlanUnobservedCainiaoDetail(shipment, gapNow) && missingRealHeadline)) {
           cainiaoFollowupIds.add(shipment.identity.id);
         }
       }

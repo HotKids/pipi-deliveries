@@ -631,7 +631,9 @@
       "context": "订单详情\n取餐码\n备餐中",
       "expectedBrandId": "pickup",
       "expectedBrandName": "咖啡",
-      "expectedCategory": "coffee"
+      "expectedCategory": "coffee",
+      "expectedProductName": "冰美式\n白桃乌龙",
+      "expectedMerchantName": ""
     },
     {
       "id": "product_with_tab_keeps_tea_category",
@@ -641,17 +643,21 @@
       "context": "订单详情\n取餐码\n备餐中",
       "expectedBrandId": "pickup",
       "expectedBrandName": "奶茶",
-      "expectedCategory": "tea"
+      "expectedCategory": "tea",
+      "expectedProductName": "白桃乌龙\t大杯",
+      "expectedMerchantName": ""
     },
     {
-      "id": "fullwidth_filename_removed_from_multiline_product",
+      "id": "fullwidth_filename_ignored_for_product_brand_matching",
       "modelBrand": "",
       "code": "A6006",
       "product": "ｐｈｏｔｏ．ＪＰＧ\n冰美式",
       "context": "订单详情\n取餐码\n备餐中",
       "expectedBrandId": "pickup",
       "expectedBrandName": "咖啡",
-      "expectedCategory": "coffee"
+      "expectedCategory": "coffee",
+      "expectedProductName": "ｐｈｏｔｏ．ＪＰＧ\n冰美式",
+      "expectedMerchantName": ""
     },
     {
       "id": "multiline_merchant_recognizes_luckin",
@@ -662,7 +668,10 @@
       "context": "订单详情\n取餐码\n备餐中",
       "expectedBrandId": "ruixing",
       "expectedBrandName": "瑞幸咖啡",
-      "expectedCategory": "coffee"
+      "expectedCategory": "coffee",
+      "expectedProductName": "冰美式",
+      "expectedMerchantName": "瑞幸咖啡\n(测试店)",
+      "iosMerchantName": "瑞幸咖啡\n（测试店）"
     },
     {
       "id": "fullwidth_kfc_matches_brand",
@@ -743,6 +752,127 @@
       "context": "订单详情\n取餐码\n备餐中",
       "expectedBrandId": "pickup",
       "expectedBrandName": "小城咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "filename_only_product_is_visible",
+      "modelBrand": "",
+      "code": "A8001",
+      "product": "photo.jpg",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "取餐码",
+      "expectedCategory": "catering",
+      "expectedProductName": "photo.jpg",
+      "expectedMerchantName": ""
+    },
+    {
+      "id": "filename_line_ignored_for_merchant_brand_matching",
+      "modelBrand": "",
+      "code": "A8002",
+      "product": "冰美式",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee",
+      "merchant": "photo.jpg\n瑞幸咖啡(测试店)",
+      "expectedProductName": "冰美式",
+      "expectedMerchantName": "photo.jpg\n瑞幸咖啡(测试店)",
+      "iosMerchantName": "photo.jpg\n瑞幸咖啡（测试店）"
+    },
+    {
+      "id": "unicode_line_separator_separates_brand_filename",
+      "modelBrand": "KFC\u2028photo.jpg",
+      "code": "A8003",
+      "product": "汉堡",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "kendeji",
+      "expectedBrandName": "肯德基",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "unicode_line_separator_excludes_product_filename",
+      "modelBrand": "",
+      "code": "A8004",
+      "product": "photo.jpg\u2028白桃乌龙",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "奶茶",
+      "expectedCategory": "tea",
+      "expectedProductName": "photo.jpg\u2028白桃乌龙",
+      "expectedMerchantName": ""
+    },
+    {
+      "id": "vertical_tab_preserves_coffee_category",
+      "modelBrand": "",
+      "code": "A8005",
+      "product": "冰美式\u000b白桃乌龙",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee",
+      "expectedProductName": "冰美式\u000b白桃乌龙",
+      "expectedMerchantName": ""
+    },
+    {
+      "id": "form_feed_separates_filename_from_brand",
+      "modelBrand": "photo.jpg\fKFC",
+      "code": "A8006",
+      "product": "汉堡",
+      "context": "订单详情\n取餐码\n备餐中",
+      "expectedBrandId": "kendeji",
+      "expectedBrandName": "肯德基",
+      "expectedCategory": "catering"
+    }
+  ],
+  "savedCardCases": [
+    {
+      "id": "generic_coffee_selects_coffee_art",
+      "brandId": "",
+      "brandName": "咖啡",
+      "product": "白桃乌龙",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "generic_tea_selects_tea_art",
+      "brandId": "pickup",
+      "brandName": "奶茶",
+      "product": "冰美式",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "generic_pickup_uses_coffee_product",
+      "brandId": "pickup",
+      "brandName": "取餐码",
+      "product": "冰美式",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "generic_pickup_uses_tea_product",
+      "brandId": "",
+      "brandName": "取餐码",
+      "product": "白桃乌龙",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "unknown_shop_does_not_override_food",
+      "brandId": "pickup",
+      "brandName": "小城咖啡",
+      "product": "汉堡",
+      "expectedCategory": "catering"
+    },
+    {
+      "id": "unknown_shop_does_not_override_tea",
+      "brandId": "unlisted",
+      "brandName": "小城咖啡",
+      "product": "白桃乌龙",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "known_brand_takes_precedence",
+      "brandId": "ruixing",
+      "brandName": "瑞幸咖啡",
+      "product": "白桃乌龙",
       "expectedCategory": "coffee"
     }
   ]

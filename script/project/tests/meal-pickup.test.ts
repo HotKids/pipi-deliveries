@@ -515,11 +515,14 @@ assert.notEqual(oct9Geisha.meals[0]?.payload.brandId, "peetscoffee");
 assert.equal(oct9Geisha.meals[0]?.payload.code, "E2040");
 assert.match(oct9Geisha.meals[0]?.artwork.artworkAsset ?? "", /^aod_static_coffee_/);
 
-// B11-1 + I11-1 + I11-7 + I12-1 + I13-1 + I14-1 + B15-1 + B15-2 + P15-8 + B-5 + B-6 + P-16 + I-10 + §3.5: Shared meal brand & category parity fixture (all 49 cases)
+// Shared meal recognition and imported-card artwork contracts.
 const brandParityFixture = JSON.parse(
   readFileSync(new URL("./fixtures/meal-brand-parity.v1.json", import.meta.url), "utf8"),
 ) as {
   schemaVersion: number;
+  savedCardCases: readonly {
+    id: string; brandId: string; brandName: string; product: string; expectedCategory: string;
+  }[];
   cases: readonly {
     id: string;
     localOnly?: boolean;
@@ -537,10 +540,43 @@ const brandParityFixture = JSON.parse(
     expectedBrandName: string;
     expectedCategory: string;
     expectedDrinkTemperature?: string;
+    expectedProductName?: string;
+    expectedMerchantName?: string;
+    iosMerchantName?: string;
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 75);
+assert.equal(brandParityFixture.cases.length, 81);
+assert.equal(brandParityFixture.savedCardCases.length, 7);
+const savedArtworkCards = brandParityFixture.savedCardCases.map((entry, index) => ({
+  recordId: id(100 + index), type: "meal_pickup" as const, revision: 1, changedAt: now,
+  editedAt: now, deleted: false as const, lifecycle: "active" as const, historyAt: 0,
+  // The cloud codec represents a missing brand as the generic pickup ID.
+  payload: { brandId: entry.brandId || "pickup", brandName: entry.brandName, productName: entry.product,
+    code: "SYN-A", createdAt: now, expiresAt: now + 60_000 },
+}));
+const importedArtwork = applyMealPage(empty, empty, {
+  ...response, mode: "delta", reset: false, cursor: 1, hasMore: false, records: savedArtworkCards,
+});
+for (const [index, entry] of brandParityFixture.savedCardCases.entries()) {
+  const record = savedArtworkCards[index];
+  const card = cards.mealCard(scope, record.recordId, importedArtwork, now)!;
+  assert.equal(card.mealStyle?.category, entry.expectedCategory, entry.id);
+  if (entry.id === "generic_coffee_selects_coffee_art") {
+    assert.match(card.mealStyle!.artworkAsset, /^aod_static_coffee_/);
+    const hotRecord = { ...record, payload: { ...record.payload, drinkTemperature: "hot" as const } };
+    const updated = applyMealPage(importedArtwork, importedArtwork, {
+      ...response, mode: "delta", reset: false, cursor: 2, hasMore: false,
+      records: [{ ...hotRecord, revision: 2, editedAt: now + 1, changedAt: now + 1 }],
+    });
+    const hotCard = cards.mealCard(scope, record.recordId, {
+      ...updated, style: { ...updated.style, [record.recordId]: card.mealStyle! },
+    }, now + 1)!;
+    assert.equal(hotCard.mealStyle?.category, "coffee");
+    assert.match(hotCard.mealStyle!.artworkAsset, /^aod_static_coffee_/);
+    assert.notEqual(hotCard.mealStyle!.artworkAsset, card.mealStyle!.artworkAsset);
+  }
+}
 assert.deepEqual(
   brandParityFixture.cases.filter((c) => c.localOnly).map((c) => c.id),
   ["known_keyword_photo_jpg"],
@@ -596,6 +632,13 @@ for (const entry of brandParityFixture.cases) {
     assert.equal(meal.artwork.category, entry.expectedCategory, `parity case ${entry.id}: category`);
     if (entry.expectedDrinkTemperature !== undefined) {
       assert.equal(meal.payload.drinkTemperature, entry.expectedDrinkTemperature, `parity case ${entry.id}: drinkTemperature`);
+    }
+    if (entry.expectedProductName !== undefined) {
+      assert.equal(meal.payload.productName ?? "", entry.expectedProductName, `parity case ${entry.id}: productName`);
+    }
+    if (entry.expectedMerchantName !== undefined) {
+      assert.equal(meal.payload.merchantName ?? "", entry.iosMerchantName ?? entry.expectedMerchantName,
+        `parity case ${entry.id}: merchantName`);
     }
     continue;
   }

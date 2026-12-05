@@ -34,6 +34,19 @@ for (const { detail, confirms } of shared.signedProseCases) {
 }
 
 {
+  const malformed = JSON.parse(JSON.stringify(shared.table));
+  const firstCompleted = malformed.proseRules.iosTextFallback.find((rule: { semantic: string }) => rule.semantic === "COMPLETED");
+  firstCompleted.patterns.push("[");
+  const remote = parseStatusLabelTable(malformed);
+  assert.ok(remote);
+  assert.equal(installStatusLabelTable(remote), true);
+  for (const { detail, confirms } of shared.signedProseCases) {
+    assert.equal(textConfirmsCompletion(detail), confirms, detail);
+  }
+  resetStatusLabelTableForTesting();
+}
+
+{
   const { statusRules: _statusRules, ...withoutRules } = BOOTSTRAP_STATUS_LABEL_TABLE;
   const remote = parseStatusLabelTable(withoutRules);
   assert.ok(remote);

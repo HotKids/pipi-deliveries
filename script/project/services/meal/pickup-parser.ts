@@ -486,17 +486,14 @@ interface OnlineTextSlot {
   readonly isMerchant: boolean
 }
 
-export function stripOnlineImageFilenameLines(
-  runtime: PickupRuntime,
-  rawValue: string,
-  { keepText = false }: { keepText?: boolean } = {},
-): string {
+export const ONLINE_MEAL_LINE_BREAK = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/u
+
+export function stripOnlineImageFilenameLines(runtime: PickupRuntime, rawValue: string): string {
   return rawValue
-    .split(/\r\n?|\n/u)
-    .map((line) => keepText ? line : normalizePickupText(line))
-    .map((line) => line.trim())
+    .split(ONLINE_MEAL_LINE_BREAK)
+    .map((line) => normalizePickupText(line).trim())
     .filter((line) => Boolean(line) && !runtime.onlineBrandMatching.imageFilename.matches(
-      foldFullwidthAscii(keepText ? normalizePickupText(line) : line),
+      foldFullwidthAscii(line),
     ))
     .join("\n")
 }
@@ -540,7 +537,7 @@ export function resolveOnlineTextBrand(
     const filenameStripped = stripOnlineImageFilenameLines(runtime, source)
     if (!filenameStripped || !stripGreeting || !identity?.redemption?.username) return filenameStripped
     return filenameStripped
-      .split(/\r?\n/u)
+      .split(ONLINE_MEAL_LINE_BREAK)
       .filter((line) => !line.trim() || !identity.redemption?.username?.matches(line.trim()))
       .join("\n")
       .trim()

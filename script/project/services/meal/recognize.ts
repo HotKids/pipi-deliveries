@@ -15,6 +15,7 @@ import {
   redemptionPage,
   repairSelectedCode,
   resolveOnlineTextBrand,
+  ONLINE_MEAL_LINE_BREAK,
   stripOnlineImageFilenameLines,
 } from "./pickup-parser";
 import { recognizeMealTemperature, resolvePickupVisualStyle } from "./pickup-artwork";
@@ -47,14 +48,9 @@ function modelText(fields: Record<string, unknown>, key: string, limit = 512) {
   const value = typeof field === "string" ? field.trim() : "";
   const allowsMultiline = ["brand", "brandContext", "merchantName", "productName", "productSpec"].includes(key);
   const forbiddenControl = allowsMultiline
-    ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u
+    ? /[\u0000-\u0008\u000e-\u001f\u007f]/u
     : /[\u0000-\u001f\u007f]/u;
   return value.length <= limit && !forbiddenControl.test(value) ? value : "";
-}
-
-function modelMealDisplayText(runtime: MealRules["parsed"], fields: Record<string, unknown>,
-  key: "productName" | "merchantName"): string {
-  return stripOnlineImageFilenameLines(runtime, modelText(fields, key), { keepText: true });
 }
 
 function onlineMetadata(fields: Record<string, unknown>): Pick<MealPayload, "waitTime" | "totalAmount" | "itemCount"> {
@@ -186,15 +182,15 @@ export function mealFromModel(
   if (!code) return null;
   const name = modelText(fields, "brand", 256);
   const brandContext = modelText(fields, "brandContext", 4096);
-  const merchant = modelMealDisplayText(rules.parsed, fields, "merchantName");
-  const product = modelMealDisplayText(rules.parsed, fields, "productName");
+  const merchant = modelText(fields, "merchantName");
+  const product = modelText(fields, "productName");
   const spec = modelText(fields, "productSpec");
   const brand = resolveOnlineBrand(rules.parsed, fields, candidates);
   const strippedBrand = stripOnlineImageFilenameLines(rules.parsed, name);
   const strippedProduct = stripOnlineImageFilenameLines(rules.parsed, product);
   const strippedSpec = stripOnlineImageFilenameLines(rules.parsed, spec);
   const preservedUnlisted = isValidUnlistedBrandName(rules.parsed, strippedBrand)
-    ? (/[\r\n]/u.test(name) ? strippedBrand : name)
+    ? (ONLINE_MEAL_LINE_BREAK.test(name) ? strippedBrand : name)
     : "";
   const onlineCat = classifyMealCategory(
     rules.parsed,
@@ -208,13 +204,13 @@ export function mealFromModel(
     productName: productTitle(product), createdAt: capturedAt, expiresAt: capturedAt + rules.parsed.ttlSeconds * 1000,
     ...onlineMetadata(fields),
   };
-  const specEvidence = spec ? (product ? `${product}\n${spec}` : spec) : "";
+  const specEvidence = spec ? (strippedProduct ? `${strippedProduct}\n${spec}` : spec) : "";
   if (brand) {
-    return mealObservation(payload, rules.raw, product, specEvidence);
+    return mealObservation(payload, rules.raw, strippedProduct, specEvidence);
   }
   const rawTemp = recognizeMealTemperature(
     (rules.raw as Record<string, unknown>).hotColdKeywords,
-    product,
+    strippedProduct,
     specEvidence,
   );
   const artwork = resolvePickupVisualStyle(rules.raw, {
@@ -274,8 +270,8 @@ export function recognizeMealText(
   function observation(result: ReturnType<typeof parsePickupCredentials>[number], metadata: boolean): MealObservation {
     const verifiedOnlineQR = (result.brandId === "chayanyuese" || result.brandId === "ruixing") && result.qrPayload
       ? model : undefined;
-    const onlineProduct = verifiedOnlineQR ? modelMealDisplayText(rules.parsed, verifiedOnlineQR, "productName") : "";
-    const onlineMerchant = verifiedOnlineQR ? modelMealDisplayText(rules.parsed, verifiedOnlineQR, "merchantName") : "";
+    const onlineProduct = verifiedOnlineQR ? modelText(verifiedOnlineQR, "productName") : "";
+    const onlineMerchant = verifiedOnlineQR ? modelText(verifiedOnlineQR, "merchantName") : "";
     const payload: MealPayload = {
       brandId: result.brandId, brandName: result.brandName, code: result.code,
       merchantName: chineseParentheses(onlineMerchant ? cleanMerchant(onlineMerchant, rules.parsed) : result.merchantName),
@@ -303,8 +299,8 @@ export function recognizeMealText(
     const cancelled = blocks.some(row => rules.parsed.cancellationStatus.finds(row.text));
     const decoded = qrPayloads.filter(value => Boolean(value.trim()));
     if (!cancelled && new Set(decoded).size === 1) {
-      const onlineProduct = model ? modelMealDisplayText(rules.parsed, model, "productName") : "";
-      const onlineMerchant = model ? modelMealDisplayText(rules.parsed, model, "merchantName") : "";
+      const onlineProduct = model ? modelText(model, "productName") : "";
+      const onlineMerchant = model ? modelText(model, "merchantName") : "";
       const onlineSpec = model ? modelText(model, "productSpec") : "";
       const fallbackParsed = parsed[0];
       const payload: MealPayload = {
