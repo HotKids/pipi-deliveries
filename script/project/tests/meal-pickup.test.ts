@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import { installSharedFileMock } from "./shared-file-mock";
 import { createPickupRuntime } from "../services/meal/pickup-runtime";
-import { contentBrand, isUnmaskedHit, normalizePickupText, parsePickupCredentials, onlineBrand } from "../services/meal/pickup-parser";
+import { contentBrand, isUnmaskedHit, normalizePickupText, parsePickupCredentials, onlineBrand, trimOnlineMealField } from "../services/meal/pickup-parser";
 import { chineseParentheses, mealFromModel, onlineMealRequiresQR, recognizeMealText } from "../services/meal/recognize";
 import { decodeMealQRs } from "../services/meal/qr";
 import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
@@ -308,6 +308,7 @@ const cardsService = stripTypeScriptTypes(cardsFile, {mode: "transform"})
   .replace(/^import[\s\S]*?;\n/gm, "").replace(/^export /gm, "");
 const cards = runInNewContext(cardsService + "\n;({ mealCard, mealRedemption, toggleMealCup });", {
   currentMeal, readMeals, updateMeals, alternateMealArtwork, resolvePickupVisualStyle, mealCompactCode,
+  trimOnlineMealField,
   mealCredentialScope: () => localArtworkScope, cachedMealRules: () => rules,
 }) as typeof import("../services/meal/cards");
 const firstCup = cards.mealCard(localArtworkScope, artworkId, readMeals(localArtworkScope), now)!;
@@ -542,12 +543,11 @@ const brandParityFixture = JSON.parse(
     expectedDrinkTemperature?: string;
     expectedProductName?: string;
     expectedMerchantName?: string;
-    iosMerchantName?: string;
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 81);
-assert.equal(brandParityFixture.savedCardCases.length, 7);
+assert.equal(brandParityFixture.cases.length, 91);
+assert.equal(brandParityFixture.savedCardCases.length, 9);
 const savedArtworkCards = brandParityFixture.savedCardCases.map((entry, index) => ({
   recordId: id(100 + index), type: "meal_pickup" as const, revision: 1, changedAt: now,
   editedAt: now, deleted: false as const, lifecycle: "active" as const, historyAt: 0,
@@ -560,7 +560,12 @@ const importedArtwork = applyMealPage(empty, empty, {
 });
 for (const [index, entry] of brandParityFixture.savedCardCases.entries()) {
   const record = savedArtworkCards[index];
-  const card = cards.mealCard(scope, record.recordId, importedArtwork, now)!;
+  // The current wire codec needs a brand ID; also render the blank values left by older local saves.
+  const state = entry.brandId ? importedArtwork : {
+    ...importedArtwork,
+    remote: { ...importedArtwork.remote, [record.recordId]: { ...record, payload: { ...record.payload, brandId: "" } } },
+  };
+  const card = cards.mealCard(scope, record.recordId, state, now)!;
   assert.equal(card.mealStyle?.category, entry.expectedCategory, entry.id);
   if (entry.id === "generic_coffee_selects_coffee_art") {
     assert.match(card.mealStyle!.artworkAsset, /^aod_static_coffee_/);
@@ -637,7 +642,7 @@ for (const entry of brandParityFixture.cases) {
       assert.equal(meal.payload.productName ?? "", entry.expectedProductName, `parity case ${entry.id}: productName`);
     }
     if (entry.expectedMerchantName !== undefined) {
-      assert.equal(meal.payload.merchantName ?? "", entry.iosMerchantName ?? entry.expectedMerchantName,
+      assert.equal(meal.payload.merchantName ?? "", entry.expectedMerchantName,
         `parity case ${entry.id}: merchantName`);
     }
     continue;

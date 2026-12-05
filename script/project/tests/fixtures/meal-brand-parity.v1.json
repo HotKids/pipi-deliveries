@@ -670,8 +670,7 @@
       "expectedBrandName": "瑞幸咖啡",
       "expectedCategory": "coffee",
       "expectedProductName": "冰美式",
-      "expectedMerchantName": "瑞幸咖啡\n(测试店)",
-      "iosMerchantName": "瑞幸咖啡\n（测试店）"
+      "expectedMerchantName": "瑞幸咖啡\n（测试店）"
     },
     {
       "id": "fullwidth_kfc_matches_brand",
@@ -777,12 +776,11 @@
       "expectedCategory": "coffee",
       "merchant": "photo.jpg\n瑞幸咖啡(测试店)",
       "expectedProductName": "冰美式",
-      "expectedMerchantName": "photo.jpg\n瑞幸咖啡(测试店)",
-      "iosMerchantName": "photo.jpg\n瑞幸咖啡（测试店）"
+      "expectedMerchantName": "photo.jpg\n瑞幸咖啡（测试店）"
     },
     {
       "id": "unicode_line_separator_separates_brand_filename",
-      "modelBrand": "KFC\u2028photo.jpg",
+      "modelBrand": "KFC photo.jpg",
       "code": "A8003",
       "product": "汉堡",
       "context": "订单详情\n取餐码\n备餐中",
@@ -794,12 +792,12 @@
       "id": "unicode_line_separator_excludes_product_filename",
       "modelBrand": "",
       "code": "A8004",
-      "product": "photo.jpg\u2028白桃乌龙",
+      "product": "photo.jpg 白桃乌龙",
       "context": "订单详情\n取餐码\n备餐中",
       "expectedBrandId": "pickup",
       "expectedBrandName": "奶茶",
       "expectedCategory": "tea",
-      "expectedProductName": "photo.jpg\u2028白桃乌龙",
+      "expectedProductName": "photo.jpg 白桃乌龙",
       "expectedMerchantName": ""
     },
     {
@@ -823,6 +821,128 @@
       "expectedBrandId": "kendeji",
       "expectedBrandName": "肯德基",
       "expectedCategory": "catering"
+    },
+    {
+      "id": "chayan_greeting_in_model_context",
+      "modelBrand": "",
+      "code": "SYN-G1",
+      "product": "烟火易冷",
+      "context": "X小主",
+      "expectedBrandId": "chayanyuese",
+      "expectedBrandName": "茶颜悦色",
+      "expectedCategory": "tea",
+      "expectedProductName": "烟火易冷",
+      "expectedMerchantName": ""
+    },
+    {
+      "id": "chayan_greeting_in_display_product",
+      "modelBrand": "",
+      "code": "SYN-G2",
+      "product": "X小主\n烟火易冷",
+      "context": "",
+      "expectedBrandId": "chayanyuese",
+      "expectedBrandName": "茶颜悦色",
+      "expectedCategory": "tea",
+      "expectedProductName": "烟火易冷",
+      "expectedMerchantName": ""
+    },
+    {
+      "id": "chayan_greeting_in_display_merchant",
+      "modelBrand": "",
+      "code": "SYN-G3",
+      "product": "烟火易冷",
+      "context": "",
+      "merchant": "示例门店\nX小主",
+      "expectedBrandId": "chayanyuese",
+      "expectedBrandName": "茶颜悦色",
+      "expectedCategory": "tea",
+      "expectedProductName": "烟火易冷",
+      "expectedMerchantName": "示例门店"
+    },
+    {
+      "id": "chayan_greeting_in_model_brand",
+      "modelBrand": "取餐码\nX小主",
+      "code": "SYN-G4",
+      "product": "",
+      "context": "",
+      "expectedBrandId": "chayanyuese",
+      "expectedBrandName": "茶颜悦色",
+      "expectedCategory": "tea",
+      "expectedProductName": "",
+      "expectedMerchantName": ""
+    },
+    {
+      "id": "explicit_kfc_precedes_greeting",
+      "modelBrand": "KFC",
+      "code": "SYN-G5",
+      "product": "X小主\n汉堡",
+      "context": "",
+      "expectedBrandId": "kendeji",
+      "expectedBrandName": "肯德基",
+      "expectedCategory": "catering",
+      "expectedProductName": "汉堡",
+      "expectedMerchantName": ""
+    },
+    {
+      "id": "chayan_greeting_with_unicode_line_separator",
+      "modelBrand": "",
+      "code": "SYN-G6",
+      "product": "烟火易冷 X小主 白桃乌龙",
+      "context": "",
+      "expectedBrandId": "chayanyuese",
+      "expectedBrandName": "茶颜悦色",
+      "expectedCategory": "tea",
+      "expectedProductName": "烟火易冷 白桃乌龙",
+      "expectedMerchantName": ""
+    },
+    {
+      "id": "trim_model_product_ideographic_edges",
+      "modelBrand": "",
+      "code": "SYN-G7",
+      "product": "　冰美式　",
+      "context": "",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee",
+      "expectedProductName": "冰美式",
+      "expectedMerchantName": ""
+    },
+    {
+      "id": "model_brand_retains_interior_unit_separator",
+      "modelBrand": "KFC\u001ckendeji",
+      "code": "SYN-G8",
+      "product": "",
+      "context": "",
+      "expectedBrandId": "kendeji",
+      "expectedBrandName": "肯德基",
+      "expectedCategory": "catering",
+      "expectedProductName": "",
+      "expectedMerchantName": ""
+    },
+    {
+      "id": "stored_product_and_merchant_typography",
+      "modelBrand": "KFC",
+      "code": "SYN-G9",
+      "product": "示例™ 汉堡®(香辣)(L)",
+      "context": "",
+      "merchant": "示例门店(测试店)",
+      "expectedBrandId": "kendeji",
+      "expectedBrandName": "肯德基",
+      "expectedCategory": "catering",
+      "expectedProductName": "示例 汉堡（香辣）(L)",
+      "expectedMerchantName": "示例门店（测试店）"
+    },
+    {
+      "id": "unlisted_display_name_cleans_filename_after_vertical_tab",
+      "modelBrand": "小城手作\u000bIMG_1.JPG",
+      "code": "SYN-G10",
+      "product": "汉堡",
+      "context": "",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "小城手作",
+      "expectedCategory": "catering",
+      "expectedProductName": "汉堡",
+      "expectedMerchantName": ""
     }
   ],
   "savedCardCases": [
@@ -872,6 +992,20 @@
       "id": "known_brand_takes_precedence",
       "brandId": "ruixing",
       "brandName": "瑞幸咖啡",
+      "product": "白桃乌龙",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "generic_coffee_name_with_ideographic_spaces",
+      "brandId": "pickup",
+      "brandName": "　咖啡　",
+      "product": "白桃乌龙",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "generic_coffee_name_with_control_edge",
+      "brandId": "",
+      "brandName": "\u001c咖啡",
       "product": "白桃乌龙",
       "expectedCategory": "coffee"
     }

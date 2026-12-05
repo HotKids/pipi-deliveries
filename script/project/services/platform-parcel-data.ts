@@ -229,9 +229,17 @@ const PRIMARY_ESTIMATE_SINGLE_RE = /^预计(?:(?!预计)[^，,\r\n"<>。；;]){1
 const COMPOUND_ESTIMATE_LATEST_RE =
   /^预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)$/u;
 const MULTI_YUJI_SPLIT_RE = /[，,]\s*(?:(?:变更|改期|调整)后\s*)?(?=预计)/u;
+const ESTIMATE_WRAP_DATE =
+  "(?<![0-9])(?:[0-9]{1,2}[ \\t]*[-/.][ \\t]*[0-9]{1,2}|(?:[0-9]{1,2}[ \\t]*月[ \\t]*)?[0-9]{1,2}[ \\t]*日(?:[ \\t]*-[ \\t]*[0-9]{1,2}[ \\t]*日)?)";
+const ESTIMATE_WRAP_CLOCK =
+  "(?<![0-9])[0-9]{1,2}(?::[0-9]{2}|[ \\t]*点(?:[0-9]{1,2}分?|半)?)";
+const ESTIMATE_WRAP_WORD = "上午|中午|下午|傍晚|晚上|凌晨|午夜|之前|前";
+const ESTIMATE_WRAP_GAP = "[ \\t\\u3000\\u00a0]*[\\r\\n]+[ \\t\\u3000\\u00a0]*";
+const ESTIMATE_WRAP_TRAILING = "[ \\t\\u3000\\u00a0\\r\\n]*";
+const ESTIMATE_WRAP_BOUNDARY = "[\\r\\n。，；！？、.,;!?]";
 const WRAP_BEFORE_DELIVERY_RE = new RegExp(
-  `(${ESTIMATE_DAY_RE.source}|${ESTIMATE_TIME_OF_DAY_RE.source}|之前|前)` +
-    String.raw`[ \t]*[\r\n]+[ \t]*(?=送达(?:[\r\n。，；！？、.,;!?]|$))`,
+  `(${ESTIMATE_WRAP_DATE}|${ESTIMATE_WRAP_CLOCK}|${ESTIMATE_WRAP_WORD})` +
+    `${ESTIMATE_WRAP_GAP}(送达)(?:${ESTIMATE_WRAP_TRAILING}(?![\\s\\S])|(?=${ESTIMATE_WRAP_BOUNDARY}))`,
   "gu",
 );
 const PRIMARY_ESTIMATE_SCAN_RE =
@@ -241,7 +249,7 @@ export function jsForecastMatchesFunction(fnName = "pipiForecastMatches"): strin
   return (
     `function ${fnName}(s){` +
     `if(typeof s!=='string'||!s.includes('预计')||!s.includes('送达'))return [];` +
-    `s=s.replace(${WRAP_BEFORE_DELIVERY_RE},'$1');` +
+    `s=s.replace(${WRAP_BEFORE_DELIVERY_RE},'$1$2');` +
     `var pattern=new RegExp(${JSON.stringify(ESTIMATE_FORECAST_CAPTURE_PATTERN)},'g'),` +
     `badBefore=new RegExp(${JSON.stringify(ESTIMATE_BEFORE_DISQUALIFIER_PATTERN)}),` +
     `badAfter=new RegExp(${JSON.stringify(ESTIMATE_AFTER_DISQUALIFIER_PATTERN)}),` +
@@ -377,7 +385,7 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
 }
 
 export function displayDeliveryEstimate(rawText: string, capturedAt: number, now = Date.now()): string {
-  const text = rawText.replace(WRAP_BEFORE_DELIVERY_RE, "$1").replace(/。$/, "");
+  const text = rawText.replace(WRAP_BEFORE_DELIVERY_RE, "$1$2").replace(/。$/, "");
   if (
     capturedAt <= 0 ||
     capturedAt > now ||
@@ -399,7 +407,7 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
 }
 
 export function normalizeParcelDeliveryEstimate(raw: unknown, now = Date.now()): string {
-  const cleaned = cleanScalarText(raw).replace(WRAP_BEFORE_DELIVERY_RE, "$1");
+  const cleaned = cleanScalarText(typeof raw === "string" ? raw.replace(WRAP_BEFORE_DELIVERY_RE, "$1$2") : raw);
   if (!cleaned) return "";
   let chosen = "";
   for (const match of cleaned.matchAll(PRIMARY_ESTIMATE_SCAN_RE)) {

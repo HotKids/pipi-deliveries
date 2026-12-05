@@ -487,6 +487,24 @@ interface OnlineTextSlot {
 }
 
 export const ONLINE_MEAL_LINE_BREAK = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/u
+const ONLINE_MEAL_LINE_SEPARATOR = new RegExp("(" + ONLINE_MEAL_LINE_BREAK.source + ")", "u")
+const ONLINE_MEAL_EDGE = /^[\u0000-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+|[\u0000-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+(?![\s\S])/gu
+
+export function trimOnlineMealField(value: string): string {
+  return value.replace(ONLINE_MEAL_EDGE, "")
+}
+
+export function stripOnlineMealGreeting(runtime: PickupRuntime, value: string): string {
+  const username = runtime.brandsById.get("chayanyuese")?.redemption?.username
+  if (!username || !value) return trimOnlineMealField(value)
+  const parts = value.split(ONLINE_MEAL_LINE_SEPARATOR)
+  const kept: string[] = []
+  for (let index = 0; index < parts.length; index += 2) {
+    const line = parts[index]!
+    if (!username.matches(trimOnlineMealField(line))) kept.push(line, parts[index + 1] ?? "")
+  }
+  return trimOnlineMealField(kept.join(""))
+}
 
 export function stripOnlineImageFilenameLines(runtime: PickupRuntime, rawValue: string): string {
   return rawValue
@@ -526,24 +544,10 @@ export function resolveOnlineTextBrand(
     productName: input.productName,
     productSpec: input.productSpec,
   }
-  const rawLines = [
-    ...spec.structuredFields.map((field) => rawInputByField[field] ?? ""),
-    ...(supplemental.includes("candidateLines") ? input.candidateLines : []),
-  ]
-    .map((source) => stripOnlineImageFilenameLines(runtime, source))
-    .filter(Boolean)
-  const identity = rawLines.length ? redemptionIdentity(runtime, rawLines.join("\n")) : undefined
-  const stripUsernameAndFilenames = (source: string, stripGreeting: boolean): string => {
-    const filenameStripped = stripOnlineImageFilenameLines(runtime, source)
-    if (!filenameStripped || !stripGreeting || !identity?.redemption?.username) return filenameStripped
-    return filenameStripped
-      .split(ONLINE_MEAL_LINE_BREAK)
-      .filter((line) => !line.trim() || !identity.redemption?.username?.matches(line.trim()))
-      .join("\n")
-      .trim()
-  }
+  const matchText = (source: string) =>
+    stripOnlineImageFilenameLines(runtime, stripOnlineMealGreeting(runtime, source))
 
-  const cleanBrand = stripUsernameAndFilenames(input.brandName, true)
+  const cleanBrand = matchText(input.brandName)
   const weakExplicit = onlineBrand(runtime, cleanBrand, true)
   const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(collapseHorizontalSpaces(candidate).toLowerCase())
 
@@ -563,13 +567,13 @@ export function resolveOnlineTextBrand(
   for (const field of spec.structuredFields) {
     const rawValue = rawInputByField[field] ?? ""
     const isMerchant = field === "merchantName"
-    const cleaned = stripUsernameAndFilenames(rawValue, !isMerchant)
+    const cleaned = matchText(rawValue)
     if (isMerchant) merchantText = cleaned
     structuredSlots.push(makeSlot(field, cleaned, isMerchant))
   }
 
   const supplementalText = supplemental.includes("candidateLines")
-    ? input.candidateLines.map((line) => stripUsernameAndFilenames(line, true)).filter(Boolean).join("\n")
+    ? input.candidateLines.map(matchText).filter(Boolean).join("\n")
     : ""
   const supplementalSlots: OnlineTextSlot[] = supplementalText
     ? [makeSlot("candidateLines", supplementalText, false)]

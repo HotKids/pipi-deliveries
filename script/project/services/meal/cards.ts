@@ -2,6 +2,7 @@ import { cachedMealRules } from "../carrier-authority";
 import { mealCompactCode, type ParcelActivityContent } from "../parcel-pickup";
 import { currentMeal, readMeals, updateMeals, type MealPayload, type MealSnapshot } from "./records";
 import { alternateMealArtwork, resolvePickupVisualStyle } from "./pickup-artwork";
+import { trimOnlineMealField } from "./pickup-parser";
 import { mealCredentialScope } from "./rules";
 
 export function mealRedemption({ brandId, code, qrPayload }: MealPayload) {
@@ -14,7 +15,7 @@ function mealStyleFor(payload: MealPayload, stored: MealSnapshot["style"][string
   if (stored && (!payload.drinkTemperature || stored.drinkTemperature === payload.drinkTemperature)) return stored;
   const rules = cachedMealRules();
   const category = (["coffee", "tea"] as const)
-    .find(value => rules?.parsed.genericNameByCategory[value] === payload.brandName?.trim());
+    .find(value => rules?.parsed.genericNameByCategory[value] === trimOnlineMealField(payload.brandName ?? ""));
   return rules ? resolvePickupVisualStyle(rules.raw, {
     brandId: payload.brandId, productName: payload.productName ?? "", evidenceText: "",
     category, drinkTemperature: payload.drinkTemperature,

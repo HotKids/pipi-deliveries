@@ -17,6 +17,8 @@ import {
   resolveOnlineTextBrand,
   ONLINE_MEAL_LINE_BREAK,
   stripOnlineImageFilenameLines,
+  stripOnlineMealGreeting,
+  trimOnlineMealField,
 } from "./pickup-parser";
 import { recognizeMealTemperature, resolvePickupVisualStyle } from "./pickup-artwork";
 import { mealOrderMetadata } from "./order-metadata";
@@ -45,10 +47,10 @@ function productTitle(value: string): string {
 
 function modelText(fields: Record<string, unknown>, key: string, limit = 512) {
   const field = fields[key];
-  const value = typeof field === "string" ? field.trim() : "";
+  const value = typeof field === "string" ? trimOnlineMealField(field) : "";
   const allowsMultiline = ["brand", "brandContext", "merchantName", "productName", "productSpec"].includes(key);
   const forbiddenControl = allowsMultiline
-    ? /[\u0000-\u0008\u000e-\u001f\u007f]/u
+    ? /[\u0000-\u0008\u000e-\u001b\u007f]/u
     : /[\u0000-\u001f\u007f]/u;
   return value.length <= limit && !forbiddenControl.test(value) ? value : "";
 }
@@ -81,8 +83,9 @@ function resolveRedemptionBrand(
   const brandContext = model ? cleanField(modelText(model, "brandContext", 4096)) : "";
   const product = model ? cleanField(modelText(model, "productName")) : "";
   const merchant = model ? cleanField(modelText(model, "merchantName")) : "";
+  const brandWithoutGreeting = model ? stripOnlineMealGreeting(runtime, rawBrand) : rawBrand;
   if (model) {
-    const explicit = onlineBrand(runtime, rawBrand, false);
+    const explicit = onlineBrand(runtime, brandWithoutGreeting, false);
     if (explicit) return explicit.redemption ? explicit : undefined;
   }
   const candidateLines = (candidates ?? []).map(item => cleanField(item.content)).filter(Boolean);
@@ -90,13 +93,14 @@ function resolveRedemptionBrand(
   if (!lines.length) return undefined;
   const identity = redemptionIdentity(runtime, lines.join("\n"));
   if (!identity?.redemption) return undefined;
-  const stripped = lines
-    .filter(line => !identity.redemption?.username?.matches(line.trim()))
-    .join("\n");
+  const stripped = model
+    ? lines.map(line => stripOnlineMealGreeting(runtime, line)).filter(Boolean).join("\n")
+    : lines.filter(line => !identity.redemption?.username?.matches(line.trim())).join("\n");
   const detected = contentBrand(runtime, stripped, false);
   if (detected) return detected.redemption ? detected : undefined;
-  const isWeakExplicit = Boolean(rawBrand && onlineBrand(runtime, rawBrand, true));
-  if (rawBrand && !isWeakExplicit && !identity.keywords.some(keyword => stripped.includes(keyword))) {
+  if (isValidUnlistedBrandName(runtime, brandWithoutGreeting)
+      && !onlineBrand(runtime, brandWithoutGreeting, true)
+      && !identity.keywords.some(keyword => stripped.includes(keyword))) {
     return undefined;
   }
   return identity;
@@ -113,7 +117,7 @@ function resolveOnlineBrand(
   const product = modelText(fields, "productName");
   const spec = modelText(fields, "productSpec");
   const code = modelText(fields, "pickupCode", 256);
-  const strippedProduct = stripOnlineImageFilenameLines(runtime, product);
+  const strippedProduct = stripOnlineImageFilenameLines(runtime, stripOnlineMealGreeting(runtime, product));
   const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
   return resolveOnlineTextBrand(runtime, {
     brandName: rawBrand,
@@ -180,11 +184,13 @@ export function mealFromModel(
 ): MealObservation | null {
   const code = modelText(fields, "pickupCode", 256);
   if (!code) return null;
-  const name = modelText(fields, "brand", 256);
-  const brandContext = modelText(fields, "brandContext", 4096);
-  const merchant = modelText(fields, "merchantName");
-  const product = modelText(fields, "productName");
-  const spec = modelText(fields, "productSpec");
+  const cleanField = (key: string, limit?: number) =>
+    stripOnlineMealGreeting(rules.parsed, modelText(fields, key, limit));
+  const name = cleanField("brand", 256);
+  const brandContext = cleanField("brandContext", 4096);
+  const merchant = cleanField("merchantName");
+  const product = cleanField("productName");
+  const spec = cleanField("productSpec");
   const brand = resolveOnlineBrand(rules.parsed, fields, candidates);
   const strippedBrand = stripOnlineImageFilenameLines(rules.parsed, name);
   const strippedProduct = stripOnlineImageFilenameLines(rules.parsed, product);
@@ -270,8 +276,10 @@ export function recognizeMealText(
   function observation(result: ReturnType<typeof parsePickupCredentials>[number], metadata: boolean): MealObservation {
     const verifiedOnlineQR = (result.brandId === "chayanyuese" || result.brandId === "ruixing") && result.qrPayload
       ? model : undefined;
-    const onlineProduct = verifiedOnlineQR ? modelText(verifiedOnlineQR, "productName") : "";
-    const onlineMerchant = verifiedOnlineQR ? modelText(verifiedOnlineQR, "merchantName") : "";
+    const onlineProduct = verifiedOnlineQR
+      ? stripOnlineMealGreeting(rules.parsed, modelText(verifiedOnlineQR, "productName")) : "";
+    const onlineMerchant = verifiedOnlineQR
+      ? stripOnlineMealGreeting(rules.parsed, modelText(verifiedOnlineQR, "merchantName")) : "";
     const payload: MealPayload = {
       brandId: result.brandId, brandName: result.brandName, code: result.code,
       merchantName: chineseParentheses(onlineMerchant ? cleanMerchant(onlineMerchant, rules.parsed) : result.merchantName),
@@ -299,9 +307,9 @@ export function recognizeMealText(
     const cancelled = blocks.some(row => rules.parsed.cancellationStatus.finds(row.text));
     const decoded = qrPayloads.filter(value => Boolean(value.trim()));
     if (!cancelled && new Set(decoded).size === 1) {
-      const onlineProduct = model ? modelText(model, "productName") : "";
-      const onlineMerchant = model ? modelText(model, "merchantName") : "";
-      const onlineSpec = model ? modelText(model, "productSpec") : "";
+      const onlineProduct = model ? stripOnlineMealGreeting(rules.parsed, modelText(model, "productName")) : "";
+      const onlineMerchant = model ? stripOnlineMealGreeting(rules.parsed, modelText(model, "merchantName")) : "";
+      const onlineSpec = model ? stripOnlineMealGreeting(rules.parsed, modelText(model, "productSpec")) : "";
       const fallbackParsed = parsed[0];
       const payload: MealPayload = {
         brandId: modelRedemptionBrand.id,

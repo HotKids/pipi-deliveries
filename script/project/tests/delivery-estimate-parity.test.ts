@@ -32,8 +32,8 @@ function chinaNoonMs(dateText: string): number {
   return parsed;
 }
 
-test("displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 82 shared parity cases", () => {
-  assert.equal(fixture.cases.length, 82);
+test("displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 93 shared parity cases", () => {
+  assert.equal(fixture.cases.length, 93);
   // A stored standalone forecast may wrap immediately before its arrival verb (R1).
   // Raw track context and separate clauses still need normalization before display (I-9).
   const standaloneForecastRe = /^预计[^\r\n。；;]+送达。?$/u;

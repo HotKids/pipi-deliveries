@@ -6,9 +6,9 @@ import { refreshAccountParcel } from "../account-sync";
 import type { AccountParcelDto } from "../account-parser";
 import { queryManualForSource } from "../manual-query";
 import type { ShipmentRouteMutation } from "../routes";
-import { displayWaybill, isForeignManualPackage, isJingDongSourceShipment, isHomeAccountQuerySource, refreshGateView, selectShipmentDetailTimeline, selectShipmentTimeline, shipmentSelectionEvidence, signedRefreshFrozen } from "../shipment-policy";
+import { displayWaybill, isForeignManualPackage, isJingDongSourceShipment, isHomeAccountQuerySource, selectShipmentDetailTimeline, selectShipmentTimeline, shipmentSelectionEvidence, shouldRefreshShipmentRow, signedRefreshFrozen } from "../shipment-policy";
 import { refreshValueFingerprint as shipmentEffectiveFingerprint } from "../storage";
-import { normalizeWaybill, normalizedProjectedWaybill, shouldRefreshShipment, timelineCapability, timedTracks, timelineLatestEventAt, timelineLatestTrackAt } from "../status";
+import { normalizeWaybill, normalizedProjectedWaybill, timelineCapability, timedTracks, timelineLatestEventAt, timelineLatestTrackAt } from "../status";
 import { type RefreshProviderResult, runtimeManualRefreshAttempt } from "../refresh-runtime-state";
 import { OperationTimeoutError } from "../deadline";
 import { activeAccountOrderProjectionAttempt } from "../account-sync-policy";
@@ -306,7 +306,7 @@ export function canQueryHomeAccount(shipment: Shipment, cainiaoFollowup: boolean
 
 /** A missing list observation must pass the signed freeze before it enters the per-row plan. */
 export function canPlanUnobservedCainiaoDetail(shipment: Shipment, now: number): boolean {
-  return !signedRefreshFrozen(shipment, now) && shouldRefreshShipment(refreshGateView(shipment, now), now);
+  return !signedRefreshFrozen(shipment, now) && shouldRefreshShipmentRow(shipment, now);
 }
 
 /**
