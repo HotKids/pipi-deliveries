@@ -160,12 +160,16 @@ function activeStatus(blocks: readonly PickupOcrBlock[], runtime: PickupRuntime)
     .map(row => words.find(word => row.text.includes(word))).find(Boolean) ?? ""
 }
 
-export function parseLuckinDraft(input: PickupParseInput, runtime: PickupRuntime): PickupCredential | undefined {
+export function parseLuckinDraft(
+  input: PickupParseInput,
+  runtime: PickupRuntime,
+  brandHint?: PickupBrandRule,
+): PickupCredential | undefined {
   const blocks = input.blocks.map(row => ({ ...row, text: normalizePickupText(row.text) }))
     .sort((a, b) => a.top - b.top || a.left - b.left)
   if (blocks.some(row => !isStepRow(runtime, row.text) && runtime.cancellationStatus.finds(row.text))) return undefined
   const text = blocks.map(row => row.text).join("\n")
-  const brand = identifyBrand(runtime, input.host, text, [])
+  const brand = identifyBrand(runtime, input.host, text, []) ?? brandHint
   const status = activeStatus(blocks, runtime)
   if (brand?.id !== "ruixing" || !hasPageEvidence(runtime, text, brand) || !status) return undefined
   let merchant = bestMerchant(firstExtract(blocks, runtime.base.merchantName), blocks, runtime)
@@ -1112,6 +1116,7 @@ function addCandidate(
 ): void {
   const code = cleanCode(source, runtime)
   if (!isValidCodeShape(code, runtime)
+      || isExcludedCode(code, runtime)
       || runtime.local.code.noise.matches(code)
       || looksLikePrice(code, runtime)
       || isStatusText(code, runtime)) return
@@ -1194,11 +1199,20 @@ function cleanCode(source: string, runtime: PickupRuntime): string {
   return runtime.local.code.mergedChineseSlash.replaceFirst(value, "$1.")
 }
 
+function replaceLetterOWithZero(source: string): string {
+  return source.replace(/[Oo]/gu, "0")
+}
+
+function isExcludedCode(code: string, runtime: PickupRuntime): boolean {
+  const digitVariant = replaceLetterOWithZero(code)
+  return runtime.scoring.rejects.some(({ regex }) => regex.matches(code) || regex.matches(digitVariant))
+}
+
 export function repairSelectedCode(source: string): string {
   if (!/[Oo]/u.test(source)
       || CANONICAL_NUMERIC_CODE.test(source)
       || CANONICAL_SEGMENTED_CODE.test(source)) return source
-  const repaired = source.replace(/[Oo]/gu, "0")
+  const repaired = replaceLetterOWithZero(source)
   return CANONICAL_NUMERIC_CODE.test(repaired) || CANONICAL_SEGMENTED_CODE.test(repaired)
     ? repaired
     : source

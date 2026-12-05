@@ -120,6 +120,15 @@ export function updateMeals(scope: string, edit: (snapshot: MealSnapshot) => Mea
 
 const LUCKIN_DRAFT_AGE_MS = 2 * 60 * 1000;
 
+function draftIsCurrent(draft: MealObservation | undefined, capturedAt: number): draft is MealObservation {
+  return Boolean(draft && capturedAt >= draft.payload.createdAt &&
+    capturedAt - draft.payload.createdAt <= LUCKIN_DRAFT_AGE_MS);
+}
+
+export function hasCurrentLuckinDraft(scope: string, capturedAt: number): boolean {
+  return draftIsCurrent(readMeals(scope).luckinDraft, capturedAt);
+}
+
 export function stageLuckinDraft(scope: string, draft: MealObservation): void {
   updateMeals(scope, state => state.luckinDraft && state.luckinDraft.payload.createdAt > draft.payload.createdAt
     ? state : { ...state, luckinDraft: draft });
@@ -128,8 +137,7 @@ export function stageLuckinDraft(scope: string, draft: MealObservation): void {
 export function mergeLuckinDraft(entry: MealObservation, draft: MealObservation | undefined): MealObservation {
   const credential = entry.payload;
   if (credential.brandId !== "ruixing" || !credential.code || !credential.qrPayload ||
-      !draft || credential.createdAt < draft.payload.createdAt ||
-      credential.createdAt - draft.payload.createdAt > LUCKIN_DRAFT_AGE_MS) return entry;
+      !draftIsCurrent(draft, credential.createdAt)) return entry;
   const first = draft.payload;
   return { payload: {
     ...credential, merchantName: first.merchantName || credential.merchantName,

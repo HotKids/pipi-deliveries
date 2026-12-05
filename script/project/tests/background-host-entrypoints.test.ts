@@ -25,6 +25,7 @@ function runShortcut(bindings: Record<string, unknown>) {
     // The host's own diagnostic calls (D103, D119); this harness checks the host's behaviour, not its lines.
     writeRuntimeCapabilities: () => {}, diagnosticErrorDetails: () => ({}), writeDiagnostic: () => {},
     flushDiagnostics: () => {},
+    hasCurrentLuckinDraft: () => false,
     ...bindings,
   });
 }
@@ -332,12 +333,16 @@ for (const phase of ["local", "online-express", "online-empty", "online-error", 
 }
 
 for (const phase of ["local-meal", "online-meal", "luckin-draft", "luckin-auto", "luckin-auto-versioned", "luckin-auto-with-image-array",
-  "luckin-auto-no-banner", "local-meal-no-activity", "chayan-redemption"] as const) {
+  "luckin-auto-no-banner", "luckin-online-follow-up", "luckin-local-follow-up", "luckin-online-unrelated",
+  "local-meal-no-activity", "chayan-redemption"] as const) {
   const calls: string[] = [];
   const notices: string[] = [];
   const scope = "synthetic-scope";
   const brandId = phase === "chayan-redemption" ? "chayanyuese" : "ruixing";
-  const observation = { payload: { code: phase === "chayan-redemption" ? "" : "0123", brandId } };
+  const followUp = phase === "luckin-online-follow-up" || phase === "luckin-local-follow-up";
+  const hasPendingDraft = followUp || phase === "luckin-online-unrelated";
+  const qrPayload = followUp ? "a1234567AA0=" : undefined;
+  const observation = { payload: { code: phase === "chayan-redemption" ? "" : "0123", brandId, qrPayload } };
   const rescan = "pipi.luckin.rescan";
   const imagePath = "/synthetic/meal.png";
   const automatic = phase.startsWith("luckin-auto");
@@ -346,20 +351,28 @@ for (const phase of ["local-meal", "online-meal", "luckin-draft", "luckin-auto",
   const intent = phase === "luckin-auto-with-image-array" ? { ...text(rescan), imagePathsParameter: [imagePath] } :
     automatic || phase === "local-meal" ? { ...file(imagePath), textsParameter: [captureToken] } : file(imagePath);
   let final = "";
+  let onlineCalls = 0;
+  let qrChecks = 0;
   await runShortcut({
     Intent: { ...intent, text: (value: string) => value },
     Script: { exit: (value: string) => { final = value; } },
     UIImage: { fromFile: () => ({ width: 800, height: 1100, scale: 1 }) },
     Vision: { recognizeText: async () => ({ candidates: [{ content: "取餐码" }] }) },
-    recognitionOperation: () => ({ mode: phase === "online-meal" ? "online" : "local", config: {}, isCurrent: () => true }),
+    recognitionOperation: () => ({ mode: phase === "online-meal" || phase.startsWith("luckin-online-") ? "online" : "local",
+      config: {}, isCurrent: () => true }),
     ONLINE_BUDGET_MS: 25_000,
     mealCredentialScope: () => scope,
-    requestOnlineRecognition: async () => ({ family: "pickup", fields: {} }),
+    hasCurrentLuckinDraft: () => hasPendingDraft,
+    readLuckinPickupQR: async () => { qrChecks++; return qrPayload; },
+    requestOnlineRecognition: async () => { onlineCalls++; return { family: "pickup", fields: {} }; },
     onlineRecognitionIdentity: () => ({}),
     ensureMealRules: async () => ({}),
     onlineMealRequiresQR: () => false,
     mealFromModel: () => observation,
-    recognizeMealImage: async () => orderDraft ? { meals: [], draft: observation } : { meals: [observation] },
+    recognizeMealImage: async (...args: unknown[]) => {
+      if (followUp) assert.equal(args[5], qrPayload);
+      return orderDraft ? { meals: [], draft: observation } : { meals: [observation] };
+    },
     putMealObservations: (account: string, entries: unknown[]) => {
       assert.equal(account, scope);
       assert.equal(entries[0], observation);
@@ -400,7 +413,7 @@ for (const phase of ["local-meal", "online-meal", "luckin-draft", "luckin-auto",
     },
     synchronizeMeals: async () => { calls.push("sync"); },
     waitForRefresh: (work: unknown) => work,
-    recognizeParcelCodes: () => ({}),
+    recognizeParcelCodes: () => followUp ? { lookup: { waybill: track, capturedAtMs: Date.now() } } : {},
     parcelImageRows: () => [],
     writeDiagnostic() {}, flushDiagnostics() {},
   });
@@ -413,6 +426,9 @@ for (const phase of ["local-meal", "online-meal", "luckin-draft", "luckin-auto",
   }
   assert.deepEqual(calls, orderDraft ? ["draft", "notification"] :
     ["save", "notification", "activity", "sync"]);
+  if (hasPendingDraft) assert.equal(qrChecks, 1);
+  if (followUp) assert.equal(onlineCalls, 0);
+  if (phase === "luckin-online-unrelated") assert.equal(onlineCalls, 1);
 }
 
 const shortcutService = executable("services/parcel-shortcut.ts");

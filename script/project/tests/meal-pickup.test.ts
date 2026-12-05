@@ -53,6 +53,21 @@ assert.equal(order.draft?.payload.status, "制作中");
 assert.equal(order.draft?.payload.drinkTemperature, "cold");
 assert.deepEqual(recognizeMealText([...firstPage, ...candidates([["订单已取消", 170]])], width, height, now, [], rules), { meals: [] });
 
+const detailWithoutBrand = firstPage.slice(1);
+const onlineLuckinDetail = { brand: "瑞幸咖啡" };
+assert.equal(recognizeMealText(detailWithoutBrand, width, height, now, [], rules).draft, undefined);
+const onlineDraft = recognizeMealText(detailWithoutBrand, width, height, now, [], rules, onlineLuckinDetail);
+assert.deepEqual(onlineDraft.meals, []);
+assert.equal(onlineDraft.draft?.payload.brandId, "ruixing");
+assert.equal(onlineDraft.draft?.payload.productName, "耶加雪菲·美式");
+assert.equal(recognizeMealText([...detailWithoutBrand, ...candidates([["订单已取消", 170]])],
+  width, height, now, [], rules, onlineLuckinDetail).draft, undefined);
+assert.equal(recognizeMealText([...detailWithoutBrand, ...candidates([["星巴克", 40]])],
+  width, height, now, [], rules, onlineLuckinDetail).draft, undefined);
+const codeWithoutBrand = candidates([["取餐码 482", 180], ["待取餐", 250]]);
+assert.equal(recognizeMealText(codeWithoutBrand, width, height, now, [], rules).meals[0]?.payload.code, "482");
+assert.deepEqual(recognizeMealText(codeWithoutBrand, width, height, now, [], rules, onlineLuckinDetail).meals, []);
+
 const modal = candidates([["瑞幸咖啡", 100], ["取餐码 949", 180], ["待取餐", 250]]);
 const second = (at: number, barcodes: string[]) => recognizeMealText(modal, width, height, at, barcodes, rules);
 assert.deepEqual(second(now + 1, []).meals, []);
@@ -61,6 +76,16 @@ const match = second(now + 1, ["a1234567AA0="]).meals[0];
 assert.equal(match?.payload.code, "949");
 assert.equal(match?.payload.qrPayload, "a1234567AA0=");
 assert.equal(match?.payload.brandId, "ruixing");
+
+const luckinCodePage = [["精心制作中", 90], ["取餐码", 375, 460, 620]] as const;
+const signedLuckinCodes = (rows: Parameters<typeof candidates>[0]) =>
+  recognizeMealText(candidates(rows), width, height, now, ["a1234567AA0="], rules).meals.map(meal => meal.payload.code);
+for (const amount of ["0.0", "O.0", "0.O", "O.O"]) {
+  const rows = [...luckinCodePage, [amount, 485, 490, 580]] as const;
+  assert.deepEqual(signedLuckinCodes(rows), [], amount);
+  assert.deepEqual(signedLuckinCodes([...rows, ["482", 270, 463, 615]]), ["482"], amount);
+}
+assert.deepEqual(signedLuckinCodes([...luckinCodePage, ["O482", 270, 463, 615]]), ["O482"]);
 
 const redemption = candidates([["待扫码核销", 60], ["霸王茶姬小主", 110], ["深圳前海壹方城游园会店", 210],
   ["幽兰拿铁", 400], ["小杯/冰", 450], ["共1件商品", 490], ["实付 00.50", 540]]);

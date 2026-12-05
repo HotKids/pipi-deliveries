@@ -11,6 +11,7 @@ import {
   PARCEL_ACTIVITY_NAME,
   ParcelActivityError,
   endActivity,
+  mealForActivityTarget,
   nativePickupTabCloseId,
   parcelActivityRegistry,
   parcelForTarget,
@@ -27,7 +28,7 @@ import {
 import { loadState, parcelCardKey, peekStateRevision, stateLoadFailure, visibleShipments } from "./storage";
 
 let pending: Promise<unknown> = Promise.resolve();
-let queuedReconciliation: { state: AppState; cards?: readonly ParcelActivityContent[] } | undefined;
+let queuedReconciliation: { state?: AppState; cards?: readonly ParcelActivityContent[] } | undefined;
 let foreground = true;
 const displayed = new Map<string, string>();
 type ParcelActivityChange =
@@ -265,6 +266,17 @@ async function closeActivity(receipt: Receipt, isCurrent: ActivityOwnership): Pr
   }
 }
 
+async function retireInactiveMealActivities(isCurrent: ActivityOwnership): Promise<void> {
+  for (const receipt of parcelActivityRegistry().receipts) {
+    if (!receipt.target || !("mealId" in receipt.target)) continue;
+    try {
+      if (!mealForActivityTarget(receipt.target)) await closeActivity(receipt, isCurrent);
+    } catch {
+      writeDiagnostic("activity.parcel.expiry.failed", {}, "warning");
+    }
+  }
+}
+
 async function updateActivity(receipt: Receipt, content: ParcelActivityContent, lockScreenStyle: ParcelLockScreenStyle,
   isCurrent: ActivityOwnership, relevanceScore?: number): Promise<boolean> {
   if (!receipt.target && !receipt.linkId) {
@@ -387,8 +399,12 @@ async function synchronizeActivities(
   const registry = parcelActivityRegistry();
   const { lockScreenStyle } = registry;
   const shown = new Set<string>();
-  if (stateLoadFailure() || cards && peekStateRevision() > state.revision ||
-      !registry.showAll && (shortcutKeys || !registry.receipts.length)) return shown;
+  if (!registry.showAll && (shortcutKeys || !registry.receipts.length)) return shown;
+  if (stateLoadFailure() || cards && peekStateRevision() > state.revision) {
+    // Meal records have their own persisted revision and can still retire their activities.
+    if (!updateOnly && !shortcutKeys) await retireInactiveMealActivities(isCurrent);
+    return shown;
+  }
   if (shortcutKeys && !await LiveActivity.areActivitiesEnabled()) return shown;
   const now = Date.now();
   const byTime = (cards ?? [...activePickupCards(visibleShipments(state), state.pickupCodeRecords, state.pickupArtworkChoices), ...activeMealCards()])
@@ -412,7 +428,7 @@ async function synchronizeActivities(
         // A Shortcuts run is another chance to retire a meal after ActivityKit marks it stale.
         try {
           if (activityState === "stale" &&
-              !parcelForTarget(latest ??= committedState(), target)) await closeActivity(receipt, isCurrent);
+              !mealForActivityTarget(target)) await closeActivity(receipt, isCurrent);
         } catch {
           writeDiagnostic("activity.parcel.expiry.failed", {}, "warning");
         }
@@ -424,7 +440,9 @@ async function synchronizeActivities(
     } else if (key && !next) {
       if (updateOnly) continue;
       // A page snapshot can predate a meal committed by the Shortcut's separate runtime.
-      if (cards && receipt.target && parcelForTarget(latest ??= committedState(), receipt.target)) continue;
+      const target = receipt.target;
+      if (cards && target && ("mealId" in target
+        ? mealForActivityTarget(target) : parcelForTarget(latest ??= committedState(), target))) continue;
       await closeActivity(receipt, isCurrent);
     } else if (next) {
       if (await updateActivity(receipt, next.content, lockScreenStyle, isCurrent, registry.showAll ? next.rank : undefined)) shown.add(key);
@@ -549,8 +567,8 @@ export function stopParcelActivity(): Promise<void> {
   });
 }
 
-export function reconcileParcelActivity(state: AppState, cards?: readonly ParcelActivityContent[]): void {
-  if (queuedReconciliation?.state === state && queuedReconciliation.cards === cards) return;
+export function reconcileParcelActivity(state?: AppState, cards?: readonly ParcelActivityContent[]): void {
+  if (queuedReconciliation && queuedReconciliation.state === state && queuedReconciliation.cards === cards) return;
   const request = { state, cards };
   queuedReconciliation = request;
   void serialize(async () => {
@@ -558,7 +576,10 @@ export function reconcileParcelActivity(state: AppState, cards?: readonly Parcel
     queuedReconciliation = undefined;
     const registry = parcelActivityRegistry();
     if (registry.showAll || registry.receipts.length) {
-      await withActivityOwnership(isCurrent => synchronizeActivities(state, isCurrent, { cards }));
+      await withActivityOwnership(async isCurrent => {
+        if (state) await synchronizeActivities(state, isCurrent, { cards });
+        else await retireInactiveMealActivities(isCurrent);
+      });
     }
   }).catch(() => {
     writeDiagnostic("activity.parcel.reconcile.failed", { result: "failed" }, "warning");

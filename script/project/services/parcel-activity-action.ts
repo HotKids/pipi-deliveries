@@ -54,11 +54,13 @@ export function saveParcelActivityRegistry(registry: ParcelActivityRegistry): vo
   }
 }
 
+export function mealForActivityTarget(target: Extract<ParcelActivityTarget, { mealId: string }>): ParcelActivityContent | null {
+  const scope = mealCredentialScope();
+  return scope === target.mealScope ? mealCard(scope, target.mealId, readMeals(scope), Date.now()) : null;
+}
+
 export function parcelForTarget(state: AppState, target: ParcelActivityTarget): ParcelActivityContent | null {
-  if ("mealId" in target) {
-    const scope = mealCredentialScope();
-    return scope === target.mealScope ? mealCard(scope, target.mealId, readMeals(scope), Date.now()) : null;
-  }
+  if ("mealId" in target) return mealForActivityTarget(target);
   if ("recordId" in target) {
     const record = state.pickupCodeRecords?.find((item) => item?.id === target.recordId);
     const card = record && independentPickupContent(record);

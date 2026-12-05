@@ -296,9 +296,8 @@ function PickupTabArtwork({
     if (scrolledOffScreen.current) return;
     startPlayback();
   }, [autoPlay, effectiveTabVisible, playback?.path]);
-  useEffect(() => {
-    settlePendingViewportExit();
-  });
+  // A pending viewport exit can settle after a render that leaves playback state unchanged.
+  useEffect(settlePendingViewportExit, [settlePendingViewportExit]);
   useEffect(() => {
     if (replayRequest > 0) startPlayback(true);
   }, [replayRequest]);

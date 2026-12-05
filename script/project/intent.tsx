@@ -13,8 +13,8 @@ import { independentPickupContent, PLATFORM_ACCOUNT_NAMES } from "./services/par
 import { isParcelWaybill, parcelImageRows, parcelTextRows, type ParcelRow } from "./services/parcel-waybill-ocr";
 import { refreshDueWatchShipments, saveRecognizedParcelCode } from "./services/storage";
 import { ensureMealRules } from "./services/carrier-authority";
-import { mealFromModel, onlineMealRequiresQR, recognizeMealImage } from "./services/meal/recognize";
-import { currentMeal, putMealObservations, readMeals, stageLuckinDraft } from "./services/meal/records";
+import { mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage } from "./services/meal/recognize";
+import { currentMeal, hasCurrentLuckinDraft, putMealObservations, readMeals, stageLuckinDraft } from "./services/meal/records";
 import { mealCredentialScope } from "./services/meal/rules";
 import { synchronizeMeals } from "./services/meal/cloud";
 import { synchronizeParcelCloudRecords } from "./services/parcel-cloud-sync";
@@ -113,7 +113,12 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
   let onlineQR: Record<string, unknown> | undefined;
   let onlineRequiresLocalOcr = false;
   let onlineFallbackNotice = "";
-  if (operation.mode === "online") {
+  // A matching QR completes the local draft. A direct model result could save the code page on its own.
+  const draftRules = scope && hasCurrentLuckinDraft(scope, capturedAtMs)
+    ? await waitForRefresh(ensureMealRules(), deadline) : undefined;
+  const draftQR = draftRules ? await waitForRefresh(readLuckinPickupQR(image, draftRules), deadline) : undefined;
+  if (!isCurrent()) return { ...none, cancelled: true };
+  if (operation.mode === "online" && !draftQR) {
     note.stage = "online_recognition";
     const onlineDeadline = Math.min(deadline - 20_000, Date.now() + ONLINE_BUDGET_MS);
     try {
@@ -202,17 +207,25 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
   if (onlineRequiresLocalOcr && !recognized.candidates.length) {
     onlineQR = undefined;
   }
-  if ((!onlineQR && (parcel.lookup || parcel.independent || !recognized.candidates.length)) || !scope || mealCredentialScope() !== scope) {
+  if ((!draftQR && !onlineQR && (parcel.lookup || parcel.independent || !recognized.candidates.length)) ||
+      !scope || mealCredentialScope() !== scope) {
     return { parcel };
   }
   note.stage = "meal_recognition";
-  const rules = await waitForRefresh(ensureMealRules(), deadline);
+  const rules = draftRules ?? await waitForRefresh(ensureMealRules(), deadline);
   if (!rules) {
     note.skipReason = "no_meal_rules";
     return { parcel };
   }
-  const meal = await waitForRefresh(recognizeMealImage(image, recognized.candidates, capturedAtMs, rules, onlineQR), deadline);
+  const meal = await waitForRefresh(recognizeMealImage(image, recognized.candidates, capturedAtMs, rules, onlineQR, draftQR), deadline);
   if (!isCurrent() || mealCredentialScope() !== scope) return { ...none, cancelled: true };
+  if (draftQR) {
+    const completions = meal.meals.filter(value => value.payload.brandId === "ruixing" &&
+      value.payload.code && value.payload.qrPayload);
+    return completions.length === 1
+      ? { ...none, meals: { ids: putMealObservations(scope, completions, true), scope } }
+      : none;
+  }
   if (meal.draft) {
     stageLuckinDraft(scope, meal.draft);
     return { parcel, draft: true };

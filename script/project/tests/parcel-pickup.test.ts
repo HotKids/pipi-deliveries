@@ -446,7 +446,8 @@ let lockScreenBoxCopied = false;
 let mealBrandCopied = false;
 let current: Shipment = { ...parcel, pickup };
 let records: PickupCodeRecord[] = [];
-const snapshot = () => ({ revision: 0, shipments: [current], pickupCodeRecords: records });
+let parcelRevision = 0;
+const snapshot = () => ({ revision: parcelRevision, shipments: [current], pickupCodeRecords: records });
 let stateReads = 0;
 let loadFailed = false;
 let session: unknown = null;
@@ -519,7 +520,8 @@ function makeActivity() {
       activity.rank = options?.relevanceScore ?? 0;
       return true;
     },
-    end: async () => {
+    end: async (_content: unknown, options: { dismissTimeInterval?: number }) => {
+      assert.equal(options.dismissTimeInterval, 0);
       if (failEnd) return false;
       events.push("end");
       activity.state = "ended";
@@ -590,7 +592,7 @@ const activityGlobals = {
       JSON.stringify([target.shipmentId, target.waybill, target.waybillGeneration])
     : "",
   loadState: () => { stateReads++; return snapshot(); },
-  peekStateRevision: () => 0,
+  peekStateRevision: () => parcelRevision,
   stateLoadFailure: () => loadFailed,
   visibleShipments: (state: { shipments: Shipment[] }) => state.shipments,
   withSharedFileTransaction: (run: () => unknown) => run(),
@@ -937,6 +939,30 @@ assert.deepEqual(activeCodes(), [firstPickup.code, PARCEL_ACTIVITY_PREVIEW.code]
   "expiry leaves the valid parcel and the example visible");
 await host.stopParcelActivity();
 assert.equal(await shortcut.showShortcutPickupActivities([firstTarget]), false, "respect the saved Live Activity switch");
+
+host.parcelActivitySceneChanged("active");
+records = [firstPickup];
+now = mealDeadline - 500;
+const dueMeal = { ...brandedMeal, target: mealTarget, code: "M1234", expiresAtMs: mealDeadline };
+const completedMeal = { ...dueMeal, target: { ...mealTarget, mealId: "synthetic-completed-meal" },
+  code: "M1235", expiresAtMs: mealDeadline + 60_000 };
+const activeMeal = { ...completedMeal, target: { ...mealTarget, mealId: "synthetic-active-meal" }, code: "M1236" };
+meals = [dueMeal, completedMeal, activeMeal];
+capacity = 4;
+await host.startAllParcelActivities();
+const oldParcelSnapshot = snapshot();
+assert.equal(activityGlobals.completeMeal(completedMeal.target.mealScope, completedMeal.target.mealId), true);
+now = mealDeadline;
+parcelRevision++;
+host.reconcileParcelActivity(oldParcelSnapshot, [independentPickupContent(firstPickup)!, activeMeal]);
+await host.parcelActivityStatus();
+assert.deepEqual(activeCodes().sort(), [activeMeal.code, firstPickup.code].sort(),
+  "a stale parcel snapshot cannot prevent immediately ending a completed or expired meal");
+assert.equal(activityGlobals.completeMeal(activeMeal.target.mealScope, activeMeal.target.mealId), true);
+host.reconcileParcelActivity(undefined);
+await host.parcelActivityStatus();
+assert.deepEqual(activeCodes(), [firstPickup.code], "meal cleanup also works before the parcel state has loaded");
+await host.stopParcelActivity();
 
 const activityCardSource = readFileSync(new URL("../components/ParcelLiveActivityCard.tsx", import.meta.url), "utf8");
 const fullBox = readFileSync(new URL("../assets/parcel-activity/box.png", import.meta.url));

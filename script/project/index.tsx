@@ -652,8 +652,8 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
   }, [state]);
 
   useEffect(() => {
-    if (state) reconcileParcelActivity(state, stablePickupCards);
-  }, [state?.pickupCodeRecords, state?.pickupArtworkChoices, stablePickupCards]);
+    reconcileParcelActivity(state ?? undefined, stablePickupCards);
+  }, [state?.revision, state?.pickupCodeRecords, state?.pickupArtworkChoices, stablePickupCards]);
 
   useEffect(() => {
     if (!mealCards.length) return;
