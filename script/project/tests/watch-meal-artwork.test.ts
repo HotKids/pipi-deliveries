@@ -236,7 +236,7 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
     `${cardSource.slice(constBlockStart, helperEnd).replace(/^export /gm, "")}\n` +
       `${cardSource.slice(fnStart, preJsxEnd).replace(/^export /gm, "")}\n` +
       `${cardSource.slice(watchVarsStart, smartStackJsxStart)}\n` +
-      `  return { sharesSmartStack, mealImagePath, mealWatchPath, mealStickerPath, mealStickerWatchPath, artworkFile, artworkImage, stickerImage, watchStickerImage, artworkSymbol, watchMealFile, watchBoxFile, watchArtworkImage, watchScale, watchStickerWidth, watchDividerInkOffset, pickupCode };\n}`,
+      `  return { sharesSmartStack, mealImagePath, mealWatchPath, mealStickerPath, mealStickerWatchPath, artworkFile, artworkImage, stickerImage, watchStickerImage, artworkSymbol, watchMealFile, watchBoxFile, watchArtworkImage, watchScale, watchStickerWidth, pickupCode };\n}`,
     { mode: "transform" },
   );
 
@@ -285,7 +285,6 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
     watchStickerImage: { filePath?: string; image?: unknown } | undefined;
     artworkSymbol: string;
     watchArtworkImage: { filePath?: string; image?: unknown } | undefined;
-    watchDividerInkOffset: number;
   };
 
   const rawRules = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
@@ -323,7 +322,6 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
   assert.deepEqual(lockAndWatch.watchArtworkImage, { filePath: watchCup }, "Apple Watch Smart Stack uses 100×117 -watch.png");
   assert.deepEqual(lockAndWatch.stickerImage, { filePath: sticker }, "iPhone Lock Screen keeps 256×256 sticker");
   assert.deepEqual(lockAndWatch.watchStickerImage, { filePath: watchSticker }, "Apple Watch Smart Stack uses 52×52 -watch.png sticker");
-  assert.ok(Math.abs(lockAndWatch.watchDividerInkOffset - 1.5255) < 0.01, "CJK meal pickup codes use derived 3:2:2:3 divider ink offset");
 
   // 1b) I-1 (W-1): `-watch.png` sticker is MISSING in App Group while 256×256 `.png` sticker EXISTS:
   //     - Smart Stack MUST set `watchStickerImage = undefined` (no badge, NEVER falling back to 256×256 `stickerImage`)!
@@ -879,7 +877,7 @@ function lowerTsxJsx(source: string): string {
   return out;
 }
 
-test("I-1 & I-2: Watch small card renders actual ParcelLiveActivityCard Smart Stack JSX tree with 68pt cup / 58pt column, 52×52 watch stickers, and 3 : 2 : 2 : 3 vertical whitespace props", () => {
+test("Smart Stack renders native Watch artwork and places the divider at the same height for both code scripts", () => {
   const mealAssetDir = new URL("../assets/meal-pickup/", import.meta.url);
   const files = readdirSync(mealAssetDir);
   const stickerFiles = files.filter(
@@ -981,15 +979,15 @@ test("I-1 & I-2: Watch small card renders actual ParcelLiveActivityCard Smart St
   });
 
   const assertSmartStackTree = (
+    title: string,
     code: string,
     codeMetrics: { lineHeight: number; topBlank: number; inkHeight: number; bottomBlank: number },
-    expectedTop: number,
-    expectedMid: number,
+    expectedLowerGap: number,
   ) => {
     const rootZStack = renderCard({
       data: {
         kind: "meal",
-        title: "太妃榛果拿铁",
+        title,
         location: "海岸城店",
         code,
         mealBrandId: "xingbake",
@@ -1031,7 +1029,9 @@ test("I-1 & I-2: Watch small card renders actual ParcelLiveActivityCard Smart St
     const [titleNode, dividerNode, codeNode] = rightColumn.children as [RenderedVNode, RenderedVNode, RenderedVNode];
     assert.equal(titleNode.type, "Text");
     assert.equal(titleNode.props.font, 16);
-    assert.deepEqual(titleNode.children, ["太妃榛果拿铁"]);
+    assert.deepEqual(titleNode.children, [formatCjkSpacing(title)]);
+    const titleFrame = titleNode.props.frame as { height: number; alignment: string };
+    assert.deepEqual(titleFrame, { height: 22.4, alignment: "leading" });
 
     assert.equal(dividerNode.type, "HStack");
     const dividerFrame = dividerNode.props.frame as { minHeight: number; maxHeight: number };
@@ -1046,42 +1046,40 @@ test("I-1 & I-2: Watch small card renders actual ParcelLiveActivityCard Smart St
 
     assert.equal(codeNode.type, "Text");
     assert.equal(codeNode.props.font, 29);
-    assert.deepEqual(codeNode.props.frame, { minHeight: 32, alignment: "leading" });
+    const codeFrame = codeNode.props.frame as { height: number; alignment: string };
+    assert.deepEqual(codeFrame, { height: codeMetrics.lineHeight, alignment: "leading" });
     assert.deepEqual(codeNode.children, [code]);
 
     // 3) Reconstruct the 4 optical whitespace bands strictly from the rendered component props:
-    const titleLineH = 22.4;
     const titleTopBlank = 3.696;
     const titleInk = 15.056;
     const titleBotBlank = 3.648;
     const cardHeight = leftFrame.height;
-    const vstackHeight = titleLineH + renderedRowGap + codeMetrics.lineHeight;
+    const vstackHeight = titleFrame.height + renderedRowGap + codeFrame.height;
     const vstackTop = (cardHeight - vstackHeight) / 2 + textOffsetY;
+    const dividerCenter = vstackTop + titleFrame.height + renderedRowGap / 2 + renderedDividerOffsetY;
     const topBand = vstackTop + titleTopBlank;
     const upperGap = titleBotBlank + (renderedRowGap - dotDiameter) / 2 + renderedDividerOffsetY;
     const lowerGap = (renderedRowGap - dotDiameter) / 2 - renderedDividerOffsetY + codeMetrics.topBlank;
     const bottomBand = cardHeight - (vstackTop + vstackHeight) + codeMetrics.bottomBlank;
 
-    assert.ok(Math.abs(topBand - expectedTop) < 1e-3, `expected topBand ~${expectedTop}, got ${topBand}`);
-    assert.ok(Math.abs(upperGap - expectedMid) < 1e-3, `expected upperGap ~${expectedMid}, got ${upperGap}`);
-    assert.ok(Math.abs(lowerGap - expectedMid) < 1e-3, `expected lowerGap ~${expectedMid}, got ${lowerGap}`);
-    assert.ok(Math.abs(bottomBand - expectedTop) < 1e-3, `expected bottomBand ~${expectedTop}, got ${bottomBand}`);
+    assert.ok(Math.abs(dividerCenter - 36.794) < 1e-3, `expected the numeric reference divider at 36.794, got ${dividerCenter}`);
+    assert.ok(Math.abs(topBand - 12.2328) < 1e-3);
+    assert.ok(Math.abs(upperGap - 8.1552) < 1e-3);
+    assert.ok(Math.abs(lowerGap - expectedLowerGap) < 1e-3);
     assert.ok(Math.abs(topBand / 3 - upperGap / 2) < 1e-9);
-    assert.ok(Math.abs(upperGap - lowerGap) < 1e-9);
     assert.ok(Math.abs(bottomBand / 3 - lowerGap / 2) < 1e-9);
     assert.ok(Math.abs(topBand + titleInk + upperGap + dotDiameter + lowerGap + codeMetrics.inkHeight + bottomBand - cardHeight) < 1e-9);
   };
 
-  assertSmartStackTree(
-    "A018",
-    { lineHeight: 34.154, topBlank: 7.307, inkHeight: 21.028, bottomBlank: 5.819 },
-    12.2328,
-    8.1552,
-  );
-  assertSmartStackTree(
-    "96.笑一个吧",
-    { lineHeight: 40.6, topBlank: 6.699, inkHeight: 27.173, bottomBlank: 6.728 },
-    10.3893,
-    6.9262,
-  );
+  for (const title of ["拿铁", "手冲·哥伦比亚白山瑰夏"]) {
+    for (const code of ["A018", "472"]) {
+      assertSmartStackTree(title, code,
+        { lineHeight: 34.154, topBlank: 7.307, inkHeight: 21.028, bottomBlank: 5.819 }, 8.1552);
+    }
+    for (const code of ["96.笑一个吧", "待核销"]) {
+      assertSmartStackTree(title, code,
+        { lineHeight: 40.6, topBlank: 6.699, inkHeight: 27.173, bottomBlank: 6.728 }, 5.6972);
+    }
+  }
 });

@@ -73,21 +73,25 @@ const SMART_STACK_CJK_CODE_METRICS = {
 } as const;
 
 /**
- * Computes the Watch small-card vertical layout tokens and resulting 4 optical whitespace bands
- * (`topMargin : titleToDotsGap : dotsToCodeGap : bottomMargin`), strictly enforcing `3 : 2 : 2 : 3`.
+ * Uses the numeric-code 3:2:2:3 layout to anchor the divider. Each side retains its own spacing
+ * ratio so a taller Chinese code can fit below the same divider.
  */
 export function computeSmartStackVerticalBands(hasCjkPickupCode: boolean, cardHeight = PIPI_CARD.artHeight * (SMART_STACK_ART_WIDTH / PIPI_CARD.artWidth)) {
   const title = SMART_STACK_TITLE_METRICS;
   const code = hasCjkPickupCode ? SMART_STACK_CJK_CODE_METRICS : SMART_STACK_ASCII_CODE_METRICS;
   const dotDiameter = PIPI_CARD.dotDiameter;
-  const totalWhitespace = cardHeight - (title.inkHeight + dotDiameter + code.inkHeight);
-  const topMargin = totalWhitespace * 0.3;
-  const titleToDotsGap = totalWhitespace * 0.2;
-  const dotsToCodeGap = totalWhitespace * 0.2;
-  const bottomMargin = totalWhitespace * 0.3;
+  const referenceWhitespace = cardHeight - title.inkHeight - dotDiameter - SMART_STACK_ASCII_CODE_METRICS.inkHeight;
+  const topMargin = referenceWhitespace * 0.3;
+  const titleToDotsGap = referenceWhitespace * 0.2;
+  const dividerBottom = topMargin + title.inkHeight + titleToDotsGap + dotDiameter;
+  const belowDividerWhitespace = cardHeight - dividerBottom - code.inkHeight;
+  const dotsToCodeGap = belowDividerWhitespace * 0.4;
+  const bottomMargin = belowDividerWhitespace * 0.6;
   const rowGap = titleToDotsGap + dotsToCodeGap + dotDiameter - title.bottomBlank - code.topBlank;
   const dividerInkOffset = titleToDotsGap - title.bottomBlank - (rowGap - dotDiameter) / 2;
-  const vstackHeight = title.lineHeight + rowGap + code.lineHeight;
+  const titleLineHeight = title.lineHeight;
+  const codeLineHeight = Math.max(SMART_STACK_CODE_HEIGHT, code.lineHeight);
+  const vstackHeight = titleLineHeight + rowGap + codeLineHeight;
   const textOffsetY = topMargin - title.topBlank - (cardHeight - vstackHeight) / 2;
   return {
     cardHeight,
@@ -95,6 +99,8 @@ export function computeSmartStackVerticalBands(hasCjkPickupCode: boolean, cardHe
     titleToDotsGap,
     dotsToCodeGap,
     bottomMargin,
+    titleLineHeight,
+    codeLineHeight,
     rowGap,
     dividerInkOffset,
     textOffsetY,
@@ -464,14 +470,15 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
       <VStack alignment="leading" spacing={0}
         frame={{ minWidth: 0, maxWidth: "infinity", alignment: "leading" }}
         offset={{ x: 0, y: watchTextOffsetY }}>
-        <Text font={16} fontWeight="bold" foregroundStyle={PICKUP_CARD_FOREGROUND.titleColor} lineLimit={1} minScaleFactor={0.7}>{formatCjkSpacing(data.title)}</Text>
+        <Text font={16} fontWeight="bold" foregroundStyle={PICKUP_CARD_FOREGROUND.titleColor} lineLimit={1} minScaleFactor={0.7}
+          frame={{ height: watchVerticalBands.titleLineHeight, alignment: "leading" }}>{formatCjkSpacing(data.title)}</Text>
         <HStack spacing={0} frame={{ minHeight: watchRowGap, maxHeight: watchRowGap, maxWidth: "infinity" }}
           offset={{ x: 0, y: watchDividerInkOffset }}>
           {dividerDots(watchContentWidth, 1)}
         </HStack>
         <Text font={SMART_STACK_CODE_FONT} fontWeight="semibold" fontWidth="condensed" foregroundStyle={smartStackCodeColor}
           kerning={0.4} lineLimit={1} allowsTightening minScaleFactor={11 / SMART_STACK_CODE_FONT}
-          frame={{ minHeight: SMART_STACK_CODE_HEIGHT, alignment: "leading" }}>{pickupCode}</Text>
+          frame={{ height: watchVerticalBands.codeLineHeight, alignment: "leading" }}>{pickupCode}</Text>
       </VStack>
     </HStack>
   );

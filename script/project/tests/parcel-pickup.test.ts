@@ -1126,11 +1126,13 @@ assert.match(watchCardSource, /padding=\{\{ trailing: SMART_STACK_TRAILING_INSET
 assert.match(watchCardSource, /<Rectangle fill="clear" frame=\{\{ width: SMART_STACK_ART_COLUMN_WIDTH, height: watchArtFrame\.height \}\}[\s\S]*?<ZStack frame=\{watchArtFrame\}>/,
   "the Smart Stack centers the native-sized artwork in its layout column without post-raster scaleEffect blur");
 assert.ok(/\{formatCjkSpacing\(data\.title\)\}<\/Text>\s*<HStack spacing=\{0\} frame=\{\{ minHeight: watchRowGap, maxHeight: watchRowGap, maxWidth: "infinity" \}\}[\s\S]*?\{dividerDots\(watchContentWidth, 1\)\}[\s\S]*?<Text font=\{SMART_STACK_CODE_FONT\}/.test(watchCardSource),
-  "the Smart Stack uses its computed 3:2:2:3 row gap around the dotted divider");
+  "the Smart Stack connects its title and code to the computed divider row");
 assert.match(watchCardSource, /offset=\{\{ x: 0, y: watchDividerInkOffset \}\}/,
   "the Smart Stack positions the divider between visible letters and digits");
-assert.match(watchCardSource, /frame=\{\{ minHeight: SMART_STACK_CODE_HEIGHT, alignment: "leading" \}\}/,
-  "scaled CJK meal pickup codes preserve the 32pt code row height so outer margins never bloat");
+assert.match(watchCardSource, /frame=\{\{ height: watchVerticalBands\.titleLineHeight, alignment: "leading" \}\}/,
+  "title scaling stays inside a fixed Watch row");
+assert.match(watchCardSource, /frame=\{\{ height: watchVerticalBands\.codeLineHeight, alignment: "leading" \}\}/,
+  "the Watch code uses the line height reserved by the divider layout");
 assert.match(activityCardSource, /const flexibleHeight = lockScreen \|\| expanded;/,
   "the system presentations can yield empty space at their native height limits");
 const activitySettingsSource = readFileSync(new URL("../pages/PickupSettingsPages.tsx", import.meta.url), "utf8");
