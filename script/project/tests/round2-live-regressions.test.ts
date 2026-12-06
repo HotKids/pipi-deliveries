@@ -806,7 +806,7 @@ test("W1: deleting watch:<uuid1> on iOS then re-tracking same waybill in Bot as 
   assert.equal(afterCloudSync.watchFeedback?.length ?? 0, 0, "stale cloud feedback does not pollute watchFeedback");
 });
 
-test("JD o.m.jd.com/list migration: Fiber Zustand store extraction (orders, empty [], status=3 expired) & passport.m.jd.com", async () => {
+test("JD o.m.jd.com/list reads the order store and distinguishes an empty list from an expired login", async () => {
   // 1. Diagnostic classification & cookie login proof on o.m.jd.com and passport.m.jd.com
   assert.equal(jdDiagnosticPage("https:", "o.m.jd.com"), "jd_orders");
   assert.equal(jdDiagnosticPage("https:", "passport.m.jd.com"), "jd_login");
@@ -914,7 +914,7 @@ test("JD o.m.jd.com/list migration: Fiber Zustand store extraction (orders, empt
       }
       const orderState =
         mode === "status3_expired"
-          ? { status: 3 }
+          ? { status: 3, isLogin: false }
           : mode === "empty"
             ? {
                 status: 0,
@@ -972,12 +972,14 @@ test("JD o.m.jd.com/list migration: Fiber Zustand store extraction (orders, empt
     assert.equal(resOrders.parcels.length, 1);
     assert.equal(resOrders.parcels[0]?.code, "6-3-2048");
 
-    // Case B: Empty order list on o.m.jd.com/list -> returns { parcels: [] } cleanly without timing out
+    // An empty list can still leave a known waiting parcel to check on its detail page.
     mode = "empty";
-    const resEmpty = await fetchJdParcels(platformSession("jingdong")!, [storedJdShipment], () => {});
+    const resEmpty = await fetchJdParcels(platformSession("jingdong")!, [], () => {});
     assert.deepEqual(resEmpty.parcels, []);
+    const knownParcel = await fetchJdParcels(platformSession("jingdong")!, [storedJdShipment], () => {});
+    assert.equal(knownParcel.parcels[0]?.code, "6-3-2048");
 
-    // Case C: o.m.jd.com Zustand store status === 3 (LOGIN_ERROR) -> marks JD session expired
+    // Case C: The order store explicitly reports a missing login.
     mode = "status3_expired";
     await assert.rejects(
       fetchJdParcels(platformSession("jingdong")!, [storedJdShipment], () => {}),

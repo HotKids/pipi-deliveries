@@ -292,6 +292,7 @@ export async function readCainiao(session: PlatformSession, api: string, params:
   }
   replacePlatformCookies("cainiao", generation, before, result.cookies);
   if (!result.ok || !isPlainObject(result.data)) throw new PlatformWireError("unavailable");
+  if (api === CAINIAO_RECIPIENT_LIST && isPlainObject(result.data.data)) return result.data.data;
   return result.data;
 }
 

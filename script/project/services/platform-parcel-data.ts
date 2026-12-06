@@ -100,11 +100,10 @@ export function objectList(value: unknown): JsonObject[] {
   return Array.isArray(value) ? value.filter(isPlainObject) : [];
 }
 
-function rows(value: JsonObject): JsonObject[] {
+export function cainiaoPackageRows(value: JsonObject): JsonObject[] | undefined {
   for (const key of ["packages", "sendPackages", "packageList", "list", "result", "items"]) {
     if (Array.isArray(value[key])) return objectList(value[key]);
   }
-  return [];
 }
 
 const ORDER_KEYS = ["tbOrderId", "tb_order_id", "tradeId", "trade_id", "orderId", "order_id",
@@ -503,13 +502,15 @@ export function cainiaoParcelDetails(data: JsonObject, waybill: string, now: num
     ...(productImageURL ? { productImageURL } : {}) };
 }
 
+const CAINIAO_RECIPIENT_UPDATE_TIMES = ["updateTime", "modifyTime", "lastTime", "statusTime", "gmtModified", "createTime"];
+
 export function cainiaoRecipientParcels(data: JsonObject, now: number): PlatformParcel[] {
   const output: PlatformParcel[] = [];
-  for (const pkg of rows(data)) {
+  for (const pkg of cainiaoPackageRows(data) ?? []) {
     const statuses = ["status", "statusDesc", "packageStatus"].map((field) => cleanScalarText(pkg[field]));
     if (statuses.some(status => CN_RECIPIENT_TERMINAL.test(status) && !CN_RECIPIENT_TAKEN.test(status))) continue;
     const taken = statuses.some((status) => CN_RECIPIENT_TAKEN.test(status));
-    const updateTime = firstTime(pkg, ["updateTime", "modifyTime", "lastTime", "statusTime", "gmtModified", "createTime"]);
+    const updateTime = firstTime(pkg, CAINIAO_RECIPIENT_UPDATE_TIMES);
     if (updateTime && updateTime < now - 14 * DAY) continue;
     const rawWaybill = firstCleanScalarText(pkg, "mailNo", "mail_no");
     const waybill = normalizeWaybill(rawWaybill);
@@ -547,6 +548,14 @@ export function cainiaoRecipientParcels(data: JsonObject, now: number): Platform
     });
   }
   return output;
+}
+
+export function cainiaoRecipientPageHasMore(data: JsonObject, page: number, now: number): boolean {
+  const totalPages = Number(cleanScalarText(data.totalPage));
+  return Number.isSafeInteger(totalPages) && page < totalPages && cainiaoPackageRows(data)?.some((pkg) => {
+    const updated = firstTime(pkg, CAINIAO_RECIPIENT_UPDATE_TIMES);
+    return updated === undefined || updated >= now - 14 * DAY;
+  }) === true;
 }
 
 const CN_STATION_WAYBILLS = ["waybillNo", "mailNo", "trackingNumber", "waybillCode"];
@@ -730,7 +739,7 @@ export function cainiaoHandoffId(owner: string, orderId: string): string {
 export function cainiaoHandoffs(data: JsonObject, owner: string, now: number,
   existing: readonly ParcelHandoffRecord[] = []): ParcelHandoffRecord[] {
   const output: ParcelHandoffRecord[] = [];
-  for (const pkg of rows(data)) {
+  for (const pkg of cainiaoPackageRows(data) ?? []) {
     const appointment = ["appointment", "appointInfo", "packageAppointment", "sendInfo"]
       .map((key) => pkg[key]).find(isPlainObject) || {};
     const feature = asPlainObject(pkg.feature);

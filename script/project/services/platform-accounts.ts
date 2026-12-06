@@ -49,6 +49,7 @@ export type PlatformSession = AccountBase & Readonly<{
 export type PlatformAccount = PlatformSession | AccountBase & Readonly<{
   state: "offline" | "expired";
   ownerKey?: string;
+  fengchaoMobile?: string;
 }>;
 
 export type AccountStatus = AccountBase & Readonly<{ state: PlatformAccount["state"] }>;
@@ -299,12 +300,15 @@ export function clearPlatformLogin(platform: ExpressPlatform, expected: string, 
   const current = readPlatformAccount(platform);
   if (current.generation !== expected || current.state === "offline") return false;
   const preserveGeneration = expired && platform === "cainiao";
+  const fengchaoMobile = current.state === "active" && current.credentials.kind === "cabinet"
+    ? current.credentials.mobile : current.state === "expired" ? current.fengchaoMobile : undefined;
   saveAccount(platform, {
     state: expired ? "expired" : "offline",
     generation: preserveGeneration ? current.generation : UUID.string(),
     label: expired ? current.label : "",
     ...(expired && "ownerKey" in current && current.ownerKey ? { ownerKey: current.ownerKey } : {}),
     ...(expired && current.cainiaoLabelKind ? { cainiaoLabelKind: current.cainiaoLabelKind } : {}),
+    ...(expired && platform === "fengchao" && fengchaoMobile ? { fengchaoMobile } : {}),
   });
   writeDiagnostic("platform.account.changed", { sourceProvider: platform, result: expired ? "expired" : "logout" },
     expired ? "warning" : "info");

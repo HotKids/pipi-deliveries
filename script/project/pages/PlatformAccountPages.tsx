@@ -4,7 +4,7 @@ import {
 import { bundledImage } from "../components/bundled-image";
 import { iconTileShape } from "../components/icon-tile";
 import {
-  accountStatus, cookieValue, cookiesForURL, PLATFORM_NAMES, providerCookies, savePlatformLogin, WEB_PLATFORMS,
+  accountStatus, cookieValue, cookiesForURL, PLATFORM_NAMES, providerCookies, readPlatformAccount, savePlatformLogin, WEB_PLATFORMS,
   trustedPlatformPage, type ExpressPlatform, type WebPlatform,
 } from "../services/platform-accounts";
 import { requestFengchaoCode, signInFengchao, type FengchaoChallenge } from "../services/fengchao-account";
@@ -165,7 +165,7 @@ export function PlatformWebLogin({ platform, generation, embedded }: {
   return embedded ? content : <NavigationStack>{content}</NavigationStack>;
 }
 
-function FengchaoBinding({ generation }: { generation: string }) {
+function FengchaoBinding({ generation, initialPhone }: { generation: string; initialPhone?: string }) {
   const dismiss = Navigation.useDismiss();
   const challenge = useRef<FengchaoChallenge | null>(null);
   const active = useRef(true);
@@ -175,6 +175,7 @@ function FengchaoBinding({ generation }: { generation: string }) {
       <PhoneBindingPage
         bindings={[]}
         purpose="fengchao"
+        initialPhone={initialPhone}
         onCancel={() => dismiss(false)}
         onSendCode={async (mobile) => {
           challenge.current = null;
@@ -201,9 +202,11 @@ function FengchaoBinding({ generation }: { generation: string }) {
 }
 
 export async function presentPlatformLogin(platform: ExpressPlatform): Promise<boolean> {
-  const generation = accountStatus(platform).generation;
+  const account = readPlatformAccount(platform);
+  const { generation } = account;
   const result = await Navigation.present<boolean>({
-    element: platform === "fengchao" ? <FengchaoBinding generation={generation} /> :
+    element: platform === "fengchao" ? <FengchaoBinding generation={generation}
+      initialPhone={account.state === "expired" ? account.fengchaoMobile : undefined} /> :
       <PlatformWebLogin platform={platform} generation={generation} />,
     modalPresentationStyle: "pageSheet",
   });

@@ -9,7 +9,8 @@ import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, C
   fetchPddBoundPhoneTails, PlatformWireError, readCainiao, readCainiaoProfileNickname, readCainiaoSenderAppointments,
   readPdd, readPddCabinet, refreshPddNickname } from "./platform-wire";
 import {
-  cainiaoBoundMobile, cainiaoHandoffId, cainiaoHandoffs, cainiaoRecipientParcels, cainiaoStationArrivals,
+  cainiaoBoundMobile, cainiaoHandoffId, cainiaoHandoffs, cainiaoPackageRows, cainiaoRecipientPageHasMore,
+  cainiaoRecipientParcels, cainiaoStationArrivals,
   cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces, recentPddDiscovery,
   type CainiaoStationArrival, type CainiaoStationSnapshot, type PlatformParcel,
 } from "./platform-parcel-data";
@@ -73,7 +74,7 @@ function writeObservedRows(platform: ExpressPlatform, generation: string, keys: 
     }
   }
 }
-type PlatformSyncResult = { added: number; partial: boolean; changed: boolean };
+type PlatformSyncResult = { added: number; partial: boolean; changed: boolean; pddOrdersEmpty?: boolean };
 /** Diagnostics only (D116): the stage a round is in, and the first stage that failed in a partial round. */
 type PlatformSyncProgressNote = { stage: string; failedStage?: string; failure?: unknown };
 // A joined caller still learns when a Cainiao round has moved on to its sender appointments.
@@ -95,7 +96,7 @@ type ReadScope = {
 /** `stage: "sender"` reports a running Cainiao round that committed its recipients and now reads sender appointments. */
 export type PlatformSyncProgress = (platform: ExpressPlatform, running: boolean, stage?: "sender") => void;
 type PlatformRefreshIssue = { platform: ExpressPlatform; reason: "expired" | "partial" | "failed" };
-type PlatformRefreshResult = { succeeded: number; failed: number; added: number; issues: PlatformRefreshIssue[] };
+type PlatformRefreshResult = { succeeded: number; failed: number; added: number; issues: PlatformRefreshIssue[]; pddOrdersEmpty?: boolean };
 
 function jdOrderIdFor(shipment: Shipment, allShipments: readonly Shipment[], generation: string): string {
   if (shipment.identity.sourceProvider?.toLowerCase() === "jingdong") {
@@ -549,7 +550,7 @@ async function syncPlatform(
   platform: ExpressPlatform, session: PlatformSession, scope: ReadScope, publish: (state: AppState) => void,
   before: AppState, visible: readonly Shipment[], onSenderStage?: () => void,
   note: PlatformSyncProgressNote = { stage: "platform_parcel_sync" },
-  mode: RefreshMode = "observe",
+  mode: RefreshMode = "observe", cainiaoPageLimit = 1,
 ): Promise<PlatformSyncResult> {
   const current = () => projectionSceneActive() && currentPlatformSession(platform, session.generation) != null;
   const now = Date.now();
@@ -583,11 +584,27 @@ async function syncPlatform(
       const stage = recipient ? "cainiao_recipient" : "cainiao_sender";
       const started = Date.now();
       let commitStarted: number | undefined;
+      let pageFailure: unknown;
       try {
         if (recipient) {
-          const data = await readCainiao(session, CAINIAO_RECIPIENT_LIST, CAINIAO_LIST_PARAMETERS);
-          commitStarted = Date.now();
+          let data = await readCainiao(session, CAINIAO_RECIPIENT_LIST, CAINIAO_LIST_PARAMETERS);
           const recipients = cainiaoRecipientParcels(data, now);
+          for (let page = 1; page < cainiaoPageLimit && cainiaoRecipientPageHasMore(data, page, now); page++) {
+            if (!current()) throw new PlatformWireError("changed");
+            try {
+              data = await readCainiao(session, CAINIAO_RECIPIENT_LIST, { ...CAINIAO_LIST_PARAMETERS, currentPage: page + 1 });
+              if (!cainiaoPackageRows(data)) throw new PlatformWireError("unavailable");
+              recipients.push(...cainiaoRecipientParcels(data, now));
+            } catch (error) {
+              if (!current()) throw error;
+              pageFailure = error;
+              failed = true;
+              note.failedStage = stage;
+              note.failure = error;
+              break;
+            }
+          }
+          commitStarted = Date.now();
           const stationDispatches = new Set(recipients.filter((parcel) => parcel.stationDispatch).map((parcel) => parcel.waybill));
           persist({ parcels: recipients });
           const observed = readAppStateSnapshot().state;
@@ -626,7 +643,8 @@ async function syncPlatform(
           );
         }
         writeDiagnostic("platform.cainiao.sync.completed", { stage, durationMs: Date.now() - started,
-          result: "succeeded" }, "info");
+          result: pageFailure ? "partial" : "succeeded", ...(pageFailure ? diagnosticErrorDetails(pageFailure) : {}) },
+        pageFailure ? "warning" : "info");
       } catch (error) {
         writeDiagnostic("platform.cainiao.sync.failed", {
           stage: stage + (commitStarted === undefined ? "_request" : "_commit"),
@@ -678,9 +696,13 @@ async function syncPlatform(
         result: error instanceof PlatformWireError ? error.reason : "failed", ...diagnosticErrorDetails(error) }, "warning");
       throw error;
     }
-    return { added: 0, partial: false, changed };
+    const partial = data.uncompletedShipments.size > 0;
+    if (partial) note.failedStage = "jd_sync_detail";
+    return { added: 0, partial, changed };
   } else {
     let added = 0;
+    let orderListRead = false;
+    let pddOrdersEmpty = false;
     if (scope.regular) await read("pdd_orders", async () => {
       const captured = await fetchPddOrders(session);
       const observedAt = Date.now();
@@ -690,6 +712,8 @@ async function syncPlatform(
       if (!notePlatformSync(platform, session.generation, Date.now(), { discovery: true })) {
         throw new PlatformWireError("changed");
       }
+      orderListRead = true;
+      pddOrdersEmpty = captured.length === 0;
       commitObservedKeys(
         platform,
         session.generation,
@@ -715,7 +739,7 @@ async function syncPlatform(
         const details = cabinet ? pddCabinetParcels(cabinet, waybill) : [];
         if (details.length) persist({ parcels: details }, saved);
       }
-      if (!notePlatformSync(platform, session.generation, Date.now())) {
+      if ((!scope.regular || orderListRead) && !notePlatformSync(platform, session.generation, Date.now())) {
         throw new PlatformWireError("changed");
       }
       commitObservedKeys(
@@ -726,7 +750,7 @@ async function syncPlatform(
       );
     });
     if (!succeeded) throw new PlatformWireError("unavailable");
-    return { added, partial: failed, changed };
+    return { added, partial: failed, changed, pddOrdersEmpty };
   }
   if (!succeeded) throw new PlatformWireError("unavailable");
   return { added: 0, partial: failed, changed };
@@ -778,7 +802,7 @@ export async function refreshPlatformParcels(
     const task = syncPlatform(platform, session, scope, publish, state, visible, () => {
       sender.started = true;
       for (const listener of sender.listeners) listener();
-    }, note, mode).then(result => {
+    }, note, mode, mode === "manual" && !only ? 4 : 1).then(result => {
       // D116: an automatic round of any platform, Cainiao included, writes its end when it changed something or
       // failed in part; an unchanged automatic round closes without a line. A partial round names its failed stage.
       if (userInitiated || result.partial || result.changed || result.added > 0) {
@@ -824,6 +848,7 @@ export async function refreshPlatformParcels(
     if (result.status === "fulfilled") {
       summary.succeeded++;
       summary.added += result.value.added;
+      if (result.value.pddOrdersEmpty && !result.value.partial) summary.pddOrdersEmpty = true;
       if (result.value.partial) summary.issues.push({ platform, reason: "partial" });
     } else {
       const expired = result.reason instanceof PlatformWireError && result.reason.reason === "expired";
@@ -846,6 +871,9 @@ export function platformRefreshMessage(result: PlatformRefreshResult): string {
       failed && `${failed}同步失败，请稍后重试`].filter(Boolean).join(" · ");
   }
   if (!result.succeeded) return "没有可同步的平台账号";
+  if (result.pddOrdersEmpty && !result.added) {
+    return result.succeeded === 1 ? "拼多多暂无可同步快递" : "同步完成 · 拼多多暂无可同步快递";
+  }
   return result.added ? `已新增 ${result.added} 件快递` : "同步完成";
 }
 

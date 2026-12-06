@@ -97,6 +97,34 @@ test("a failed Cainiao recipient read keeps the row syncing without a sender sta
   });
 });
 
+test("manual Cainiao sync takes up to four recipient pages and keeps pages read before a failed response", async () => {
+  for (const outcome of ["loaded", "rejected", "unrecognized"]) {
+    const pages: number[] = [];
+    await withCainiaoLogin((api, params) => {
+      if (api.endsWith("queryPdsPackageDataList")) {
+        const page = Number(params.currentPage);
+        pages.push(page);
+        if (page === 3 && outcome === "rejected") return new Response(JSON.stringify({ ret: ["FAIL_SYS_REQUEST_REJECTED"] }));
+        if (page === 3 && outcome === "unrecognized") return wrap({ totalPage: 9 });
+        return wrap({ totalPage: 9, packages: [{ status: "WAIT_PICKUP", packageStation: {
+          pointName: "示例驿站", showPickupCode: `A-${page}-001`,
+        } }] });
+      }
+      if (api.endsWith("queryMultiStationPackages")) return wrap({ allPkgSize: 0, stationPackageAssembleList: [] });
+      if (api.endsWith("pickup.user.get")) return wrap({ mobile: "" });
+      return wrap({ orderBriefList: [] });
+    }, async () => {
+      const result = await refreshPlatformParcels(() => {}, "manual");
+      assert.deepEqual(pages, outcome === "loaded" ? [1, 2, 3, 4] : [1, 2, 3]);
+      assert.ok(loadState().pickupCodeRecords?.some(({ code }) => code === "A-2-001"));
+      assert.deepEqual(result.issues, outcome === "loaded" ? [] : [{ platform: "cainiao", reason: "partial" }]);
+      pages.length = 0;
+      await refreshPlatformParcels(() => {}, "manual", "cainiao");
+      assert.deepEqual(pages, [1], "the initial account refresh reads the first page");
+    });
+  }
+});
+
 test("Cainiao uses the account-bound phone for an unindexed station pickup and closes it on confirmed omission", async () => {
   const lookupModes: string[] = [];
   let round = "arrived";

@@ -7,7 +7,7 @@ import { memory, NOW } from "./state-storage-mock";
 import { code128Widths } from "../services/code128";
 import { encryptFengchaoChallenge } from "../services/fengchao-rsa";
 import {
-  accountStatus, clearPlatformLogin, currentPlatformSession, notePlatformSync, platformAccountSubtitle, platformSession, saveCainiaoNickname, savePlatformLogin,
+  accountStatus, clearPlatformLogin, currentPlatformSession, notePlatformSync, platformAccountSubtitle, platformSession, readPlatformAccount, saveCainiaoNickname, savePlatformLogin,
   trustedPlatformPage,
 } from "../services/platform-accounts";
 import { identityCodeFromResponse, fetchStationIdentity, openProviderController, readCainiaoProfileNickname, readCainiaoSenderAppointments,
@@ -1460,6 +1460,86 @@ test("an unexpected JD document reports its origin and native load outcome witho
   }
 });
 
+test("JD keeps react order errors separate from logout and backfills a known order outside the list", async (t) => {
+  t.mock.method(Date, "now", () => NOW + 100);
+  memory.clear();
+  const cookies = [
+    { ...sessionCookie, name: "pt_key", value: "synthetic-jd-key", domain: ".jd.com" },
+    { ...sessionCookie, name: "pt_pin", value: "synthetic-jd-account", domain: ".jd.com" },
+  ];
+  savePlatformLogin("jingdong", "", { kind: "web", cookies }, "synthetic-jd-account", "示例京东");
+  const originalController = globalThis.WebViewController;
+  let orderList: object = { status: 3 };
+  let detailWaybill = "YT000000008124";
+  const detailReads: string[] = [];
+  Object.assign(globalThis, { WebViewController: class {
+    page = "";
+    async setCookie() { return true; }
+    async getAllCookies() { return cookies; }
+    async addUserScript() { return "synthetic-jd-hook"; }
+    async loadURL(address: string) {
+      this.page = address;
+      if (address.includes("deal_wuliu")) detailReads.push(new URL(address).searchParams.get("dealId") || "");
+      return true;
+    }
+    async evaluateJavaScript(script: string) {
+      if (script.startsWith("window.__pipiDeliveriesPreviousJDPage = true")) return true;
+      if (this.page.includes("deal_wuliu")) return { state: "ok", waybill: detailWaybill, title: "示例京东商品" };
+      const window: { top?: object } = {};
+      window.top = window;
+      const app = { __reactContainer$test: { memoizedProps: { value: { getState: () => ({ orderList }) } } } };
+      return runInNewContext(`(() => { ${script} })()`, {
+        window, location: new URL("https://o.m.jd.com/list"), document: {
+          body: { innerText: "" }, getElementById: () => app, querySelector: () => null, querySelectorAll: () => [],
+        },
+      });
+    }
+    dispose() {}
+  } });
+  registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
+  try {
+    const transient = await refreshPlatformParcels(() => {}, "manual", "jingdong");
+    assert.deepEqual(transient.issues, [{ platform: "jingdong", reason: "failed" }]);
+    assert.equal(accountStatus("jingdong").state, "active");
+
+    const base = shipment();
+    saveState({ ...emptyState(), shipments: [{ ...base,
+      identity: { ...base.identity, sourceProvider: "jingdong", orderId: order, manuallyAdded: false },
+      timeline: { ...base.timeline, semantic: "TRANSIT", latestDetail: "运输中" },
+    }] }, NOW);
+    orderList = { status: 0, listQurTime: { newUserAllOrderList: 1 }, data: { orderList: { newUserAllOrderList: [] } } };
+    const mismatched = await refreshPlatformParcels(() => {}, "manual", "jingdong");
+    assert.deepEqual(mismatched.issues, [{ platform: "jingdong", reason: "partial" }]);
+    assert.equal(loadState().shipments[0].platformFields?.title, undefined);
+    detailWaybill = waybill;
+    assert.deepEqual((await refreshPlatformParcels(() => {}, "manual", "jingdong")).issues, []);
+    assert.deepEqual(detailReads, [order, order]);
+    assert.equal(loadState().shipments[0].platformFields?.title?.text, "示例京东商品");
+
+    const linked = loadState().shipments[0];
+    saveState({ ...loadState(), shipments: [{ ...linked, identity: {
+      ...linked.identity, accountOrder: true, projectedWaybill: waybill,
+    } }] }, NOW);
+    orderList = { status: 0, listQurTime: { newUserAllOrderList: 1, wait4Delivery: 2 }, data: { orderList: {
+      newUserAllOrderList: [], wait4Delivery: [{
+        orderId: order, orderMsg: { wareInfoList: [{ wname: "示例待收货商品" }] },
+        trackProgress: { title: "预计明天送达" },
+      }],
+    } } };
+    assert.deepEqual((await refreshPlatformParcels(() => {}, "manual", "jingdong")).issues, []);
+    assert.equal(loadState().shipments[0].platformFields?.title?.text, "示例待收货商品");
+    assert.deepEqual(detailReads, [order, order]);
+
+    orderList = { status: 3, isLogin: false };
+    assert.deepEqual((await refreshPlatformParcels(() => {}, "manual", "jingdong")).issues,
+      [{ platform: "jingdong", reason: "expired" }]);
+  } finally {
+    clearPlatformLogin("jingdong", accountStatus("jingdong").generation);
+    registerProjectionViewportHost(null);
+    globalThis.WebViewController = originalController;
+  }
+});
+
 test("PDD waiting pickup sync survives an unavailable order-capture host", async (t) => {
   t.mock.method(Date, "now", () => NOW + 2);
   memory.clear();
@@ -1611,6 +1691,55 @@ test("PDD order capture follows later pages and reads the account tracking list 
     globalThis.WebViewController = originalController;
     registerProjectionViewportHost(null);
     clearPlatformLogin("pinduoduo", session.generation);
+  }
+});
+
+test("PDD only completes an empty manual sync after a recognized successful order list", async (t) => {
+  let now = NOW;
+  t.mock.method(Date, "now", () => now);
+  const originalController = globalThis.WebViewController;
+  const orderEndpoint = "https://mobile.yangkeduo.com/proxy/api/api/aristotle/order_list_v4";
+  let response: object = {};
+  Object.assign(globalThis, { WebViewController: class {
+    injected = "";
+    context: Record<string, unknown> = {};
+    async setCookie() { return true; }
+    async addUserScript({ source }: { source: string }) { this.injected = source; return "synthetic-orders-hook"; }
+    async loadURL(address: string) {
+      const context = this.context = {
+        Date, URL, location: new URL(address), XMLHttpRequest: class { open() {} send() {} },
+        document: { readyState: "complete", body: { innerText: "" }, querySelectorAll: () => [] },
+        fetch: async () => ({ ok: true, url: orderEndpoint, clone: () => ({ text: async () => JSON.stringify(response) }) }),
+      } as Record<string, unknown>;
+      context.window = context;
+      context.top = context;
+      runInNewContext(this.injected, context);
+      await (context.fetch as (url: string) => Promise<unknown>)(orderEndpoint);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      return true;
+    }
+    async evaluateJavaScript(script: string) {
+      now += 2_500;
+      return runInNewContext("(function(){" + script + "})()", this.context);
+    }
+    dispose() {}
+  } });
+  registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
+  try {
+    for (const fixture of [{ response: {}, empty: false }, { response: { success: false, orders: [] }, empty: false },
+      { response: { orders: [] }, empty: true }]) {
+      memory.clear();
+      response = fixture.response;
+      savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-order-list", "示例昵称");
+      const result = await refreshPlatformParcels(() => {}, "manual", "pinduoduo");
+      assert.equal(result.failed, fixture.empty ? 0 : 1);
+      assert.equal(Boolean(accountStatus("pinduoduo").syncedAtMs), fixture.empty);
+      if (fixture.empty) assert.equal(platformRefreshMessage(result), "拼多多暂无可同步快递");
+      clearPlatformLogin("pinduoduo", accountStatus("pinduoduo").generation);
+    }
+  } finally {
+    globalThis.WebViewController = originalController;
+    registerProjectionViewportHost(null);
   }
 });
 
@@ -1809,6 +1938,23 @@ function sampleCabinet(): CabinetParcel {
     boxes: [{ boxId: "TEST-02", location: "右侧", packages: [{ code: "9246", expressId: waybill, postId: "TEST-03" }] }],
   }] }, "13000000000")[0];
 }
+
+test("Fengchao expiry retains the login form phone and explicit logout removes it", () => {
+  memory.clear();
+  const mobile = "13000000000";
+  assert.ok(savePlatformLogin("fengchao", "", {
+    kind: "cabinet", token: "synthetic-session", flag: "", userAuth: "", mobile, clientIp: "",
+  }, mobile));
+  assert.ok(clearPlatformLogin("fengchao", accountStatus("fengchao").generation, true));
+  const expired = readPlatformAccount("fengchao");
+  assert.ok(expired.state === "expired");
+  assert.equal(expired.fengchaoMobile, mobile);
+  assert.equal(platformSession("fengchao"), null);
+  assert.ok(clearPlatformLogin("fengchao", expired.generation));
+  const cleared = readPlatformAccount("fengchao");
+  assert.ok(cleared.state === "offline");
+  assert.equal(cleared.fengchaoMobile, undefined);
+});
 
 test("cabinet opening requires a live association after confirmation and submits one request", async (t) => {
   t.mock.method(Date, "now", () => NOW + 2);
