@@ -1,13 +1,13 @@
 import { fetch, type AbortSignal } from "scripting";
 import {
   accountStatus, clearPlatformLogin, cookieHeader, cookiesForURL, cookieValue, currentPlatformSession,
-  onPlatformAccountsChanged, providerCookies, replacePlatformCookies, trustedPlatformPage, type IdentityPlatform, type PlatformCookie,
-  type PlatformSession, type WebPlatform,
+  needsPddNickname, onPlatformAccountsChanged, providerCookies, replacePlatformCookies, savePddNickname, trustedPlatformPage,
+  type IdentityPlatform, type PlatformCookie, type PlatformSession, type WebPlatform,
 } from "./platform-accounts";
-import { utf8Data } from "./scripting-data";
+import { sha256Hex, utf8Data } from "./scripting-data";
 import { asPlainObject, cleanScalarText, isPlainObject, type JsonObject } from "./value-guards";
-import { waitForRefresh } from "./deadline";
-import { beginDiagnosticOperation } from "./logger";
+import { OperationTimeoutError, waitForRefresh } from "./deadline";
+import { beginDiagnosticOperation, diagnosticErrorDetails } from "./logger";
 
 export const IDENTITY_WEB_URL = {
   cainiao: "https://pages-fast.m.taobao.com/wow/z/uniapp/1011717/last-mile-fe/end-collect-platform/identity-code",
@@ -64,13 +64,17 @@ const MTOP = "https://h5api.m.taobao.com";
 const MTOP_APP_KEY = "12574478";
 const PDD = "https://api.pinduoduo.com";
 const PDD_STATION_PAGE = "https://m.pinduoduo.net/mdkd/package?pr_page_from=scheme";
+const PDD_PROFILE_PAGE = "https://mobile.yangkeduo.com/personal.html";
+const PDD_PROFILE_URL = "https://mobile.yangkeduo.com/proxy/api/api/apollo/user/me/simplify";
 const PDD_SESSION_NAMES = ["PDDAccessToken", "pdd_user_id", "pdd_user_uin", "api_uid", "pdduid"];
 const MOBILE_WEB_USER_AGENT = "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 const pddVerifyUntil = new Map<string, number>();
+const pddProfileReads = new Set<string>();
 
 export class PlatformWireError extends Error {
-  constructor(readonly reason: "expired" | "verification" | "unavailable" | "changed") {
+  constructor(readonly reason: "expired" | "verification" | "unavailable" | "changed",
+    readonly status?: number, readonly upstreamCode?: number) {
     super("Parcel provider " + reason);
     this.name = "PlatformWireError";
   }
@@ -399,6 +403,41 @@ function pddCredentialsFor(cookies: readonly PlatformCookie[], target: string) {
   return [...native, ...extras];
 }
 
+export async function refreshPddNickname(generation: string): Promise<void> {
+  if (pddProfileReads.has(generation)) return;
+  pddProfileReads.add(generation);
+  try {
+    const session = currentPlatformSession("pinduoduo", generation);
+    if (session?.credentials.kind !== "web" || !needsPddNickname(session)) return;
+    const cookies = session.credentials.cookies;
+    const scoped = cookiesForURL(cookies, PDD_PROFILE_URL);
+    const aliases = ["https://mobile.pinduoduo.com/", "https://m.pinduoduo.com/"];
+    const login = [scoped, ...aliases.map((url) => cookiesForURL(cookies, url))].find((candidate) => {
+      const uid = cookieValue(candidate, "pdd_user_id");
+      return uid && cookieValue(candidate, "PDDAccessToken") && sha256Hex("pinduoduo:" + uid) === session.ownerKey;
+    });
+    if (!login) return;
+    const attached = login === scoped ? scoped : [
+      ...scoped.filter((cookie) => !PDD_SESSION_NAMES.includes(cookie.name)),
+      ...login.filter((cookie) => PDD_SESSION_NAMES.includes(cookie.name)),
+    ];
+    const deadline = Date.now() + 4_000;
+    const response = await waitForRefresh(providerRequest(PDD_PROFILE_URL, {
+      Cookie: cookieHeader(attached), Referer: PDD_PROFILE_PAGE, "User-Agent": MOBILE_WEB_USER_AGENT,
+    }, undefined, 4), deadline);
+    if (!response.ok) return;
+    const payload = jsonObject(await waitForRefresh(response.text(), deadline));
+    const profile = isPlainObject(payload?.result) ? payload.result : payload;
+    if (cleanScalarText(profile?.uid) === cookieValue(login, "pdd_user_id")) {
+      savePddNickname(generation, profile?.nickname);
+    }
+  } catch {
+    // An optional profile read does not expire the account or affect parcel sync.
+  } finally {
+    pddProfileReads.delete(generation);
+  }
+}
+
 export async function readPdd(session: PlatformSession, path: string, body: JsonObject, identity = false,
   signal?: AbortSignal): Promise<JsonObject> {
   if (signal?.aborted) throw new PlatformWireError("changed");
@@ -418,18 +457,19 @@ export async function readPdd(session: PlatformSession, path: string, body: Json
   const raw = await response.text();
   const result = jsonObject(raw);
   const code = cleanScalarText(result?.error_code);
+  const upstreamCode = /^\d{1,8}$/.test(code) ? Number(code) : undefined;
   if (signal?.aborted || !currentPlatformSession("pinduoduo", session.generation)) throw new PlatformWireError("changed");
   if ([401, 424].includes(response.status) || code === "40001" ||
     (!result && /<h5response/i.test(raw) && /登录|login|扫码|安全验证|verify/i.test(raw))) {
     clearPlatformLogin("pinduoduo", session.generation, true);
-    throw new PlatformWireError("expired");
+    throw new PlatformWireError("expired", response.status, upstreamCode);
   }
   if (code === "54001") {
     pddVerifyUntil.set(session.generation, Date.now() + 600_000);
-    throw new PlatformWireError("verification");
+    throw new PlatformWireError("verification", response.status, upstreamCode);
   }
   if (!response.ok || !result || (code && code !== "0" && code !== "1000000")) {
-    throw new PlatformWireError("unavailable");
+    throw new PlatformWireError("unavailable", response.status, upstreamCode);
   }
   return result;
 }
@@ -591,7 +631,10 @@ export async function fetchStationIdentity(platform: IdentityPlatform, session: 
     return decoded;
   } catch (error) {
     if (signal?.aborted) finish("cancelled", { stage });
-    else finish(error instanceof PlatformWireError ? error.reason : "failed", { stage }, "warning");
+    else finish(error instanceof PlatformWireError ? error.reason : "failed", {
+      stage, ...diagnosticErrorDetails(error),
+      ...(error instanceof PlatformWireError && error.upstreamCode !== undefined ? { upstreamCode: error.upstreamCode } : {}),
+    }, "warning");
     throw error;
   }
 }
@@ -621,8 +664,9 @@ export async function openProviderController(
       }
     }
     return controller;
-  } catch {
+  } catch (error) {
     controller.dispose();
+    if (error instanceof OperationTimeoutError) throw error;
     throw new PlatformWireError("unavailable");
   }
 }

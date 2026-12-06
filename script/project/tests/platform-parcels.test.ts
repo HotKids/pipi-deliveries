@@ -11,7 +11,7 @@ import {
   trustedPlatformPage,
 } from "../services/platform-accounts";
 import { identityCodeFromResponse, fetchStationIdentity, openProviderController, readCainiaoProfileNickname, readCainiaoSenderAppointments,
-  retainJdLoginView, stationIdentityDestination } from "../services/platform-wire";
+  refreshPddNickname, retainJdLoginView, stationIdentityDestination } from "../services/platform-wire";
 import { cainiaoHandoffId, cainiaoHandoffs, cainiaoParcelDetails, cainiaoRecipientParcels, cainiaoStationArrivals,
   displayDeliveryEstimate, parseHandoffWindow, pddParcelAppURL, pddParcelDetailPath, pddPickupParcels,
   recentPddDiscovery } from "../services/platform-parcel-data";
@@ -257,6 +257,90 @@ test("the account subtitle keeps the nickname or masked label and only dates ear
   assert.equal(platformAccountSubtitle(accountStatus("cainiao")), "****4321 · 11-17 23:59");
   assert.equal(platformAccountSubtitle({ ...cainiao, label: "账号 ****4321" }), "****4321 · 尚未同步");
   assert.equal(platformAccountSubtitle(accountStatus("fengchao")), "尚未登录");
+});
+
+test("PDD manual sync fills a legacy account nickname from its own profile", async (t) => {
+  memory.clear();
+  const uid = "42000042";
+  const cookies = [
+    { ...sessionCookie, domain: ".yangkeduo.com" },
+    { ...sessionCookie, domain: ".yangkeduo.com", name: "pdd_user_id", value: uid },
+  ];
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies }, uid);
+  const initial = accountStatus("pinduoduo");
+  notePlatformSync("pinduoduo", initial.generation, NOW);
+  const accountKey = "pipi.deliveries.platform.v1.pinduoduo";
+  const legacy = JSON.parse(Keychain.get(accountKey)!);
+  delete legacy.pddLabelKind;
+  Keychain.set(accountKey, JSON.stringify(legacy));
+
+  const originalController = globalThis.WebViewController;
+  Object.assign(globalThis, { WebViewController: class {
+    async setCookie() { return true; }
+    dispose() {}
+  } });
+  registerProjectionViewportHost({ mount: async () => false, unmount: () => {} });
+  let result: unknown;
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://mobile.yangkeduo.com/proxy/api/api/apollo/user/me/simplify");
+    assert.equal(init.method, "GET");
+    assert.equal(new Headers(init.headers).get("referer"), "https://mobile.yangkeduo.com/personal.html");
+    requests++;
+    return new Response(JSON.stringify(result));
+  });
+  const sync = async () => {
+    await refreshPlatformParcels(() => {}, "manual", "pinduoduo");
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  try {
+    result = { result: { uid: "42000043", nickname: "Other account" } };
+    await sync();
+    assert.equal(requests, 1);
+    assert.equal(accountStatus("pinduoduo").label, initial.label);
+
+    result = { uid, nickname: "游客" };
+    await sync();
+    assert.equal(accountStatus("pinduoduo").label, initial.label);
+
+    result = { result: { uid, nickname: "  示例昵称  " } };
+    await sync();
+    const updated = accountStatus("pinduoduo");
+    assert.equal(updated.label, "示例昵称");
+    assert.equal(updated.generation, initial.generation);
+    assert.equal(updated.syncedAtMs, NOW);
+    assert.match(platformAccountSubtitle(updated), /^示例昵称 · /u);
+
+    await sync();
+    assert.equal(requests, 3, "the saved nickname stops profile reads for this login");
+  } finally {
+    registerProjectionViewportHost(null);
+    globalThis.WebViewController = originalController;
+  }
+});
+
+test("a PDD profile from the previous login cannot rename its replacement", async (t) => {
+  memory.clear();
+  const uid = "42000042";
+  const cookies = [sessionCookie, { ...sessionCookie, name: "pdd_user_id", value: uid }];
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies }, uid);
+  const old = platformSession("pinduoduo")!;
+  let reply!: (value: Response) => void;
+  let headers: Headers | undefined;
+  const request = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    headers = new Headers(init.headers);
+    return new Promise<Response>(resolve => { reply = resolve; });
+  });
+  const pending = refreshPddNickname(old.generation);
+  await refreshPddNickname(old.generation);
+  assert.equal(request.mock.callCount(), 1);
+  assert.match(headers?.get("cookie") || "", /PDDAccessToken=synthetic-pdd-session/);
+  assert.equal(clearPlatformLogin("pinduoduo", old.generation), true);
+  const offline = accountStatus("pinduoduo");
+  assert.equal(savePlatformLogin("pinduoduo", offline.generation, { kind: "web", cookies }, "42000043", "New nickname"), true);
+  reply(new Response(JSON.stringify({ uid, nickname: "Old nickname" })));
+  await pending;
+  assert.equal(accountStatus("pinduoduo").label, "New nickname");
 });
 
 test("recipient field aliases, placeholder rejection and station address", () => {
@@ -633,6 +717,28 @@ test("old PDD identity response after logout cannot create an active code or cle
     assert.notEqual(platformSession("pinduoduo")?.generation, first.generation);
     assert.equal(currentPlatformSession("pinduoduo", first.generation), null);
   } finally { globalThis.fetch = realFetch; }
+});
+
+test("a PDD identity rejection records only the HTTP status and numeric provider code", async (t) => {
+  t.mock.method(UUID, "string", randomUUID);
+  memory.clear();
+  setDiagnosticsEnabled(true);
+  clearDiagnostics();
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-account");
+  const session = platformSession("pinduoduo")!;
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
+    error_code: 54002, error_msg: "synthetic private response text",
+  }), { status: 403 }));
+  try {
+    await assert.rejects(fetchStationIdentity("pinduoduo", session), /unavailable/);
+    const failure = readDiagnostics().find(entry => entry.event === "platform.identity.completed");
+    assert.equal(failure?.details.httpStatus, 403);
+    assert.equal(failure?.details.upstreamCode, 54002);
+    assert.doesNotMatch(JSON.stringify(failure), /synthetic private response text/);
+    assert.equal(accountStatus("pinduoduo").state, "active");
+  } finally {
+    setDiagnosticsEnabled(false);
+  }
 });
 
 test("the same Taobao session reads both Taobao and Cainiao outbound codes", async (t) => {
@@ -1444,6 +1550,39 @@ test("PDD order capture follows later pages and reads the account tracking list 
     globalThis.WebViewController = originalController;
     registerProjectionViewportHost(null);
     clearPlatformLogin("pinduoduo", session.generation);
+  }
+});
+
+test("PDD order capture releases its WebView if native cookie installation stalls", async (t) => {
+  memory.clear();
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: NOW });
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-account");
+  let unblock!: (installed: boolean) => void;
+  let started!: () => void;
+  const cookieStarted = new Promise<void>(resolve => { started = resolve; });
+  let disposed = false;
+  const originalController = globalThis.WebViewController;
+  Object.assign(globalThis, { WebViewController: class {
+    async setCookie() {
+      started();
+      return new Promise<boolean>(resolve => { unblock = resolve; });
+    }
+    dispose() { disposed = true; }
+  } });
+  registerProjectionViewportHost({ mount: async () => false, unmount: () => {} });
+  try {
+    const capture = fetchPddOrders(platformSession("pinduoduo")!).catch(error => error);
+    await cookieStarted;
+    t.mock.timers.tick(30_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const freedBeforeNativeReply = disposed;
+    unblock(true);
+    const failure = await capture;
+    assert.equal(freedBeforeNativeReply, true);
+    assert.equal(failure.name, "OperationTimeoutError");
+  } finally {
+    registerProjectionViewportHost(null);
+    globalThis.WebViewController = originalController;
   }
 });
 

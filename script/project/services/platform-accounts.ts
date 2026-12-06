@@ -24,6 +24,7 @@ type AccountBase = Readonly<{
   label: string;
   syncedAtMs?: number;
   cainiaoLabelKind?: "nickname" | "identifier";
+  pddLabelKind?: "nickname" | "identifier";
 }>;
 
 type WebCredentials = Readonly<{ kind: "web"; cookies: readonly PlatformCookie[]; pddPhoneTails?: readonly string[] }>;
@@ -275,7 +276,8 @@ export function savePlatformLogin(
     writeDiagnostic("platform.account.changed", { sourceProvider: platform, result: "stale", stage: "login" });
     return false;
   }
-  const confirmedName = cleanString(nickname);
+  const pdd = platform === "pinduoduo";
+  const confirmedName = pdd ? pddProfileName(nickname) : cleanString(nickname);
   const cainiao = platform === "cainiao" && credentials.kind === "web";
   const ownerKey = sha256Hex(platform + ":" + identifier);
   const reuseGeneration = cainiao && previous.state === "expired" && previous.ownerKey === ownerKey && previous.generation;
@@ -285,6 +287,7 @@ export function savePlatformLogin(
     ownerKey,
     label: confirmedName || (cainiao ? cainiaoAccountLabel(credentials.cookies) : maskedAccountLabel(platform, identifier)),
     ...(cainiao ? { cainiaoLabelKind: confirmedName ? "nickname" : "identifier" } : {}),
+    ...(pdd ? { pddLabelKind: confirmedName ? "nickname" : "identifier" } : {}),
     credentials,
   });
   // D117: one line per sign-in, sign-out or expiry; no account label, cookie or identifier.
@@ -324,6 +327,24 @@ export function saveJdNickname(generation: string, nickname: string): void {
   const name = cleanString(nickname);
   if (current && needsJdNickname(current.label) && !needsJdNickname(name) && name.length <= 80) {
     saveAccount("jingdong", { ...current, label: name });
+  }
+}
+
+function pddProfileName(raw: unknown): string {
+  const name = cleanString(raw);
+  return name !== "游客" && name.length <= 80 ? name : "";
+}
+
+export function needsPddNickname({ label, pddLabelKind }: PlatformSession): boolean {
+  if (pddLabelKind) return pddLabelKind === "identifier";
+  return !label || label === "已登录账号" || /^(?:账号 )?.{0,3}\*{4}.{0,3}$/u.test(label);
+}
+
+export function savePddNickname(generation: string, nickname: unknown): void {
+  const current = currentPlatformSession("pinduoduo", generation);
+  const name = pddProfileName(nickname);
+  if (current && needsPddNickname(current) && name) {
+    saveAccount("pinduoduo", { ...current, label: name, pddLabelKind: "nickname" });
   }
 }
 

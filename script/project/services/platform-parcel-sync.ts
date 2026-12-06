@@ -7,7 +7,7 @@ import {
 } from "./platform-accounts";
 import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, CAINIAO_STATION_PACKAGES,
   fetchPddBoundPhoneTails, PlatformWireError, readCainiao, readCainiaoProfileNickname, readCainiaoSenderAppointments,
-  readPdd, readPddCabinet } from "./platform-wire";
+  readPdd, readPddCabinet, refreshPddNickname } from "./platform-wire";
 import {
   cainiaoBoundMobile, cainiaoHandoffId, cainiaoHandoffs, cainiaoRecipientParcels, cainiaoStationArrivals,
   cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces, recentPddDiscovery,
@@ -749,6 +749,7 @@ export async function refreshPlatformParcels(
     return { state, visible: visibleShipments(state) };
   };
   const tasks = sessions.flatMap(({ platform, session }) => {
+    if (platform === "pinduoduo" && mode === "manual") void refreshPddNickname(session.generation);
     if (platform === "cainiao" && mode === "manual" && session.cainiaoLabelKind !== "nickname" &&
       !cainiaoProfileInFlight.has(session.generation)) {
       cainiaoProfileInFlight.add(session.generation);

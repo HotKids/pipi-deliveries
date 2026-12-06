@@ -80,6 +80,7 @@ import {
 } from "./shipment-policy";
 import { projectedCarrierPresentation } from "./carrier-presentation";
 import { isJingDongAccountOrder } from "./account-parser";
+import { pendingManualPreviewExpired } from "./manual-preview";
 import { EXPRESS_POLICY } from "../contracts/express-policy.generated";
 import {
   changedSinceLastLogged,
@@ -232,9 +233,7 @@ function pruneExpiredManualPlaceholders(
         hasTimedShipmentAuthority(shipment)) {
       return true;
     }
-    const createdAtMs = Number(shipment.identity.createdAtMs);
-    return !Number.isFinite(createdAtMs) || createdAtMs <= 0 ||
-      now - createdAtMs < PENDING_TTL_MS;
+    return !pendingManualPreviewExpired(Number(shipment.identity.createdAtMs), now);
   });
 }
 

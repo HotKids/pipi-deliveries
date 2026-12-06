@@ -104,6 +104,23 @@ globalThis.fetch = (async () => { throw new Error("synthetic network failure"); 
 await refreshCloudPddParcels(loadState(NOW), publish);
 assert.equal(pddLines().find(entry => entry.event === "cloud.sync.completed")?.details.result, "unavailable");
 
+// A cloud placeholder already at the no-history retention cutoff never causes a write or a follow-up.
+clearDiagnostics();
+const beforeExpired = loadState(NOW);
+let expiredReads = 0;
+globalThis.fetch = (async (url: string) => {
+  assert.equal(new URL(url).pathname, "/api/cloud-records/pdd-shipments");
+  expiredReads++;
+  return new Response(JSON.stringify({ ok: true, nextAfter: null, parcels: [{
+    waybill: "YT9990000000098", anchorAt: NOW - 24 * 3_600_000, carrierCode: "YTO", phone4: "0000",
+  }] }));
+}) as typeof fetch;
+await refreshCloudPddParcels(beforeExpired, publish);
+await refreshCloudPddParcels(loadState(NOW), publish);
+assert.equal(expiredReads, 2);
+assert.equal(loadState(NOW).revision, beforeExpired.revision);
+assert.equal(readDiagnostics().some(entry => entry.event === "storage.retention.applied"), false);
+
 // After the key is removed nothing is read.
 removeGatewayToken();
 globalThis.fetch = (async () => assert.fail("no request without a key")) as typeof fetch;

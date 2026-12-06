@@ -1,4 +1,5 @@
 import type { PendingManualQuery, Shipment } from "../models";
+import { EXPRESS_POLICY } from "../contracts/express-policy.generated";
 import { hasTimelineStartBeforeKdniao } from "./shipment-policy";
 import { timedTracks } from "./status";
 
@@ -14,6 +15,10 @@ export type PreparedManualPreview = {
   routeUrl: string;
   hasTimedResult: boolean;
 };
+
+export function pendingManualPreviewExpired(createdAtMs: number, now: number): boolean {
+  return Number.isFinite(createdAtMs) && createdAtMs > 0 && now - createdAtMs >= EXPRESS_POLICY.pendingQueries.ttlMs;
+}
 
 export function pendingManualPreviewShipment(pending: PendingManualQuery): Shipment {
   return {

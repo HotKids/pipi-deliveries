@@ -781,7 +781,7 @@ async function withProviderPage<T>(
       if (session.credentials.kind !== "web") throw new PlatformWireError("changed");
       stage = "jd_sync_session";
       const web = platform === "jingdong" ? await jdSyncView(session, deadline, signal)
-        : await openProviderController(platform, session.credentials.cookies, "default", signal ? deadline : undefined, signal);
+        : await openProviderController(platform, session.credentials.cookies, "default", deadline, signal);
       try {
         stage = "jd_sync_viewport";
         if (!await waitForRefresh(acquireProjectionViewport(web), deadline, signal)) throw new PlatformWireError("unavailable");

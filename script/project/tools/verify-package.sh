@@ -338,6 +338,15 @@ while IFS= read -r network_url; do
         exit 1
       fi
       ;;
+    'https://mobile.yangkeduo.com/personal.html'|\
+    'https://mobile.yangkeduo.com/proxy/api/api/apollo/user/me/simplify'|\
+    'https://mobile.pinduoduo.com/'|\
+    'https://m.pinduoduo.com/')
+      if rg -l -F "$network_url" "$TEMP_DIR" | rg -v '/services/platform-wire\.ts$' >/dev/null; then
+        printf 'PDD profile URLs are reserved for the platform account reader\n' >&2
+        exit 1
+      fi
+      ;;
     "$GATEWAY_ORIGIN"|\
     'https://api.openai.com/v1'|\
     'https://generativelanguage.googleapis.com/v1beta'|\

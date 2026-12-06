@@ -1,6 +1,6 @@
 import type { AppState, CloudPddParcelTombstone, ParcelPlatformFields, PddCloudOrigin, Shipment } from "../models";
 import { projectedCarrierPresentation } from "./carrier-presentation";
-import { pendingManualPreviewShipment } from "./manual-preview";
+import { pendingManualPreviewExpired, pendingManualPreviewShipment } from "./manual-preview";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { displayWaybill, selectShipmentTimeline, unprojectedAccountOrder } from "./shipment-policy";
 import { mergeTimelineAuthorities, normalizeWaybill, shipmentPresentationStatus } from "./status";
@@ -413,6 +413,7 @@ export function applyCloudPddParcels(state: AppState, parcels: readonly CloudPdd
     }
     if (pending.has(waybill)) continue;
     const createdAtMs = parcel.anchorAt || now;
+    if (pendingManualPreviewExpired(createdAtMs, now)) continue;
     // Skip resurrecting an already expired/completed parcel beyond the 21-day signed retention cutoff.
     if (parcel.terminalAt > 0 && now - parcel.terminalAt >= 21 * 86_400_000) continue;
     if (tombstone?.action === "completed" && now - tombstone.actedAtMs >= 21 * 86_400_000) continue;

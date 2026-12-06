@@ -9,7 +9,7 @@ import {
 } from "../services/platform-accounts";
 import { requestFengchaoCode, signInFengchao, type FengchaoChallenge } from "../services/fengchao-account";
 import {
-  checkCainiaoLogin, jdLoginProof, openProviderController, PlatformWireError, retainJdLoginView,
+  checkCainiaoLogin, jdLoginProof, openProviderController, PlatformWireError, refreshPddNickname, retainJdLoginView,
 } from "../services/platform-wire";
 import { asPlainObject, cleanString } from "../services/value-guards";
 import { transientToast } from "../services/ui-feedback";
@@ -34,8 +34,11 @@ function decoded(text: string): string {
 
 // Only provider-owned account pages and the presence of their login cookies can finish the login.
 async function verifiedLogin(platform: WebPlatform, controller: WebViewController, previousProof: string) {
+  const nickname = platform === "pinduoduo"
+    ? "(window === window.top && location.pathname === '/personal.html' ? document.querySelector('.userInfo .nickname, .nickname-wrapper .nickname')?.textContent : '')"
+    : "document.querySelector('.my_header_name, .userInfo .nickname, .nickname-wrapper .nickname')?.textContent";
   const page = asPlainObject(await controller.evaluateJavaScript<unknown>(
-    "return {url: location.href, nickname: document.querySelector('.my_header_name, .userInfo .nickname, .nickname-wrapper .nickname')?.textContent || '', " +
+    `return {url: location.href, nickname: ${nickname} || '', ` +
     "pddMember: /我的订单|待收货|待发货|退出登录|个人中心|收货地址|我的拼单|待付款|我的优惠券/.test(document.body?.innerText?.slice(0, 6000) || '')}",
   ));
   const address = cleanString(page.url);
@@ -100,6 +103,7 @@ export function PlatformWebLogin({ platform, generation, embedded }: {
       const cookies = platform === "cainiao" ? await checkCainiaoLogin(candidate.cookies) : candidate.cookies;
       if (!mounted.current) return;
       const saved = savePlatformLogin(platform, generation, { kind: "web", cookies }, candidate.id, candidate.nickname);
+      if (saved && platform === "pinduoduo") void refreshPddNickname(accountStatus(platform).generation);
       if (saved && platform === "jingdong") {
         // The next reader must wait until this sheet releases the authenticated WebView.
         const detached = new Promise<void>((resolve) => { detachJdView.current = resolve; });
