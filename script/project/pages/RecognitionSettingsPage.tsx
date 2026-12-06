@@ -55,7 +55,6 @@ export function RecognitionSettingsPage(props: { onSaved: (message: string) => v
   const [saved] = useState(recognitionSettings);
   const [draft, setDraft] = useState(() => saved.draft);
   const [key, setKey] = useState("");
-  const [reuse, setReuse] = useState(true);
   const [testing, setTesting] = useState(false);
   const [notice, setNotice] = useState("");
   const [showProviders, setShowProviders] = useState(false);
@@ -74,7 +73,7 @@ export function RecognitionSettingsPage(props: { onSaved: (message: string) => v
 
   const providerTitle = (draft.provider === "compatible" ? draft.providerName.trim() : "") ||
     PROVIDER_NAMES[draft.provider];
-  const canReuseKey = Boolean(reuse && saved.keyLength && draft.provider === saved.draft.provider &&
+  const canReuseKey = Boolean(saved.keyLength && draft.provider === saved.draft.provider &&
     (draft.provider !== "compatible" || draft.baseUrl.trim() === saved.draft.baseUrl));
   const hasInputs = draft.model.trim() && (canReuseKey || key.trim()) &&
     (draft.provider !== "compatible" || draft.baseUrl.trim());
@@ -93,7 +92,6 @@ export function RecognitionSettingsPage(props: { onSaved: (message: string) => v
     if (patch.provider && patch.provider !== draft.provider ||
       patch.baseUrl !== undefined && patch.baseUrl !== draft.baseUrl) {
       setKey("");
-      setReuse(false);
     }
     setDraft(previous => ({ ...previous, ...patch }));
   }
@@ -160,7 +158,10 @@ export function RecognitionSettingsPage(props: { onSaved: (message: string) => v
 
   function field(name: RecognitionSettingError["field"], label: string, input: VirtualNode) {
     return <VStack key={name} alignment="leading" spacing={6}>
-      <LabeledContent title={label}>{input}</LabeledContent>
+      {name === "apiKey" ? <HStack spacing={8}>
+        <Text accessibilityHidden lineLimit={1} fixedSize={{ horizontal: true, vertical: false }}>{label}</Text>
+        {input}
+      </HStack> : <LabeledContent title={label}>{input}</LabeledContent>}
       {validation?.field === name ? <Text foregroundStyle="systemRed">{validationMessage(validation)}</Text> : null}
     </VStack>;
   }
@@ -205,7 +206,10 @@ export function RecognitionSettingsPage(props: { onSaved: (message: string) => v
                     {PROVIDERS.map(provider => (
                       <Button key={provider} buttonStyle="plain" contentShape="rect" action={() => {
                         setShowProviders(false);
-                        if (provider !== draft.provider) edit(providerDefaults(provider));
+                        if (provider !== draft.provider) {
+                          const settings = provider === saved.draft.provider ? saved.draft : providerDefaults(provider);
+                          edit({ ...settings, mode: draft.mode });
+                        }
                       }}>
                         <HStack spacing={8} padding={{ horizontal: 10 }}
                           frame={{ minHeight: 44, maxWidth: "infinity", alignment: "leading" }}>
@@ -245,8 +249,9 @@ export function RecognitionSettingsPage(props: { onSaved: (message: string) => v
             </Picker>,
           ] : null}
           {field("apiKey", "API Key", <SecureField title="API Key" prompt={canReuseKey ? "•".repeat(saved.keyLength) : "请输入 API Key"}
-            value={key} autocorrectionDisabled textInputAutocapitalization="never"
-            multilineTextAlignment="trailing" onChanged={value => {
+            value={key} labelsHidden autocorrectionDisabled textInputAutocapitalization="never"
+            lineLimit={1} multilineTextAlignment="trailing"
+            frame={{ minWidth: 0, maxWidth: "infinity", alignment: "trailing" }} clipped onChanged={value => {
               cancelTest();
               setValidation(undefined);
               setKey(value);

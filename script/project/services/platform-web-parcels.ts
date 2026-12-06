@@ -21,9 +21,20 @@ import { normalizeWaybill, shipmentPresentationStatus } from "./status";
 import { runParcelWebRead } from "./sync";
 import { asPlainObject, cleanScalarText } from "./value-guards";
 import { attachedProjectedOrders } from "./waybill-ownership";
-import { jdDiagnosticPage, writeDiagnostic, type DiagnosticDetails } from "./logger";
+import { isPddOrderFailureCode, jdDiagnosticPage, writeDiagnostic, type DiagnosticDetails, type PddOrderFailureCode } from "./logger";
 
 const PDD_ORDERS = "https://mobile.yangkeduo.com/orders.html";
+class PddOrderReadError extends PlatformWireError {
+  constructor(readonly code: PddOrderFailureCode, status?: number) {
+    super("unavailable", status);
+  }
+}
+
+function pddOrderResponseError(value: Record<string, unknown>): PddOrderReadError {
+  const { failureCode, httpStatus } = value;
+  return new PddOrderReadError(isPddOrderFailureCode(failureCode) ? failureCode : "pdd_capture_unavailable",
+    typeof httpStatus === "number" && Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? httpStatus : undefined);
+}
 
 type JdSyncStage = "jd_sync_queue" | "jd_sync_session" | "jd_sync_viewport" | "jd_sync_orders"
   | "jd_sync_document" | "jd_sync_load_failed" | "jd_sync_script" | "jd_sync_unexpected_page"
@@ -440,7 +451,7 @@ const capturePddOrders = (accountId: string) => `(() => {
   const orderKeys = ${JSON.stringify(PDD_ORDER_FIELDS)};
   const orderPaths = new Set(['/proxy/api/api/aristotle/order_list_v3','/proxy/api/api/aristotle/order_list_v4']);
   const trackboxPath = '/proxy/api/api/express_trackbox/list';
-  const paths = new Set([...orderPaths, trackboxPath]);
+  const paths = new Set([...orderPaths, trackboxPath, '/proxy/api/api/express/shipping/track']);
   const output = [];
   const field = (object, keys) => {
     for (const key of keys) {
@@ -454,6 +465,7 @@ const capturePddOrders = (accountId: string) => `(() => {
   };
   let bytes = 0;
   let responseCount = 0, rounds = 0, idle = 0, previousCount = 0, nextAdvance = 0, orderListRead = false;
+  let failureCode = 'pdd_no_order_response', httpStatus;
   let anti = '', probe = 'idle', active = true;
   const openedTabs = new Set();
   function shippingId(row, waybill) {
@@ -560,19 +572,33 @@ const capturePddOrders = (accountId: string) => `(() => {
     }
     Object.values(value).forEach(child => scan(child, order, inheritedShipping, inheritedWaybill, depth + 1));
   }
-  function approved(address) {
-    const url = new URL(address, location.href);
-    return url.origin === location.origin && paths.has(url.pathname) && !url.username && !url.password;
-  }
-  function keep(address, text) {
-    if (!active || !approved(address) || typeof text !== 'string' || bytes + text.length > 2097152 || responseCount >= 24) return;
+  function approvedPath(address) {
     try {
-      const value = JSON.parse(text);
-      const code = String(value.error_code ?? '');
-      if (value.success === false || !['', '0', '1000000'].includes(code)) return;
+      const url = new URL(address, location.href);
+      return url.origin === location.origin && paths.has(url.pathname) && !url.username && !url.password ? url.pathname : '';
+    } catch (_) { return ''; }
+  }
+  function noteOrderFailure(path, code, status) {
+    if (!active || !orderPaths.has(path)) return;
+    failureCode = code;
+    httpStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
+  }
+  function keep(address, text, status) {
+    const path = approvedPath(address);
+    if (!active || !path) return;
+    if (typeof text !== 'string') return noteOrderFailure(path, 'pdd_order_body', status);
+    if (bytes + text.length > 2097152 || responseCount >= 24) return noteOrderFailure(path, 'pdd_capture_limit', status);
+    let value;
+    try { value = JSON.parse(text); } catch (_) { return noteOrderFailure(path, 'invalid_json', status); }
+    const code = String(value?.error_code ?? '');
+    if (value?.success === false || !['', '0', '1000000'].includes(code)) {
+      return noteOrderFailure(path, 'upstream_business_error', status);
+    }
+    noteOrderFailure(path, 'pdd_order_shape', status);
+    try {
       bytes += text.length;
       scan(value, '', '', '', 0);
-      if (orderPaths.has(new URL(address, location.href).pathname) && Array.isArray(value.orders)) orderListRead = true;
+      if (orderPaths.has(path) && Array.isArray(value?.orders)) orderListRead = true;
       responseCount++;
     } catch (_) {}
   }
@@ -581,7 +607,7 @@ const capturePddOrders = (accountId: string) => `(() => {
       typeof body !== 'string' || body.length > 2097152) return;
     try {
       const url = new URL(address, location.href);
-      if (!approved(address) || !orderPaths.has(url.pathname)) return;
+      if (!approvedPath(address) || !orderPaths.has(url.pathname)) return;
       const data = JSON.parse(body);
       const token = data.anti_content ?? data.antiContent;
       if (typeof token === 'string' && token.trim()) anti = token;
@@ -624,7 +650,7 @@ const capturePddOrders = (accountId: string) => `(() => {
         headers: { 'Content-Type': 'application/json;charset=UTF-8', 'anti-content': token },
         body: JSON.stringify({ offset: 0, count: 20, status_type: 0, query_type: 0, entry_source: null, anti_content: token }),
       })).then(async (response) => {
-        if (response.ok && approved(response.url)) keep(response.url, await response.clone().text());
+        if (response.ok && approvedPath(response.url) === trackboxPath) keep(response.url, await response.clone().text(), response.status);
       }).catch(() => {}).finally(() => { probe = 'done'; });
     }
     const now = Date.now();
@@ -639,19 +665,25 @@ const capturePddOrders = (accountId: string) => `(() => {
     }
     const settled = (idle >= 3 || (rounds >= 10 && now >= nextAdvance)) && probe !== 'running';
     const hasResult = orderListRead || output.length > 0;
-    if (settled && hasResult) return output;
-    if (settled) return { state: 'unavailable' };
-    return hasResult ? { state: 'pending', orders: output } : null;
+    if (settled && !hasResult) return { state: 'unavailable', failureCode, httpStatus };
+    return hasResult ? { state: settled ? 'complete' : 'pending', orders: output, orderListRead, failureCode, httpStatus } : null;
   };
   window.addEventListener?.('pagehide', () => { active = false; anti = ''; }, { once: true });
   window.fetch = function (...args) {
     const [input, init] = args;
-    const requestUrl = typeof input === 'string' ? input : input?.url;
+    const requestUrl = typeof input === 'string' ? input : input?.url ?? input?.href;
     noteRequest(requestUrl, init?.method || input?.method, init?.body);
+    const path = approvedPath(requestUrl);
     return fetchPage.apply(this, args).then(response => {
-      if (response.ok && approved(response.url)) response.clone().text().then(text => keep(response.url, text)).catch(() => {});
+      if (path && path === approvedPath(response.url)) {
+        if (response.ok) {
+          noteOrderFailure(path, 'pdd_order_body', response.status);
+          Promise.resolve().then(() => response.clone().text()).then(text => keep(response.url, text, response.status))
+            .catch(() => noteOrderFailure(path, 'pdd_order_body', response.status));
+        } else noteOrderFailure(path, 'pdd_order_http', response.status);
+      }
       return response;
-    });
+    }, error => { noteOrderFailure(path, 'pdd_order_request'); throw error; });
   };
   const open = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, address, ...args) {
@@ -661,12 +693,16 @@ const capturePddOrders = (accountId: string) => `(() => {
   const send = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function (...args) {
     if (this.__pipiPddRequest) noteRequest(...this.__pipiPddRequest, args[0]);
+    const path = approvedPath(this.__pipiPddRequest?.[0]);
     this.addEventListener('load', () => {
-      if (this.status >= 200 && this.status < 300 && approved(this.responseURL) &&
-        (this.responseType === '' || this.responseType === 'text')) keep(this.responseURL, this.responseText);
-      else if (this.status >= 200 && this.status < 300 && approved(this.responseURL) && this.responseType === 'json') {
-        keep(this.responseURL, JSON.stringify(this.response));
-      }
+      if (!path || path !== approvedPath(this.responseURL)) return;
+      if (this.status < 200 || this.status >= 300) return noteOrderFailure(path, 'pdd_order_http', this.status);
+      if (this.responseType === '' || this.responseType === 'text') keep(this.responseURL, this.responseText, this.status);
+      else if (this.responseType === 'json') keep(this.responseURL, JSON.stringify(this.response), this.status);
+      else noteOrderFailure(path, 'pdd_order_body', this.status);
+    }, { once: true });
+    if (orderPaths.has(path)) this.addEventListener('loadend', () => {
+      if (!this.status) noteOrderFailure(path, 'pdd_order_request');
     }, { once: true });
     return send.apply(this, args);
   };
@@ -862,7 +898,8 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
   keepPartial?: (value: unknown) => boolean, signal?: AbortSignal,
   settlePartial?: (value: unknown) => boolean): Promise<unknown> {
   assertCurrent(platform, session, signal);
-  const pageDeadline = platform === "pinduoduo" && url === PDD_ORDERS ? deadline : Math.min(deadline, Date.now() + 12_000);
+  const pddOrders = platform === "pinduoduo" && url === PDD_ORDERS;
+  const pageDeadline = pddOrders ? deadline : Math.min(deadline, Date.now() + 12_000);
   let jdNativeLoad: NonNullable<DiagnosticDetails["jdNativeLoad"]> = "pending";
   const loadRejected = () => jdNativeLoad === "returned_false" || jdNativeLoad === "rejected";
   let committedDocument = false;
@@ -874,13 +911,15 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
     script = "if (window.__pipiDeliveriesPreviousJDPage === true) return {state:'pending',stage:'jd_sync_document'};\n" + script;
     reportStage?.("jd_sync_document");
   }
-  const load = web.loadURL(url);
+  const load = pddOrders ? Promise.resolve().then(() => web.loadURL(url)).catch(() => {
+    throw new PddOrderReadError("pdd_order_navigation");
+  }) : web.loadURL(url);
   if (platform === "jingdong") {
     // Like Pipi's JD probe, accept the matching document as soon as it renders.
     void load.then((loaded) => { jdNativeLoad = loaded ? "returned_true" : "returned_false"; },
       () => { jdNativeLoad = "rejected"; });
   } else if (!await waitForRefresh(load, pageDeadline, signal)) {
-    throw new PlatformWireError("unavailable");
+    throw pddOrders ? new PddOrderReadError("pdd_order_navigation") : new PlatformWireError("unavailable");
   }
   let partial: unknown;
   while (Date.now() < pageDeadline) {
@@ -907,6 +946,7 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
         await expirePlatformLogin(platform, session.generation);
         throw new PlatformWireError("expired");
       }
+      if (state === "unavailable" && pddOrders) throw pddOrderResponseError(asPlainObject(value));
       if (state === "verification" || state === "unavailable") throw new PlatformWireError(state);
       if (state !== "pending") {
         if (settlePartial?.(value)) {
@@ -938,7 +978,7 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
     if (loadRejected() && !committedDocument) reportStage?.("jd_sync_load_failed", { jdNativeLoad });
     throw new OperationTimeoutError();
   }
-  throw new PlatformWireError("unavailable");
+  throw pddOrders ? new PddOrderReadError("pdd_capture_unavailable") : new PlatformWireError("unavailable");
 }
 
 export async function fetchJdParcels(
@@ -1302,7 +1342,10 @@ export async function fetchPddOrders(session: PlatformSession): Promise<Platform
   return withProviderPage("pinduoduo", session, async (web, deadline) => {
     const account = session.credentials.kind === "web"
       ? cookieValue(cookiesForURL(session.credentials.cookies, PDD_ORDERS), "pdd_user_id") : "";
-    await addPddCapture(web, capturePddOrders(account), deadline);
+    await addPddCapture(web, capturePddOrders(account), deadline).catch(error => {
+      if (error instanceof OperationTimeoutError) throw error;
+      throw new PddOrderReadError("pdd_capture_unavailable");
+    });
     const response = await pageResult("pinduoduo", session, web, PDD_ORDERS, String.raw`
       if (window !== window.top || location.origin !== 'https://mobile.yangkeduo.com') return null;
       if (/login\.html|passport/.test(location.pathname)) return { state: 'expired' };
@@ -1311,7 +1354,8 @@ export async function fetchPddOrders(session: PlatformSession): Promise<Platform
     `, deadline, undefined, (value) => Array.isArray(asPlainObject(value).orders));
     const orders = new Map<string, PlatformParcel>();
     const conflicts = new Set<string>();
-    for (const item of objectList(Array.isArray(response) ? response : asPlainObject(response).orders)) {
+    const capture = asPlainObject(response);
+    for (const item of objectList(Array.isArray(response) ? response : capture.orders)) {
       const waybill = normalizeWaybill(cleanScalarText(item.waybill));
       const id = cleanScalarText(item.orderId);
       const shippingId = cleanScalarText(item.shippingId);
@@ -1330,6 +1374,13 @@ export async function fetchPddOrders(session: PlatformSession): Promise<Platform
         ...(bestTraces ? { traces: bestTraces } : {}),
       });
     }
-    return [...orders.values()].filter(({ waybill }) => !conflicts.has(waybill));
+    const matched = [...orders.values()].filter(({ waybill }) => !conflicts.has(waybill));
+    if (!matched.length && capture.orderListRead !== true) throw pddOrderResponseError(capture);
+    return matched;
+  }).catch(error => {
+    if (error instanceof PlatformWireError && error.reason === "unavailable" && !(error instanceof PddOrderReadError)) {
+      throw new PddOrderReadError("pdd_capture_unavailable");
+    }
+    throw error;
   });
 }

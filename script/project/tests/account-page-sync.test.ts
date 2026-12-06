@@ -9,6 +9,8 @@ import { runInNewContext } from "node:vm";
 import { memory } from "./state-storage-mock";
 import { accountStatus, clearPlatformLogin, platformAccountSubtitle, savePlatformLogin } from "../services/platform-accounts";
 import { activePickupCards } from "../services/parcel-pickup";
+import { providerDefaults, recognitionOperation, recognitionSettings, saveRecognitionSettings,
+  type Provider, type RecognitionDraft } from "../services/recognition/settings";
 
 // Owner 2026-11-21 (Deliveries iOS): 更多数据源的「立即同步」also starts the cloud record pull, the Cainiao row shows
 // 寄件同步中 once its recipients are committed (IOS-PARITY-11), and a saved 智能识别 configuration closes its page.
@@ -600,6 +602,58 @@ const recognitionHandlers = recognitionSource.slice(
 class SyntheticSettingError extends Error {
   constructor(readonly field: string) { super(field); }
 }
+
+test("browsing recognition providers restores only the saved destination, until the checkmark is tapped", () => {
+  const menuAction = recognitionSource.match(/<Button key=\{provider\}[^>]*?action=\{\(\) => \{([\s\S]*?)\}\}>/);
+  assert.ok(menuAction, "exercise the provider popover's button action");
+  const handlers = recognitionHandlers + `\nfunction pressProvider(provider: string) {${menuAction[1]}}\n`;
+  function openPage() {
+    return mountHandlers(handlers, "RecognitionSettingsPage", { onSaved() {} },
+      "pressProvider, edit, setKey, save, draft, key, canReuseKey, hasInputs", {
+        recognitionSettings, saveRecognitionSettings, providerDefaults,
+        PROVIDER_NAMES: { gemini: "Gemini", openai: "OpenAI", compatible: "OpenAI-Compat" },
+      });
+  }
+  for (const provider of ["openai", "gemini", "compatible"] as const) {
+    memory.clear();
+    const original: RecognitionDraft = { ...providerDefaults(provider), mode: "online", model: "fixture-vision",
+      ...(provider === "compatible" ? { providerName: "Fixture", baseUrl: "https://fixture.invalid/v1",
+        protocol: "responses" as const, outputFormat: "json" as const } : {}) };
+    saveRecognitionSettings(original, "x".repeat(512));
+    if (provider === "compatible") saveRecognitionSettings({ ...original, mode: "local" }, "");
+    const before = recognitionOperation();
+    const other: Provider = provider === "openai" ? "gemini" : "openai";
+    const page = openPage();
+    page.render().edit({ mode: "online", model: "uncommitted-edit" });
+    page.render().setKey("first-unsaved-fixture");
+    page.render().pressProvider(other);
+    assert.equal(page.render().canReuseKey, false);
+    assert.equal(page.render().key, "");
+    assert.equal(page.render().draft.model, "");
+    page.render().edit({ model: "other-draft" });
+    page.render().setKey("other-unsaved-fixture");
+    page.render().pressProvider(provider);
+    assert.deepEqual({ ...page.render().draft }, original);
+    assert.equal(page.render().canReuseKey, true);
+    assert.ok(page.render().hasInputs);
+    assert.equal(page.render().key, "", "a saved credential is never put in the editable field");
+    if (provider === "compatible") {
+      page.render().edit({ baseUrl: "https://different.invalid/v1" });
+      assert.equal(page.render().canReuseKey, false);
+      assert.ok(!page.render().hasInputs);
+    }
+    assert.ok(before.isCurrent(), "browsing must not write to the Keychain or invalidate an active operation");
+    page.unmount();
+    const reopened = openPage();
+    assert.deepEqual({ ...reopened.render().draft }, { ...original, mode: before.mode });
+    reopened.render().edit({ mode: "online", model: "explicit-save" });
+    reopened.render().save();
+    assert.equal(recognitionSettings().draft.model, "explicit-save");
+    assert.equal(recognitionSettings().keyLength, 512);
+    assert.ok(!before.isCurrent());
+    reopened.unmount();
+  }
+});
 
 function recognitionPage(saveOutcome: "saved" | "invalid" | "storage" | "unreadable") {
   const saved: string[] = [];

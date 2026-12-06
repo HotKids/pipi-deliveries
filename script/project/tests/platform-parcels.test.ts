@@ -1658,6 +1658,7 @@ test("PDD order capture follows later pages and reads the account tracking list 
   const orderEndpoint = "https://mobile.yangkeduo.com/proxy/api/api/aristotle/order_list_v4";
   const extraBill = "YT000000008126";
   const trackboxBill = "YT000000008127";
+  const trackBill = "YT000000008128";
   let nextPage = false;
   let trackbox = 0;
   Object.assign(globalThis, { WebViewController: class {
@@ -1685,7 +1686,8 @@ test("PDD order capture follows later pages and reads the account tracking list 
             trackbox++;
             assert.equal(JSON.parse(init?.body || "{}").count, 20);
           }
-          const selected = direct ? trackboxBill : nextPage ? extraBill : waybill;
+          const selected = direct ? trackboxBill : new URL(url).pathname.endsWith("/express/shipping/track") ? trackBill
+            : nextPage ? extraBill : waybill;
           return { ok: true, url, clone: () => ({ text: async () => JSON.stringify({
             result: [{ tracking_number: selected, shipping_time: (NOW - 60_000) / 1000 }],
           }) }) };
@@ -1697,6 +1699,8 @@ test("PDD order capture follows later pages and reads the account tracking list 
       await (context.fetch as (url: string, init: object) => Promise<unknown>)(orderEndpoint, {
         method: "POST", body: JSON.stringify({ anti_content: "synthetic-page-request" }),
       });
+      await (context.fetch as (url: string) => Promise<unknown>)(
+        new URL("/proxy/api/api/express/shipping/track", address).href);
       await new Promise<void>((resolve) => setImmediate(resolve));
       return true;
     }
@@ -1711,7 +1715,7 @@ test("PDD order capture follows later pages and reads the account tracking list 
     const result = await fetchPddOrders(session);
     assert.equal(nextPage, true);
     assert.equal(trackbox, 1);
-    assert.deepEqual(new Set(result.map(({ waybill }) => waybill)), new Set([waybill, extraBill, trackboxBill]));
+    assert.deepEqual(new Set(result.map(({ waybill }) => waybill)), new Set([waybill, extraBill, trackboxBill, trackBill]));
     assert.ok(result.every((parcel) => recentPddDiscovery(parcel, clock)));
     assert.equal(recentPddDiscovery({ source: "pinduoduo", waybill }, clock), false);
     assert.equal(recentPddDiscovery({ source: "pinduoduo", waybill, shippedAt: String((NOW - 16 * 86_400_000) / 1000) }, clock), false);
@@ -1722,50 +1726,139 @@ test("PDD order capture follows later pages and reads the account tracking list 
   }
 });
 
-test("PDD only completes an empty manual sync after a recognized successful order list", async (t) => {
+test("PDD only confirms a successful order list and distinguishes the other manual sync outcomes", async (t) => {
   let now = NOW;
   t.mock.method(Date, "now", () => now);
+  t.mock.method(UUID, "string", randomUUID);
+  const noExternalReads = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected read"); });
   const originalController = globalThis.WebViewController;
   const orderEndpoint = "https://mobile.yangkeduo.com/proxy/api/api/aristotle/order_list_v4";
-  let response: object = {};
+  const trackEndpoint = new URL("/proxy/api/api/express/shipping/track", orderEndpoint).href;
+  type Fixture = { body: string; code?: string; status?: number; finalUrl?: string; requestUrl?: string; load?: boolean;
+    transport?: "xhr" | "rejected" | "unreadable"; matched?: boolean; noHost?: boolean; bridged?: unknown; verification?: boolean };
+  let fixture: Fixture = { body: "{}" };
+  const track = { tracking_number: waybill, order_sn: order, shipping_time: (NOW - 60_000) / 1000,
+    order_goods: [{ goods_name: "Matched item" }] };
+  const otherWaybill = "YT000000008129";
+  const otherHost = new URL(orderEndpoint);
+  otherHost.hostname = "fixture.invalid";
   Object.assign(globalThis, { WebViewController: class {
     injected = "";
     context: Record<string, unknown> = {};
     async setCookie() { return true; }
     async addUserScript({ source }: { source: string }) { this.injected = source; return "synthetic-orders-hook"; }
     async loadURL(address: string) {
+      if (fixture.load === false) return false;
+      const requested = fixture.requestUrl ?? orderEndpoint;
+      const finalURL = fixture.finalUrl ?? requested;
+      class Xhr {
+        status = fixture.status ?? 200;
+        responseURL = finalURL;
+        responseType = "text";
+        responseText = fixture.body;
+        events = new Map<string, () => void>();
+        addEventListener(type: string, callback: () => void) { this.events.set(type, callback); }
+        open(_method: string, _url: string) {}
+        send() { this.events.get("load")?.(); this.events.get("loadend")?.(); }
+      }
       const context = this.context = {
-        Date, URL, location: new URL(address), XMLHttpRequest: class { open() {} send() {} },
-        document: { readyState: "complete", body: { innerText: "" }, querySelectorAll: () => [] },
-        fetch: async () => ({ ok: true, url: orderEndpoint, clone: () => ({ text: async () => JSON.stringify(response) }) }),
+        Date, URL, location: new URL(address), XMLHttpRequest: Xhr,
+        document: { readyState: "complete", body: { innerText: fixture.verification ? "安全验证" : "" }, querySelectorAll: () => [] },
+        fetch: async () => {
+          if (fixture.transport === "rejected") throw new Error("fixture-marker");
+          return { ok: (fixture.status ?? 200) < 300, status: fixture.status ?? 200,
+            url: finalURL, clone: () => ({ text: async () => {
+              if (fixture.transport === "unreadable") throw new Error("fixture-marker");
+              return fixture.body;
+            } }) };
+        },
       } as Record<string, unknown>;
       context.window = context;
       context.top = context;
       runInNewContext(this.injected, context);
-      await (context.fetch as (url: string) => Promise<unknown>)(orderEndpoint);
+      if (fixture.transport === "xhr") {
+        const xhr = new Xhr();
+        xhr.open("GET", requested);
+        xhr.send();
+      } else {
+        await (context.fetch as (url: string) => Promise<unknown>)(requested).catch(() => {});
+      }
       await new Promise<void>(resolve => setImmediate(resolve));
       return true;
     }
     async evaluateJavaScript(script: string) {
       now += 2_500;
+      if (fixture.bridged !== undefined) return fixture.bridged;
       return runInNewContext("(function(){" + script + "})()", this.context);
     }
     dispose() {}
   } });
-  registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
+  registerProjectionViewportHost({ mount: async () => !fixture.noHost, unmount: () => {} });
   try {
-    for (const fixture of [{ response: {}, empty: false }, { response: { success: false, orders: [] }, empty: false },
-      { response: { orders: [] }, empty: true }]) {
+    for (fixture of [
+      { body: "{}", bridged: [], code: "pdd_capture_unavailable" },
+      { body: "{}", bridged: { state: "unavailable", failureCode: "fixture-marker", httpStatus: 999 }, code: "pdd_capture_unavailable" },
+      { body: "{}", noHost: true, code: "pdd_capture_unavailable" },
+      { body: '{"private":"fixture-marker"}', code: "pdd_order_shape", status: 200 },
+      { body: '{"success":false,"orders":[]}', code: "upstream_business_error", status: 200 },
+      { body: '{"orders":[]}', code: "pdd_order_http", status: 503 },
+      { body: '{"orders":[]}', code: "pdd_order_http", status: 403, transport: "xhr" },
+      { body: '{"orders":[]}', verification: true },
+      { body: "", code: "pdd_order_request", transport: "rejected" },
+      { body: "", code: "pdd_order_body", transport: "unreadable", status: 200 },
+      { body: "fixture-marker", code: "invalid_json", status: 200 },
+      { body: "x".repeat(2_097_153), code: "pdd_capture_limit", status: 200 },
+      { body: '{"orders":[]}', requestUrl: trackEndpoint, code: "pdd_no_order_response" },
+      { body: '{"orders":[]}', requestUrl: trackEndpoint, finalUrl: orderEndpoint, code: "pdd_no_order_response" },
+      { body: JSON.stringify(track), requestUrl: otherHost.href, code: "pdd_no_order_response" },
+      { body: JSON.stringify(track), finalUrl: otherHost.href, code: "pdd_no_order_response", transport: "xhr" },
+      { body: JSON.stringify(track), requestUrl: new URL("/fixture", orderEndpoint).href, code: "pdd_no_order_response" },
+      { body: '{"tracking_number":"SHORT"}', requestUrl: trackEndpoint, code: "pdd_no_order_response" },
+      { body: JSON.stringify([track, { ...track, order_sn: "fixture-conflict" }]), requestUrl: trackEndpoint, code: "pdd_no_order_response" },
+      { body: '{"orders":[]}', load: false, code: "pdd_order_navigation" },
+      { body: JSON.stringify(track), requestUrl: trackEndpoint, matched: true, transport: "xhr" },
+      { body: '{"orders":[]}' },
+    ]) {
       memory.clear();
-      response = fixture.response;
+      setDiagnosticsEnabled(true);
+      clearDiagnostics();
       savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-order-list", "示例昵称");
+      const ownerKey = platformSession("pinduoduo")!.ownerKey;
+      const base = shipment({ pddImport: { ownerKey, orderId: order } });
+      const other = { ...base, note: "Another parcel", pddImport: { ownerKey, orderId: "fixture-other" },
+        identity: { ...base.identity, id: "other-pdd-discovery", sourceId: otherWaybill },
+        timeline: { ...base.timeline, waybill: otherWaybill, semantic: "TRANSIT" as const } };
+      const cache = saveState({ ...emptyState(), shipments: [
+        { ...base, timeline: { ...base.timeline, semantic: "TRANSIT" } }, other,
+      ] }, now);
+      const previousSync = NOW - 86_400_000;
+      notePlatformSync("pinduoduo", accountStatus("pinduoduo").generation, previousSync, { discovery: true });
       const result = await refreshPlatformParcels(() => {}, "manual", "pinduoduo");
-      assert.equal(result.failed, fixture.empty ? 0 : 1);
-      assert.equal(Boolean(accountStatus("pinduoduo").syncedAtMs), fixture.empty);
-      if (fixture.empty) assert.equal(platformRefreshMessage(result), "拼多多暂无可同步快递");
+      const failed = Boolean(fixture.code || fixture.verification);
+      assert.equal(result.failed, failed ? 1 : 0);
+      assert.equal(accountStatus("pinduoduo").state, "active");
+      const after = loadState(now).shipments;
+      assert.equal(after.length, 2);
+      assert.deepEqual(after.find(row => row.identity.sourceId === otherWaybill), cache.shipments.find(row => row.identity.sourceId === otherWaybill));
+      const current = after.find(row => row.identity.sourceId === waybill)!;
+      if (fixture.matched) assert.equal(current.platformFields?.title?.text, "Matched item");
+      else assert.deepEqual(current, cache.shipments.find(row => row.identity.sourceId === waybill));
+      if (failed) {
+        assert.equal(accountStatus("pinduoduo").syncedAtMs, previousSync);
+        const failure = readDiagnostics().find(entry => entry.details.stage === "pdd_orders");
+        assert.equal(failure?.details.failureCode, fixture.code);
+        if (fixture.verification) assert.equal(failure?.details.errorCategory, "authorization");
+        assert.equal(failure?.details.httpStatus, fixture.status);
+        assert.doesNotMatch(JSON.stringify(failure), /fixture-marker|aristotle|shipping\/track|tracking_number|yangkeduo/);
+      } else {
+        assert.ok(accountStatus("pinduoduo").syncedAtMs > previousSync);
+        assert.equal(platformRefreshMessage(result), fixture.matched ? "同步完成" : "拼多多暂无可同步快递");
+      }
       clearPlatformLogin("pinduoduo", accountStatus("pinduoduo").generation);
     }
+    assert.equal(noExternalReads.mock.callCount(), 0);
   } finally {
+    setDiagnosticsEnabled(false);
     globalThis.WebViewController = originalController;
     registerProjectionViewportHost(null);
   }
@@ -1936,7 +2029,7 @@ test("PDD reads station data for a parcel that becomes eligible during order cap
       saveState({ ...original, shipments: [shipment()] }, NOW + 1_000);
       return true;
     }
-    async evaluateJavaScript() { return []; }
+    async evaluateJavaScript() { return { state: "complete", orders: [], orderListRead: true }; }
     dispose() {}
   } });
   registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });

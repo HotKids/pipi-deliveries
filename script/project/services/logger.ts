@@ -903,6 +903,23 @@ export const ACCOUNT_FAILURE_CODES: ReadonlySet<string> = new Set([
   "cancelled",
 ]);
 
+const PDD_ORDER_FAILURE_CATEGORIES = {
+  pdd_no_order_response: "unknown",
+  pdd_order_request: "unknown",
+  pdd_order_http: "upstream",
+  pdd_order_body: "protocol",
+  invalid_json: "protocol",
+  upstream_business_error: "upstream",
+  pdd_order_shape: "protocol",
+  pdd_capture_limit: "validation",
+  pdd_order_navigation: "unknown",
+  pdd_capture_unavailable: "unknown",
+} as const;
+export type PddOrderFailureCode = keyof typeof PDD_ORDER_FAILURE_CATEGORIES;
+export function isPddOrderFailureCode(value: unknown): value is PddOrderFailureCode {
+  return typeof value === "string" && Object.hasOwn(PDD_ORDER_FAILURE_CATEGORIES, value);
+}
+
 /**
  * The fixed failure code and Worker code of an account-list stage that ended without a list (D175): a Worker that
  * answered with its own error code rejected the request; no answer, a timeout or an answer without a code is a failed
@@ -1200,7 +1217,7 @@ function sanitizeDetails(value: DiagnosticDetails, event = ""): DiagnosticDetail
     }
     if (key === "failureCode") {
       const code = String(rawValue).trim().toLowerCase();
-      if (SAFE_FAILURE_CODES.has(code) || ACCOUNT_FAILURE_CODES.has(code)) {
+      if (SAFE_FAILURE_CODES.has(code) || ACCOUNT_FAILURE_CODES.has(code) || isPddOrderFailureCode(code)) {
         result.failureCode = code;
       }
       continue;
@@ -1582,6 +1599,8 @@ export function classifyDiagnosticError(error: unknown): string {
   const name = error instanceof Error ? error.name.toLowerCase() : "";
   if (name === "platformwireerror") {
     const reason = (error as { reason?: unknown }).reason;
+    const code = (error as { code?: unknown }).code;
+    if (reason === "unavailable" && isPddOrderFailureCode(code)) return PDD_ORDER_FAILURE_CATEGORIES[code];
     const category = typeof reason === "string" ? PLATFORM_WIRE_CATEGORIES[reason] : undefined;
     if (category) return category;
   }
@@ -1677,7 +1696,8 @@ export function diagnosticErrorDetails(error: unknown): DiagnosticDetails {
     : "";
   const failureCode = SAFE_FAILURE_CODES.has(gatewayCode)
     ? gatewayCode
-    : SAFE_FAILURE_CODES.has(accountCode)
+    : SAFE_FAILURE_CODES.has(accountCode) ||
+      (error instanceof Error && error.name === "PlatformWireError" && isPddOrderFailureCode(accountCode))
       ? accountCode
       : "";
   return {

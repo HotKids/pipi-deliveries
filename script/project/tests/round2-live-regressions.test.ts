@@ -195,6 +195,13 @@ test("LIVE BUG 3, IOS-SEP-03, U9, U10 & IOS-SR-07: List row separators, fixed Ta
   assert.match(recSrc, /<Section footer=\{<Text>连接测试使用内置样图，不保存设置或生成卡片。<\/Text>\}>/, "U2: concise 22-char 1-line Section 2 footer");
   assert.match(recSrc, /missingInputsNotice/, "IOS-SR-07 (4): empty required fields guidance");
   assert.match(recSrc, /prompt=\{canReuseKey \? "•"\.repeat\(saved\.keyLength\) : "请输入 API Key"\}/, "IOS-SR-07 (5): full saved.keyLength mask");
+  const keyRow = recSrc.match(/name === "apiKey"\s*\?\s*<HStack\b[^>]*>([\s\S]*?)<\/HStack>/)?.[1] ?? "";
+  assert.match(keyRow, /<Text[^>]*fixedSize=\{\{ horizontal: true, vertical: false \}\}[^>]*>\{label\}<\/Text>\s*\{input\}/,
+    "the API Key label and secure input stay in one horizontal row");
+  const secureField = recSrc.match(/<SecureField title="API Key"[\s\S]*?\/>/)?.[0] ?? "";
+  assert.match(secureField, /lineLimit=\{1\}/);
+  assert.match(secureField, /frame=\{\{ minWidth: 0, maxWidth: "infinity", alignment: "trailing" \}\}/);
+  assert.match(secureField, /multilineTextAlignment="trailing"/);
 });
 
 test("LIVE BUG 4: synchronizeParcelCloudRecords + enrichPendingCloudShipments immediately enriches pending PDD & manual cloud rows without false notification", async () => {
