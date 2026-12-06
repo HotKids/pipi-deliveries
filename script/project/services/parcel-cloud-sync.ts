@@ -24,6 +24,7 @@ import { pendingManualPreviewShipment } from "./manual-preview";
 import { MEAL_UUID } from "./meal/records";
 import { mealCredentialScope } from "./meal/rules";
 import { parcelHandoffDeadline } from "./parcel-handoff-expiry";
+import { parcelPickupDigest, pickupCloudPayload, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
 import { productTitle } from "./platform-parcel-data";
 import {
   applyCloudPddParcels,
@@ -621,16 +622,7 @@ export function canonicalWholeRecordDigest(
     });
   }
   if (type === "parcel_pickup") {
-    return stablePayloadDigest({
-      lifecycle,
-      waybill: normalizeWaybill(cleanString(payload.waybill)),
-      brandId: cleanString(payload.brandId),
-      code: cleanString(payload.code),
-      location: cleanString(payload.location),
-      capturedAt: cloudTime(payload.capturedAt, now),
-      completedAt: cloudTime(payload.completedAt, now),
-      note: cleanString(payload.note),
-    });
+    return parcelPickupDigest(lifecycle, payload, now);
   }
   if (type === "parcel_handoff") {
     const futureBound = now + 366 * 86_400_000;
@@ -1602,8 +1594,14 @@ function standaloneBrandToPlatform(brandId: unknown): PickupPlatform | null {
   return null;
 }
 
-function platformToStandaloneBrand(platform: PickupPlatform): "cainiao" | "fengchao" | "duoduo" {
-  return platform === "pinduoduo" ? "duoduo" : platform;
+function legacyWaybillPickupIdentity(baseline: ParcelSyncedBaseline | undefined, id: string): string | undefined {
+  if (!baseline?.localDigest || baseline.type !== "parcel_pickup" ||
+      !(baseline.localKey.startsWith("waybill_pickup:") || baseline.localKey === id)) return;
+  try {
+    const capture = asPlainObject(JSON.parse(baseline.localDigest));
+    const waybill = cleanString(capture.waybill), code = cleanString(capture.code);
+    if (waybill && code && integer(capture.capturedAt, 1)) return waybillPickupIdentity(waybill, code, capture.capturedAt);
+  } catch { /* A baseline without its original capture cannot identify a local pickup. */ }
 }
 
 function latestWatchTrackTime(shipment: Shipment): number {
@@ -2159,8 +2157,12 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
     // 4. Inbound `parcel_pickup` & `parcel_handoff` -> AppState.pickupCodeRecords & Shipment.pickup
     let pickupRecords: PickupCodeRecord[] = [...(workingState.pickupCodeRecords ?? [])];
     let pickupRecordsChanged = false;
-    let waybillPickupsChanged = false;
-    let shipmentsForPickups = workingState.shipments;
+    const linkedPickups = new Map<string, Shipment>();
+    for (const row of workingState.shipments) {
+      if (row.pickup?.cloudRecordId) linkedPickups.set(row.pickup.cloudRecordId, row);
+    }
+    const deletedCloudPickups = new Set<string>();
+    const pickupSyncBaselines = new Map<string, string>();
     const perFieldMergedRecordIds = new Set<string>();
     const normalizeParcelCodeForMatch = (value: string): string =>
       cleanString(value).replace(/\s+/g, "").toUpperCase();
@@ -2186,9 +2188,10 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       expectedKind: "pickup" | "handoff",
       envelopeRecordId: string,
       previousSync: ParcelSyncedBaseline | undefined,
-      platform: PickupPlatform,
+      platform: PickupPlatform | undefined,
       rawCode: string,
       capturedAt: number,
+      waybill?: string,
     ): number => {
       const exactIdIndex = pickupRecords.findIndex(
         (item) =>
@@ -2197,13 +2200,14 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
             previousSync?.localKey === `code:${item.id}` ||
             (!MEAL_UUID.test(item.id) && parcelDetailRecordId(`parcel-${expectedKind}:`, item.id) === envelopeRecordId)),
       );
-      if (exactIdIndex >= 0) return exactIdIndex;
+      if (exactIdIndex >= 0 || waybill) return exactIdIndex;
       const normalizedCode = normalizeParcelCodeForMatch(rawCode);
       if (!normalizedCode) return -1;
       return pickupRecords.findIndex(
         (item) =>
           item.kind === expectedKind &&
           item.platform === platform &&
+          (item.kind !== "pickup" || item.waybill === waybill) &&
           normalizeParcelCodeForMatch(item.code) === normalizedCode &&
           Math.abs(item.capturedAtMs - capturedAt) <= 1_000 &&
           !isLocalCodeBoundToOtherCloudRecord(item, envelopeRecordId),
@@ -2214,19 +2218,28 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       if (envelope.type !== "parcel_pickup" && envelope.type !== "parcel_handoff") continue;
       const previousSync = cloudState.synced[envelope.recordId];
       if (envelope.deleted) {
-        if (previousSync && previousSync.localKey.startsWith("code:")) {
-          const localId = previousSync.localKey.slice("code:".length);
-          const filtered = pickupRecords.filter((item) => item.id !== localId && item.id !== envelope.recordId);
-          if (filtered.length !== pickupRecords.length) {
-            pickupRecords = filtered;
-            pickupRecordsChanged = true;
-          }
-          delete nextSynced[envelope.recordId];
+        if (linkedPickups.has(envelope.recordId)) deletedCloudPickups.add(envelope.recordId);
+        else {
+          const original = legacyWaybillPickupIdentity(previousSync, envelope.recordId);
+          if (original) deletedCloudPickups.add(original);
         }
+        const localId = previousSync?.localKey.startsWith("code:") ? previousSync.localKey.slice(5) : envelope.recordId;
+        const filtered = pickupRecords.filter(item => item.id !== localId && item.id !== envelope.recordId);
+        if (filtered.length !== pickupRecords.length) {
+          pickupRecords = filtered;
+          pickupRecordsChanged = true;
+        }
+        delete nextSynced[envelope.recordId];
         continue;
       }
-      if (previousSync && previousSync.revision >= envelope.revision) continue;
       const payload = envelope.payload ?? {};
+      const waybill = envelope.type === "parcel_pickup" ? normalizeWaybill(cleanString(payload.waybill)) : "";
+      // Older clients acknowledged a waybill-only key even when there was no local parcel to receive it.
+      const legacyWaybillKey = waybill && (previousSync?.localKey === `waybill_pickup:${waybill}` ||
+        previousSync?.localKey === envelope.recordId);
+      if (previousSync && previousSync.revision >= envelope.revision && !legacyWaybillKey) continue;
+      if (waybill && previousSync?.localKey.startsWith("code:") && !linkedPickups.has(envelope.recordId) &&
+          !pickupRecords.some(row => previousSync.localKey === `code:${row.id}`)) continue;
       const code = cleanString(payload.code);
       const capturedAt = cloudTime(payload.capturedAt, now);
       if (!code || capturedAt <= 0) continue;
@@ -2234,79 +2247,9 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       const note = typeof payload.note === "string" ? payload.note.trim() : undefined;
 
       if (envelope.type === "parcel_pickup") {
-        const waybill = normalizeWaybill(cleanString(payload.waybill));
-        if (waybill) {
-          const location = cleanString(payload.location);
-          const platform = standaloneBrandToPlatform(payload.brandId) ?? undefined;
-          let localTieWon = false;
-          shipmentsForPickups = shipmentsForPickups.map((shipment) => {
-            if (unprojectedAccountOrder(shipment) || normalizeWaybill(displayWaybill(shipment)) !== waybill) return shipment;
-            if (shipment.pickup && shipment.pickup.capturedAtMs > capturedAt) return shipment;
-            if (shipment.pickup && shipment.pickup.code.trim() && shipment.pickup.capturedAtMs > 0) {
-              const localCap = Math.min(now, shipment.pickup.capturedAtMs);
-              const localComp = shipment.pickup.completedAtMs && shipment.pickup.completedAtMs > 0
-                ? Math.min(now, shipment.pickup.completedAtMs)
-                : 0;
-              const localLoc = [shipment.pickup.locationName, shipment.pickup.address].filter(Boolean).join(" ").trim();
-              const localBrand = shipment.pickup.platform ? platformToStandaloneBrand(shipment.pickup.platform) : undefined;
-              const localNote = (shipment.note || "").trim();
-              const localPayload: Record<string, unknown> = {
-                waybill,
-                ...(localBrand ? { brandId: localBrand } : {}),
-                code: shipment.pickup.code.trim().slice(0, 256),
-                ...(localLoc ? { location: localLoc.slice(0, 512) } : {}),
-                capturedAt: localCap,
-                ...(localComp > 0 ? { completedAt: localComp } : {}),
-                ...(localNote ? { note: localNote } : Object.hasOwn(payload, "note") ? { note: "" } : {}),
-              };
-              const localLifecycle = localComp > 0 ? "history" : "active";
-              const localDigest = canonicalWholeRecordDigest("parcel_pickup", localLifecycle, localPayload, now);
-              const unsynced = !previousSync || previousSync.localDigest !== localDigest;
-              const localEditedAt = Math.max(localCap, localComp, shipment.updatedAtMs || localCap);
-              const remoteCompletesUnfinished = completedAt > 0 && localComp === 0;
-              if (unsynced && !remoteCompletesUnfinished) {
-                if (envelope.editedAt < localEditedAt) {
-                  localTieWon = true;
-                  return shipment;
-                }
-                if (
-                  envelope.editedAt === localEditedAt &&
-                  localWinsWholeRecordTie("parcel_pickup", localLifecycle, localPayload, envelope, now)
-                ) {
-                  localTieWon = true;
-                  return shipment;
-                }
-              }
-            }
-            const nextPickup = {
-              ...(platform ? { platform } : shipment.pickup?.platform ? { platform: shipment.pickup.platform } : {}),
-              waybill: displayWaybill(shipment),
-              waybillGeneration: shipment.waybillReuseAtMs ?? 0,
-              capturedAtMs: capturedAt,
-              code,
-              ...(location ? { locationName: location } : {}),
-              ...(completedAt > 0 ? { completedAtMs: completedAt } : shipment.pickup?.completedAtMs ? { completedAtMs: shipment.pickup.completedAtMs } : {}),
-            };
-            if (JSON.stringify(shipment.pickup) === JSON.stringify(nextPickup)) return shipment;
-            waybillPickupsChanged = true;
-            return { ...shipment, pickup: nextPickup };
-          });
-          if (localTieWon) {
-            delete nextSynced[envelope.recordId];
-            continue;
-          }
-          nextSynced[envelope.recordId] = {
-            revision: envelope.revision,
-            type: "parcel_pickup",
-            localKey: `waybill_pickup:${waybill}`,
-            editedAt: envelope.editedAt,
-            noteText: note ?? "",
-            localDigest: canonicalWholeRecordDigest("parcel_pickup", envelope.lifecycle, payload, now),
-          };
-          continue;
-        }
-        const platform = standaloneBrandToPlatform(payload.brandId);
-        if (!platform) continue;
+        const platform = standaloneBrandToPlatform(payload.brandId) ?? undefined;
+        if (!waybill && !platform) continue;
+        if (waybill && previousSync?.localDigest) pickupSyncBaselines.set(envelope.recordId, previousSync.localDigest);
         const location = cleanString(payload.location);
         const matchIndex = findStandaloneCodeMatchIndex(
           "pickup",
@@ -2315,9 +2258,14 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           platform,
           code,
           capturedAt,
+          waybill || undefined,
         );
-        const existingItem = matchIndex >= 0 ? (pickupRecords[matchIndex] as StandaloneParcelPickup) : undefined;
+        const linked = linkedPickups.get(envelope.recordId);
+        const existingItem = matchIndex >= 0 ? (pickupRecords[matchIndex] as StandaloneParcelPickup) :
+          linked?.pickup?.capturedAtMs === capturedAt && linked.pickup.waybill === waybill ? savedCloudPickup(linked) : undefined;
         const localId = existingItem?.id ?? envelope.recordId;
+        const sameCapture = existingItem?.capturedAtMs === capturedAt && existingItem.code === code &&
+          existingItem.platform === platform && existingItem.waybill === (waybill || undefined);
         const remoteHasNote = Object.hasOwn(payload, "note");
         const remoteNote = note ?? "";
         let mergedCompletedAt = completedAt || (existingItem?.completedAtMs ?? 0);
@@ -2328,19 +2276,11 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           const localComp = existingItem.completedAtMs && existingItem.completedAtMs > 0
             ? Math.min(now, Math.trunc(existingItem.completedAtMs))
             : 0;
-          const localLoc = [existingItem.locationName, existingItem.address].filter(Boolean).join(" ").trim();
           const localNote = existingItem.note?.trim() ?? "";
           const syncedNote = previousSync?.noteText ?? "";
           const localNoteChanged = previousSync ? localNote !== syncedNote : localNote.length > 0;
           const remoteNoteChanged = previousSync ? (remoteHasNote && remoteNote !== syncedNote) : (remoteHasNote && remoteNote.length > 0);
-          const localPayload: Record<string, unknown> = {
-            brandId: platformToStandaloneBrand(existingItem.platform),
-            code: existingItem.code.trim().slice(0, 256),
-            ...(localLoc ? { location: localLoc.slice(0, 512) } : {}),
-            capturedAt: localCap,
-            ...(localComp > 0 ? { completedAt: localComp } : {}),
-            ...(existingItem.note !== undefined ? { note: existingItem.note } : remoteHasNote ? { note: "" } : {}),
-          };
+          const localPayload = pickupCloudPayload(existingItem, existingItem.note ?? (remoteHasNote ? "" : undefined), now, payload.brandId);
           const localLifecycle = localComp > 0 ? "history" : "active";
           const localEditedAt = Math.min(
             now,
@@ -2383,17 +2323,16 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           platform,
           code,
           capturedAtMs: capturedAt,
-          ...(location
-            ? { locationName: location }
-            : existingItem?.locationName
-              ? {
-                  locationName: existingItem.locationName,
-                  ...(existingItem.address ? { address: existingItem.address } : {}),
-                }
-              : {}),
+          ...(waybill ? { waybill } : {}),
+          ...(sameCapture && existingItem.cainiaoStation ? { cainiaoStation: existingItem.cainiaoStation } : {}),
+          ...(sameCapture && existingItem.stationArrivedAtMs ? { stationArrivedAtMs: existingItem.stationArrivedAtMs } : {}),
+          ...(existingItem && (!Object.hasOwn(payload, "location") ||
+                location === [existingItem.locationName, existingItem.address].filter(Boolean).join(" "))
+            ? { locationName: existingItem.locationName, address: existingItem.address }
+            : Object.hasOwn(payload, "location") ? { locationName: location } : {}),
           ...(mergedCompletedAt > 0 ? { completedAtMs: mergedCompletedAt } : {}),
           ...(mergedNote ? { note: mergedNote } : {}),
-          ...(mergedEditedAtMs ? { editedAtMs: mergedEditedAtMs } : {}),
+          ...(mergedEditedAtMs || waybill ? { editedAtMs: mergedEditedAtMs ?? envelope.editedAt } : {}),
         };
         if (matchIndex >= 0) {
           if (JSON.stringify(pickupRecords[matchIndex]) !== JSON.stringify(mergedRecord)) {
@@ -2576,7 +2515,6 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       }
     }
 
-    if (waybillPickupsChanged) workingState = { ...workingState, shipments: shipmentsForPickups };
     if (pickupRecordsChanged) workingState = { ...workingState, pickupCodeRecords: pickupRecords };
 
     // 5. Inbound `express_watch_feedback` -> AppState.watchFeedback & watch: rows
@@ -2703,13 +2641,15 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
 
     // Commit inbound state changes if any
     let finalAppState = initialAppState;
-    if (workingState !== initialAppState) {
+    if (workingState !== initialAppState || deletedCloudPickups.size) {
       finalAppState = saveState(
         workingState,
         now,
-        workingState.pickupCodeRecords !== initialAppState.pickupCodeRecords
-          ? { pickupCodeRecords: workingState.pickupCodeRecords ?? [] }
-          : {},
+        {
+          ...(workingState.pickupCodeRecords !== initialAppState.pickupCodeRecords
+            ? { pickupCodeRecords: workingState.pickupCodeRecords ?? [] } : {}),
+          pickupSyncBaselines, deletedCloudPickups,
+        },
         initialAppState,
       );
       if (finalAppState.revision > initialAppState.revision) stateChanged = true;
@@ -2750,6 +2690,11 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
 
     // 6. Compute Outbound Local Edits -> nextEdits
     const nextEdits: Record<string, ParcelCloudEdit> = { ...cloudState.edits };
+    for (const edit of Object.values(nextEdits)) {
+      if (edit.type === "parcel_pickup" && edit.payload?.waybill && cloudState.remote[edit.recordId]?.deleted) {
+        delete nextEdits[edit.recordId];
+      }
+    }
     const nextQuarantined: Record<string, ParcelQuarantinedRecord> = normalizeQuarantinedEntries(
       cloudState.quarantined,
       now,
@@ -2868,7 +2813,6 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
 
     const remoteExpressByWaybill = new Map<string, ParcelCloudEnvelope>();
     const remoteNoteByWaybill = new Map<string, ParcelCloudEnvelope>();
-    const remoteWaybillPickupByWaybill = new Map<string, ParcelCloudEnvelope>();
     const remoteCodeByLocalId = new Map<string, ParcelCloudEnvelope>();
 
     for (const envelope of Object.values(cloudState.remote)) {
@@ -2884,13 +2828,19 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           const prev = remoteNoteByWaybill.get(w);
           if (!prev || envelope.editedAt >= prev.editedAt) remoteNoteByWaybill.set(w, envelope);
         }
-      } else if (envelope.type === "parcel_pickup" && !envelope.deleted && cleanString(envelope.payload?.waybill)) {
-        const w = normalizeWaybill(cleanString(envelope.payload?.waybill));
-        if (w) remoteWaybillPickupByWaybill.set(w, envelope);
       }
       if ((envelope.type === "parcel_pickup" || envelope.type === "parcel_handoff") && syncedEntry?.localKey.startsWith("code:")) {
         remoteCodeByLocalId.set(syncedEntry.localKey.slice("code:".length), envelope);
       }
+    }
+
+    const associatedPickupIds = new Set<string>();
+    for (const row of finalAppState.shipments) {
+      const pickup = row.pickup;
+      const id = pickup?.cloudRecordId;
+      if (!pickup || !id || !nextSynced[id]) continue;
+      associatedPickupIds.add(id);
+      nextSynced[id] = { ...nextSynced[id]!, localKey: `waybill_pickup:${pickup.waybill}:${pickup.capturedAtMs}` };
     }
 
     // 6a. Outbound per-shipment projections (`express`, `express_pdd_link`, `express_metadata`, `express_note`, waybill `parcel_pickup`)
@@ -3160,16 +3110,20 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
 
       // Waybill-backed `parcel_pickup`
       if (shipment.pickup && shipment.pickup.code.trim() && shipment.pickup.capturedAtMs > 0) {
-        const existingPickup = remoteWaybillPickupByWaybill.get(waybill);
-        const pickupId = existingPickup?.recordId ?? parcelDetailRecordId("parcel-waybill-pickup:", `${waybill}:${shipment.pickup.capturedAtMs}`);
+        const pickupId = shipment.pickup.cloudRecordId ??
+          parcelDetailRecordId("parcel-waybill-pickup:", `${waybill}:${shipment.pickup.capturedAtMs}`);
+        const existingPickup = cloudState.remote[pickupId];
+        if (existingPickup?.deleted || shipment.pickup.waybillGeneration !== (shipment.waybillReuseAtMs ?? 0) ||
+          shipment.pickup.waybill !== waybill || shipment.pickup.capturedAtMs < (shipment.waybillReuseAtMs ?? 0)) {
+          delete nextEdits[pickupId];
+          continue;
+        }
         const capturedAt = Math.min(now, shipment.pickup.capturedAtMs);
         const completedAt = shipment.pickup.completedAtMs && shipment.pickup.completedAtMs > 0
           ? Math.min(now, shipment.pickup.completedAtMs)
           : status === "COMPLETED" || shipment.forcedCompletedAtMs
             ? Math.min(now, terminalAt || now)
             : 0;
-        const location = [shipment.pickup.locationName, shipment.pickup.address].filter(Boolean).join(" ").trim();
-        const brand = shipment.pickup.platform ? platformToStandaloneBrand(shipment.pickup.platform) : undefined;
         const remotePickupHasNote = Boolean(
           existingPickup && !existingPickup.deleted && Object.hasOwn(existingPickup.payload ?? {}, "note"),
         );
@@ -3179,16 +3133,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           "parcel_pickup",
           completedAt > 0 ? "history" : "active",
           completedAt > 0 ? capturedAt : 0,
-          {
-            waybill,
-            ...(brand ? { brandId: brand } : {}),
-            code: shipment.pickup.code.trim().slice(0, 256),
-            ...(location ? { location: location.slice(0, 512) } : {}),
-            capturedAt,
-            ...(completedAt > 0 ? { completedAt } : {}),
-            ...(pickupNoteField !== undefined ? { note: pickupNoteField } : {}),
-          },
-          Math.max(capturedAt, completedAt, shipment.updatedAtMs || capturedAt),
+          pickupCloudPayload({ ...shipment.pickup, completedAtMs: completedAt }, pickupNoteField, now, existingPickup?.payload?.brandId),
+          Math.max(capturedAt, completedAt, shipment.pickup.editedAtMs || 0, shipment.updatedAtMs || capturedAt),
         );
       }
     }
@@ -3251,6 +3197,9 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
         localKey: `code:${record.id}`,
         editedAt: existingRemote?.editedAt ?? capturedAt,
       };
+      if (record.kind === "pickup" && record.waybill) {
+        nextSynced[recordId] = { ...nextSynced[recordId]!, localKey: `code:${record.id}` };
+      }
       const remoteHasNote = Boolean(existingRemote && !existingRemote.deleted && Object.hasOwn(existingRemote.payload ?? {}, "note"));
       const noteField = record.note !== undefined ? record.note : remoteHasNote ? "" : undefined;
       const syncedSameRevision = Boolean(
@@ -3262,16 +3211,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
         const remoteCompletedAt = existingRemote && !existingRemote.deleted ? cloudTime(existingRemote.payload?.completedAt, now) : 0;
         const localCompletedSinceSync = completedAt > 0 && completedAt !== remoteCompletedAt;
         const userEditedAt = record.editedAtMs && record.editedAtMs > 0 ? Math.min(now, Math.trunc(record.editedAtMs)) : 0;
-        const location = [record.locationName, record.address].filter(Boolean).join(" ").trim();
         const lifecycle = completedAt > 0 ? "history" : "active";
-        const payload: Record<string, unknown> = {
-          brandId: platformToStandaloneBrand(record.platform),
-          code: code.slice(0, 256),
-          ...(location ? { location: location.slice(0, 512) } : {}),
-          capturedAt,
-          ...(completedAt > 0 ? { completedAt } : {}),
-          ...(noteField !== undefined ? { note: noteField } : {}),
-        };
+        const payload = pickupCloudPayload(record, noteField, now, existingRemote?.payload?.brandId);
         const currentDigest = canonicalWholeRecordDigest("parcel_pickup", lifecycle, payload, now);
         const localChangedSinceSync = Boolean(
           syncedSameRevision &&
@@ -3349,7 +3290,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
     for (const [recordId, baseline] of Object.entries(cloudState.synced)) {
       if (!baseline.localKey.startsWith("code:")) continue;
       const localId = baseline.localKey.slice("code:".length);
-      if (activeLocalCodeIds.has(localId)) continue;
+      if (activeLocalCodeIds.has(localId) || associatedPickupIds.has(recordId)) continue;
       const cloud = cloudState.remote[recordId];
       if (!cloud || cloud.deleted) continue;
       const remoteCompleted = cloudTime(cloud.payload?.completedAt, now) || cloudTime(cloud.payload?.expiresAt, now);

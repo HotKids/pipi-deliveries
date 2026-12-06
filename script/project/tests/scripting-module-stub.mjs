@@ -18,6 +18,12 @@ export const Notification = {
   schedule(...args) {
     return globalThis.Notification.schedule(...args);
   },
+  getAllDeliveredsOfCurrentScript(...args) {
+    return globalThis.Notification.getAllDeliveredsOfCurrentScript(...args);
+  },
+  removeDelivereds(...args) {
+    return globalThis.Notification.removeDelivereds(...args);
+  },
   getAllPendingsOfCurrentScript(...args) {
     return globalThis.Notification.getAllPendingsOfCurrentScript(...args);
   },

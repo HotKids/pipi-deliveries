@@ -506,6 +506,34 @@ test("genuinely unnumbered Cainiao pickup is separate and never revived after co
   assert.deepEqual(activePickupCards(visibleShipments(repeated), repeated.pickupCodeRecords).map(item => item.code), ["C1234"]);
 });
 
+test("Cainiao keeps competing unnumbered observations and treats missing arrival evidence as unknown", () => {
+  memory.clear();
+  let state = saveState(emptyState(), NOW);
+  const owner = "synthetic-arrival-owner";
+  const arrival = NOW - 30_000;
+  const name = "Synthetic station";
+  const sync = (recipients: Record<string, unknown>[], rows: Record<string, unknown>[]) => {
+    const stations = cainiaoStationArrivals({ allPkgSize: rows.length, stationPackageAssembleList: [{
+      stationMessage: { stationName: name }, packageList: rows,
+    }] }, false, NOW)!;
+    state = savePlatformParcelData({ observed: state, owner, current: () => true,
+      parcels: cainiaoRecipientParcels({ packages: recipients }, NOW),
+      cainiaoStations: { parcels: stations.parcels, accountComplete: true, phoneComplete: false },
+    }, NOW).state;
+  };
+  const recipient = { packageStation: { pointName: name, authCode: "A1234", arriveTime: arrival } };
+  const station = { pickupCode: "A1234", arriveTime: arrival };
+  for (let replay = 0; replay < 2; replay++) {
+    sync([recipient], [station, station]);
+    assert.equal(activePickupCards([], state.pickupCodeRecords).length, 3);
+  }
+  sync([], [{ pickupCode: "B1234" }]);
+  sync([], [{ pickupCode: "B1234", arriveTime: arrival }]);
+  assert.equal(activePickupCards([], state.pickupCodeRecords).filter(row => row.code === "B1234").length, 2);
+  sync([], []);
+  assert.equal(activePickupCards([], state.pickupCodeRecords).filter(row => row.code === "B1234").length, 0);
+});
+
 test("Cainiao details take the first valid product image from the exact parcel", () => {
   const image = "https://img.alicdn.com/synthetic-product.jpg";
   const detail = { mailNo: waybill, partnerLogoUrl: "https://img.alicdn.com/synthetic-partner.jpg",

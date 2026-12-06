@@ -1,3 +1,5 @@
+import { PLATFORM_NAMES } from "../services/platform-accounts";
+import type { PlatformLoginTarget } from "../services/platform-login-reminders";
 import { INPUT_ROW_HEIGHT, INPUT_ROW_ICON_GAP, INPUT_ROW_ICON_SIZE, INPUT_ROW_INSET } from "../components/input-metrics";
 import {
   Button,
@@ -11,6 +13,7 @@ import {
   Rectangle,
   ScrollView,
   Section,
+  Spacer,
   Text,
   TextField,
   VStack,
@@ -171,6 +174,8 @@ export function HomePage(props: {
   /** Starts the pull's cloud work and returns its international Watch read, which the toast waits for (G-HIGH-10). */
   onListPull?: () => Promise<WatchPullOutcome> | void;
   platformNotice?: Readonly<{ text: string }>;
+  expiredLogins?: readonly PlatformLoginTarget[];
+  onOpenExpiredLogin?: (target: PlatformLoginTarget) => void;
   /** Shows the Settings tab, where the Access Key is entered. */
   onOpenSettings?: () => void;
 }) {
@@ -666,6 +671,19 @@ export function HomePage(props: {
           topAccessory={visibleFilters.length > 1 ? (
             <ShipmentFilterBar visibleFilters={visibleFilters} filter={filter} groups={groups} onSelect={showFilter} />
           ) : null}>
+          {props.expiredLogins?.length ? (
+            <Section listSectionMargins={0} listSectionSpacing={16} listSectionSeparator="hidden">
+              {props.expiredLogins.map(target => (
+                <Button key={target.platform} buttonStyle="plain" action={() => props.onOpenExpiredLogin?.(target)}>
+                  <HStack spacing={8} frame={{ maxWidth: "infinity", minHeight: 44, alignment: "leading" }} contentShape="rect">
+                    <Text>{PLATFORM_NAMES[target.platform]}登录已失效</Text>
+                    <Spacer />
+                    <Text font={14} foregroundStyle="link">重新登录</Text>
+                  </HStack>
+                </Button>
+              ))}
+            </Section>
+          ) : null}
           {accessKeyNotice ? (
             <Section listSectionMargins={0} listSectionSpacing={16} listSectionSeparator="hidden">
               {accessKeyNotice}

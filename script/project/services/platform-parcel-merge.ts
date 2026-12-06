@@ -504,7 +504,8 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   };
 }
 
-export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel, now: number, cainiaoGeneration?: string): Shipment {
+export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel, now: number,
+  cainiaoGeneration?: string, cainiaoOwner?: string): Shipment {
   let next = shipment;
   if (unprojectedAccountOrder(next) && parcel.source === "cainiao" &&
     eligiblePickup(next) && parcel.waybill) {
@@ -572,12 +573,17 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
   if (conflictingCode || (!previous?.code && !parcel.code)) return next;
   const sourceMatches = !previous?.platform || previous.platform === platform;
   const code = parcel.code || previous!.code;
+  const locationName = sourceMatches ? (parcel.name || previous?.locationName) : previous?.locationName;
+  const arrival = sourceMatches && parcel.source === "cainiao" && cainiaoOwner && parcel.code && parcel.name && parcel.stationArrivedAtMs
+    ? { owner: cainiaoOwner, atMs: parcel.stationArrivedAtMs }
+    : previous?.code === code && previous.locationName === locationName ? previous.cainiaoArrival : undefined;
   const pickup = {
     code, waybill, waybillGeneration,
     platform: previous?.platform || (parcel.code ? platform : undefined),
     capturedAtMs: previous?.code === code ? previous.capturedAtMs : now,
-    locationName: sourceMatches ? (parcel.name || previous?.locationName) : previous?.locationName,
+    locationName,
     address: sourceMatches ? (parcel.address || previous?.address) : previous?.address,
+    ...(arrival ? { cainiaoArrival: arrival } : {}),
   };
   return JSON.stringify(pickup) === JSON.stringify(previous) ? next : { ...next, pickup };
 }

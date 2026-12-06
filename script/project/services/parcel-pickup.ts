@@ -211,17 +211,18 @@ export function handoffActivityContent(handoff: ParcelHandoffRecord): ParcelActi
 }
 
 export function independentPickupContent(record: PickupCodeRecord): ParcelActivityContent | null {
-  if (!record || !cleanString(record.id) || record.completedAtMs ||
-    !Object.prototype.hasOwnProperty.call(PLATFORM_ACCOUNT_NAMES, record.platform)) return null;
+  if (!record || !cleanString(record.id) || record.completedAtMs) return null;
   if (record.kind === "handoff") return handoffActivityContent(record);
   const code = cleanString(record.code);
+  const waybill = normalizeWaybill(record.waybill || "");
+  if (!(record.platform ? Object.hasOwn(PLATFORM_ACCOUNT_NAMES, record.platform) : waybill)) return null;
   if (record.kind !== "pickup" || !code || /[\u0000-\u001f\u007f]/.test(code) ||
     !Number.isSafeInteger(record.capturedAtMs) || record.capturedAtMs <= 0) return null;
   return {
     target: { recordId: record.id },
     platform: record.platform,
     capturedAtMs: record.capturedAtMs,
-    title: cleanString(record.note) || (record.platform === "cainiao" ? "菜鸟驿站" :
+    title: cleanString(record.note) || (waybill ? `快递 ${waybill}` : record.platform === "cainiao" ? "菜鸟驿站" :
       record.platform === "pinduoduo" ? "多多驿站" : "丰巢快递柜"),
     location: cleanString(record.locationName) || cleanString(record.address),
     ...(record.address ? { address: cleanString(record.address) } : {}),
@@ -234,10 +235,22 @@ export function activePickupCards(
   independent: readonly PickupCodeRecord[] = [],
   choices?: PickupArtworkChoices,
 ): ParcelActivityContent[] {
-  const cards = [
-    ...shipments.map(parcelActivityContent),
-    ...independent.map(independentPickupContent),
-  ].filter((card): card is ParcelActivityContent => card != null);
+  const cards = shipments.map(parcelActivityContent).filter((card): card is ParcelActivityContent => card !== null);
+  const covered = new Map<string, number>();
+  for (const card of cards) {
+    if (card.target && "waybill" in card.target) {
+      const key = JSON.stringify([card.target.waybill, card.code]);
+      covered.set(key, Math.max(covered.get(key) ?? 0, card.target.waybillGeneration));
+    }
+  }
+  for (const record of independent) {
+    if (record.kind === "pickup" && record.waybill) {
+      const generation = covered.get(JSON.stringify([record.waybill, record.code]));
+      if (generation !== undefined && record.capturedAtMs >= generation) continue;
+    }
+    const card = independentPickupContent(record);
+    if (card) cards.push(card);
+  }
   return choices ? cards.map(card => withPickupArtwork(card, choices)) : cards;
 }
 

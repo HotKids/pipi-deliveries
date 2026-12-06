@@ -188,6 +188,9 @@ export type PickupArtworkChoices = Readonly<Record<string, PickupArtworkChoice |
 
 export type ParcelPickup = Readonly<{
   platform?: PickupPlatform;
+  cainiaoArrival?: Readonly<{ owner: string; atMs: number }>;
+  cloudRecordId?: string;
+  editedAtMs?: number;
   waybill: string;
   waybillGeneration: number;
   /** Original capture time, preserved if the same observation is synchronized. */
@@ -257,12 +260,14 @@ export type ParcelHandoffRecord = Readonly<{
 export type StandaloneParcelPickup = Readonly<{
   id: string;
   kind: "pickup";
-  platform: PickupPlatform;
+  platform?: PickupPlatform;
+  waybill?: string;
   code: string;
   capturedAtMs: number;
   locationName?: string;
   address?: string;
-  cainiaoStation?: Readonly<{ owner: string; waybillKey?: string; viaPhone: boolean }>;
+  stationArrivedAtMs?: number;
+  cainiaoStation?: Readonly<{ owner: string; waybillKey?: string; viaPhone: boolean; recipientOnly?: boolean }>;
   completedAtMs?: number;
   note?: string;
   editedAtMs?: number;

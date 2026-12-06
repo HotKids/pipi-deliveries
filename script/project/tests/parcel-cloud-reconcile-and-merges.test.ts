@@ -34,6 +34,7 @@ const { mealCredentialScope } = await import("../services/meal/rules.ts");
 const {
   applyParcelPage,
   applyParcelReceipt,
+  canonicalWholeRecordDigest,
   dropRejectedParcelBatch,
   isDeterministicParcelMutationRejection,
   mergeParcelCloudCodeNote,
@@ -48,6 +49,8 @@ const {
   synchronizeParcelCloudRecords,
 } = await import("../services/parcel-cloud-sync.ts");
 const { displayedPlatformFields } = await import("../services/platform-parcel-merge.ts");
+const { activePickupCards } = await import("../services/parcel-pickup.ts");
+const { cainiaoStationWaybillKey } = await import("../services/platform-parcel-data.ts");
 const { needsParcelDetailFields } = await import("../services/parcel-detail-fields.ts");
 const { refreshOnlineShipment } = await import("../services/sync/manual-chain-runner.ts");
 const { saveNotificationStatuses } = await import("../services/notification-preferences.ts");
@@ -55,10 +58,13 @@ const { replayPendingShipmentNotifications } = await import("../services/notific
 const { setDiagnosticsEnabled, readDiagnostics } = await import("../services/logger.ts");
 const { loadRowLedger } = await import("../services/row-ledger.ts");
 const {
+  completeCurrentParcelCard,
+  deleteIndependentParcelCode,
   emptyState,
   forceCompleteShipment,
   loadState,
   removeShipmentWithCleanup,
+  savePlatformParcelData,
   saveState,
   setShipmentNote,
 } = await import("../services/storage.ts");
@@ -150,6 +156,307 @@ function makeAutomaticShipment(waybill: string, overrides: Partial<Shipment> = {
     },
   };
 }
+
+function waitingPickup(waybill: string, overrides: Partial<Shipment> = {}): Shipment {
+  const row = makeManualShipment(waybill);
+  return { ...row, timeline: { ...row.timeline, semantic: "WAITING_PICKUP" }, ...overrides };
+}
+
+function cloudPickup(recordId: string, waybill: string, capturedAt: number) {
+  return {
+    recordId, type: "parcel_pickup" as const, revision: 1, changedAt: capturedAt, editedAt: capturedAt,
+    lifecycle: "active" as const, historyAt: 0, deleted: false,
+    payload: { waybill, code: "T-210", location: "Example station", capturedAt },
+  };
+}
+
+function pickupCards() {
+  const state = loadState(clock);
+  return activePickupCards(state.shipments, state.pickupCodeRecords);
+}
+
+function writeCloudFixture(scope: string, snapshot: ReturnType<typeof readParcelCloudState>) {
+  memory.set("file:/group/pipi-deliveries/parcel-cloud-sync-v1.json",
+    JSON.stringify({ version: 1, scopes: { [scope]: snapshot } }));
+}
+
+test("A waybill pickup is visible before its parcel and attaches once in either arrival order", async () => {
+  for (const ownerFirst of [false, true]) {
+    const scope = resetEnv();
+    const waybill = "TESTPICKUP210";
+    const record = cloudPickup(randomUUID(), waybill, clock - 2_000);
+    if (ownerFirst) saveState({ ...loadState(), shipments: [waitingPickup(waybill)] }, clock);
+    await seedCloudSessionAndRemote([record]);
+    if (!ownerFirst) {
+      assert.equal(loadState().shipments.length, 0);
+      assert.equal(pickupCards().length, 1);
+      assert.deepEqual(pickupCards()[0]?.target, { recordId: record.recordId });
+      assert.ok(pickupCards()[0]?.title.includes(waybill));
+      assert.equal(pickupCards()[0]?.platform, undefined);
+      saveState({ ...loadState(), shipments: [waitingPickup(waybill)] }, ++clock);
+    }
+    assert.equal(loadState().shipments[0]?.pickup?.code, record.payload.code);
+    assert.equal(pickupCards().length, 1);
+    assert.ok(pickupCards()[0]?.target && "shipmentId" in pickupCards()[0]!.target!);
+    for (let replay = 0; replay < 2; replay++) reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    assert.equal(pickupCards().length, 1);
+    assert.equal(Object.values(readParcelCloudState(scope).edits).filter(edit => edit.type === "parcel_pickup").length, 0);
+  }
+});
+
+test("A saved cloud code stays actionable while its newly indexed parcel is still in transit", async () => {
+  resetEnv();
+  const waybill = "TESTPICKUP220";
+  const record = cloudPickup(randomUUID(), waybill, clock - 2_000);
+  await seedCloudSessionAndRemote([record]);
+  saveState({ ...loadState(), shipments: [makeManualShipment(waybill)] }, ++clock);
+  assert.deepEqual(pickupCards().map(card => card.target), [{ recordId: record.recordId }]);
+  saveState({ ...loadState(), shipments: [waitingPickup(waybill)] }, ++clock);
+  const [card] = pickupCards();
+  assert.ok(card?.target && "shipmentId" in card.target);
+  assert.equal(card.code, record.payload.code);
+});
+
+test("A bound pickup accepts and clears a remote note while preserving locally known station fields", async () => {
+  const scope = resetEnv();
+  const waybill = "TESTPICKUP221";
+  const base = cloudPickup(randomUUID(), waybill, clock - 2_000);
+  const station = { owner: "synthetic-owner", atMs: base.payload.capturedAt };
+  const shipment = waitingPickup(waybill, { note: "First", pickup: {
+    platform: "cainiao", waybill, waybillGeneration: 0, code: base.payload.code, capturedAtMs: base.payload.capturedAt,
+    locationName: "Example station", address: "Synthetic address", cainiaoArrival: station,
+  } });
+  saveState({ ...loadState(), shipments: [shipment] }, clock);
+  const record = { ...base, payload: { ...base.payload, location: "Example station Synthetic address", brandId: "cainiao", note: "First" } };
+  await seedCloudSessionAndRemote([record]);
+  for (const [index, note] of ["Updated", ""].entries()) {
+    const snapshot = readParcelCloudState(scope);
+    writeCloudFixture(scope, { ...snapshot, remote: { ...snapshot.remote, [base.recordId]: {
+      ...record, revision: index + 2, editedAt: ++clock, payload: { ...record.payload, note },
+    } } });
+    reconcileParcelCloudRecordsWithLocal(scope, clock);
+    const [row] = loadState().shipments;
+    assert.equal(row?.note || "", note);
+    assert.equal(row?.pickup?.locationName, "Example station");
+    assert.equal(row?.pickup?.address, "Synthetic address");
+    assert.deepEqual(row?.pickup?.cainiaoArrival, station);
+    assert.equal(readParcelCloudState(scope).edits[base.recordId], undefined);
+  }
+});
+
+test("A parcel refresh keeps the pickup cloud identity; its remote completion or deletion affects only that capture", async () => {
+  const scope = resetEnv();
+  const waybill = "TESTPICKUP215";
+  const record = cloudPickup(randomUUID(), waybill, clock - 2_000);
+  const owner = waitingPickup(waybill);
+  saveState({ ...loadState(), shipments: [owner] }, clock);
+  await seedCloudSessionAndRemote([record]);
+  const refreshed = savePlatformParcelData({ observed: loadState(), owner: "synthetic-owner", current: () => true,
+    parcels: [{ source: "cainiao", waybill, code: record.payload.code, address: "Synthetic address" }] }, ++clock).state;
+  assert.equal(refreshed.shipments[0]?.pickup?.address, "Synthetic address");
+  reconcileParcelCloudRecordsWithLocal(scope, clock);
+  const projected = Object.values(readParcelCloudState(scope).edits).filter(item => item.type === "parcel_pickup");
+  assert.deepEqual(projected.map(item => item.recordId), [record.recordId]);
+  const completedAt = ++clock;
+  let snapshot = readParcelCloudState(scope);
+  writeCloudFixture(scope, { ...snapshot, edits: {}, remote: { [record.recordId]: {
+    ...record, revision: 2, lifecycle: "history", historyAt: record.payload.capturedAt, editedAt: completedAt,
+    payload: { ...record.payload, completedAt },
+  } } });
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(loadState().shipments[0]?.pickup?.completedAtMs, completedAt);
+  assert.equal(loadState().shipments[0]?.forcedCompletedAtMs, undefined);
+  assert.deepEqual(pickupCards(), []);
+  snapshot = readParcelCloudState(scope);
+  writeCloudFixture(scope, { ...snapshot, remote: { [record.recordId]: {
+    ...record, revision: 3, deleted: true, reason: "user", payload: undefined, editedAt: ++clock,
+  } } });
+  for (let replay = 0; replay < 2; replay++) reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(loadState().shipments[0]?.pickup, undefined);
+  assert.equal(loadState().shipments.length, 1);
+  assert.deepEqual(readParcelCloudState(scope).edits, {});
+});
+
+test("Equal-time pickup conflicts use the same digest in both arrival orders", async () => {
+  for (const ownerFirst of [false, true]) {
+    const scope = resetEnv();
+    const waybill = "TESTPICKUP216";
+    const capturedAt = clock - 2_000;
+    const record = cloudPickup(randomUUID(), waybill, capturedAt);
+    const owner = waitingPickup(waybill, { updatedAtMs: capturedAt,
+      pickup: { waybill, waybillGeneration: 0, code: "Z-216", capturedAtMs: capturedAt } });
+    if (ownerFirst) saveState({ ...loadState(), shipments: [owner] }, clock);
+    await seedCloudSessionAndRemote([record]);
+    if (!ownerFirst) saveState({ ...loadState(), shipments: [owner] }, ++clock);
+    reconcileParcelCloudRecordsWithLocal(scope, clock);
+    assert.deepEqual(pickupCards().map(({ code }) => code), ["Z-216"]);
+    const edits = Object.values(readParcelCloudState(scope).edits).filter(edit => edit.type === "parcel_pickup");
+    assert.deepEqual(edits.map(edit => [edit.recordId, edit.payload?.code]), [[record.recordId, "Z-216"]]);
+  }
+});
+
+test("A previously misattached pickup is removed from the reused parcel when its legacy baseline replays", async () => {
+  const scope = resetEnv();
+  const record = cloudPickup(randomUUID(), "TESTPICKUP217", clock - 20_000);
+  const waybill = record.payload.waybill;
+  const generation = clock - 10_000;
+  await seedCloudSessionAndRemote([]);
+  const owner = waitingPickup(waybill, { waybillReuseAtMs: generation,
+    pickup: { code: record.payload.code, waybill, waybillGeneration: generation, capturedAtMs: record.payload.capturedAt } });
+  saveState({ ...loadState(), shipments: [owner] }, clock);
+  const snapshot = readParcelCloudState(scope);
+  writeCloudFixture(scope, { ...snapshot, remote: { [record.recordId]: record }, synced: {
+    [record.recordId]: { type: "parcel_pickup", revision: 1, editedAt: record.editedAt, localKey: "waybill_pickup:" + waybill },
+  } });
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(loadState().shipments[0]?.pickup, undefined);
+  assert.deepEqual(pickupCards().map(card => card.target), [{ recordId: record.recordId }]);
+  assert.deepEqual(readParcelCloudState(scope).edits, {});
+});
+
+test("Distinct cloud captures on the same waybill keep their own IDs, completion and deletion", async () => {
+  for (const together of [false, true]) {
+    const scope = resetEnv();
+    const waybill = "TESTPICKUP218";
+    const older = cloudPickup(randomUUID(), waybill, clock - 2_000);
+    const newer = cloudPickup(randomUUID(), waybill, clock - 1_000);
+    newer.payload.code = "T-218";
+    saveState({ ...loadState(), shipments: [waitingPickup(waybill)] }, clock);
+    await seedCloudSessionAndRemote(together ? [newer, older] : [older]);
+    if (!together) {
+      const snapshot = readParcelCloudState(scope);
+      writeCloudFixture(scope, { ...snapshot, remote: { ...snapshot.remote, [newer.recordId]: newer } });
+    }
+    for (let replay = 0; replay < 2; replay++) reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    assert.equal(loadState().shipments[0]?.pickup?.code, newer.payload.code);
+    assert.deepEqual(pickupCards().map(card => card.code).sort(), [older.payload.code, newer.payload.code].sort());
+    assert.deepEqual(readParcelCloudState(scope).edits, {});
+    deleteIndependentParcelCode(older.recordId, ++clock);
+    reconcileParcelCloudRecordsWithLocal(scope, clock);
+    assert.equal(readParcelCloudState(scope).edits[older.recordId]?.deleted, true);
+    assert.deepEqual(pickupCards().map(card => card.code), [newer.payload.code]);
+  }
+});
+
+test("An active shipment card covers another saved copy of its code only in the same generation", async () => {
+  resetEnv();
+  const waybill = "TESTPICKUP222";
+  const generation = clock - 5_000;
+  const originals = [clock - 6_000, clock - 3_000, clock - 2_000].map(time => cloudPickup(randomUUID(), waybill, time));
+  saveState({ ...loadState(), shipments: [waitingPickup(waybill, { waybillReuseAtMs: generation })] }, clock);
+  await seedCloudSessionAndRemote(originals);
+  assert.equal(loadState().pickupCodeRecords?.length, 2);
+  assert.deepEqual(pickupCards().map(card => card.capturedAtMs).sort(), [originals[0]!.payload.capturedAt, originals[2]!.payload.capturedAt]);
+});
+
+test("A legacy waybill-only sync baseline recovers a missing pickup at the same cloud revision", async () => {
+  const scope = resetEnv();
+  const record = cloudPickup(randomUUID(), "TESTPICKUP211", clock - 2_000);
+  await seedCloudSessionAndRemote([]);
+  const snapshot = readParcelCloudState(scope);
+  writeCloudFixture(scope, { ...snapshot, remote: { [record.recordId]: record }, synced: {
+    [record.recordId]: { type: "parcel_pickup", revision: 1, editedAt: record.editedAt, localKey: "waybill_pickup:" + record.payload.waybill },
+  } });
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.deepEqual(pickupCards().map(card => card.code), [record.payload.code]);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(pickupCards().length, 1);
+  assert.deepEqual(readParcelCloudState(scope).edits, {});
+});
+
+test("A tombstone received during upgrade removes only the original legacy waybill capture", async () => {
+  for (const same of [false, true]) {
+    const scope = resetEnv();
+    const waybill = "TESTPICKUP219";
+    const record = cloudPickup(randomUUID(), waybill, clock - 2_000);
+    await seedCloudSessionAndRemote([]);
+    const capturedAtMs = same ? record.payload.capturedAt : clock;
+    saveState({ ...loadState(), shipments: [waitingPickup(waybill, { pickup: {
+      waybill, waybillGeneration: 0, capturedAtMs, code: record.payload.code,
+    } })] }, clock);
+    const snapshot = readParcelCloudState(scope);
+    writeCloudFixture(scope, { ...snapshot, remote: { [record.recordId]: {
+      ...record, payload: undefined, revision: 2, reason: "user", deleted: true,
+    } }, synced: { [record.recordId]: {
+      type: "parcel_pickup", revision: 1, editedAt: record.editedAt, localKey: "waybill_pickup:" + waybill,
+      localDigest: canonicalWholeRecordDigest("parcel_pickup", "active", record.payload, clock),
+    } } });
+    for (let replay = 0; replay < 2; replay++) reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    assert.equal(loadState().shipments[0]?.pickup?.capturedAtMs, same ? undefined : capturedAtMs);
+    const edits = Object.values(readParcelCloudState(scope).edits).filter(edit => edit.type === "parcel_pickup");
+    assert.deepEqual(edits.map(edit => edit.recordId), same ? [] :
+      [parcelDetailRecordId("parcel-waybill-pickup:", waybill + ":" + capturedAtMs)]);
+  }
+});
+
+test("An earlier generation cannot supply or receive a new parcel's pickup", async () => {
+  const scope = resetEnv();
+  const waybill = "TESTPICKUP212";
+  const record = cloudPickup(randomUUID(), waybill, clock - 20_000);
+  const generation = clock - 10_000;
+  const owner = waitingPickup(waybill, { waybillReuseAtMs: generation });
+  saveState({ ...loadState(), shipments: [owner] }, clock);
+  await seedCloudSessionAndRemote([record]);
+  assert.equal(loadState().shipments[0]?.pickup, undefined);
+  const capturedAtMs = ++clock;
+  saveState({ ...loadState(), shipments: [{ ...owner, pickup: {
+    waybill, waybillGeneration: generation, capturedAtMs, code: "T-212",
+  } }] }, clock);
+  reconcileParcelCloudRecordsWithLocal(scope, clock);
+  const edits = readParcelCloudState(scope).edits;
+  assert.equal(edits[record.recordId], undefined);
+  assert.equal(edits[parcelDetailRecordId("parcel-waybill-pickup:", waybill + ":" + capturedAtMs)]?.payload?.code, "T-212");
+});
+
+test("Completing or deleting a detached pickup before parcel admission cannot revive or duplicate it", async () => {
+  for (const action of ["complete", "delete"]) {
+    const scope = resetEnv();
+    const record = cloudPickup(randomUUID(), "TESTPICKUP213", clock - 2_000);
+    await seedCloudSessionAndRemote([record]);
+    const [card] = pickupCards();
+    assert.ok(card);
+    if (action === "complete") completeCurrentParcelCard(card, ++clock);
+    else deleteIndependentParcelCode(record.recordId, ++clock);
+    const owner = waitingPickup(record.payload.waybill);
+    saveState({ ...loadState(), shipments: [owner] }, ++clock);
+    for (let replay = 0; replay < 2; replay++) reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    assert.deepEqual(pickupCards(), []);
+    assert.equal(loadState().shipments[0]?.forcedCompletedAtMs, undefined);
+    const edits = Object.values(readParcelCloudState(scope).edits).filter(edit => edit.type === "parcel_pickup");
+    assert.equal(edits.length, 1);
+    assert.equal(edits[0]?.recordId, record.recordId);
+    if (action === "complete") {
+      assert.equal(edits[0]?.lifecycle, "history");
+      assert.equal(edits[0]?.payload?.waybill, record.payload.waybill);
+    } else assert.equal(edits[0]?.deleted, true);
+  }
+});
+
+test("Cloud note replay preserves the owner, phone scope and waybill used by station snapshots", async () => {
+  resetEnv();
+  const owner = "synthetic-owner";
+  const waybill = "TESTSTATION214";
+  const parcel = { source: "cainiao" as const, viaPhone: true, waybill, code: "T-214", name: "Example station",
+    address: "Synthetic address", stationArrivedAtMs: clock - 1_000 };
+  const saveStation = (account: string, parcels: typeof parcel[], accountComplete: boolean, phoneComplete: boolean) =>
+    savePlatformParcelData({ observed: loadState(), owner: account, parcels: [], current: () => true,
+      cainiaoStations: { parcels, accountComplete, phoneComplete } }, clock).state;
+  const [local] = saveStation(owner, [parcel], false, true).pickupCodeRecords!;
+  const record = cloudPickup(parcelDetailRecordId("parcel-pickup:", local!.id), waybill, clock);
+  await seedCloudSessionAndRemote([{ ...record, editedAt: ++clock,
+    payload: { code: parcel.code, brandId: "cainiao", location: parcel.name + " " + parcel.address,
+      capturedAt: local!.capturedAtMs, note: "Collect later" } }]);
+  const [updated] = loadState().pickupCodeRecords!;
+  assert.equal(updated?.note, "Collect later");
+  assert.deepEqual(updated?.kind === "pickup" && updated.cainiaoStation,
+    { owner, viaPhone: true, waybillKey: cainiaoStationWaybillKey(waybill) });
+  assert.equal(updated?.kind === "pickup" && updated.stationArrivedAtMs, parcel.stationArrivedAtMs);
+  assert.equal(updated?.kind === "pickup" && updated.locationName, parcel.name);
+  assert.equal(updated?.kind === "pickup" && updated.address, parcel.address);
+  assert.equal(saveStation(owner, [], true, false).pickupCodeRecords![0]?.completedAtMs, undefined);
+  assert.equal(saveStation("another-owner", [], false, true).pickupCodeRecords![0]?.completedAtMs, undefined);
+  assert.equal(saveStation(owner, [], false, true).pickupCodeRecords![0]?.completedAtMs, clock);
+});
 
 async function seedCloudSessionAndRemote(
   records: readonly Record<string, unknown>[],

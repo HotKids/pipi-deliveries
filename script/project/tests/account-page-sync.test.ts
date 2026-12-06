@@ -8,12 +8,13 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { memory } from "./state-storage-mock";
 import { accountStatus, clearPlatformLogin, platformAccountSubtitle, savePlatformLogin } from "../services/platform-accounts";
+import { activePickupCards } from "../services/parcel-pickup";
 
 // Owner 2026-11-21 (Deliveries iOS): 更多数据源的「立即同步」also starts the cloud record pull, the Cainiao row shows
 // 寄件同步中 once its recipients are committed (IOS-PARITY-11), and a saved 智能识别 configuration closes its page.
 
 Object.assign(globalThis, { UUID: { string: randomUUID } });
-const { emptyState, loadState, saveState } = await import("../services/storage");
+const { completeCurrentParcelCard, emptyState, loadState, saveState } = await import("../services/storage");
 const { refreshPlatformParcels } = await import("../services/platform-parcel-sync");
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -123,6 +124,138 @@ test("manual Cainiao sync takes up to four recipient pages and keeps pages read 
       assert.deepEqual(pages, [1], "the initial account refresh reads the first page");
     });
   }
+});
+
+test("two manual refreshes during a Cainiao observation share the full recipient read", async () => {
+  const pages: number[] = [];
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await withCainiaoLogin(async (api, params) => {
+    if (api.endsWith("queryPdsPackageDataList")) {
+      const page = Number(params.currentPage);
+      pages.push(page);
+      if (page === 1) {
+        reached.resolve();
+        await release.promise;
+      }
+      return wrap({ totalPage: 6, packages: [{ status: "WAIT_PICKUP", packageStation: {
+        pointName: "示例驿站", showPickupCode: `A-${page}-002`,
+      } }] });
+    }
+    if (api.endsWith("queryMultiStationPackages")) return wrap({ allPkgSize: 0, stationPackageAssembleList: [] });
+    if (api.endsWith("pickup.user.get")) return wrap({ mobile: "" });
+    return wrap({ orderBriefList: [] });
+  }, async () => {
+    const observing = refreshPlatformParcels(() => {}, "observe", "cainiao");
+    await reached.promise;
+    const manual = refreshPlatformParcels(() => {}, "manual");
+    const secondManual = refreshPlatformParcels(() => {}, "manual");
+    release.resolve();
+    for (const result of await Promise.all([observing, manual, secondManual])) assert.deepEqual(result.issues, []);
+    assert.deepEqual(pages, [1, 2, 3, 4]);
+    assert.ok(loadState().pickupCodeRecords?.some(({ code }) => code === "A-4-002"));
+  });
+});
+
+test("a manual refresh during Cainiao sender work waits for its missing pages and reports a page failure", async () => {
+  const pages: number[] = [];
+  const stageCalls: string[] = [];
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await withCainiaoLogin(async (api, params) => {
+    if (api.endsWith("queryPdsPackageDataList")) {
+      const page = Number(params.currentPage);
+      pages.push(page);
+      if (page === 3) return wrap({ totalPage: 6 });
+      return wrap({ totalPage: 6, packages: [{ status: "WAIT_PICKUP", packageStation: {
+        pointName: "示例驿站", showPickupCode: `A-${page}-003`,
+      } }] });
+    }
+    stageCalls.push(api);
+    if (api.endsWith("queryMultiStationPackages")) return wrap({ allPkgSize: 0, stationPackageAssembleList: [] });
+    if (api.endsWith("pickup.user.get")) return wrap({ mobile: "" });
+    reached.resolve();
+    await release.promise;
+    return wrap({ orderBriefList: [] });
+  }, async () => {
+    const first = refreshPlatformParcels(() => {}, "manual", "cainiao");
+    await reached.promise;
+    const callsBeforeJoin = [...stageCalls];
+    const progress = progressLog();
+    const manual = refreshPlatformParcels(() => {}, "manual", undefined, progress.record);
+    const secondManual = refreshPlatformParcels(() => {}, "manual");
+    release.resolve();
+    assert.deepEqual((await first).issues, []);
+    for (const result of await Promise.all([manual, secondManual])) {
+      assert.deepEqual(result.issues, [{ platform: "cainiao", reason: "partial" }]);
+    }
+    assert.deepEqual(pages, [1, 2, 3], "each recipient page is requested once");
+    assert.deepEqual(stageCalls, callsBeforeJoin, "station and sender reads are reused");
+    assert.ok(loadState().pickupCodeRecords?.some(({ code }) => code === "A-2-003"));
+    assert.equal(progress.events.at(-1), "cainiao:false");
+  });
+});
+
+test("a queued manual Cainiao refresh stops when the account changes during the sender read", async () => {
+  const pages: number[] = [];
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await withCainiaoLogin(async (api, params) => {
+    if (api.endsWith("queryPdsPackageDataList")) {
+      pages.push(Number(params.currentPage));
+      return wrap({ totalPage: 4, packages: [{ status: "WAIT_PICKUP" }] });
+    }
+    if (api.endsWith("queryMultiStationPackages")) return wrap({ allPkgSize: 0, stationPackageAssembleList: [] });
+    if (api.endsWith("pickup.user.get")) return wrap({ mobile: "" });
+    reached.resolve();
+    await release.promise;
+    return wrap({ orderBriefList: [] });
+  }, async () => {
+    const original = refreshPlatformParcels(() => {}, "manual", "cainiao");
+    await reached.promise;
+    const manual = refreshPlatformParcels(() => {}, "manual");
+    clearPlatformLogin("cainiao", accountStatus("cainiao").generation);
+    savePlatformLogin("cainiao", "", { kind: "web", cookies: [cainiaoCookie] }, "synthetic-second-owner", "新昵称");
+    release.resolve();
+    await original;
+    assert.equal((await manual).succeeded, 0);
+    assert.deepEqual(pages, [1]);
+  });
+});
+
+test("Cainiao recognizes the next visit after collection when the station reissues the same code", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const firstVisit = now - 120_000;
+  let arrival = firstVisit;
+  const station = "示例驿站";
+  const code = "A-7-004";
+  await withCainiaoLogin((api) => {
+    if (api.endsWith("queryPdsPackageDataList")) return wrap({ packages: [{
+      status: "WAIT_PICKUP", packageStation: { pointName: station, showPickupCode: code, arriveTime: arrival },
+    }] });
+    if (api.endsWith("queryMultiStationPackages")) return wrap({ allPkgSize: 1, stationPackageAssembleList: [{
+      stationMessage: { stationName: station }, packageList: [{ pickupCode: code, arriveTime: arrival }],
+    }] });
+    return wrap({ orderBriefList: [] });
+  }, async () => {
+    const sync = () => refreshPlatformParcels(() => {}, "manual", "cainiao");
+    await sync();
+    const first = activePickupCards([], loadState().pickupCodeRecords);
+    assert.equal(first.length, 1);
+    completeCurrentParcelCard(first[0]);
+    await sync();
+    assert.equal(activePickupCards([], loadState().pickupCodeRecords).length, 0);
+    now += 120_000;
+    arrival = now - 10_000;
+    await sync();
+    const records = loadState().pickupCodeRecords;
+    assert.equal(records?.filter(row => row.code === code && row.completedAtMs).length, 1);
+    const active = activePickupCards([], records);
+    assert.equal(active.length, 1);
+    assert.equal(active[0].code, code);
+    assert.notDeepEqual(active[0].target, first[0].target);
+  });
 });
 
 test("Cainiao uses the account-bound phone for an unindexed station pickup and closes it on confirmed omission", async () => {

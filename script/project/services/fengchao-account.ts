@@ -1,5 +1,5 @@
 import {
-  clearPlatformLogin, currentPlatformSession, type CabinetCredentials, type PlatformSession,
+  expirePlatformLogin, currentPlatformSession, type CabinetCredentials, type PlatformSession,
 } from "./platform-accounts";
 import { encryptFengchaoChallenge } from "./fengchao-rsa";
 import { jsonObject, PlatformWireError, providerRequest } from "./platform-wire";
@@ -183,7 +183,7 @@ async function cabinetRequest(session: PlatformSession, path: string, body?: Jso
   const payload = jsonObject(await response.text());
   if (!currentPlatformSession("fengchao", session.generation)) throw new PlatformWireError("changed");
   if (response.status === 401 || cleanScalarText(payload?.code) === "401") {
-    clearPlatformLogin("fengchao", session.generation, true);
+    await expirePlatformLogin("fengchao", session.generation);
     throw new PlatformWireError("expired");
   }
   if (!response.ok || !payload) throw new PlatformWireError("unavailable");
@@ -240,7 +240,7 @@ export async function requestCabinetOpening(
   const payload = jsonObject(await response.text().catch(() => ""));
   if (!currentPlatformSession("fengchao", session.generation)) throw new PlatformWireError("changed");
   if (response.status === 401 || cleanScalarText(payload?.code) === "401") {
-    clearPlatformLogin("fengchao", session.generation, true);
+    await expirePlatformLogin("fengchao", session.generation);
     return "expired";
   }
   if (payload && (payload.success === false || (Object.hasOwn(payload, "code") && !success(payload)))) {

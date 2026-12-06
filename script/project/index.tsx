@@ -28,6 +28,12 @@ import {
 } from "./services/projection-viewport";
 import type { AppState, Shipment } from "./models";
 import { HomePage } from "./pages/HomePage";
+import { presentPlatformLogin } from "./pages/PlatformAccountPages";
+import { accountStatus, onPlatformAccountsChanged, PLATFORM_SOURCES } from "./services/platform-accounts";
+import {
+  currentExpiredLogin, expiredPlatformLogins, platformLoginTarget, reconcilePlatformLoginReminders,
+  type PlatformLoginTarget,
+} from "./services/platform-login-reminders";
 import { SettingsPage } from "./pages/SettingsPage";
 import { PickupPage } from "./pages/PickupPage";
 import { prewarmPickupTabAssets } from "./components/PickupTabCard";
@@ -217,6 +223,8 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
   const [projectionView, setProjectionView] = useState<ProjectionViewportView | null>(null);
   const [startup, setStartup] = useState(initialStartup);
   const [platformNotice, setPlatformNotice] = useState<{ text: string } | undefined>(undefined);
+  const [expiredLogins, setExpiredLogins] = useState<PlatformLoginTarget[]>([]);
+  const openingPlatformLogin = useRef(false);
   const [pickupNotice, setPickupNotice] = useState("");
   const [mealCards, setMealCards] = useState(readMealCards);
   const [watchAccessRevision, setWatchAccessRevision] = useState(0);
@@ -339,6 +347,50 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
   useEffect(() => {
     if (hasPickupTab) prewarmPickupTabAssets(pickupCards, pickupPreview);
   }, [hasPickupTab, pickupCards, pickupPreview]);
+
+  function reloadExpiredLogins() {
+    const next = expiredPlatformLogins();
+    setExpiredLogins(previous => previous.length === next.length && previous.every((target, index) =>
+      target.platform === next[index].platform && target.generation === next[index].generation) ? previous : next);
+  }
+
+  async function openExpiredLogin(target: PlatformLoginTarget | undefined) {
+    if (!target || openingPlatformLogin.current) return;
+    openingPlatformLogin.current = true;
+    try {
+      if (!currentExpiredLogin(target)) return;
+      selection.setValue("deliveries");
+      if (await presentPlatformLogin(target.platform)) {
+        await refreshPlatformParcels(applyState, "manual", target.platform);
+      }
+    } catch {
+      setPlatformNotice({ text: "账号操作失败，请稍后重试" });
+    } finally {
+      openingPlatformLogin.current = false;
+      reloadExpiredLogins();
+    }
+  }
+
+  useEffect(() => {
+    reloadExpiredLogins();
+    void reconcilePlatformLoginReminders();
+    void openExpiredLogin(platformLoginTarget(Notification.current?.request.content.userInfo));
+    return onPlatformAccountsChanged(platform => {
+      try {
+        const status = accountStatus(platform);
+        setExpiredLogins(previous => {
+          const existing = previous.find(target => target.platform === platform);
+          const expired = status.state === "expired";
+          if (expired ? existing?.generation === status.generation : !existing) return previous;
+          const next = previous.filter(target => target.platform !== platform);
+          if (expired) next.push({ platform, generation: status.generation });
+          return next.sort((a, b) => PLATFORM_SOURCES.indexOf(a.platform) - PLATFORM_SOURCES.indexOf(b.platform));
+        });
+      } catch {
+        writeDiagnostic("platform.login_reminder.unavailable", { sourceProvider: platform, stage: "status" }, "warning");
+      }
+    });
+  }, []);
 
   function refreshPlatformList(mode: "observe" | "pull") {
     return refreshPlatformParcels(applyState, mode).then((result) => {
@@ -589,6 +641,8 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
       foregroundRefresh.scenePhaseChanged(phase);
       statusAlignment.scenePhaseChanged(phase);
       if (phase === "active") {
+        reloadExpiredLogins();
+        void reconcilePlatformLoginReminders();
         if (launchWorkStarted.current) {
           observePlatformList();
           observeMeals();
@@ -708,6 +762,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
 
   useEffect(() => {
     const unsubscribe = Script.onResume((details) => {
+      void openExpiredLogin(platformLoginTarget(details.notificationInfo?.request.content.userInfo));
       const request = ++resumeGeneration.current;
       void reloadAndRefreshOnResume(details, {
         load: loadAppState,
@@ -872,6 +927,8 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
           onStateChange={applyImmediateState}
           onListPull={() => { refreshPlatformList("pull"); return startCloudRecords("list_pull").international; }}
           platformNotice={platformNotice}
+          expiredLogins={expiredLogins}
+          onOpenExpiredLogin={target => void openExpiredLogin(target)}
           onOpenSettings={() => {
             setSettingsRootRequest(value => value + 1);
             selection.setValue("settings");

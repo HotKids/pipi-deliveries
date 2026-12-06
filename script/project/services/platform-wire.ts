@@ -1,6 +1,6 @@
 import { fetch, type AbortSignal } from "scripting";
 import {
-  accountStatus, clearPlatformLogin, cookieHeader, cookiesForURL, cookieValue, currentPlatformSession,
+  accountStatus, expirePlatformLogin, cookieHeader, cookiesForURL, cookieValue, currentPlatformSession,
   needsPddNickname, onPlatformAccountsChanged, providerCookies, replacePlatformCookies, savePddNickname, trustedPlatformPage,
   type IdentityPlatform, type PlatformCookie, type PlatformSession, type WebPlatform,
 } from "./platform-accounts";
@@ -287,7 +287,7 @@ export async function readCainiao(session: PlatformSession, api: string, params:
       await readCainiao(session, CAINIAO_COUNT, { appName: "GUOGUO" }, signal);
       throw new PlatformWireError("unavailable");
     }
-    clearPlatformLogin("cainiao", generation, true);
+    await expirePlatformLogin("cainiao", generation);
     throw new PlatformWireError("expired");
   }
   replacePlatformCookies("cainiao", generation, before, result.cookies);
@@ -496,12 +496,14 @@ export async function readPdd(session: PlatformSession, path: string, body: Json
   const code = cleanScalarText(result?.error_code);
   const upstreamCode = /^\d{1,8}$/.test(code) ? Number(code) : undefined;
   if (signal?.aborted || !currentPlatformSession("pinduoduo", session.generation)) throw new PlatformWireError("changed");
-  if ([401, 424].includes(response.status) || code === "40001" ||
-    (!result && /<h5response/i.test(raw) && /登录|login|扫码|安全验证|verify/i.test(raw))) {
-    clearPlatformLogin("pinduoduo", session.generation, true);
+  if (response.status >= 500) throw new PlatformWireError("unavailable", response.status, upstreamCode, pddResponseFormat(raw));
+  const h5Message = !result && /<h5response/i.test(raw) ? raw.replace(/<[^>]*>/g, " ").trim() : "";
+  const needsLogin = /未登录|请(?:先|重新|扫码)?登录|登录(?:状态)?已?(?:失效|过期)|(?:not logged in|login required|please log in|session expired)/i.test(h5Message);
+  if (response.status === 401 || code === "40001" || needsLogin) {
+    await expirePlatformLogin("pinduoduo", session.generation);
     throw new PlatformWireError("expired", response.status, upstreamCode, pddResponseFormat(raw));
   }
-  if (code === "54001") {
+  if (code === "54001" || /安全验证|滑动验证|人机验证|captcha|verification|verify/i.test(h5Message)) {
     pddVerifyUntil.set(session.generation, Date.now() + 600_000);
     throw new PlatformWireError("verification", response.status, upstreamCode, pddResponseFormat(raw));
   }

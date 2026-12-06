@@ -2,7 +2,7 @@ import type { AbortSignal } from "scripting";
 import type { Shipment } from "../models";
 import { OperationTimeoutError, pauseWhileActive, waitForRefresh } from "./deadline";
 import {
-  cookieValue, cookiesForURL, currentPlatformSession, clearPlatformLogin, needsJdNickname, replacePlatformCookies, saveJdNickname,
+  cookieValue, cookiesForURL, currentPlatformSession, expirePlatformLogin, needsJdNickname, replacePlatformCookies, saveJdNickname,
   type PlatformSession, type WebPlatform,
 } from "./platform-accounts";
 import {
@@ -904,7 +904,7 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
       const { state, stage, scheme, hostname } = asPlainObject(value);
       if (state === "expired") {
         if (platform === "jingdong") reportStage?.("jd_sync_session", { jdNativeLoad, jdPage: jdDiagnosticPage(scheme, hostname) });
-        clearPlatformLogin(platform, session.generation, true);
+        await expirePlatformLogin(platform, session.generation);
         throw new PlatformWireError("expired");
       }
       if (state === "verification" || state === "unavailable") throw new PlatformWireError(state);
@@ -1185,7 +1185,7 @@ export async function presentPddParcelH5(appURL: string, session: PlatformSessio
     assertCurrent("pinduoduo", session, signal);
     const shown = new URL(web.url ?? "about:blank");
     if (shown.origin === origin && shown.pathname === "/login.html") {
-      clearPlatformLogin("pinduoduo", session.generation, true);
+      await expirePlatformLogin("pinduoduo", session.generation);
       return false;
     }
     if (!loaded || shown.origin !== origin || shown.pathname !== route.pathname ||

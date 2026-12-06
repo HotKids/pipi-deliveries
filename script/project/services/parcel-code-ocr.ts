@@ -8,7 +8,7 @@ export type ParcelLookup = Readonly<{
   capturedAtMs: number;
   pickup?: RecognizedPickup;
 }>;
-type IndependentCode = Omit<StandaloneParcelPickup, "id"> | Omit<ParcelHandoffRecord, "id">;
+type IndependentCode = (Omit<StandaloneParcelPickup, "id"> & { platform: PickupPlatform }) | Omit<ParcelHandoffRecord, "id">;
 
 // Pipi's ExpressPackageDyn and ExpressOcrExtractor define the recognized code and place fields.
 const CODE_PATTERN = /^(?:[A-Z0-9]{3,20}|[A-Z0-9]{1,12}(?:-[A-Z0-9]{1,12})+)$/;

@@ -1,6 +1,6 @@
 import type { AbortSignal } from "scripting";
 import type { Shipment } from "../models";
-import { currentPlatformSession, platformSession, type ExpressPlatform, type PlatformSession } from "./platform-accounts";
+import { currentPlatformSession, platformFieldGeneration, platformSession, type ExpressPlatform, type PlatformSession } from "./platform-accounts";
 import { diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { cainiaoParcelDetails, type PlatformParcel } from "./platform-parcel-data";
 import { capturedJdOrder, deliveryEstimateApplies, displayedPlatformFields, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
@@ -36,7 +36,8 @@ export function needsParcelDetailFields(shipment: Shipment, refreshEstimate = fa
   }
   if (!isCainiaoParcel(shipment) || shipment.identity.productImageURL || shipment.identity.enhancedMode) return false;
   try {
-    const active = platformSession("cainiao")?.generation;
+    const account = platformSession("cainiao");
+    const active = account && platformFieldGeneration(account);
     return Boolean(active && shipment.platformFields?.cainiaoImage?.generation !== active);
   } catch {
     return false;
@@ -112,7 +113,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       }
       if (!eligible()) return;
       const saved = savePlatformParcelData({ observed, owner: session.ownerKey, detailTarget: owner,
-        cainiaoGeneration: platform === "cainiao" ? session.generation : undefined, parcels: [parcel], current: eligible }).state;
+        cainiaoGeneration: platform === "cainiao" ? platformFieldGeneration(session) : undefined, parcels: [parcel], current: eligible }).state;
       settledRead = true;
       if (saved.revision !== observed.revision) changed = true;
       end(saved.revision !== observed.revision ? "committed" : "unchanged");

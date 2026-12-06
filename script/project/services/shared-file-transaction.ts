@@ -4,6 +4,7 @@ import { writeDiagnostic } from "./logger";
 import { sha256Hex } from "./scripting-data";
 
 type SharedData = {
+  platformLoginReminders?: Partial<Record<import("./platform-accounts").ExpressPlatform, string>>;
   refresh?: unknown;
   stateRef?: string;
   previousStateRef?: string;

@@ -4,6 +4,7 @@ import type { CabinetParcel } from "./fengchao-account";
 import { sha256Hex } from "./scripting-data";
 import { asPlainObject, cleanString } from "./value-guards";
 import { writeDiagnostic } from "./logger";
+import { deliverPlatformLoginReminder, removePlatformLoginReminder } from "./platform-login-reminders";
 
 export const PLATFORM_SOURCES = ["cainiao", "jingdong", "pinduoduo", "fengchao"] as const;
 export type ExpressPlatform = typeof PLATFORM_SOURCES[number];
@@ -23,6 +24,7 @@ type AccountBase = Readonly<{
   generation: string;
   label: string;
   syncedAtMs?: number;
+  fieldGeneration?: string;
   cainiaoLabelKind?: "nickname" | "identifier";
   pddLabelKind?: "nickname" | "identifier";
 }>;
@@ -50,6 +52,7 @@ export type PlatformAccount = PlatformSession | AccountBase & Readonly<{
   state: "offline" | "expired";
   ownerKey?: string;
   fengchaoMobile?: string;
+  remindOnExpiry?: boolean;
 }>;
 
 export type AccountStatus = AccountBase & Readonly<{ state: PlatformAccount["state"] }>;
@@ -235,11 +238,15 @@ export function platformSession(platform: ExpressPlatform): PlatformSession | nu
   return account.state === "active" ? account : null;
 }
 
+export function platformFieldGeneration(account: AccountBase): string {
+  return account.fieldGeneration || account.generation;
+}
+
 export function currentPlatformSession(
   platform: ExpressPlatform, expected: string, allowExpired = false,
 ): PlatformSession | null {
   const account = readPlatformAccount(platform);
-  if (account.generation !== expected) return null;
+  if ((allowExpired ? platformFieldGeneration(account) : account.generation) !== expected) return null;
   if (account.state === "active") return account;
   if (allowExpired && account.state === "expired") {
     return { ...account, state: "active", ownerKey: account.ownerKey || "", credentials: { kind: "web", cookies: [] } };
@@ -257,7 +264,7 @@ export function currentPlatformSessionInTurn(
     accountsInTurn.set(platform, account);
     void Promise.resolve().then(forgetSessionsInTurn);
   }
-  if (account.generation !== expected) return null;
+  if ((allowExpired ? platformFieldGeneration(account) : account.generation) !== expected) return null;
   if (account.state === "active") return account;
   if (allowExpired && account.state === "expired") {
     return { ...account, state: "active", ownerKey: account.ownerKey || "", credentials: { kind: "web", cookies: [] } };
@@ -281,30 +288,33 @@ export function savePlatformLogin(
   const confirmedName = pdd ? pddProfileName(nickname) : cleanString(nickname);
   const cainiao = platform === "cainiao" && credentials.kind === "web";
   const ownerKey = sha256Hex(platform + ":" + identifier);
-  const reuseGeneration = cainiao && previous.state === "expired" && previous.ownerKey === ownerKey && previous.generation;
+  const retainedFields = cainiao && previous.state === "expired" && previous.ownerKey === ownerKey
+    ? platformFieldGeneration(previous) : "";
   saveAccount(platform, {
     state: "active",
-    generation: reuseGeneration || UUID.string(),
+    generation: UUID.string(),
+    ...(retainedFields ? { fieldGeneration: retainedFields } : {}),
     ownerKey,
     label: confirmedName || (cainiao ? cainiaoAccountLabel(credentials.cookies) : maskedAccountLabel(platform, identifier)),
     ...(cainiao ? { cainiaoLabelKind: confirmedName ? "nickname" : "identifier" } : {}),
     ...(pdd ? { pddLabelKind: confirmedName ? "nickname" : "identifier" } : {}),
     credentials,
   });
+  if (previous.state === "expired") void removePlatformLoginReminder(platform, previous.generation);
   // D117: one line per sign-in, sign-out or expiry; no account label, cookie or identifier.
   writeDiagnostic("platform.account.changed", { sourceProvider: platform, result: "login" });
   return true;
 }
 
-export function clearPlatformLogin(platform: ExpressPlatform, expected: string, expired = false): boolean {
+function endPlatformLogin(platform: ExpressPlatform, expected: string, expired: boolean): Promise<void> | null {
   const current = readPlatformAccount(platform);
-  if (current.generation !== expected || current.state === "offline") return false;
-  const preserveGeneration = expired && platform === "cainiao";
+  if (current.generation !== expected || current.state === "offline" || (expired && current.state !== "active")) return null;
   const fengchaoMobile = current.state === "active" && current.credentials.kind === "cabinet"
     ? current.credentials.mobile : current.state === "expired" ? current.fengchaoMobile : undefined;
   saveAccount(platform, {
     state: expired ? "expired" : "offline",
-    generation: preserveGeneration ? current.generation : UUID.string(),
+    generation: expired ? current.generation : UUID.string(),
+    ...(expired ? { remindOnExpiry: true, fieldGeneration: current.fieldGeneration } : {}),
     label: expired ? current.label : "",
     ...(expired && "ownerKey" in current && current.ownerKey ? { ownerKey: current.ownerKey } : {}),
     ...(expired && current.cainiaoLabelKind ? { cainiaoLabelKind: current.cainiaoLabelKind } : {}),
@@ -312,7 +322,17 @@ export function clearPlatformLogin(platform: ExpressPlatform, expected: string, 
   });
   writeDiagnostic("platform.account.changed", { sourceProvider: platform, result: expired ? "expired" : "logout" },
     expired ? "warning" : "info");
-  return true;
+  if (expired) return deliverPlatformLoginReminder(platform, expected);
+  if (current.state === "expired") return removePlatformLoginReminder(platform, expected);
+  return Promise.resolve();
+}
+
+export function clearPlatformLogin(platform: ExpressPlatform, expected: string, expired = false): boolean {
+  return endPlatformLogin(platform, expected, expired) !== null;
+}
+
+export async function expirePlatformLogin(platform: ExpressPlatform, expected: string): Promise<void> {
+  await endPlatformLogin(platform, expected, true);
 }
 
 export function saveCainiaoNickname(generation: string, nickname: string): boolean {

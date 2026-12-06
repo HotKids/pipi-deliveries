@@ -36,6 +36,7 @@ import { EXPRESS_TOAST_COPY } from "./express-toast-copy";
 
 const DISCOVERY_INTERVAL = 4 * 3_600_000;
 const PDD_CABINET_LOOKUP_LIMIT = 10;
+const CAINIAO_MANUAL_PAGES = 4;
 const OBSERVED_ROWS_KEY_PREFIX = "pipi.deliveries.platform.observed.v1.";
 const observedRows = new Map<ExpressPlatform, { generation: string; keys: Set<string> }>();
 const regularAttempts = new Map<ExpressPlatform, { generation: string; atMs: number }>();
@@ -79,8 +80,12 @@ type PlatformSyncResult = { added: number; partial: boolean; changed: boolean; p
 type PlatformSyncProgressNote = { stage: string; failedStage?: string; failure?: unknown };
 // A joined caller still learns when a Cainiao round has moved on to its sender appointments.
 type SenderStage = { started: boolean; listeners: Set<() => void> };
+type CainiaoReadProgress = {
+  limit: number; nextPage: number; reading: boolean; stationsRead: boolean; senderRead: boolean;
+};
 const inFlight = new Map<ExpressPlatform, {
   generation: string; task: Promise<PlatformSyncResult>; recheck: boolean; sender: SenderStage;
+  cainiao?: CainiaoReadProgress;
 }>();
 const cainiaoProfileInFlight = new Set<string>();
 
@@ -519,7 +524,8 @@ async function readCainiaoStations(
   const unseenPhonePickup = observed.pickupCodeRecords?.some((row) =>
     row.kind === "pickup" && !row.completedAtMs && row.cainiaoStation?.owner === session.ownerKey &&
     row.cainiaoStation.viaPhone && !(row.cainiaoStation.waybillKey ? baseWaybills.has(row.cainiaoStation.waybillKey) :
-      baseCodes.has(cainiaoStationParcelKey({ waybill: "", code: row.code, name: row.locationName, address: row.address }))));
+      baseCodes.has(cainiaoStationParcelKey({ waybill: "", code: row.code, name: row.locationName,
+        address: row.address, stationArrivedAtMs: row.stationArrivedAtMs }))));
   const needsPhone = !base || base.empty || Boolean(unseenPhonePickup);
   if (!current()) throw new PlatformWireError("changed");
   const user = needsPhone ? await readCainiao(session, CAINIAO_PICKUP_USER, {}).catch(() => undefined) : undefined;
@@ -527,8 +533,15 @@ async function readCainiaoStations(
   if (!current()) throw new PlatformWireError("changed");
   const phone = bound?.mobile ? await readPackages(true, bound.mobile) : undefined;
   const merged = new Map<string, CainiaoStationArrival>();
+  const occurrences = [new Map<string, number>(), new Map<string, number>()];
   for (const parcel of [...(base?.parcels ?? []), ...(phone?.parcels ?? [])]) {
-    const key = (parcel.taken ? "taken:" : "active:") + cainiaoStationParcelKey(parcel);
+    let key = (parcel.taken ? "taken:" : "active:") + cainiaoStationParcelKey(parcel);
+    if (!parcel.waybill) {
+      const counts = occurrences[parcel.viaPhone ? 1 : 0];
+      const index = (counts.get(key) ?? 0) + 1;
+      counts.set(key, index);
+      key = JSON.stringify([key, index]);
+    }
     const previous = merged.get(key);
     merged.set(key, previous ? {
       ...previous,
@@ -548,9 +561,9 @@ async function readCainiaoStations(
 
 async function syncPlatform(
   platform: ExpressPlatform, session: PlatformSession, scope: ReadScope, publish: (state: AppState) => void,
-  before: AppState, visible: readonly Shipment[], onSenderStage?: () => void,
-  note: PlatformSyncProgressNote = { stage: "platform_parcel_sync" },
-  mode: RefreshMode = "observe", cainiaoPageLimit = 1,
+  before: AppState, visible: readonly Shipment[], onSenderStage: () => void,
+  note: PlatformSyncProgressNote,
+  mode: RefreshMode, cainiao?: CainiaoReadProgress,
 ): Promise<PlatformSyncResult> {
   const current = () => projectionSceneActive() && currentPlatformSession(platform, session.generation) != null;
   const now = Date.now();
@@ -562,7 +575,7 @@ async function syncPlatform(
     publish(saved.state);
     return saved;
   };
-  let succeeded = false;
+  let succeeded = Boolean(cainiao?.stationsRead || cainiao?.senderRead);
   let failed = false;
   async function read(stage: string, operation: () => Promise<void>) {
     if (!current()) throw new PlatformWireError("changed");
@@ -580,6 +593,7 @@ async function syncPlatform(
     }
   }
   if (platform === "cainiao") {
+    const progress = cainiao!;
     const readStage = (recipient: boolean) => read(recipient ? "cainiao_recipient" : "cainiao_sender", async () => {
       const stage = recipient ? "cainiao_recipient" : "cainiao_sender";
       const started = Date.now();
@@ -587,16 +601,18 @@ async function syncPlatform(
       let pageFailure: unknown;
       try {
         if (recipient) {
-          let data = await readCainiao(session, CAINIAO_RECIPIENT_LIST, CAINIAO_LIST_PARAMETERS);
-          const recipients = cainiaoRecipientParcels(data, now);
-          for (let page = 1; page < cainiaoPageLimit && cainiaoRecipientPageHasMore(data, page, now); page++) {
+          const recipients: PlatformParcel[] = [];
+          let nextPage = progress.nextPage;
+          while (nextPage && nextPage <= progress.limit) {
             if (!current()) throw new PlatformWireError("changed");
+            const page = nextPage;
             try {
-              data = await readCainiao(session, CAINIAO_RECIPIENT_LIST, { ...CAINIAO_LIST_PARAMETERS, currentPage: page + 1 });
-              if (!cainiaoPackageRows(data)) throw new PlatformWireError("unavailable");
+              const data = await readCainiao(session, CAINIAO_RECIPIENT_LIST, { ...CAINIAO_LIST_PARAMETERS, currentPage: page });
+              if (page > 1 && !cainiaoPackageRows(data)) throw new PlatformWireError("unavailable");
               recipients.push(...cainiaoRecipientParcels(data, now));
+              nextPage = cainiaoRecipientPageHasMore(data, page, now) ? page + 1 : 0;
             } catch (error) {
-              if (!current()) throw error;
+              if (page === 1 || !current()) throw error;
               pageFailure = error;
               failed = true;
               note.failedStage = stage;
@@ -605,16 +621,21 @@ async function syncPlatform(
             }
           }
           commitStarted = Date.now();
-          const stationDispatches = new Set(recipients.filter((parcel) => parcel.stationDispatch).map((parcel) => parcel.waybill));
+          progress.reading = false;
           persist({ parcels: recipients });
-          const observed = readAppStateSnapshot().state;
-          if (!current()) throw new PlatformWireError("changed");
-          const stations = await readCainiaoStations(session, observed, now, current);
-          if (stations.parcels.length || stations.accountComplete || stations.phoneComplete) {
-            persist({ parcels: [], cainiaoStations: {
-              ...stations, parcels: stations.parcels.map((parcel) => stationDispatches.has(parcel.waybill)
-                ? { ...parcel, stationDispatch: true } : parcel),
-            } }, observed);
+          progress.nextPage = nextPage;
+          if (!progress.stationsRead) {
+            const stationDispatches = new Set(recipients.filter((parcel) => parcel.stationDispatch).map((parcel) => parcel.waybill));
+            const observed = readAppStateSnapshot().state;
+            if (!current()) throw new PlatformWireError("changed");
+            const stations = await readCainiaoStations(session, observed, now, current);
+            if (stations.parcels.length || stations.accountComplete || stations.phoneComplete) {
+              persist({ parcels: [], cainiaoStations: {
+                ...stations, parcels: stations.parcels.map((parcel) => stationDispatches.has(parcel.waybill)
+                  ? { ...parcel, stationDispatch: true } : parcel),
+              } }, observed);
+            }
+            progress.stationsRead = true;
           }
         } else {
           const known = (loadState().pickupCodeRecords || []).filter((row): row is ParcelHandoffRecord => row.kind === "handoff" &&
@@ -630,6 +651,7 @@ async function syncPlatform(
             sentHandoffIds: data.sentOrders.map((id) => cainiaoHandoffId(session.ownerKey, id)),
           });
           if (data.incomplete) throw new PlatformWireError("unavailable");
+          progress.senderRead = true;
         }
         if (!notePlatformSync(platform, session.generation, Date.now())) throw new PlatformWireError("changed");
         if (recipient) {
@@ -646,6 +668,7 @@ async function syncPlatform(
           result: pageFailure ? "partial" : "succeeded", ...(pageFailure ? diagnosticErrorDetails(pageFailure) : {}) },
         pageFailure ? "warning" : "info");
       } catch (error) {
+        if (recipient) progress.reading = false;
         writeDiagnostic("platform.cainiao.sync.failed", {
           stage: stage + (commitStarted === undefined ? "_request" : "_commit"),
           durationMs: Date.now() - started,
@@ -655,10 +678,10 @@ async function syncPlatform(
         throw error;
       }
     });
-    if (scope.recipients) await readStage(true);
-    if (scope.regular) {
+    if (scope.recipients && (progress.nextPage || !progress.stationsRead)) await readStage(true);
+    if ((scope.regular || progress.limit === CAINIAO_MANUAL_PAGES) && !progress.senderRead) {
       // The recipient sync time is already published; the same round continues with sender appointments.
-      if (scope.recipients && succeeded) onSenderStage?.();
+      if (scope.recipients && succeeded) onSenderStage();
       await readStage(false);
     }
   } else if (platform === "fengchao") {
@@ -784,25 +807,53 @@ export async function refreshPlatformParcels(
         writeDiagnostic("platform.cainiao.profile", { result: "unavailable" }, "info");
       }).finally(() => cainiaoProfileInFlight.delete(session.generation));
     }
-    const previous = inFlight.get(platform);
-    if (previous?.generation === session.generation) {
-      if (mode === "observe") previous.recheck = true;
-      const task = mode === "manual" ? previous.task : previous.task.then((outcome) => ({ ...outcome, added: 0 }));
-      return [{ platform, task, sender: previous.sender }];
+    const current = inFlight.get(platform);
+    const running = current?.generation === session.generation ? current : undefined;
+    const fullCainiao = platform === "cainiao" && mode === "manual" && !only;
+    if (fullCainiao && running?.cainiao?.reading) {
+      running.cainiao.limit = CAINIAO_MANUAL_PAGES;
     }
-    const { state, visible } = snapshot ??= readSnapshot();
-    const scope = scopeFor(platform, session, visible, mode, state.pickupCodeRecords, state.shipments);
-    if (!scope.recipients && !scope.regular) return [];
+    if (running && (!fullCainiao || running.cainiao?.limit === CAINIAO_MANUAL_PAGES)) {
+      if (mode === "observe") running.recheck = true;
+      const task = mode === "manual" ? running.task : running.task.then((outcome) => ({ ...outcome, added: 0 }));
+      return [{ platform, task, sender: running.sender }];
+    }
+    const initial = snapshot ??= readSnapshot();
+    const plan = (active: PlatformSession, input: typeof initial) =>
+      scopeFor(platform, active, input.visible, mode, input.state.pickupCodeRecords, input.state.shipments);
+    const initialScope = running ? undefined : plan(session, initial);
+    if (initialScope && !initialScope.recipients && !initialScope.regular) return [];
     const userInitiated = mode !== "observe";
     const finish = beginDiagnosticOperation("platform.parcel_sync", {
       sourceProvider: platform, trigger: mode, stage: "platform_parcel_sync",
     });
     const note: PlatformSyncProgressNote = { stage: "platform_parcel_sync" };
     const sender: SenderStage = { started: false, listeners: new Set() };
-    const task = syncPlatform(platform, session, scope, publish, state, visible, () => {
+    const cainiao = platform === "cainiao" ? running?.cainiao ?? {
+      nextPage: 1, limit: 1, reading: true, stationsRead: false, senderRead: false,
+    } : undefined;
+    if (fullCainiao && cainiao) cainiao.limit = CAINIAO_MANUAL_PAGES;
+    const onSenderStage = () => {
       sender.started = true;
       for (const listener of sender.listeners) listener();
-    }, note, mode, mode === "manual" && !only ? 4 : 1).then(result => {
+    };
+    const run = async () => {
+      let input = initial;
+      let active = session;
+      let previous: PlatformSyncResult | undefined;
+      if (running) {
+        // A manual request arriving after the paging loop resumes only the unfinished reads.
+        previous = await running.task.catch(() => undefined);
+        const currentSession = currentPlatformSession(platform, session.generation);
+        if (!currentSession || !projectionSceneActive()) throw new PlatformWireError("changed");
+        active = currentSession;
+        input = readSnapshot();
+      }
+      const result = await syncPlatform(platform, active, initialScope ?? plan(active, input), publish,
+        input.state, input.visible, onSenderStage, note, mode, cainiao);
+      return previous?.changed ? { ...result, changed: true } : result;
+    };
+    const task = run().then(result => {
       // D116: an automatic round of any platform, Cainiao included, writes its end when it changed something or
       // failed in part; an unchanged automatic round closes without a line. A partial round names its failed stage.
       if (userInitiated || result.partial || result.changed || result.added > 0) {
@@ -830,7 +881,7 @@ export async function refreshPlatformParcels(
         writeDiagnostic("platform.sync.unavailable", {}, "warning");
       });
     });
-    inFlight.set(platform, { generation: session.generation, task, recheck: false, sender });
+    inFlight.set(platform, { generation: session.generation, task, recheck: running?.recheck ?? false, sender, cainiao });
     return [{ platform, task, sender }];
   });
   const results = await Promise.allSettled(tasks.map(({ platform, task, sender }) => {

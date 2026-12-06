@@ -25,6 +25,7 @@ export type PlatformParcel = Readonly<{
   carrierCode?: string;
   carrierName?: string;
   stationDispatch?: boolean;
+  stationArrivedAtMs?: number;
   unnumbered?: boolean;
   taken?: boolean;
   takenAtMs?: number;
@@ -504,6 +505,17 @@ export function cainiaoParcelDetails(data: JsonObject, waybill: string, now: num
 
 const CAINIAO_RECIPIENT_UPDATE_TIMES = ["updateTime", "modifyTime", "lastTime", "statusTime", "gmtModified", "createTime"];
 
+function cainiaoArrivalTime(parcel: JsonObject, station: JsonObject, now: number): number | undefined {
+  for (const source of [station, parcel]) {
+    for (const key of ["arriveTime", "arrive_time", "inStationTime", "in_station_time"]) {
+      if (String(source[key] ?? "").includes("预计")) continue;
+      const value = timestamp(source[key]);
+      if (value && value > 0 && value <= now + 5 * 60_000) return value;
+    }
+  }
+  return undefined;
+}
+
 export function cainiaoRecipientParcels(data: JsonObject, now: number): PlatformParcel[] {
   const output: PlatformParcel[] = [];
   for (const pkg of cainiaoPackageRows(data) ?? []) {
@@ -526,11 +538,13 @@ export function cainiaoRecipientParcels(data: JsonObject, now: number): Platform
     const code = candidates.map((value) => platformPickupCode(value, rawWaybill, ...orderIds)).find(Boolean);
     const name = firstCleanScalarText(station, "pointName", "point_name", "stationName", "station_name", "name");
     const address = firstCleanScalarText(station, "address", "stationAddress", "station_address", "pointAddress", "addr");
+    const stationArrivedAtMs = name && code ? cainiaoArrivalTime(pkg, station, now) : undefined;
+    const arrival = stationArrivedAtMs ? { stationArrivedAtMs } : {};
     if (!waybill && (rawWaybill || !code)) continue;
     if (taken) {
       const takenAtMs = firstTime(pkg, ["statusTime", "statusUpdateTime", "status_update_time"]);
       if (takenAtMs && (takenAtMs > now || takenAtMs < now - 14 * DAY)) continue;
-      output.push({ source: "cainiao", waybill, code, name, address, unnumbered: !rawWaybill, taken, takenAtMs });
+      output.push({ source: "cainiao", waybill, code, name, address, unnumbered: !rawWaybill, taken, takenAtMs, ...arrival });
       continue;
     }
     if (cainiaoStationDispatch(statuses)) {
@@ -542,7 +556,7 @@ export function cainiaoRecipientParcels(data: JsonObject, now: number): Platform
     output.push({
       source: "cainiao", waybill, orderIds,
       ...cainiaoParcelFields(pkg, now),
-      code, name, address, unnumbered: !rawWaybill,
+      code, name, address, unnumbered: !rawWaybill, ...arrival,
       carrierCode: firstCleanScalarText(pkg, "cpCode", "cp_code"),
       carrierName: firstCleanScalarText(pkg, "cpName", "cp_name", "companyName"),
     });
@@ -578,9 +592,9 @@ export type CainiaoStationSnapshot = Readonly<{
   phoneComplete: boolean;
 }>;
 
-export function cainiaoStationParcelKey(parcel: Pick<PlatformParcel, "waybill" | "code" | "name" | "address">): string {
+export function cainiaoStationParcelKey(parcel: Pick<PlatformParcel, "waybill" | "code" | "name" | "address" | "stationArrivedAtMs">): string {
   return parcel.waybill ? "waybill:" + parcel.waybill :
-    JSON.stringify([parcel.name || parcel.address || "", parcel.code?.replace(/[\s_-]/g, "").toUpperCase()]);
+    JSON.stringify([parcel.name || parcel.address || "", parcel.code, parcel.stationArrivedAtMs]);
 }
 
 export function cainiaoStationWaybillKey(waybill: string): string {
@@ -635,8 +649,10 @@ export function cainiaoStationArrivals(raw: JsonObject, viaPhone: boolean, now: 
     observed++;
     if (taken || !terminal) {
       const time = taken ? firstTime(row, ["statusTime", "statusUpdateTime", "gmtModified"]) : undefined;
+      const stationArrivedAtMs = name && code ? cainiaoArrivalTime(row, station, now) : undefined;
       parcels.push({
         source: "cainiao", waybill, viaPhone, name, address, code, orderIds,
+        ...(stationArrivedAtMs ? { stationArrivedAtMs } : {}),
         stationDispatch: cainiaoStationDispatch(statuses),
         carrierCode: firstCleanScalarText(row, "cpCode", "cp_code", "partnerCode"),
         carrierName: firstCleanScalarText(row, "cpName", "cp_name", "companyName", "partnerName"),
