@@ -63,7 +63,6 @@ const { rgbLuminance } = await import("../services/status.ts");
 const {
   PARCEL_ACTIVITY_PREVIEW,
   parcelActivityCompactText,
-  parcelPickupShortCode,
   parcelPickupSubtitle,
 } = await import("../services/parcel-pickup.ts");
 const { readMealQRs } = await import("../services/meal/qr.ts");
@@ -978,7 +977,6 @@ test("§3.8: raw brand meal pickup codes across all dark/default/island surfaces
     "pickupCardAppearance",
     "pickupCardPalette",
     "formatCjkSpacing",
-    "parcelPickupShortCode",
     "parcelPickupSubtitle",
     "Script",
     "FileManager",
@@ -1004,7 +1002,6 @@ test("§3.8: raw brand meal pickup codes across all dark/default/island surfaces
     pickupCardAppearance,
     pickupCardPalette,
     formatCjkSpacing,
-    parcelPickupShortCode,
     parcelPickupSubtitle,
     { directory: "/bundle" },
     { isFileSync: () => false },
@@ -1080,7 +1077,7 @@ test("§3.8: raw brand meal pickup codes across all dark/default/island surfaces
 
   // Express codes equal parcelCardPalette's single 3:1-against-card-surface code without extra 4.5:1 brightening
   for (const carrierIcon of ["sf", "jd", "yto", "danniao", "ems", "sto", "yd"] as const) {
-    const expressCard = { ...PARCEL_ACTIVITY_PREVIEW, code: "9-2-3018", carrierIcon };
+    const expressCard = { ...PARCEL_ACTIVITY_PREVIEW, code: "12-3-4567", carrierIcon };
     const accent = parcelCardArtwork(expressCard).accent!;
     assert.ok(accent, `expected accent for ${carrierIcon}`);
     const expectedExpressCode = parcelCardPalette(accent).code;
@@ -1090,18 +1087,19 @@ test("§3.8: raw brand meal pickup codes across all dark/default/island surfaces
     if (carrierIcon === "jd") {
       assert.equal(expectedExpressCode.toLowerCase(), "#df3936", "JD uses OKLCH 3:1 lift #DF3936 without extra 4.5:1 lift");
     }
-    const expressShort = parcelPickupShortCode(expressCard.code);
     const pal = pickupCardPalette(expressCard);
     assert.equal(pal.code, expectedExpressCode, `${carrierIcon} compact Island & Smart Stack code equals parcelCardPalette.code`);
     assert.equal(pickupCardAppearance(pal, undefined).code, expectedExpressCode);
     assert.equal(pickupCardAppearance(pal, "black").code, expectedExpressCode);
 
+    const inApp = renderCard({ data: expressCard, imageRoot: "/art", width: 365 });
+    assert.equal(findCodeTextColor(inApp, expressCard.code), expectedExpressCode, `${carrierIcon} rendered in-app card`);
     const lockTree = renderCard({ data: expressCard, imageRoot: "/art", width: 365, lockScreen: true });
     const smartStackNode = (lockTree.props.background as { content: VNode }).content;
-    assert.equal(findCodeTextColor(lockTree.children[0], expressShort), expectedExpressCode, `${carrierIcon} rendered lockscreen default`);
-    assert.equal(findCodeTextColor(smartStackNode, expressShort), expectedExpressCode, `${carrierIcon} rendered Smart Stack`);
+    assert.equal(findCodeTextColor(lockTree.children[0], expressCard.code), expectedExpressCode, `${carrierIcon} rendered lockscreen default`);
+    assert.equal(findCodeTextColor(smartStackNode, expressCard.code), expectedExpressCode, `${carrierIcon} rendered Smart Stack`);
     const expandedExpress = renderCard({ data: expressCard, imageRoot: "/art", width: 365, expanded: true });
-    assert.equal(findCodeTextColor(expandedExpress, expressShort), expectedExpressCode, `${carrierIcon} rendered expanded Dynamic Island`);
+    assert.equal(findCodeTextColor(expandedExpress, expressCard.code), expectedExpressCode, `${carrierIcon} rendered expanded Dynamic Island`);
 
     const whiteCode = pickupCardAppearance(pal, "white").code;
     if (carrierIcon === "ems" || carrierIcon === "sto" || carrierIcon === "yd") {

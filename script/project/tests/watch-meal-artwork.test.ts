@@ -13,7 +13,7 @@ import {
   pickupCardPalette,
   type ParcelLockScreenStyle,
 } from "../services/parcel-card-appearance";
-import { PARCEL_ACTIVITY_PREVIEW, parcelPickupShortCode, parcelPickupSubtitle, type ParcelActivityContent } from "../services/parcel-pickup";
+import { PARCEL_ACTIVITY_PREVIEW, parcelPickupSubtitle, type ParcelActivityContent } from "../services/parcel-pickup";
 import { formatCjkSpacing } from "../services/cjk-spacing";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -248,7 +248,6 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
     "parcelCardArtwork",
     "pickupCardAppearance",
     "pickupCardPalette",
-    "parcelPickupShortCode",
     "parcelPickupSubtitle",
     "Script",
     "FileManager",
@@ -262,7 +261,6 @@ test("§6.1 I12-8: ParcelLiveActivityCard uses 100×117 -watch.png on Smart Stac
     parcelCardArtwork,
     pickupCardAppearance,
     pickupCardPalette,
-    parcelPickupShortCode,
     parcelPickupSubtitle,
     { directory: "/bundle" },
     { isFileSync: (path: string) => existingFiles.has(path) },
@@ -495,7 +493,6 @@ test("[L-3]: missing -watch.png on disk never aborts prepareArtwork, LiveActivit
     "parcelCardArtwork",
     "pickupCardAppearance",
     "pickupCardPalette",
-    "parcelPickupShortCode",
     "parcelPickupSubtitle",
     "Script",
     "FileManager",
@@ -509,7 +506,6 @@ test("[L-3]: missing -watch.png on disk never aborts prepareArtwork, LiveActivit
     parcelCardArtwork,
     pickupCardAppearance,
     pickupCardPalette,
-    parcelPickupShortCode,
     parcelPickupSubtitle,
     { directory: "/bundle" },
     { isFileSync: (path: string) => copied.has(path) },
@@ -932,7 +928,6 @@ test("Smart Stack renders native Watch artwork and places the divider at the sam
     "pickupCardAppearance",
     "pickupCardPalette",
     "formatCjkSpacing",
-    "parcelPickupShortCode",
     "parcelPickupSubtitle",
     "Script",
     "FileManager",
@@ -958,7 +953,6 @@ test("Smart Stack renders native Watch artwork and places the divider at the sam
     pickupCardAppearance,
     pickupCardPalette,
     formatCjkSpacing,
-    parcelPickupShortCode,
     parcelPickupSubtitle,
     { directory: "/bundle" },
     { isFileSync: (p: string) => existingFiles.has(p) },

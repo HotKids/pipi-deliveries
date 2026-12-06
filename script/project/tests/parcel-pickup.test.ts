@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import type { ParcelHandoffRecord, PickupCodeRecord, Shipment } from "../models";
 import { MEAL_ARTWORK_TOKENS, PICKUP_STICKER_ENTRANCE } from "../components/pickup-card-tokens.generated";
-import { PICKUP_TAB_TITLE, activePickupCards, applyRecognizedPickup, handoffActivityContent, independentPickupContent, mealCompactCode, nextPickupArtwork, PARCEL_ACTIVITY_PREVIEW, parcelActivityCompactText, parcelActivityContent, parcelCardKey, parcelPickupShortCode, parcelPickupSubtitle, pickupDateSections, withPickupArtwork, type ParcelActivityContent } from "../services/parcel-pickup";
+import { PICKUP_TAB_TITLE, activePickupCards, applyRecognizedPickup, handoffActivityContent, independentPickupContent, mealCompactCode, nextPickupArtwork, PARCEL_ACTIVITY_PREVIEW, parcelActivityCompactText, parcelActivityContent, parcelCardKey, parcelPickupSubtitle, pickupDateSections, withPickupArtwork, type ParcelActivityContent } from "../services/parcel-pickup";
 import { PARCEL_LOCK_SCREEN_BOX, liftCodeColorForContrast, parcelCardArtwork, parcelCardPalette, pickupCardAppearance, pickupCardPalette, type ParcelLockScreenStyle } from "../services/parcel-card-appearance";
 import { rgbLuminance } from "../services/status";
 import {
@@ -38,8 +38,6 @@ assert.equal(MEAL_ARTWORK_FRAME_ENDS["aod_static_coffee_common_cold.png"]?.lengt
 assert.equal(MEAL_ARTWORK_FRAME_ENDS["aod_static_coffee_common_cold.png"]?.at(-1), 1749);
 assert.equal(PICKUP_STICKER_ENTRANCE.mealDelay, 367);
 assert.equal(PICKUP_STICKER_ENTRANCE.parcelDelay, 1250);
-assert.equal(parcelPickupShortCode("1-2-3456"), "1-2-3456");
-assert.equal(parcelPickupShortCode("B-12-34567"), "B1234567");
 // The compact Dynamic Island mirrors Pipi's meal capsule, PickupNotificationRenderer.capsule,
 // with the examples of PickupNotificationRendererTest and PickupNotificationPresentationTest.
 assert.equal(mealCompactCode({ brandId: "xingbake", code: "96.笑一个吧" }), "96", "Starbucks shows only the leading number");
@@ -73,9 +71,10 @@ assert.equal(parcelActivityCompactText({ ...starbucksActivity, mealCompactCode: 
 assert.equal(parcelActivityCompactText({ kind: "meal", title: "生椰拿铁", location: "", code: "待取餐",
   mealBrandId: "ruixing" }), "待取餐", "an earlier QR-only Luckin activity keeps 待取餐");
 assert.equal(parcelActivityCompactText(PARCEL_ACTIVITY_PREVIEW), "1-2-3456");
-assert.equal(parcelActivityCompactText({ ...PARCEL_ACTIVITY_PREVIEW, code: "B-12-34567" }), "B1234567");
-assert.equal(parcelActivityCompactText({ ...PARCEL_ACTIVITY_PREVIEW, code: "123456789" }), "待取件");
-assert.equal(parcelActivityCompactText({ ...PARCEL_ACTIVITY_PREVIEW, kind: "handoff", code: "123456789" }), "待寄件");
+assert.equal(parcelActivityCompactText({ ...PARCEL_ACTIVITY_PREVIEW, code: "B-12-34567" }), "B-12-34567");
+assert.equal(parcelActivityCompactText({ ...PARCEL_ACTIVITY_PREVIEW, code: "123456789" }), "123456789");
+assert.equal(parcelActivityCompactText({ ...PARCEL_ACTIVITY_PREVIEW, kind: "handoff", code: "12-3-4567" }), "12-3-4567");
+assert.equal(parcelActivityCompactText({ ...PARCEL_ACTIVITY_PREVIEW, kind: "handoff", code: "" }), "待寄件");
 assert.equal(parcelActivityCompactText({ ...PARCEL_ACTIVITY_PREVIEW, code: "" }), "待取件");
 const previewAddress = { ...PARCEL_ACTIVITY_PREVIEW, address: "示例路 8 号" };
 assert.deepEqual(parcelPickupSubtitle(previewAddress), { text: "旺旺多多驿站", symbol: "house.fill" });
@@ -998,7 +997,7 @@ assert.match(activityEntrySource, /const badgeSize = 27;/,
   "the compact and minimal Dynamic Island badges use the 27pt concentric diameter");
 assert.match(activityEntrySource, /compactLeading=\{<HStack widgetURL=\{url\}>\{glyph\}<\/HStack>\}/,
   "compactLeading opens the deep link without placing widgetURL on the outer LiveActivityUI");
-assert.match(activityEntrySource, /compactTrailing=\{\(\s*<Text font=\{15\} fontWeight="semibold" foregroundStyle=\{compactCodeColor\}\s+lineLimit=\{1\} minScaleFactor=\{0\.75\} widgetURL=\{url\}>\s*\{compactCode\}\s*<\/Text>/,
+assert.match(activityEntrySource, /compactTrailing=\{\(\s*<Text font=\{15\} fontWeight="semibold" foregroundStyle=\{compactCodeColor\}\s+lineLimit=\{1\} allowsTightening=\{!meal\} minScaleFactor=\{meal \? 0\.75 : 0\.4\} widgetURL=\{url\}>\s*\{compactCode\}\s*<\/Text>/,
   "the compact island shows the shared capsule text at standard-width 15pt semibold and carries widgetURL");
 assert.match(activityEntrySource, /minimal=\{<HStack widgetURL=\{url\}>\{glyph\}<\/HStack>\}/,
   "minimal opens the deep link directly");
@@ -1035,8 +1034,8 @@ assert.match(activityCardSource, /overlay=\{lockScreenAction \? \{ alignment: "b
     assert.equal(appSpec.uses44ptWrapper, true, `${label}: in-app card retains 44pt touch target`);
   }
 }
-assert.match(activityCardSource, /const pickupCode = isMeal \? data\.code : parcelPickupShortCode\(data\.code\);/,
-  "the Lock Screen, expanded island and Smart Stack keep the full meal code");
+assert.match(activityCardSource, /const pickupCode = data\.code;/,
+  "the Lock Screen, expanded island and Smart Stack keep the full code");
 assert.match(activityEntrySource, /content=\{<ParcelLiveActivityCard \{\.\.\.cardProps\} width=\{width\} lockScreen lockScreenStyle=\{data\.lockScreenStyle\} \/>\}/);
 assert.match(activityEntrySource, /<LiveActivityUIExpandedCenter>\s*<ParcelLiveActivityCard \{\.\.\.cardProps\} width=\{width\} expanded \/>/,
   "the registered island uses the common Pipi card");

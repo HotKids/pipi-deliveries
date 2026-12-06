@@ -18,7 +18,6 @@ import {
 import {
   PARCEL_ACTIVITY_PREVIEW,
   parcelActivityContent,
-  parcelPickupShortCode,
   parcelPickupSubtitle,
 } from "../services/parcel-pickup.ts";
 import {
@@ -539,7 +538,6 @@ test("2026-12-04 §F (lines 379-383): iOS Pickup tab ParcelLiveActivityCard note
     "pickupCardAppearance",
     "pickupCardPalette",
     "formatCjkSpacing",
-    "parcelPickupShortCode",
     "parcelPickupSubtitle",
     "Script",
     "FileManager",
@@ -565,7 +563,6 @@ test("2026-12-04 §F (lines 379-383): iOS Pickup tab ParcelLiveActivityCard note
     pickupCardAppearance,
     pickupCardPalette,
     formatCjkSpacing,
-    parcelPickupShortCode,
     parcelPickupSubtitle,
     { directory: "/bundle" },
     { isFileSync: () => false },

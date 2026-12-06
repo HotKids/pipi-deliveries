@@ -118,11 +118,6 @@ export function pickupDateSections(
     });
 }
 
-export function parcelPickupShortCode(code: string): string {
-  const value = code.trim();
-  return Array.from(value).length <= 8 ? value : value.replace(/[^\p{L}\p{N}]/gu, "") || value;
-}
-
 /**
  * A meal's text beside the brand mark in the compact Dynamic Island. It mirrors
  * Pipi's status-bar capsule (`PickupNotificationRenderer.capsule` in the Android
@@ -151,7 +146,7 @@ export function mealCompactCode(
  * Pipi's status-bar capsule. A meal uses its saved capsule text; an activity
  * published before that field existed, or with it empty, applies the same rule
  * to its code.
- * Parcels and handoffs keep the eight-character short code.
+ * Parcel pickup and handoff codes use their full text in the Dynamic Island.
  */
 export function parcelActivityCompactText(
   data: Pick<ParcelActivityContent, "kind" | "code" | "title" | "mealBrandId" | "mealCompactCode">,
@@ -163,8 +158,7 @@ export function parcelActivityCompactText(
     const rawCompact = savedCompact || mealCompactCode({ brandId: data.mealBrandId, code, productName: data.title });
     return code ? rawCompact : formatCjkSpacing(rawCompact);
   }
-  const code = parcelPickupShortCode(data.code);
-  return code && Array.from(code).length <= 8 ? code : data.kind === "handoff" ? "待寄件" : "待取件";
+  return data.code.trim() || (data.kind === "handoff" ? "待寄件" : "待取件");
 }
 
 export function parcelPickupSubtitle(card: ParcelActivityContent, location = card.location, showingAddress = false) {

@@ -5,7 +5,7 @@ import {
   type ParcelLockScreenStyle,
 } from "../services/parcel-card-appearance";
 import { formatCjkSpacing } from "../services/cjk-spacing";
-import { parcelPickupShortCode, parcelPickupSubtitle, type ParcelActivityContent } from "../services/parcel-pickup";
+import { parcelPickupSubtitle, type ParcelActivityContent } from "../services/parcel-pickup";
 import { MEAL_ARTWORK_TOKENS } from "./pickup-card-tokens.generated";
 
 // Shared geometry and typography for the Pipi pickup card.
@@ -221,7 +221,7 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
     ? Math.max(0, contentWidth - (card.edge + card.codeGap + capsuleWidth) * scale)
     : "infinity";
   const subtitle = parcelPickupSubtitle(data, locationText, showingAddress);
-  const pickupCode = isMeal ? data.code : parcelPickupShortCode(data.code);
+  const pickupCode = data.code;
   const dividerDots = (width: number, scale: number, color: typeof dotColor = PICKUP_CARD_FOREGROUND.dotColor) => {
     const count = Math.floor((width + card.dotGap) / (card.dotDiameter + card.dotGap));
     const diameter = card.dotDiameter * scale;

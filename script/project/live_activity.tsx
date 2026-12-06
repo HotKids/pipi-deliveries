@@ -105,7 +105,7 @@ function registerParcelActivityOnce(): ParcelActivityBuilder {
           compactLeading={<HStack widgetURL={url}>{glyph}</HStack>}
           compactTrailing={(
             <Text font={15} fontWeight="semibold" foregroundStyle={compactCodeColor}
-              lineLimit={1} minScaleFactor={0.75} widgetURL={url}>
+              lineLimit={1} allowsTightening={!meal} minScaleFactor={meal ? 0.75 : 0.4} widgetURL={url}>
               {compactCode}
             </Text>
           )}
