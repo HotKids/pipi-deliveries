@@ -177,6 +177,7 @@ export type DiagnosticDetails = Partial<RequestTimeoutDetails & WaitTimeoutDetai
   mode?: "manual" | "refresh" | "last_detail";
   upstreamCode?: number;
   valueKind?: string;
+  responseFormat?: "json" | "xml" | "html" | "text" | "empty";
   redirectPresent?: boolean;
   succeeded?: number;
   failed?: number;
@@ -480,6 +481,7 @@ const DETAIL_KEYS = new Set<keyof DiagnosticDetails>([
   "mode",
   "upstreamCode",
   "valueKind",
+  "responseFormat",
   "redirectPresent",
   "succeeded",
   "failed",
@@ -1176,6 +1178,12 @@ function sanitizeDetails(value: DiagnosticDetails, event = ""): DiagnosticDetail
     if (key === "valueKind") {
       if (["missing", "null", "object", "array", "string", "number", "boolean"].includes(rawValue as string)) {
         result.valueKind = rawValue as string;
+      }
+      continue;
+    }
+    if (key === "responseFormat") {
+      if (["json", "xml", "html", "text", "empty"].includes(rawValue as string)) {
+        result.responseFormat = rawValue as DiagnosticDetails["responseFormat"];
       }
       continue;
     }

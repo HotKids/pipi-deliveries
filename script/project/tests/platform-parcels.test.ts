@@ -667,6 +667,46 @@ test("PDD identity uses the provider lifetime and standard Code 128 symbols", ()
   assert.equal(trustedPlatformPage("pinduoduo", "https://mobile.yangkeduo.com.example.invalid/orders.html"), false);
 });
 
+test("PDD identity accepts Pipi's H5 response envelopes and preserves leading zeroes", async (t) => {
+  memory.clear();
+  t.mock.method(Date, "now", () => NOW);
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-account");
+  const session = platformSession("pinduoduo")!;
+  const value = "001234";
+  const expiry = 125_000;
+  const payload = { result: { identification_code: value, expire_mills: expiry } };
+  const replies = [
+    JSON.stringify(payload),
+    `<H5Response><RESULT>${JSON.stringify(payload)}</RESULT></H5Response>`,
+    `<H5Response><DATA_JSON><![CDATA[${JSON.stringify(payload)}]]></DATA_JSON></H5Response>`,
+    `<H5Response><identification_code>${value}</identification_code><expire_mills>${expiry}</expire_mills></H5Response>`,
+  ];
+  const request = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://api.pinduoduo.com/api/express_trackbox/generate_identification_code");
+    assert.equal(init.method, "POST");
+    assert.deepEqual(JSON.parse(String(init.body)), { entry_source: "APP" });
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("referer"), "https://m.pinduoduo.net/mdkd/package?pr_page_from=scheme&tab=ID_CODE");
+    assert.equal(headers.get("accesstoken"), "synthetic-pdd-session");
+    return new Response(replies.shift());
+  });
+  for (let call = 0; call < 4; call++) {
+    assert.deepEqual(await fetchStationIdentity("pinduoduo", session), { value, expiresAtMs: NOW + expiry });
+  }
+  assert.equal(request.mock.callCount(), 4);
+});
+
+test("an H5 sign-in reply to PDD identity still expires that account", async (t) => {
+  memory.clear();
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-account");
+  const session = platformSession("pinduoduo")!;
+  t.mock.method(globalThis, "fetch", async () => new Response(
+    "<H5Response><FAIL>请先登录</FAIL><SERVICE_NAME>synthetic</SERVICE_NAME></H5Response>",
+  ));
+  await assert.rejects(fetchStationIdentity("pinduoduo", session), /expired/);
+  assert.equal(accountStatus("pinduoduo").state, "expired");
+});
+
 test("the Cainiao action requests the Taobao identity with the current account only", async (t) => {
   memory.clear();
   const cookie = { ...sessionCookie, name: "cookie2", domain: ".taobao.com", value: "synthetic-taobao-session" };
@@ -736,6 +776,27 @@ test("a PDD identity rejection records only the HTTP status and numeric provider
     assert.equal(failure?.details.upstreamCode, 54002);
     assert.doesNotMatch(JSON.stringify(failure), /synthetic private response text/);
     assert.equal(accountStatus("pinduoduo").state, "active");
+  } finally {
+    setDiagnosticsEnabled(false);
+  }
+});
+
+test("an HTTP 200 HTML reply to PDD identity logs its format without logging the body", async (t) => {
+  t.mock.method(UUID, "string", randomUUID);
+  memory.clear();
+  setDiagnosticsEnabled(true);
+  clearDiagnostics();
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-account");
+  const session = platformSession("pinduoduo")!;
+  t.mock.method(globalThis, "fetch", async () => new Response(
+    "<html><title>Synthetic private response text</title><p>Example recovery page</p></html>",
+  ));
+  try {
+    await assert.rejects(fetchStationIdentity("pinduoduo", session), /unavailable/);
+    const failure = readDiagnostics().find(entry => entry.event === "platform.identity.completed");
+    assert.equal(failure?.details.httpStatus, 200);
+    assert.equal(failure?.details.responseFormat, "html");
+    assert.doesNotMatch(JSON.stringify(failure), /Synthetic private response text/);
   } finally {
     setDiagnosticsEnabled(false);
   }

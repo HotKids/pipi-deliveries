@@ -7,7 +7,7 @@ import {
 import { sha256Hex, utf8Data } from "./scripting-data";
 import { asPlainObject, cleanScalarText, isPlainObject, type JsonObject } from "./value-guards";
 import { OperationTimeoutError, waitForRefresh } from "./deadline";
-import { beginDiagnosticOperation, diagnosticErrorDetails } from "./logger";
+import { beginDiagnosticOperation, diagnosticErrorDetails, type DiagnosticDetails } from "./logger";
 
 export const IDENTITY_WEB_URL = {
   cainiao: "https://pages-fast.m.taobao.com/wow/z/uniapp/1011717/last-mile-fe/end-collect-platform/identity-code",
@@ -74,7 +74,7 @@ const pddProfileReads = new Set<string>();
 
 export class PlatformWireError extends Error {
   constructor(readonly reason: "expired" | "verification" | "unavailable" | "changed",
-    readonly status?: number, readonly upstreamCode?: number) {
+    readonly status?: number, readonly upstreamCode?: number, readonly responseFormat?: DiagnosticDetails["responseFormat"]) {
     super("Parcel provider " + reason);
     this.name = "PlatformWireError";
   }
@@ -403,6 +403,42 @@ function pddCredentialsFor(cookies: readonly PlatformCookie[], target: string) {
   return [...native, ...extras];
 }
 
+/** Match PddExpressApiClient.parseLooseJson for the provider's H5 envelopes. */
+function pddResponseObject(raw: string): JsonObject | undefined {
+  const text = raw.trim();
+  const plain = jsonObject(text);
+  if (plain || pddResponseFormat(text) === "html") return plain;
+  for (const tag of ["RESULT", "result", "DATA", "data", "DATA_JSON", "body"]) {
+    const opening = `<${tag}>`;
+    const start = text.indexOf(opening);
+    if (start < 0) continue;
+    const contentStart = start + opening.length;
+    const end = text.indexOf(`</${tag}>`, contentStart);
+    if (end <= contentStart) continue;
+    const content = text.slice(contentStart, end).trim().replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, "$1");
+    const parsed = jsonObject(content);
+    if (parsed) return parsed;
+  }
+  const fields = [...text.matchAll(/<([A-Za-z_][\w.-]*)>([^<]+)<\/\1>/g)]
+    .filter(([, key]) => !/^(H5Response|SUCCESS|FAIL|REQUEST_ID|SERVICE_NAME|ERROR_CODE)$/i.test(key));
+  if (fields.length >= 2) {
+    const result = Object.fromEntries(fields.map(([, key, value]) => [key, value.trim()]));
+    return { ...result, result };
+  }
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  return start >= 0 && end > start ? jsonObject(text.slice(start, end + 1)) : undefined;
+}
+
+function pddResponseFormat(raw: string): NonNullable<DiagnosticDetails["responseFormat"]> {
+  const text = raw.trimStart();
+  if (!text) return "empty";
+  if (/^<(?:!doctype\s+html|html|head)\b/i.test(text)) return "html";
+  if (text.startsWith("<")) return "xml";
+  if (text.startsWith("{") || text.startsWith("[")) return "json";
+  return "text";
+}
+
 export async function refreshPddNickname(generation: string): Promise<void> {
   if (pddProfileReads.has(generation)) return;
   pddProfileReads.add(generation);
@@ -426,7 +462,7 @@ export async function refreshPddNickname(generation: string): Promise<void> {
       Cookie: cookieHeader(attached), Referer: PDD_PROFILE_PAGE, "User-Agent": MOBILE_WEB_USER_AGENT,
     }, undefined, 4), deadline);
     if (!response.ok) return;
-    const payload = jsonObject(await waitForRefresh(response.text(), deadline));
+    const payload = pddResponseObject(await waitForRefresh(response.text(), deadline));
     const profile = isPlainObject(payload?.result) ? payload.result : payload;
     if (cleanScalarText(profile?.uid) === cookieValue(login, "pdd_user_id")) {
       savePddNickname(generation, profile?.nickname);
@@ -455,21 +491,21 @@ export async function readPdd(session: PlatformSession, path: string, body: Json
     ...(token ? { AccessToken: token } : {}),
   }, body, 10, signal);
   const raw = await response.text();
-  const result = jsonObject(raw);
+  const result = pddResponseObject(raw);
   const code = cleanScalarText(result?.error_code);
   const upstreamCode = /^\d{1,8}$/.test(code) ? Number(code) : undefined;
   if (signal?.aborted || !currentPlatformSession("pinduoduo", session.generation)) throw new PlatformWireError("changed");
   if ([401, 424].includes(response.status) || code === "40001" ||
     (!result && /<h5response/i.test(raw) && /登录|login|扫码|安全验证|verify/i.test(raw))) {
     clearPlatformLogin("pinduoduo", session.generation, true);
-    throw new PlatformWireError("expired", response.status, upstreamCode);
+    throw new PlatformWireError("expired", response.status, upstreamCode, pddResponseFormat(raw));
   }
   if (code === "54001") {
     pddVerifyUntil.set(session.generation, Date.now() + 600_000);
-    throw new PlatformWireError("verification", response.status, upstreamCode);
+    throw new PlatformWireError("verification", response.status, upstreamCode, pddResponseFormat(raw));
   }
   if (!response.ok || !result || (code && code !== "0" && code !== "1000000")) {
-    throw new PlatformWireError("unavailable", response.status, upstreamCode);
+    throw new PlatformWireError("unavailable", response.status, upstreamCode, pddResponseFormat(raw));
   }
   return result;
 }
@@ -489,7 +525,7 @@ export async function readPddCabinet(session: PlatformSession, waybill: string):
     ...(token ? { AccessToken: token } : {}),
   }, undefined, 6);
   if (!response.ok || !currentPlatformSession("pinduoduo", session.generation)) return undefined;
-  return jsonObject(await response.text());
+  return pddResponseObject(await response.text());
 }
 
 export async function fetchPddBoundPhoneTails(session: PlatformSession, signal?: AbortSignal): Promise<string[]> {
@@ -507,7 +543,7 @@ export async function fetchPddBoundPhoneTails(session: PlatformSession, signal?:
       ...(token ? { AccessToken: token } : {}),
     }, { entry_source: 17 }, 5, signal);
     if (!response.ok) return [];
-    const payload = jsonObject(await response.text());
+    const payload = pddResponseObject(await response.text());
     if (!payload) return [];
     const result = asPlainObject(payload.result ?? payload);
     const lists = [result.new_binding_list, result.binding_list, payload.new_binding_list, payload.binding_list];
@@ -633,7 +669,7 @@ export async function fetchStationIdentity(platform: IdentityPlatform, session: 
     if (signal?.aborted) finish("cancelled", { stage });
     else finish(error instanceof PlatformWireError ? error.reason : "failed", {
       stage, ...diagnosticErrorDetails(error),
-      ...(error instanceof PlatformWireError && error.upstreamCode !== undefined ? { upstreamCode: error.upstreamCode } : {}),
+      ...(error instanceof PlatformWireError ? { upstreamCode: error.upstreamCode, responseFormat: error.responseFormat } : {}),
     }, "warning");
     throw error;
   }
