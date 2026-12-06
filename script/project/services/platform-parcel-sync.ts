@@ -921,10 +921,9 @@ export function platformRefreshMessage(result: PlatformRefreshResult): string {
       failed && `${failed}同步失败，请稍后重试`].filter(Boolean).join(" · ");
   }
   if (!result.succeeded) return "没有可同步的平台账号";
-  if (result.pddOrdersEmpty && !result.added) {
-    return result.succeeded === 1 ? "拼多多暂无可同步快递" : "同步完成 · 拼多多暂无可同步快递";
-  }
-  return result.added ? `已新增 ${result.added} 件快递` : "同步完成";
+  if (result.added) return `已新增 ${result.added} 件快递`;
+  if (result.succeeded === 1 && result.pddOrdersEmpty) return "拼多多暂无可同步快递";
+  return "同步完成";
 }
 
 function cabinetForCard(session: PlatformSession | null, card: ParcelActivityContent) {

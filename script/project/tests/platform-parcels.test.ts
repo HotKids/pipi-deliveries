@@ -1726,6 +1726,12 @@ test("PDD order capture follows later pages and reads the account tracking list 
   }
 });
 
+test("multi-platform sync reports the total even when PDD has no orders", () => {
+  const result = { succeeded: 4, failed: 0, added: 0, issues: [], pddOrdersEmpty: true };
+  assert.equal(platformRefreshMessage(result), "同步完成");
+  assert.equal(platformRefreshMessage({ ...result, added: 2 }), "已新增 2 件快递");
+});
+
 test("PDD only confirms a successful order list and distinguishes the other manual sync outcomes", async (t) => {
   let now = NOW;
   t.mock.method(Date, "now", () => now);
