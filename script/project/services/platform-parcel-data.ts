@@ -14,14 +14,17 @@ export type PlatformParcel = Readonly<{
   source: ExpressPlatform;
   waybill: string;
   orderIds?: readonly string[];
+  jdOrder?: { id: string; generation: string };
   shippingId?: string;
   title?: string;
   estimate?: string;
+  shippedAt?: string;
   code?: string;
   name?: string;
   address?: string;
   carrierCode?: string;
   carrierName?: string;
+  stationDispatch?: boolean;
   unnumbered?: boolean;
   taken?: boolean;
   takenAtMs?: number;
@@ -110,6 +113,10 @@ const CN_RECIPIENT_TERMINAL = /^(?:SIGN|SIGNED|CANCEL|CANCELLED|CANCELED|REJECT|
 const CN_RECIPIENT_TAKEN = /^(?:SIGN|SIGNED|已签收|已取件|已取出)$/i;
 const CHINA_OFFSET = 8 * 3_600_000;
 const DAY = 86_400_000;
+
+function cainiaoStationDispatch(statuses: readonly string[]): boolean {
+  return statuses.some((status) => status === "STA_DELIVERING" || status === "驿站派送中");
+}
 
 function chinaDay(time: number): number {
   return Math.floor((time + CHINA_OFFSET) / DAY) * DAY;
@@ -464,6 +471,12 @@ function firstTime(row: JsonObject, fields: readonly string[]): number | undefin
   return undefined;
 }
 
+export function recentPddDiscovery(parcel: PlatformParcel, now: number): boolean {
+  const shipped = timestamp(parcel.shippedAt) || 0;
+  const latestTrack = Math.max(0, ...(parcel.traces ?? []).map((item) => timestamp(item.time) || 0));
+  return [shipped, latestTrack].some((at) => at > 0 && at <= now && now - at <= 14 * DAY);
+}
+
 function cainiaoParcelFields(parcel: JsonObject, now: number) {
   let dynamic = asPlainObject(parcel.packageDyn);
   if (typeof parcel.packageDyn === "string") {
@@ -519,6 +532,12 @@ export function cainiaoRecipientParcels(data: JsonObject, now: number): Platform
       output.push({ source: "cainiao", waybill, code, name, address, unnumbered: !rawWaybill, taken, takenAtMs });
       continue;
     }
+    if (cainiaoStationDispatch(statuses)) {
+      if (waybill) output.push({
+        source: "cainiao", waybill, ...cainiaoParcelFields(pkg, now), stationDispatch: true,
+      });
+      continue;
+    }
     output.push({
       source: "cainiao", waybill, orderIds,
       ...cainiaoParcelFields(pkg, now),
@@ -528,6 +547,143 @@ export function cainiaoRecipientParcels(data: JsonObject, now: number): Platform
     });
   }
   return output;
+}
+
+const CN_STATION_WAYBILLS = ["waybillNo", "mailNo", "trackingNumber", "waybillCode"];
+const CN_STATION_NAMES = ["stationName", "stationAliasName", "siteName", "pointName"];
+const CN_STATION_ADDRESSES = ["address", "stationAddress", "pointAddress"];
+const CN_STATION_PACKAGE_LISTS = ["packageList", "stationPackageList", "packages", "pkgList",
+  "packageAssembleList", "list", "items"];
+const CN_STATION_INFO = ["stationMessage", "packageStation", "stationInfo", "station", "siteInfo"];
+const CN_STATION_CODES = ["pickupCode", "shelfNo", "gridNo", "cabinetNo", "desensitizedPickupCode"];
+
+export type CainiaoStationArrival = PlatformParcel & Readonly<{
+  source: "cainiao";
+  viaPhone: boolean;
+  stationDispatch: boolean;
+}>;
+
+export type CainiaoStationSnapshot = Readonly<{
+  parcels: readonly CainiaoStationArrival[];
+  accountComplete: boolean;
+  phoneComplete: boolean;
+}>;
+
+export function cainiaoStationParcelKey(parcel: Pick<PlatformParcel, "waybill" | "code" | "name" | "address">): string {
+  return parcel.waybill ? "waybill:" + parcel.waybill :
+    JSON.stringify([parcel.name || parcel.address || "", parcel.code?.replace(/[\s_-]/g, "").toUpperCase()]);
+}
+
+export function cainiaoStationWaybillKey(waybill: string): string {
+  return waybill ? sha256Hex(waybill) : "";
+}
+
+export function cainiaoBoundMobile(raw: JsonObject): { recognized: boolean; mobile: string } {
+  const data = isPlainObject(raw.data) ? raw.data : raw;
+  const embedded = data.__PICK_UP_USER_INFO__;
+  let embeddedValue = embedded;
+  if (typeof embedded === "string") {
+    try { embeddedValue = JSON.parse(embedded); } catch { /* Unrecognized provider data. */ }
+  }
+  for (const fields of [data, data.userInfo, data.model, data.result, embeddedValue]) {
+    const row = asPlainObject(fields);
+    for (const key of ["mobile", "phone", "mobilePhone", "userMobile"]) {
+      const mobile = cleanScalarText(row[key]).normalize("NFKC").replace(/^(?:\+86|86(?=[\s-]))\s*/, "")
+        .replace(/[\s-]/g, "").replace(/^86(?=1[3-9]\d{9}$)/, "");
+      if (/^1[3-9]\d{9}$/.test(mobile)) return { recognized: true, mobile };
+    }
+  }
+  return { recognized: ["mobile", "phone", "userInfo", "userId", "nick"].some((key) => key in data), mobile: "" };
+}
+
+export function cainiaoStationArrivals(raw: JsonObject, viaPhone: boolean, now: number):
+  { parcels: CainiaoStationArrival[]; complete: boolean; empty: boolean } | undefined {
+  const data = isPlainObject(raw.data) ? raw.data : raw;
+  const groups = Array.isArray(data.stationPackageAssembleList) ? data.stationPackageAssembleList : undefined;
+  const declared = cleanScalarText(data.allPkgSize);
+  const total = /^\d+$/.test(declared) ? Number(declared) : undefined;
+  const parcels: CainiaoStationArrival[] = [];
+  let observed = 0;
+
+  function readPackage(row: JsonObject, inheritedName: string, inheritedAddress: string, grouped: boolean) {
+    const station = CN_STATION_INFO.map((key) => row[key]).find(isPlainObject) ?? {};
+    const name = firstCleanScalarText(row, ...CN_STATION_NAMES) ||
+      firstCleanScalarText(station, ...CN_STATION_NAMES) || inheritedName;
+    const address = firstCleanScalarText(row, ...CN_STATION_ADDRESSES) ||
+      firstCleanScalarText(station, ...CN_STATION_ADDRESSES) || inheritedAddress;
+    const rawWaybill = firstCleanScalarText(row, ...CN_STATION_WAYBILLS);
+    const waybill = normalizeWaybill(rawWaybill);
+    const orderIds = [...new Set(ORDER_KEYS.map((key) => cleanScalarText(row[key]))
+      .filter((value) => value && !/^(?:null|0)$/i.test(value) && value !== rawWaybill))];
+    const code = [row, station].flatMap((fields) => CN_STATION_CODES.map((key) => cleanScalarText(fields[key])))
+      .filter((value) => !value.includes("*"))
+      .map((value) => platformPickupCode(value, rawWaybill, ...orderIds)).find(Boolean);
+    if (!grouped && (!waybill || (!code && !name && !address))) return false;
+    const statuses = ["status", "statusDesc", "packageStatus", "pkgStatus"].map((key) => cleanScalarText(row[key]));
+    const taken = statuses.some((status) => CN_RECIPIENT_TAKEN.test(status));
+    const terminal = statuses.some((status) => CN_RECIPIENT_TERMINAL.test(status));
+    if (!terminal && !waybill && !code) return false;
+    observed++;
+    if (taken || !terminal) {
+      const time = taken ? firstTime(row, ["statusTime", "statusUpdateTime", "gmtModified"]) : undefined;
+      parcels.push({
+        source: "cainiao", waybill, viaPhone, name, address, code, orderIds,
+        stationDispatch: cainiaoStationDispatch(statuses),
+        carrierCode: firstCleanScalarText(row, "cpCode", "cp_code", "partnerCode"),
+        carrierName: firstCleanScalarText(row, "cpName", "cp_name", "companyName", "partnerName"),
+        ...(!waybill && !rawWaybill ? { unnumbered: true } : {}),
+        ...(taken ? { taken, takenAtMs: time && time <= now ? time : now } : {}),
+      });
+    }
+    return true;
+  }
+
+  function walk(value: unknown, inheritedName: string, inheritedAddress: string, depth: number) {
+    if (depth > 12) return;
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, inheritedName, inheritedAddress, depth + 1);
+    } else if (isPlainObject(value)) {
+      const station = CN_STATION_INFO.map((key) => value[key]).find(isPlainObject) ?? {};
+      const name = firstCleanScalarText(station, ...CN_STATION_NAMES) ||
+        firstCleanScalarText(value, ...CN_STATION_NAMES) || inheritedName;
+      const address = firstCleanScalarText(station, ...CN_STATION_ADDRESSES) ||
+        firstCleanScalarText(value, ...CN_STATION_ADDRESSES) || inheritedAddress;
+      if (readPackage(value, name, address, false)) return;
+      for (const [key, child] of Object.entries(value)) {
+        if (!CN_STATION_INFO.includes(key)) walk(child, name, address, depth + 1);
+      }
+    }
+  }
+
+  let groupsEmpty = groups !== undefined;
+  for (const value of groups ?? []) {
+    if (!isPlainObject(value)) {
+      groupsEmpty = false;
+      continue;
+    }
+    const station = CN_STATION_INFO.map((key) => value[key]).find(isPlainObject) ?? {};
+    const name = firstCleanScalarText(station, ...CN_STATION_NAMES) || firstCleanScalarText(value, ...CN_STATION_NAMES);
+    const address = firstCleanScalarText(station, ...CN_STATION_ADDRESSES) ||
+      firstCleanScalarText(value, ...CN_STATION_ADDRESSES);
+    const packages = CN_STATION_PACKAGE_LISTS.map((key) => value[key]).find(Array.isArray);
+    if (packages) {
+      if (packages.length) groupsEmpty = false;
+      for (const row of packages) {
+        if (isPlainObject(row)) readPackage(row, name, address, true);
+      }
+    } else {
+      groupsEmpty = false;
+      walk(value, name, address, 0);
+    }
+  }
+  if (!observed && (!groups || !groupsEmpty || (total ?? 0) > 0) &&
+    (groups || total !== undefined || !("packages" in data))) {
+    walk(data, "", "", 0);
+  }
+  if (!observed && ((total ?? 0) > 0 || !(groups ? groupsEmpty : total === 0 && !("packages" in data)))) {
+    return undefined;
+  }
+  return { parcels, complete: (total ?? 0) <= observed, empty: observed === 0 };
 }
 
 const SENDER_ACTIVE = /^(?:WAIT_[A-Z_]+|WAITING_[A-Z_]+|APPOINTED|APPOINTMENT|BOOKED|CREATE|CREATED|INIT|ASSIGNED|DISPATCHED|ACCEPT|ACCEPTED|预约成功|已接单|等待揽收|待快递员上门)$/i;
@@ -632,4 +788,49 @@ export function pddPickupParcels(data: JsonObject): PlatformParcel[] {
       };
     });
   });
+}
+
+const PDD_CABINET_WAYBILLS = ["tracking_number", "trackingNumber", "waybill_no", "waybillNo",
+  "mail_no", "mailNo", "express_no", "expressNo"];
+const PDD_CABINET_NAMES = ["cabinet_name", "cabinetName", "station_name", "stationName", "company_name",
+  "companyName", "point_name", "pointName", "site_name", "siteName", "express_cabinet_name", "name"];
+const PDD_CABINET_ADDRESSES = ["address", "cabinet_address", "cabinetAddress", "station_address", "stationAddress",
+  "point_address", "pointAddress", "pick_address", "pickAddress", "detail_address", "detailAddress", "location", "addr"];
+const PDD_CABINET_CODES = ["pick_code", "pickCode", "pickup_code", "pickupCode", "verify_code", "verifyCode",
+  "fetch_code", "fetchCode", "auth_code", "authCode", "take_code", "takeCode", "shelf_no", "shelfNo", "grid_no", "gridNo"];
+
+export function pddCabinetParcels(data: JsonObject, waybill: string): PlatformParcel[] {
+  if (data.success === false || !["", "0", "1000000"].includes(cleanScalarText(data.error_code))) return [];
+  const parcels: PlatformParcel[] = [];
+  function walk(value: unknown, inheritedName: string, inheritedAddress: string, depth: number) {
+    if (depth > 8) return;
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, inheritedName, inheritedAddress, depth + 1);
+      return;
+    }
+    if (!isPlainObject(value)) return;
+    const rawWaybill = firstCleanScalarText(value, ...PDD_CABINET_WAYBILLS);
+    if (rawWaybill && normalizeWaybill(rawWaybill) !== waybill) return;
+    const ownAddress = firstCleanScalarText(value, ...PDD_CABINET_ADDRESSES);
+    const address = ownAddress || inheritedAddress;
+    const name = PDD_CABINET_NAMES.map((key) => cleanScalarText(value[key]))
+      .find((candidate) => candidate && candidate !== ownAddress) || inheritedName;
+    const children = ["result", "data", "cabinet", "cabinet_info", "cabinetInfo", "express_cabinet",
+      "expressCabinet", "station", "station_info", "combine_list", "combine_track_list", "cabinet_list",
+      "cabinetList", "packages", "package_list", "packageList", "list", "items"]
+      .map((key) => value[key]).filter((item) => Array.isArray(item) || isPlainObject(item));
+    if (children.length) {
+      for (const child of children) walk(child, name, address, depth + 1);
+      return;
+    }
+    const order = pddOrderFor(value) || cleanScalarText(value.orderSn);
+    const code = PDD_CABINET_CODES.map((key) => cleanScalarText(value[key])).filter((value) => !value.includes("*"))
+      .map((value) => platformPickupCode(value, waybill, order)).find(Boolean);
+    if (code || address || name) {
+      parcels.push({ source: "pinduoduo", waybill, code, name, address, orderIds: order ? [order] : [],
+        carrierName: firstCleanScalarText(value, "shipping_name", "shippingName", "company_label") });
+    }
+  }
+  walk(data, "", "", 0);
+  return parcels;
 }

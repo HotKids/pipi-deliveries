@@ -12,16 +12,18 @@ import {
 } from "../services/platform-accounts";
 import { identityCodeFromResponse, fetchStationIdentity, openProviderController, readCainiaoProfileNickname, readCainiaoSenderAppointments,
   retainJdLoginView, stationIdentityDestination } from "../services/platform-wire";
-import { cainiaoHandoffId, cainiaoHandoffs, cainiaoParcelDetails, cainiaoRecipientParcels, displayDeliveryEstimate, parseHandoffWindow,
-  pddParcelAppURL, pddParcelDetailPath, pddPickupParcels } from "../services/platform-parcel-data";
+import { cainiaoHandoffId, cainiaoHandoffs, cainiaoParcelDetails, cainiaoRecipientParcels, cainiaoStationArrivals,
+  displayDeliveryEstimate, parseHandoffWindow, pddParcelAppURL, pddParcelDetailPath, pddPickupParcels,
+  recentPddDiscovery } from "../services/platform-parcel-data";
 import { cabinetParcels, type CabinetParcel } from "../services/fengchao-account";
-import { cloudPddParcelAppURL, displayedPlatformFields, enrichPlatformParcel, hasPddParcelSource, keepPlatformFields, matchPlatformParcel, pddParcelProductImage } from "../services/platform-parcel-merge";
+import { capturedJdOrder, cloudPddParcelAppURL, displayedPlatformFields, enrichPlatformParcel, hasPddParcelSource,
+  keepPlatformFields, matchPlatformParcel, pddParcelProductImage } from "../services/platform-parcel-merge";
 import { parseCloudParcelDetails } from "../services/cloud-parcel-metadata";
 import { cainiaoImageCacheKey, productImageCachePath } from "../services/product-image-cache";
 import { activePickupCards, nextPickupArtwork, parcelActivityContent, shipmentForPickupTarget, withPickupArtwork } from "../services/parcel-pickup";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
 import { clearDiagnostics, readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
-import { fetchJdParcels } from "../services/platform-web-parcels";
+import { fetchJdParcels, fetchPddOrders } from "../services/platform-web-parcels";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
 
 const {
@@ -1326,6 +1328,190 @@ test("PDD waiting pickup sync survives an unavailable order-capture host", async
     globalThis.WebViewController = originalController;
     registerProjectionViewportHost(null);
   }
+});
+
+test("PDD looks up a missing cabinet address only for its own waiting parcel", async (t) => {
+  t.mock.method(Date, "now", () => NOW + 100);
+  memory.clear();
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-cabinet-owner");
+  const session = platformSession("pinduoduo")!;
+  notePlatformSync("pinduoduo", session.generation, Date.now(), { discovery: true });
+  const noMatch = "YT000000008125";
+  const second = shipment();
+  saveState({ ...emptyState(), shipments: [
+    shipment({ pddImport: { ownerKey: session.ownerKey, orderId: order } }),
+    { ...second, identity: { ...second.identity, id: "other-fixture", sourceId: noMatch },
+      timeline: { ...second.timeline, waybill: noMatch } },
+  ] }, NOW);
+  const originalFetch = globalThis.fetch;
+  const cabinetRequests: string[] = [];
+  globalThis.fetch = (async (value: string) => {
+    const url = new URL(value);
+    if (url.pathname === "/api/express_trackbox/station/package") {
+      return new Response(JSON.stringify({ result: { combine_list: [] } }));
+    }
+    cabinetRequests.push(url.pathname.split("/").at(-1) || "");
+    return new Response(JSON.stringify({ result: { cabinetInfo: {
+      cabinetName: "示例自提柜", cabinetAddress: "示例园区", packageList: [
+        { trackingNumber: noMatch, pickCode: "5556" },
+        { trackingNumber: waybill, pickCode: "5555" },
+      ],
+    } } }));
+  }) as typeof fetch;
+  try {
+    const result = await refreshPlatformParcels(() => {}, "pull", "pinduoduo");
+    assert.deepEqual(result.issues, []);
+    assert.deepEqual(cabinetRequests, [waybill]);
+    const synced = loadState().shipments;
+    assert.equal(synced.find((row) => row.identity.sourceId === waybill)?.pickup?.address, "示例园区");
+    assert.equal(synced.find((row) => row.identity.sourceId === waybill)?.pickup?.code, "5555");
+    assert.equal(synced.find((row) => row.identity.sourceId === noMatch)?.pickup, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+    clearPlatformLogin("pinduoduo", session.generation);
+  }
+});
+
+test("PDD order capture follows later pages and reads the account tracking list before it settles", async (t) => {
+  let clock = NOW;
+  t.mock.method(Date, "now", () => clock);
+  memory.clear();
+  const user = { ...sessionCookie, name: "pdd_user_id", value: "420042", domain: ".yangkeduo.com" };
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie, user] }, user.value);
+  const session = platformSession("pinduoduo")!;
+  const originalController = globalThis.WebViewController;
+  const orderEndpoint = "https://mobile.yangkeduo.com/proxy/api/api/aristotle/order_list_v4";
+  const extraBill = "YT000000008126";
+  const trackboxBill = "YT000000008127";
+  let nextPage = false;
+  let trackbox = 0;
+  Object.assign(globalThis, { WebViewController: class {
+    injected = "";
+    context: Record<string, unknown> = {};
+    async setCookie() { return true; }
+    async addUserScript({ source }: { source: string }) { this.injected = source; return "synthetic-orders-hook"; }
+    async loadURL(address: string) {
+      const context = this.context = {
+        Date, URL, location: new URL(address),
+        XMLHttpRequest: class { open() {} send() {} },
+        document: {
+          readyState: "complete", body: { innerText: "", scrollHeight: 500 },
+          querySelectorAll: (selector: string) => selector === "*" || nextPage ? [] : [{
+            innerText: "加载更多",
+            click() {
+              nextPage = true;
+              void (context.fetch as (url: string) => Promise<unknown>)(orderEndpoint);
+            },
+          }],
+        },
+        fetch: async (url: string, init?: { body?: string }) => {
+          const direct = new URL(url).pathname.endsWith("/express_trackbox/list");
+          if (direct) {
+            trackbox++;
+            assert.equal(JSON.parse(init?.body || "{}").count, 20);
+          }
+          const selected = direct ? trackboxBill : nextPage ? extraBill : waybill;
+          return { ok: true, url, clone: () => ({ text: async () => JSON.stringify({
+            result: [{ tracking_number: selected, shipping_time: (NOW - 60_000) / 1000 }],
+          }) }) };
+        },
+      } as Record<string, unknown>;
+      context.window = context;
+      context.top = context;
+      runInNewContext(this.injected, context);
+      await (context.fetch as (url: string, init: object) => Promise<unknown>)(orderEndpoint, {
+        method: "POST", body: JSON.stringify({ anti_content: "synthetic-page-request" }),
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return true;
+    }
+    async evaluateJavaScript(script: string) {
+      clock += 2_500;
+      return runInNewContext("(function(){" + script + "})()", this.context);
+    }
+    dispose() {}
+  } });
+  registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
+  try {
+    const result = await fetchPddOrders(session);
+    assert.equal(nextPage, true);
+    assert.equal(trackbox, 1);
+    assert.deepEqual(new Set(result.map(({ waybill }) => waybill)), new Set([waybill, extraBill, trackboxBill]));
+    assert.ok(result.every((parcel) => recentPddDiscovery(parcel, clock)));
+    assert.equal(recentPddDiscovery({ source: "pinduoduo", waybill }, clock), false);
+    assert.equal(recentPddDiscovery({ source: "pinduoduo", waybill, shippedAt: String((NOW - 16 * 86_400_000) / 1000) }, clock), false);
+  } finally {
+    globalThis.WebViewController = originalController;
+    registerProjectionViewportHost(null);
+    clearPlatformLogin("pinduoduo", session.generation);
+  }
+});
+
+test("JD sync links a known waybill without an order reference to its exact page and reuses the link", async (t) => {
+  t.mock.method(Date, "now", () => NOW + 100);
+  memory.clear();
+  const base = shipment();
+  const jd = { ...base, identity: { ...base.identity, manuallyAdded: false, sourceProvider: "jingdong" },
+    timeline: { ...base.timeline, semantic: "TRANSIT" as const, latestDetail: "运输中" } };
+  saveState({ ...emptyState(), shipments: [jd] }, NOW);
+  const cookies = [
+    { ...sessionCookie, name: "pt_key", value: "synthetic-jd-order-link", domain: ".jd.com" },
+    { ...sessionCookie, name: "pt_pin", value: "synthetic-owner", domain: ".jd.com" },
+  ];
+  savePlatformLogin("jingdong", "", { kind: "web", cookies }, "synthetic-owner", "示例京东");
+  const session = platformSession("jingdong")!;
+  const originalController = globalThis.WebViewController;
+  let detailReads = 0;
+  Object.assign(globalThis, { WebViewController: class {
+    page = "";
+    async setCookie() { return true; }
+    async getAllCookies() { return cookies; }
+    async addUserScript() { return "synthetic-jd-hook"; }
+    async loadURL(url: string) { this.page = url; return true; }
+    async evaluateJavaScript(script: string) {
+      if (!this.page || !script.includes("return")) return true;
+      if (this.page.includes("deal_wuliu")) {
+        detailReads++;
+        return { state: "ok", waybill, title: "", forecast: "预计明天送达" };
+      }
+      return { orders: [{ orderId: order, title: "示例京东商品", state: "已完成" }] };
+    }
+    dispose() {}
+  } });
+  registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
+  try {
+    const synced = await refreshPlatformParcels(() => {}, "pull", "jingdong");
+    assert.deepEqual(synced.issues, []);
+    const [updated] = loadState().shipments;
+    assert.ok(detailReads > 0);
+    assert.equal(updated.platformFields?.title?.text, "示例京东商品");
+    assert.equal(capturedJdOrder(updated, session.generation), order);
+    assert.equal(capturedJdOrder(updated, "other-generation"), "");
+    assert.equal(capturedJdOrder({ ...updated, waybillReuseAtMs: NOW }, session.generation), "");
+  } finally {
+    globalThis.WebViewController = originalController;
+    registerProjectionViewportHost(null);
+    clearPlatformLogin("jingdong", session.generation);
+  }
+});
+
+test("Cainiao station records merge into an indexed parcel without keeping a second pickup card", () => {
+  memory.clear();
+  const owner = "synthetic-station-owner";
+  const data = { allPkgSize: 2, stationPackageAssembleList: [
+    { stationMessage: { stationName: "示例驿站一" }, packageList: [{ waybillNo: waybill, pickupCode: "3-1-0020" }] },
+    { stationMessage: { stationName: "示例驿站二" }, packageList: [{ waybillNo: "YT000000008129", pickupCode: "7-1-0021" }] },
+  ] };
+  const arrivals = cainiaoStationArrivals(data, false, NOW);
+  assert.equal(arrivals?.parcels.length, 2);
+  const before = saveState(emptyState(), NOW);
+  const snapshot = { parcels: arrivals!.parcels, accountComplete: true, phoneComplete: false };
+  const input = { owner, parcels: [], cainiaoStations: snapshot, current: () => true };
+  const added = savePlatformParcelData({ ...input, observed: before }, NOW).state;
+  assert.equal(added.pickupCodeRecords?.length, 2);
+  const indexed = saveState({ ...added, shipments: [shipment()] }, NOW + 1);
+  assert.equal(indexed.shipments[0]?.pickup?.code, "3-1-0020");
+  assert.deepEqual(indexed.pickupCodeRecords?.map(({ code }) => code), ["7-1-0021"]);
 });
 
 test("PDD checks a batch of known orders without decoding the full store per waybill", async (t) => {

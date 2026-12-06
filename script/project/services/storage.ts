@@ -33,8 +33,9 @@ import type {
 import { nextParcelHandoffDeadline, parcelHandoffDeadline } from "./parcel-handoff-expiry";
 import { activePickupCards, applyRecognizedPickup, nextPickupArtwork, parcelCardKey, type ParcelActivityContent } from "./parcel-pickup";
 import type { PickupArtworkChoice } from "../models";
-import { acceptsPddParcelSource, adoptCloudPddParcelSource, applyCloudPddParcels, cloudPddParcelAppURL, deliveryEstimateApplies, displayedPlatformFields, enrichPlatformParcel, keepPlatformFields, matchPlatformParcel, samePlatformTarget, type CloudParcelPddLink, type CloudPddParcel } from "./platform-parcel-merge";
-import type { PlatformParcel } from "./platform-parcel-data";
+import { acceptsPddParcelSource, adoptCloudPddParcelSource, applyCloudPddParcels, cloudPddParcelAppURL, deliveryEstimateApplies, displayedPlatformFields, eligiblePickup, enrichPlatformParcel, keepPlatformFields, matchPlatformParcel, samePlatformTarget, type CloudParcelPddLink, type CloudPddParcel } from "./platform-parcel-merge";
+import { cainiaoStationParcelKey, cainiaoStationWaybillKey, type CainiaoStationArrival,
+  type CainiaoStationSnapshot, type PlatformParcel } from "./platform-parcel-data";
 import type { CabinetParcel } from "./fengchao-account";
 import type { ParcelLookup } from "./parcel-code-ocr";
 import {
@@ -3184,6 +3185,7 @@ export function savePlatformParcelData(input: {
   handoffs?: readonly ParcelHandoffRecord[];
   sentHandoffIds?: readonly string[];
   cabinets?: readonly CabinetParcel[];
+  cainiaoStations?: CainiaoStationSnapshot;
   detailTarget?: Shipment;
   cainiaoGeneration?: string;
   current: () => boolean;
@@ -3199,8 +3201,13 @@ export function savePlatformParcelData(input: {
     let pickupChanged = false;
     const stationKey = (parcel: PlatformParcel) =>
       "cn-station:" + privateHash(JSON.stringify([input.owner, parcel.name || parcel.address || "", parcel.code]));
+    const arrivalId = (parcel: CainiaoStationArrival) => {
+      const legacy = stationKey(parcel);
+      return !parcel.waybill || records.has(legacy) ? legacy :
+        "cn-multistation:" + privateHash(JSON.stringify([input.owner, parcel.waybill, parcel.code]));
+    };
 
-    function addStandalone(parcel: PlatformParcel, id: string) {
+    function addStandalone(parcel: PlatformParcel, id: string, station?: CainiaoStationArrival) {
       if (!parcel.code || (parcel.source !== "cainiao" && parcel.source !== "fengchao")) return;
       const current = records.get(id);
       if (current && (current.kind !== "pickup" || current.completedAtMs)) return;
@@ -3209,6 +3216,11 @@ export function savePlatformParcelData(input: {
         capturedAtMs: current?.capturedAtMs || now,
         locationName: parcel.name || current?.locationName,
         address: parcel.address || current?.address,
+        ...(station ? { cainiaoStation: {
+          owner: input.owner,
+          waybillKey: cainiaoStationWaybillKey(station.waybill) || undefined,
+          viaPhone: station.viaPhone,
+        } } : current?.cainiaoStation ? { cainiaoStation: current.cainiaoStation } : {}),
         ...(current?.note ? { note: current.note } : {}),
         ...(current?.editedAtMs ? { editedAtMs: current.editedAtMs } : {}),
       };
@@ -3224,11 +3236,12 @@ export function savePlatformParcelData(input: {
         name: cabinet.cabinetName, address: cabinet.address,
       }, cabinet,
     ]));
+    const parcels = [...input.parcels, ...(input.cainiaoStations?.parcels ?? [])];
     const candidates: [PlatformParcel, CabinetParcel?][] = [
-      ...input.parcels.map((parcel): [PlatformParcel] => [parcel]), ...parsedCabinets,
+      ...parcels.map((parcel): [PlatformParcel] => [parcel]), ...parsedCabinets,
     ];
     const takenStations = new Set<string>();
-    for (const parcel of input.parcels) {
+    for (const parcel of parcels) {
       if (parcel.source !== "cainiao" || !parcel.taken || input.detailTarget) continue;
       const completedAtMs = parcel.takenAtMs || now;
       if (parcel.unnumbered && parcel.code) {
@@ -3255,8 +3268,12 @@ export function savePlatformParcelData(input: {
         }
       }
     }
+    const stationDispatches = new Set(input.cainiaoStations?.parcels.filter((item) => item.stationDispatch)
+      .map(cainiaoStationParcelKey));
     for (const [parcel, cabinet] of candidates) {
       if (parcel.taken) continue;
+      const station = "viaPhone" in parcel ? parcel as CainiaoStationArrival : undefined;
+      if (station && stationDispatches.has(cainiaoStationParcelKey(station))) continue;
       const target = matchPlatformParcel(visible, parcel, input.owner);
       const expected = matchPlatformParcel(before, parcel, input.owner);
       if (target) {
@@ -3307,11 +3324,25 @@ export function savePlatformParcelData(input: {
           }
         }
         if (next !== latest) updated.set(target.identity.id, { ...next, updatedAtMs: Math.max(now, latest.updatedAtMs + 1) });
+        if (station?.waybill && station.code && next.pickup?.code === station.code && !next.pickup.completedAtMs) {
+          const id = stationKey(station);
+          const legacy = records.get(id);
+          if (legacy?.kind === "pickup" && !legacy.completedAtMs) {
+            records.delete(id);
+            pickupChanged = true;
+          }
+        }
         if (cabinet) cabinetCandidates.push({ id: target.identity.id, separate: false, parcel: cabinet });
         continue;
       }
       if (expected) continue;
-      if (parcel.source === "cainiao" && parcel.unnumbered) {
+      if (station) {
+        if (station.code && ![...state.shipments, ...input.observed.shipments].some((shipment) =>
+          station.waybill && displayWaybill(shipment) === station.waybill)) {
+          const id = arrivalId(station);
+          if (!takenStations.has(id)) addStandalone(station, id, station);
+        }
+      } else if (parcel.source === "cainiao" && parcel.unnumbered) {
         const id = stationKey(parcel);
         if (!takenStations.has(id)) addStandalone(parcel, id);
       } else if (cabinet && ![...state.shipments, ...input.observed.shipments].some((shipment) =>
@@ -3319,6 +3350,23 @@ export function savePlatformParcelData(input: {
         const id = "fc-cabinet:" + privateHash(JSON.stringify([input.owner, cabinet.cabinetCode, cabinet.boxId, cabinet.expressId, cabinet.code]));
         addStandalone(parcel, id);
         cabinetCandidates.push({ id, separate: true, parcel: cabinet });
+      }
+    }
+
+    if (input.cainiaoStations?.accountComplete || input.cainiaoStations?.phoneComplete) {
+      const active = input.cainiaoStations.parcels.filter((item) => !item.taken);
+      const waybills = new Set(active.map((item) => cainiaoStationWaybillKey(item.waybill)));
+      const ids = new Set(active.map(arrivalId));
+      for (const old of input.observed.pickupCodeRecords ?? []) {
+        if (old.kind !== "pickup" || old.completedAtMs || old.cainiaoStation?.owner !== input.owner) continue;
+        const station = old.cainiaoStation;
+        if (!(station.viaPhone ? input.cainiaoStations.phoneComplete : input.cainiaoStations.accountComplete) ||
+          ids.has(old.id) || (station.waybillKey && waybills.has(station.waybillKey))) continue;
+        const saved = records.get(old.id);
+        if (saved?.kind === "pickup" && !saved.completedAtMs && saved.capturedAtMs === old.capturedAtMs) {
+          records.set(old.id, { ...saved, completedAtMs: now });
+          pickupChanged = true;
+        }
       }
     }
 
@@ -3419,6 +3467,48 @@ function settleCarrierHolds(
   return settled;
 }
 
+function absorbCainiaoStationPickups(
+  state: AppState, records: readonly PickupCodeRecord[] | undefined, now: number,
+) {
+  const active = records?.filter((row) => row.kind === "pickup" && row.platform === "cainiao" &&
+    !row.completedAtMs && row.cainiaoStation?.waybillKey);
+  if (!active?.length) return { shipments: state.shipments, records };
+  const visible = new Map<string, Shipment[]>();
+  for (const row of visibleShipments(state, now)) {
+    if (!eligiblePickup(row) || unprojectedAccountOrder(row) || internationalShipment(row)) continue;
+    const waybill = normalizeWaybill(displayWaybill(row));
+    if (!waybill) continue;
+    const key = cainiaoStationWaybillKey(waybill);
+    const same = visible.get(key) ?? [];
+    same.push(row);
+    visible.set(key, same);
+  }
+  const absorbed = new Set<string>();
+  const updated = new Map<string, Shipment>();
+  for (const record of active) {
+    if (record.kind !== "pickup" || !record.cainiaoStation?.waybillKey) continue;
+    const matches = visible.get(record.cainiaoStation.waybillKey);
+    if (matches?.length !== 1) continue;
+    const current = updated.get(matches[0].identity.id) ?? matches[0];
+    if ((current.waybillReuseAtMs ?? 0) > record.capturedAtMs) continue;
+    const pickup = current.pickup;
+    if (pickup && !pickup.completedAtMs && pickup.platform === "cainiao" && pickup.capturedAtMs >= record.capturedAtMs) {
+      absorbed.add(record.id);
+      continue;
+    }
+    const next = enrichPlatformParcel(current, {
+      source: "cainiao", waybill: displayWaybill(current), code: record.code, name: record.locationName, address: record.address,
+    }, record.capturedAtMs);
+    if (next.pickup?.code !== record.code || next.pickup.completedAtMs) continue;
+    absorbed.add(record.id);
+    if (next !== current) updated.set(current.identity.id, { ...next, updatedAtMs: Math.max(now, current.updatedAtMs + 1) });
+  }
+  return {
+    shipments: updated.size ? state.shipments.map((row) => updated.get(row.identity.id) ?? row) : state.shipments,
+    records: absorbed.size ? records?.filter((row) => !absorbed.has(row.id)) : records,
+  };
+}
+
 function saveStateAndPrune(
   candidate: AppState,
   now: number,
@@ -3475,7 +3565,10 @@ function saveStateAndPrune(
   );
   const durableShipments = retainDurableShipments(preRetentionShipments, now);
   const prunedManualIgnores = collectPrunedSignedManualIgnores(preRetentionShipments, durableShipments, now);
-  const retainedShipments = pruneExpiredManualPlaceholders(durableShipments, now);
+  const { shipments: retainedShipments, records: mergedPickupCodes } = absorbCainiaoStationPickups(
+    { ...candidate, shipments: pruneExpiredManualPlaceholders(durableShipments, now) },
+    pickupCodeRecords ?? notificationCommit.pickupCodeRecords ?? previous.pickupCodeRecords, now,
+  );
   // D245 (D237): the rows this commit deleted by retention and the rows kept hidden, recorded after the commit.
   const retentionRemoved = normalizedShipments.length - retainedShipments.length;
   // Counted only while recording is on, so a commit without diagnostics does no extra pass over its rows.
@@ -3493,7 +3586,7 @@ function saveStateAndPrune(
     if (!unsubscribes.some(item => item.id === pending.id)) unsubscribes.push(pending);
   }
   const savedPickupCodes = prunePickupCodeRecords(
-    pickupCodeRecords ?? notificationCommit.pickupCodeRecords ?? previous.pickupCodeRecords,
+    mergedPickupCodes,
     now,
   );
   const artworkUpdate = notificationCommit.pickupArtworkChoice;

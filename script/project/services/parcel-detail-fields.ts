@@ -3,7 +3,7 @@ import type { Shipment } from "../models";
 import { currentPlatformSession, platformSession, type ExpressPlatform, type PlatformSession } from "./platform-accounts";
 import { diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { cainiaoParcelDetails, type PlatformParcel } from "./platform-parcel-data";
-import { deliveryEstimateApplies, displayedPlatformFields, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
+import { capturedJdOrder, deliveryEstimateApplies, displayedPlatformFields, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
 import { fetchJdParcelDetails, fetchPddParcelDetails } from "./platform-web-parcels";
 import { readCainiao } from "./platform-wire";
 import { projectionSceneActive } from "./projection-viewport";
@@ -43,13 +43,13 @@ export function needsParcelDetailFields(shipment: Shipment, refreshEstimate = fa
   }
 }
 
-function jdOrderFor(owner: Shipment, shipments: readonly Shipment[]): string {
+function jdOrderFor(owner: Shipment, shipments: readonly Shipment[], generation: string | undefined): string {
   const candidates = [owner, ...attachedProjectedOrders(shipments, owner)]
     .filter((row) => row.identity.accountOrder && row.identity.sourceProvider?.toLowerCase() === "jingdong")
     .map(({ identity }) => identity.orderId || identity.sourceId)
     .filter((id) => /^\d{8,32}$/.test(id));
   const orders = [...new Set(candidates)];
-  return orders.length === 1 ? orders[0] : "";
+  return orders.length === 1 ? orders[0] : orders.length ? "" : capturedJdOrder(owner, generation);
 }
 
 export async function refreshParcelDetailFields(expected: Shipment, active: () => boolean,
@@ -71,8 +71,9 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
   const pdd = owner.pddImport;
   const cainiao = !pdd && (nativeSource === "cainiao" || nativeSource === "taobao") ? platformSession("cainiao") : null;
   const pddSession = pdd?.orderId && /^[1-9][0-9]{0,19}$/.test(pdd.shippingId || "") ? platformSession("pinduoduo") : null;
-  const jdOrder = jdOrderFor(owner, observed.shipments);
-  const jd = jdOrder ? platformSession("jingdong") : null;
+  const jdAccount = platformSession("jingdong");
+  const jdOrder = jdOrderFor(owner, observed.shipments, jdAccount?.generation);
+  const jd = jdOrder ? jdAccount : null;
   if (!cainiao && !(pddSession && pddSession.ownerKey === pdd?.ownerKey) && !jd) return undefined;
   const sessionKey = [cainiao?.generation, pddSession?.generation, jd?.generation].filter(Boolean).join("|");
   // Cainiao keeps the existing image-selector lease across successful captures; include session generations
@@ -89,7 +90,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       const state = readState();
       const row = ownerIn(state);
       if (!row || !needsParcelDetailFields(row, true)) return false;
-      return platform === "jingdong" ? jdOrderFor(row, state.shipments) === jdOrder :
+      return platform === "jingdong" ? jdOrderFor(row, state.shipments, session.generation) === jdOrder :
         platform === "pinduoduo" ? JSON.stringify(row.pddImport) === JSON.stringify(pdd) :
           !row.pddImport && row.identity.sourceProvider?.trim().toLowerCase() === nativeSource;
     };

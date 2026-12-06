@@ -55,6 +55,20 @@ function sameFields(shipment: Shipment, fields: ParcelPlatformFields): boolean {
   return fields.waybillGeneration === (shipment.waybillReuseAtMs ?? 0) && fields.waybill === bill;
 }
 
+export function capturedJdOrder(shipment: Shipment, generation: string | undefined): string {
+  const fields = shipment.platformFields;
+  return generation && fields?.jdOrder?.generation === generation && sameFields(shipment, fields)
+    ? fields.jdOrder.id : "";
+}
+
+export function mayDiscoverJdOrder(shipment: Shipment, now: number): boolean {
+  if (shipment.identity.manuallyAdded || shipment.identity.sender || shipment.forcedCompletedAtMs ||
+      shipment.identity.sourceProvider?.toLowerCase() !== "jingdong" || unprojectedAccountOrder(shipment) ||
+      !normalizeWaybill(displayWaybill(shipment))) return false;
+  const fields = displayedPlatformFields(shipment, now);
+  return !fields.title || (deliveryEstimateApplies(shipment) && !fields.estimate);
+}
+
 function pddProductAssociation(shipment: Shipment): string {
   const parcel = shipment.pddImport;
   return parcel?.orderId && parcel.shippingId ? JSON.stringify([parcel.ownerKey, parcel.orderId, parcel.shippingId]) : "";
@@ -513,7 +527,10 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
   const association = pddURL ? pddProductAssociation(next) : "";
   const pddImage = association && parcel.waybill === waybill && parcel.shippingId === next.pddImport?.shippingId &&
     !pddParcelProductImage(next) ? { url: pddURL, association } : undefined;
-  if (parcel.source !== "fengchao" && (parcel.title || parcel.estimate || cainiaoImage || pddImage)) {
+  const jdOrder = parcel.source === "jingdong" && waybill && parcel.waybill === waybill &&
+    !next.identity.manuallyAdded && next.identity.sourceProvider?.toLowerCase() === "jingdong" &&
+    /^\d{8,32}$/.test(parcel.jdOrder?.id || "") ? parcel.jdOrder : undefined;
+  if (parcel.source !== "fengchao" && (parcel.title || parcel.estimate || cainiaoImage || pddImage || jdOrder)) {
     const fields = next.platformFields && (sameFields(next, next.platformFields) || next !== shipment)
       ? next.platformFields : undefined;
     const prefer = (source: string) => source === parcel.source || parcel.source === "cainiao";
@@ -526,6 +543,7 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
       } : fields?.estimate;
     const image = cainiaoImage || fields?.cainiaoImage;
     const platformFields = { ...fields, waybill, waybillGeneration, title, estimate,
+      ...(jdOrder ? { jdOrder } : {}),
       ...(image ? { cainiaoImage: image } : {}), ...(pddImage ? { pddImage } : {}) };
     if (JSON.stringify(platformFields) !== JSON.stringify(fields) || waybill !== fields?.waybill) {
       next = { ...next, platformFields };

@@ -206,6 +206,7 @@ export type ParcelPlatformFields = Readonly<{
   cloudProductName?: string;
   cloudProductNameObservedAtMs?: number;
   title?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo" };
+  jdOrder?: { id: string; generation: string };
   cainiaoImage?: { url: string; generation: string };
   pddImage?: { url: string; association: string };
   estimate?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo" | "lastscanned"; capturedAtMs: number };
@@ -261,6 +262,7 @@ export type StandaloneParcelPickup = Readonly<{
   capturedAtMs: number;
   locationName?: string;
   address?: string;
+  cainiaoStation?: Readonly<{ owner: string; waybillKey?: string; viaPhone: boolean }>;
   completedAtMs?: number;
   note?: string;
   editedAtMs?: number;

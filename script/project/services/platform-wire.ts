@@ -39,6 +39,8 @@ export async function stationIdentityDestination(
 }
 
 export const CAINIAO_RECIPIENT_LIST = "mtop.cainiao.lpc.packageservice.queryPdsPackageDataList";
+export const CAINIAO_STATION_PACKAGES = "mtop.cainiao.pickup.search.queryMultiStationPackages";
+export const CAINIAO_PICKUP_USER = "mtop.com.cainiao.pickup.user.get";
 const CAINIAO_COUNT = "mtop.cainiao.lpc.packageservice.user.package.count.query";
 const TAOBAO_PROFILE = "mtop.taobao.reborn.mclaren.h5";
 const TAOBAO_PROFILE_PAGE = "https://main.m.taobao.com/mytaobao/index.html";
@@ -274,7 +276,9 @@ export async function readCainiao(session: PlatformSession, api: string, params:
   const result = await mtop(api, params, before, current, signal);
   if (signal?.aborted || !currentPlatformSession("cainiao", generation)) throw new PlatformWireError("changed");
   if (/SESSION_EXPIRED|USER_NOT_LOGIN|NOT_LOGIN|NEED_LOGIN/.test(result.ret)) {
-    if (api === CAINIAO_OUTBOUND_CODE) throw new PlatformWireError("unavailable");
+    if (api === CAINIAO_OUTBOUND_CODE || api === CAINIAO_STATION_PACKAGES || api === CAINIAO_PICKUP_USER) {
+      throw new PlatformWireError("unavailable");
+    }
     if (isCainiaoSenderApi(api)) {
       await readCainiao(session, CAINIAO_COUNT, { appName: "GUOGUO" }, signal);
       throw new PlatformWireError("unavailable");
@@ -428,6 +432,24 @@ export async function readPdd(session: PlatformSession, path: string, body: Json
     throw new PlatformWireError("unavailable");
   }
   return result;
+}
+
+export async function readPddCabinet(session: PlatformSession, waybill: string): Promise<JsonObject | undefined> {
+  const active = currentPlatformSession("pinduoduo", session.generation);
+  if (active?.credentials.kind !== "web" || !/^[A-Z0-9]{6,64}$/.test(waybill) ||
+    (pddVerifyUntil.get(session.generation) ?? 0) > Date.now()) return undefined;
+  const endpoint = new URL("/proxy/api/api/express/cabinet/" + encodeURIComponent(waybill), "https://mobile.yangkeduo.com");
+  const attached = cookiesForURL(active.credentials.cookies, endpoint.href);
+  const user = cookieValue(attached, "pdd_user_id");
+  const token = cookieValue(attached, "PDDAccessToken");
+  const address = endpoint.href + (user ? "?pdduid=" + encodeURIComponent(user) : "");
+  const response = await providerRequest(address, {
+    Cookie: cookieHeader(attached), Referer: "https://mobile.yangkeduo.com/orders.html",
+    "User-Agent": MOBILE_WEB_USER_AGENT, Accept: "application/json",
+    ...(token ? { AccessToken: token } : {}),
+  }, undefined, 6);
+  if (!response.ok || !currentPlatformSession("pinduoduo", session.generation)) return undefined;
+  return jsonObject(await response.text());
 }
 
 export async function fetchPddBoundPhoneTails(session: PlatformSession, signal?: AbortSignal): Promise<string[]> {

@@ -2,14 +2,14 @@ import type { AbortSignal } from "scripting";
 import type { Shipment } from "../models";
 import { OperationTimeoutError, pauseWhileActive, waitForRefresh } from "./deadline";
 import {
-  currentPlatformSession, clearPlatformLogin, needsJdNickname, replacePlatformCookies, saveJdNickname,
+  cookieValue, cookiesForURL, currentPlatformSession, clearPlatformLogin, needsJdNickname, replacePlatformCookies, saveJdNickname,
   type PlatformSession, type WebPlatform,
 } from "./platform-accounts";
 import {
   deliveryForecast, jsForecastMatchesFunction, normalizeParcelDeliveryEstimate, objectList, pddParcelDetailPath, productTitle, uniqueDeliveryForecast,
   type PddTrace, type PlatformParcel,
 } from "./platform-parcel-data";
-import { deliveryEstimateApplies, displayedPlatformFields } from "./platform-parcel-merge";
+import { capturedJdOrder, deliveryEstimateApplies, displayedPlatformFields, mayDiscoverJdOrder } from "./platform-parcel-merge";
 import {
   JD_ORDERS_PAGE, JD_ORDER_LIST_URL, jdLoginProof, jdSyncView, openProviderController, PlatformWireError, verifiedJdCookies,
 } from "./platform-wire";
@@ -403,12 +403,15 @@ function jdParcelURL(order: string, skuId?: unknown, shopId?: unknown): string {
 const PDD_WAYBILL_FIELDS = ["tracking_number", "trackingNumber", "tracking_no", "mailNo", "mail_no",
   "express_no", "expressNo", "logistics_no", "waybillNo", "waybill_no", "delivery_no"];
 const PDD_ORDER_FIELDS = ["order_sn", "orderSn", "order_id", "orderId", "mall_order_sn"];
-const CAPTURE_PDD_ORDERS = `(() => {
+const capturePddOrders = (accountId: string) => `(() => {
   if (window !== window.top || location.origin !== 'https://mobile.yangkeduo.com') return;
+  const account = ${JSON.stringify(accountId)};
   const waybillKeys = ${JSON.stringify(PDD_WAYBILL_FIELDS)};
   const orderKeys = ${JSON.stringify(PDD_ORDER_FIELDS)};
-  const paths = new Set(['/proxy/api/api/aristotle/order_list_v3','/proxy/api/api/aristotle/order_list_v4','/proxy/api/api/express_trackbox/list']);
-  const output = window.__pipiDeliveriesPddOrders = [];
+  const orderPaths = new Set(['/proxy/api/api/aristotle/order_list_v3','/proxy/api/api/aristotle/order_list_v4']);
+  const trackboxPath = '/proxy/api/api/express_trackbox/list';
+  const paths = new Set([...orderPaths, trackboxPath]);
+  const output = [];
   const field = (object, keys) => {
     for (const key of keys) {
       const value = object?.[key];
@@ -420,6 +423,9 @@ const CAPTURE_PDD_ORDERS = `(() => {
     return '';
   };
   let bytes = 0;
+  let responseCount = 0, rounds = 0, idle = 0, previousCount = 0, nextAdvance = 0;
+  let anti = '', probe = 'idle', active = true;
+  const openedTabs = new Set();
   function shippingId(row, waybill) {
     if (typeof row.jump_url === 'string') {
       const jump = new URL(row.jump_url, location.href);
@@ -518,7 +524,9 @@ const CAPTURE_PDD_ORDERS = `(() => {
         id = inheritedShipping;
       }
       const traces = extractTraces(value);
-      output.push({ waybill, orderId: order, shippingId: id, title, forecast: typeof value.timeForecast === 'string' ? value.timeForecast.slice(0, 100) : '', ...(traces ? { traces } : {}) });
+      const forecast = field(value, ['timeForecast', 'time_forecast']).slice(0, 120);
+      const shippedAt = field(value, ['shipping_time']);
+      output.push({ waybill, orderId: order, shippingId: id, title, forecast, shippedAt, ...(traces ? { traces } : {}) });
     }
     Object.values(value).forEach(child => scan(child, order, inheritedShipping, inheritedWaybill, depth + 1));
   }
@@ -527,25 +535,99 @@ const CAPTURE_PDD_ORDERS = `(() => {
     return url.origin === location.origin && paths.has(url.pathname) && !url.username && !url.password;
   }
   function keep(address, text) {
-    if (!approved(address) || typeof text !== 'string' || bytes + text.length > 2097152) return;
+    if (!active || !approved(address) || typeof text !== 'string' || bytes + text.length > 2097152 || responseCount >= 24) return;
     try {
       const value = JSON.parse(text);
       const code = String(value.error_code ?? '');
       if (value.success === false || !['', '0', '1000000'].includes(code)) return;
       bytes += text.length;
       scan(value, '', '', '', 0);
-      window.__pipiDeliveriesPddSuccess = true;
+      responseCount++;
     } catch (_) {}
   }
+  function noteRequest(address, method, body) {
+    if (!active || !account || probe !== 'idle' || String(method).toUpperCase() !== 'POST' ||
+      typeof body !== 'string' || body.length > 2097152) return;
+    try {
+      const url = new URL(address, location.href);
+      if (!approved(address) || !orderPaths.has(url.pathname)) return;
+      const data = JSON.parse(body);
+      const token = data.anti_content ?? data.antiContent;
+      if (typeof token === 'string' && token.trim()) anti = token;
+    } catch (_) {}
+  }
+  function advance() {
+    window.scrollTo?.(0, document.body?.scrollHeight || 0);
+    for (const node of document.querySelectorAll('*')) {
+      if (node.scrollHeight > node.clientHeight + 80) node.scrollTop = node.scrollHeight;
+    }
+    const labels = ['加载更多', '查看更多', '查看全部', '待取件', '待收货'];
+    const hits = [];
+    for (const node of document.querySelectorAll('div,span,button,a,li')) {
+      const text = (node.innerText || '').trim();
+      const index = labels.findIndex((label) => text.includes(label));
+      if (index >= 0) hits.push({ node, label: labels[index], exact: text === labels[index], tab: index >= 3 });
+    }
+    for (let pass = 0; pass < 4; pass++) {
+      for (let i = 0; i < hits.length; i++) {
+        const hit = hits[i];
+        if (hit.exact !== (pass < 2) || hit.tab !== (pass % 2 === 1) || (hit.tab && openedTabs.has(hit.label)) ||
+          (hits[i + 1] && hit.node.contains(hits[i + 1].node))) continue;
+        hit.node.scrollIntoView?.();
+        hit.node.click();
+        if (hit.tab) openedTabs.add(hit.label);
+        return;
+      }
+    }
+  }
   const fetchPage = window.fetch;
+  window.__pipiDeliveriesPddRead = () => {
+    if (!active) return null;
+    if (anti && probe === 'idle') {
+      const token = anti;
+      anti = '';
+      probe = 'running';
+      const address = location.origin + trackboxPath + '?pdduid=' + encodeURIComponent(account);
+      Promise.resolve().then(() => fetchPage.call(window, address, {
+        method: 'POST', credentials: 'include', redirect: 'error',
+        headers: { 'Content-Type': 'application/json;charset=UTF-8', 'anti-content': token },
+        body: JSON.stringify({ offset: 0, count: 20, status_type: 0, query_type: 0, entry_source: null, anti_content: token }),
+      })).then(async (response) => {
+        if (response.ok && approved(response.url)) keep(response.url, await response.clone().text());
+      }).catch(() => {}).finally(() => { probe = 'done'; });
+    }
+    const now = Date.now();
+    if (document.readyState !== 'loading' && rounds < 10 && idle < 3 && now >= nextAdvance) {
+      if (rounds) idle = responseCount === previousCount ? idle + 1 : 0;
+      if (idle < 3) {
+        rounds++;
+        previousCount = responseCount;
+        nextAdvance = now + 2500;
+        advance();
+      }
+    }
+    const settled = (idle >= 3 || (rounds >= 10 && now >= nextAdvance)) && probe !== 'running';
+    if (settled && responseCount) return output;
+    return responseCount ? { state: 'pending', orders: output } : null;
+  };
+  window.addEventListener?.('pagehide', () => { active = false; anti = ''; }, { once: true });
   window.fetch = function (...args) {
+    const [input, init] = args;
+    const requestUrl = typeof input === 'string' ? input : input?.url;
+    noteRequest(requestUrl, init?.method || input?.method, init?.body);
     return fetchPage.apply(this, args).then(response => {
       if (response.ok && approved(response.url)) response.clone().text().then(text => keep(response.url, text)).catch(() => {});
       return response;
     });
   };
+  const open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, address, ...args) {
+    this.__pipiPddRequest = [address, method];
+    return open.call(this, method, address, ...args);
+  };
   const send = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function (...args) {
+    if (this.__pipiPddRequest) noteRequest(...this.__pipiPddRequest, args[0]);
     this.addEventListener('load', () => {
       if (this.status >= 200 && this.status < 300 && approved(this.responseURL) &&
         (this.responseType === '' || this.responseType === 'text')) keep(this.responseURL, this.responseText);
@@ -563,6 +645,7 @@ function assertCurrent(platform: WebPlatform, session: PlatformSession, signal?:
 
 const JD_ESTIMATE_ORDER_COOLDOWN_MS = 10 * 60_000;
 const JD_ESTIMATE_READS_PER_ROUND_CAP = 4;
+const JD_MANUAL_DISCOVERY_LIMIT = 16;
 const JD_FORECAST_SETTLE_MAX_POLLS = 3;
 const JD_FORECAST_SETTLE_MAX_MS = 1_200;
 const jdOrderEstimateAttempts = new Map<string, { generation: string; atMs: number }>();
@@ -746,7 +829,7 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
   keepPartial?: (value: unknown) => boolean, signal?: AbortSignal,
   settlePartial?: (value: unknown) => boolean): Promise<unknown> {
   assertCurrent(platform, session, signal);
-  const pageDeadline = Math.min(deadline, Date.now() + 12_000);
+  const pageDeadline = platform === "pinduoduo" && url === PDD_ORDERS ? deadline : Math.min(deadline, Date.now() + 12_000);
   let jdNativeLoad: NonNullable<DiagnosticDetails["jdNativeLoad"]> = "pending";
   const loadRejected = () => jdNativeLoad === "returned_false" || jdNativeLoad === "rejected";
   let committedDocument = false;
@@ -848,6 +931,8 @@ export async function fetchJdParcels(
         if (id && !jdOrders.has(id)) jdOrders.set(id, shipment);
       }
     }
+    const captured = capturedJdOrder(shipment, session.generation);
+    if (captured && !jdOrders.has(captured)) jdOrders.set(captured, shipment);
   }
   const waiting = new Set(shipments.filter((shipment) => shipmentPresentationStatus(shipment).semantic === "WAITING_PICKUP")
     .map((shipment) => normalizeWaybill(displayWaybill(shipment))).filter(Boolean));
@@ -889,6 +974,17 @@ export async function fetchJdParcels(
       const listEstimate = normalizeParcelDeliveryEstimate(row.forecast, now);
       return /^\d{8,32}$/.test(order) ? [{ row, order, associated: jdOrders.get(order), title: productTitle(row.title), listEstimate }] : [];
     });
+    const discoveryLimit = options?.bypassEstimateCooldown ? JD_MANUAL_DISCOVERY_LIMIT : JD_ESTIMATE_READS_PER_ROUND_CAP;
+    const associatedRows = new Set(jdOrders.values());
+    const discoveryTargets = new Map<string, Shipment>();
+    const ambiguous = new Set<string>();
+    for (const shipment of shipments) {
+      if (associatedRows.has(shipment) || !mayDiscoverJdOrder(shipment, now)) continue;
+      const waybill = normalizeWaybill(displayWaybill(shipment));
+      if (discoveryTargets.has(waybill)) ambiguous.add(waybill);
+      discoveryTargets.set(waybill, shipment);
+    }
+    for (const waybill of ambiguous) discoveryTargets.delete(waybill);
     const orderFields = orders.flatMap(({ order, associated, title, listEstimate }) => associated ? [{
         source: "jingdong", waybill: "", orderIds: [order], title, estimate: listEstimate,
     } as const] : []);
@@ -920,6 +1016,7 @@ export async function fetchJdParcels(
     }
     const parcels: PlatformParcel[] = [];
     let estimateDetailReads = 0;
+    let discoveryReads = 0;
     for (const { row, order, associated, title } of orders) {
       if (Date.now() >= deadline) break;
       const activeState = /待收货|待取件|等待收货|配送中|派送中|运输中/.test(cleanScalarText(row.state));
@@ -939,7 +1036,9 @@ export async function fetchJdParcels(
         wantsEstimate &&
         estimateDetailReads < JD_ESTIMATE_READS_PER_ROUND_CAP &&
         estimateCooledDown;
-      if (!effectiveNeedsTitle && !needsWaitingCode && !needsEstimate) continue;
+      const discover = !associated && discoveryTargets.size > 0 && discoveryReads < discoveryLimit && estimateCooledDown;
+      if (!effectiveNeedsTitle && !needsWaitingCode && !needsEstimate && !discover) continue;
+      if (discover) discoveryReads++;
       const estimateOnly = needsEstimate && !effectiveNeedsTitle && !needsWaitingCode;
       if (!needsWaitingCode) {
         jdOrderEstimateAttempts.set(order, { generation: session.generation, atMs: Date.now() });
@@ -955,7 +1054,7 @@ export async function fetchJdParcels(
         url,
         order,
         deadline,
-        Boolean(wantsEstimate),
+        Boolean(wantsEstimate || discover && [...discoveryTargets.values()].some((target) => deliveryEstimateApplies(target))),
       ).catch((error) => {
         if (error instanceof PlatformWireError && error.reason !== "unavailable") throw error;
         return {} as Record<string, unknown>;
@@ -963,17 +1062,22 @@ export async function fetchJdParcels(
       const waybill = normalizeWaybill(cleanScalarText(match.waybill));
       if (!waybill) continue;
       completedDetailOrders.add(order);
-      const parcelTitle = associated && associatedWaybill === waybill && !title ? productTitle(match.title) : "";
-      const parcelEstimate = missingEstimate.has(waybill) ? resolveJdParcelEstimate(match, Date.now()) : "";
+      const discovered = discover ? discoveryTargets.get(waybill) : undefined;
+      const parcelTitle = discovered && !displayedPlatformFields(discovered, now).title ? title || productTitle(match.title) :
+        associated && associatedWaybill === waybill && !title ? productTitle(match.title) : "";
+      const parcelEstimate = missingEstimate.has(waybill) || discovered && deliveryEstimateApplies(discovered)
+        ? normalizeParcelDeliveryEstimate(row.forecast, now) || resolveJdParcelEstimate(match, Date.now()) : "";
       const code = waiting.has(waybill) ? platformPickupCode(match.code, waybill) : "";
-      if (parcelTitle || parcelEstimate || code) {
+      if (parcelTitle || parcelEstimate || code || discovered) {
         parcels.push({
           source: "jingdong",
           waybill,
           title: parcelTitle,
           code,
           ...(parcelEstimate ? { estimate: parcelEstimate } : {}),
+          ...(discovered ? { jdOrder: { id: order, generation: session.generation } } : {}),
         });
+        if (discovered) discoveryTargets.delete(waybill);
         if (code) waiting.delete(waybill);
         if (parcelEstimate) missingEstimate.delete(waybill);
       }
@@ -1158,16 +1262,18 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
 
 export async function fetchPddOrders(session: PlatformSession): Promise<PlatformParcel[]> {
   return withProviderPage("pinduoduo", session, async (web, deadline) => {
-    await addPddCapture(web, CAPTURE_PDD_ORDERS, deadline);
+    const account = session.credentials.kind === "web"
+      ? cookieValue(cookiesForURL(session.credentials.cookies, PDD_ORDERS), "pdd_user_id") : "";
+    await addPddCapture(web, capturePddOrders(account), deadline);
     const response = await pageResult("pinduoduo", session, web, PDD_ORDERS, String.raw`
       if (window !== window.top || location.origin !== 'https://mobile.yangkeduo.com') return null;
       if (/login\.html|passport/.test(location.pathname)) return { state: 'expired' };
       if (/安全验证|滑动验证/.test(document.body?.innerText || '')) return { state: 'verification' };
-      return window.__pipiDeliveriesPddSuccess ? window.__pipiDeliveriesPddOrders : null;
-    `, deadline);
+      return window.__pipiDeliveriesPddRead?.() ?? null;
+    `, deadline, undefined, (value) => Array.isArray(asPlainObject(value).orders));
     const orders = new Map<string, PlatformParcel>();
     const conflicts = new Set<string>();
-    for (const item of objectList(response)) {
+    for (const item of objectList(Array.isArray(response) ? response : asPlainObject(response).orders)) {
       const waybill = normalizeWaybill(cleanScalarText(item.waybill));
       const id = cleanScalarText(item.orderId);
       const shippingId = cleanScalarText(item.shippingId);
@@ -1182,6 +1288,7 @@ export async function fetchPddOrders(session: PlatformSession): Promise<Platform
         shippingId: /^[1-9][0-9]{0,19}$/.test(shippingId) ? shippingId : previous?.shippingId,
         title: productTitle(item.title) || previous?.title,
         estimate: deliveryForecast(item.forecast, Date.now()) || previous?.estimate,
+        shippedAt: cleanScalarText(item.shippedAt) || previous?.shippedAt,
         ...(bestTraces ? { traces: bestTraces } : {}),
       });
     }

@@ -13,7 +13,7 @@ import { accountStatus, clearPlatformLogin, platformAccountSubtitle, savePlatfor
 // 寄件同步中 once its recipients are committed (IOS-PARITY-11), and a saved 智能识别 configuration closes its page.
 
 Object.assign(globalThis, { UUID: { string: randomUUID } });
-const { emptyState, saveState } = await import("../services/storage");
+const { emptyState, loadState, saveState } = await import("../services/storage");
 const { refreshPlatformParcels } = await import("../services/platform-parcel-sync");
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -41,7 +41,7 @@ function progressLog() {
 }
 
 async function withCainiaoLogin(
-  respond: (api: string) => Response | Promise<Response>,
+  respond: (api: string, data: Record<string, unknown>) => Response | Promise<Response>,
   body: () => Promise<void>,
 ) {
   memory.clear();
@@ -51,8 +51,8 @@ async function withCainiaoLogin(
   const originalCrypto = globalThis.Crypto;
   Object.assign(globalThis, { Crypto: md5Crypto(originalCrypto) });
   globalThis.fetch = (async (url: string) => {
-    const api = new URL(String(url)).searchParams.get("api") || "";
-    return respond(api);
+    const query = new URL(String(url)).searchParams;
+    return respond(query.get("api") || "", JSON.parse(query.get("data") || "{}"));
   }) as typeof fetch;
   try {
     await body();
@@ -69,6 +69,8 @@ test("Cainiao reports its sender stage after committing recipients, before the s
   let senderRequests = 0;
   await withCainiaoLogin((api) => {
     if (api.endsWith("queryPdsPackageDataList")) return wrap({ packages: [] });
+    if (api.endsWith("queryMultiStationPackages")) return wrap({ allPkgSize: 0, stationPackageAssembleList: [] });
+    if (api.endsWith("pickup.user.get")) return wrap({ mobile: "" });
     senderRequests++;
     observedAtSender.push([...progress.events].join(","), platformAccountSubtitle(accountStatus("cainiao")));
     return wrap({ orderBriefList: [] });
@@ -95,6 +97,48 @@ test("a failed Cainiao recipient read keeps the row syncing without a sender sta
   });
 });
 
+test("Cainiao uses the account-bound phone for an unindexed station pickup and closes it on confirmed omission", async () => {
+  const lookupModes: string[] = [];
+  let round = "arrived";
+  await withCainiaoLogin((api, params) => {
+    if (api.endsWith("queryPdsPackageDataList")) return wrap({ packages: [] });
+    if (api.endsWith("pickup.user.get")) return wrap({ userInfo: { mobile: "13000000001" } });
+    if (api.endsWith("queryMultiStationPackages")) {
+      assert.equal(params.source, "ST_SCAN");
+      if (!params.searchTypes) {
+        lookupModes.push("account");
+        return wrap({ allPkgSize: 0, stationPackageAssembleList: [] });
+      }
+      assert.deepEqual(params.searchTypes, ["01"]);
+      assert.equal(params.searchValue === "13000000001", true);
+      lookupModes.push("phone");
+      if (round === "failed") return wrap({ error: "unrecognized" });
+      if (round === "collected") return wrap({ allPkgSize: 0, stationPackageAssembleList: [] });
+      return wrap({ allPkgSize: 1, stationPackageAssembleList: [{
+        stationMessage: { stationName: "示例驿站", stationAddress: "示例园区 A 座" },
+        packageList: [{ waybillNo: "YT000000008128", pickupCode: "1-5-0013" }],
+      }] });
+    }
+    return wrap({ orderBriefList: [] });
+  }, async () => {
+    await refreshPlatformParcels(() => {}, "manual", "cainiao");
+    assert.deepEqual(lookupModes, ["account", "phone"]);
+    let state = loadState();
+    assert.equal(state.shipments.length, 0);
+    assert.equal(state.pickupCodeRecords?.length, 1);
+    assert.equal(state.pickupCodeRecords?.[0]?.code, "1-5-0013");
+    const record = state.pickupCodeRecords?.[0];
+    assert.equal(record?.kind === "pickup" && record.address, "示例园区 A 座");
+    round = "failed";
+    await refreshPlatformParcels(() => {}, "manual", "cainiao");
+    state = loadState();
+    assert.equal(state.pickupCodeRecords?.[0]?.completedAtMs, undefined);
+    round = "collected";
+    await refreshPlatformParcels(() => {}, "manual", "cainiao");
+    assert.ok(loadState().pickupCodeRecords?.[0]?.completedAtMs);
+  });
+});
+
 test("a caller that joins a Cainiao round in its sender stage reports that stage at once", async () => {
   const first = progressLog();
   const joined = progressLog();
@@ -104,6 +148,8 @@ test("a caller that joins a Cainiao round in its sender stage reports that stage
   const senderReached = new Promise<void>(resolve => { senderStarted = resolve; });
   await withCainiaoLogin(async (api) => {
     if (api.endsWith("queryPdsPackageDataList")) return wrap({ packages: [] });
+    if (api.endsWith("queryMultiStationPackages")) return wrap({ allPkgSize: 0, stationPackageAssembleList: [] });
+    if (api.endsWith("pickup.user.get")) return wrap({ mobile: "" });
     senderStarted();
     await senderGate;
     return wrap({ orderBriefList: [] });

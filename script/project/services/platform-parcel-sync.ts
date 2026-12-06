@@ -5,12 +5,19 @@ import {
   currentPlatformSession, notePlatformSync, onPlatformAccountsChanged, platformSession, saveCainiaoNickname, savePddPhoneTails, PLATFORM_NAMES, PLATFORM_SOURCES,
   type ExpressPlatform, type PlatformSession,
 } from "./platform-accounts";
-import { CAINIAO_LIST_PARAMETERS, CAINIAO_RECIPIENT_LIST,
-  fetchPddBoundPhoneTails, PlatformWireError, readCainiao, readCainiaoProfileNickname, readCainiaoSenderAppointments, readPdd } from "./platform-wire";
-import { cainiaoHandoffId, cainiaoHandoffs, cainiaoRecipientParcels, pddPickupParcels, pddTimelineFromTraces, type PlatformParcel } from "./platform-parcel-data";
+import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, CAINIAO_STATION_PACKAGES,
+  fetchPddBoundPhoneTails, PlatformWireError, readCainiao, readCainiaoProfileNickname, readCainiaoSenderAppointments,
+  readPdd, readPddCabinet } from "./platform-wire";
+import {
+  cainiaoBoundMobile, cainiaoHandoffId, cainiaoHandoffs, cainiaoRecipientParcels, cainiaoStationArrivals,
+  cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces, recentPddDiscovery,
+  type CainiaoStationArrival, type CainiaoStationSnapshot, type PlatformParcel,
+} from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening, supportsCabinetOpening } from "./fengchao-account";
 import { fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, isJdOrderEstimateCoolingDown, missingJdDeliveryEstimate } from "./platform-web-parcels";
-import { deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel } from "./platform-parcel-merge";
+import {
+  capturedJdOrder, deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel, hasPddParcelSource, mayDiscoverJdOrder,
+} from "./platform-parcel-merge";
 import { projectionSceneActive } from "./projection-viewport";
 import { displayWaybill, selectShipmentTimeline } from "./shipment-policy";
 import { mergeTimelineAuthorities, normalizeWaybill } from "./status";
@@ -27,6 +34,7 @@ import { formatCjkSpacing } from "./cjk-spacing";
 import { EXPRESS_TOAST_COPY } from "./express-toast-copy";
 
 const DISCOVERY_INTERVAL = 4 * 3_600_000;
+const PDD_CABINET_LOOKUP_LIMIT = 10;
 const OBSERVED_ROWS_KEY_PREFIX = "pipi.deliveries.platform.observed.v1.";
 const observedRows = new Map<ExpressPlatform, { generation: string; keys: Set<string> }>();
 const regularAttempts = new Map<ExpressPlatform, { generation: string; atMs: number }>();
@@ -89,7 +97,7 @@ export type PlatformSyncProgress = (platform: ExpressPlatform, running: boolean,
 type PlatformRefreshIssue = { platform: ExpressPlatform; reason: "expired" | "partial" | "failed" };
 type PlatformRefreshResult = { succeeded: number; failed: number; added: number; issues: PlatformRefreshIssue[] };
 
-function jdOrderIdFor(shipment: Shipment, allShipments: readonly Shipment[]): string {
+function jdOrderIdFor(shipment: Shipment, allShipments: readonly Shipment[], generation: string): string {
   if (shipment.identity.sourceProvider?.toLowerCase() === "jingdong") {
     const directOrder = shipment.identity.accountOrder
       ? (shipment.identity.orderId || shipment.identity.sourceId || "").trim()
@@ -102,7 +110,7 @@ function jdOrderIdFor(shipment: Shipment, allShipments: readonly Shipment[]): st
       if (orderId) return orderId;
     }
   }
-  return "";
+  return capturedJdOrder(shipment, generation);
 }
 
 function jdOrderIdentityKey(shipment: Shipment, allShipments: readonly Shipment[]): string {
@@ -297,7 +305,7 @@ function scopeFor(
   const sourceKeysByShipment = new Map<Shipment, readonly string[]>();
   const coolingDownJdShipments = new Set<Shipment>();
   let waiting = false;
-  let jdMissingEstimate = false;
+  let jdNeedsFields = false;
   for (const shipment of visible) {
     if (eligiblePickup(shipment)) {
       waiting = true;
@@ -312,12 +320,14 @@ function scopeFor(
       for (const key of shipmentKeys) keys.add(key);
       sourceKeysByShipment.set(shipment, shipmentKeys);
       if (platform === "jingdong") {
+        const order = jdOrderIdFor(shipment, allShipments, session.generation);
         const coolingDown =
           mode !== "manual" &&
-          isJdOrderEstimateCoolingDown(jdOrderIdFor(shipment, allShipments), session.generation, now);
+          isJdOrderEstimateCoolingDown(order, session.generation, now);
         if (coolingDown) coolingDownJdShipments.add(shipment);
-        if (!coolingDown && deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now)) {
-          jdMissingEstimate = true;
+        if (!coolingDown && (deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now) ||
+          !order && mayDiscoverJdOrder(shipment, now))) {
+          jdNeedsFields = true;
         }
       }
     }
@@ -330,9 +340,9 @@ function scopeFor(
   const lastTry = attempt?.generation === session.generation ? attempt.atMs : 0;
   const due = now - (lastAt || 0) >= DISCOVERY_INTERVAL && now - lastTry >= DISCOVERY_INTERVAL;
   const standalone = platform === "cainiao" && records?.some((row) => row.kind === "pickup" && row.platform === "cainiao" &&
-    row.id.startsWith("cn-station:") && !row.completedAtMs);
+    (row.id.startsWith("cn-station:") || row.cainiaoStation?.owner === session.ownerKey) && !row.completedAtMs);
   const recipients = mode === "manual" || waiting && (mode === "pull" || newKeys.some((key) => key.startsWith("pickup:"))) ||
-    Boolean(standalone && (mode === "pull" || due));
+    platform === "cainiao" && due || Boolean(standalone && mode === "pull");
   const hasReadyNewJdSource =
     platform === "jingdong" &&
     [...sourceKeysByShipment.entries()].some(
@@ -342,7 +352,7 @@ function scopeFor(
   const regular =
     mode === "manual" ||
     (due && (platform !== "pinduoduo" || (hour >= 7 && hour < 23))) ||
-    (platform === "jingdong" && (hasReadyNewJdSource || (mode === "pull" && jdMissingEstimate)));
+    (platform === "jingdong" && (hasReadyNewJdSource || (mode === "pull" && jdNeedsFields)));
   const jdEstimateShipments = platform !== "jingdong"
     ? []
     : mode === "pull" || mode === "manual"
@@ -492,6 +502,49 @@ async function importPddParcels(session: PlatformSession, observations: readonly
   }
 }
 
+async function readCainiaoStations(
+  session: PlatformSession, observed: AppState, now: number, current: () => boolean,
+): Promise<CainiaoStationSnapshot> {
+  async function readPackages(viaPhone: boolean, mobile?: string) {
+    const data = await readCainiao(session, CAINIAO_STATION_PACKAGES, {
+      source: "ST_SCAN", traceId: now + (viaPhone ? "-ph" : "-app"),
+      ...(mobile ? { searchTypes: ["01"], searchValue: mobile, pageSize: 50, pageNum: 1 } : {}),
+    }).catch(() => undefined);
+    return data ? cainiaoStationArrivals(data, viaPhone, now) : undefined;
+  }
+  const base = await readPackages(false);
+  const baseWaybills = new Set(base?.parcels.map((item) => cainiaoStationWaybillKey(item.waybill)));
+  const baseCodes = new Set(base?.parcels.map((item) => cainiaoStationParcelKey({ ...item, waybill: "" })));
+  const unseenPhonePickup = observed.pickupCodeRecords?.some((row) =>
+    row.kind === "pickup" && !row.completedAtMs && row.cainiaoStation?.owner === session.ownerKey &&
+    row.cainiaoStation.viaPhone && !(row.cainiaoStation.waybillKey ? baseWaybills.has(row.cainiaoStation.waybillKey) :
+      baseCodes.has(cainiaoStationParcelKey({ waybill: "", code: row.code, name: row.locationName, address: row.address }))));
+  const needsPhone = !base || base.empty || Boolean(unseenPhonePickup);
+  if (!current()) throw new PlatformWireError("changed");
+  const user = needsPhone ? await readCainiao(session, CAINIAO_PICKUP_USER, {}).catch(() => undefined) : undefined;
+  const bound = user ? cainiaoBoundMobile(user) : undefined;
+  if (!current()) throw new PlatformWireError("changed");
+  const phone = bound?.mobile ? await readPackages(true, bound.mobile) : undefined;
+  const merged = new Map<string, CainiaoStationArrival>();
+  for (const parcel of [...(base?.parcels ?? []), ...(phone?.parcels ?? [])]) {
+    const key = (parcel.taken ? "taken:" : "active:") + cainiaoStationParcelKey(parcel);
+    const previous = merged.get(key);
+    merged.set(key, previous ? {
+      ...previous,
+      name: previous.name || parcel.name, address: previous.address || parcel.address, code: previous.code || parcel.code,
+      orderIds: previous.orderIds?.length ? previous.orderIds : parcel.orderIds,
+      carrierCode: previous.carrierCode || parcel.carrierCode, carrierName: previous.carrierName || parcel.carrierName,
+      stationDispatch: previous.stationDispatch || parcel.stationDispatch,
+      viaPhone: previous.viaPhone && parcel.viaPhone,
+    } : parcel);
+  }
+  return {
+    parcels: [...merged.values()],
+    accountComplete: Boolean(base?.complete && (!needsPhone || phone?.complete || (bound?.recognized && !bound.mobile))),
+    phoneComplete: Boolean(phone?.complete),
+  };
+}
+
 async function syncPlatform(
   platform: ExpressPlatform, session: PlatformSession, scope: ReadScope, publish: (state: AppState) => void,
   before: AppState, visible: readonly Shipment[], onSenderStage?: () => void,
@@ -534,7 +587,18 @@ async function syncPlatform(
         if (recipient) {
           const data = await readCainiao(session, CAINIAO_RECIPIENT_LIST, CAINIAO_LIST_PARAMETERS);
           commitStarted = Date.now();
-          persist({ parcels: cainiaoRecipientParcels(data, now) });
+          const recipients = cainiaoRecipientParcels(data, now);
+          const stationDispatches = new Set(recipients.filter((parcel) => parcel.stationDispatch).map((parcel) => parcel.waybill));
+          persist({ parcels: recipients });
+          const observed = readAppStateSnapshot().state;
+          if (!current()) throw new PlatformWireError("changed");
+          const stations = await readCainiaoStations(session, observed, now, current);
+          if (stations.parcels.length || stations.accountComplete || stations.phoneComplete) {
+            persist({ parcels: [], cainiaoStations: {
+              ...stations, parcels: stations.parcels.map((parcel) => stationDispatches.has(parcel.waybill)
+                ? { ...parcel, stationDispatch: true } : parcel),
+            } }, observed);
+          }
         } else {
           const known = (loadState().pickupCodeRecords || []).filter((row): row is ParcelHandoffRecord => row.kind === "handoff" &&
             row.platform === "cainiao" && row.id.startsWith("cn-handoff:") && !row.completedAtMs && !row.expiredAtMs);
@@ -618,7 +682,9 @@ async function syncPlatform(
   } else {
     let added = 0;
     if (scope.regular) await read("pdd_orders", async () => {
-      const orders = await fetchPddOrders(session);
+      const captured = await fetchPddOrders(session);
+      const observedAt = Date.now();
+      const orders = captured.filter((parcel) => recentPddDiscovery(parcel, observedAt));
       added = await importPddParcels(session, orders, publish);
       persist({ parcels: orders }, readAppStateSnapshot().state);
       if (!notePlatformSync(platform, session.generation, Date.now(), { discovery: true })) {
@@ -637,7 +703,18 @@ async function syncPlatform(
       const data = await readPdd(session, "/api/express_trackbox/station/package", {
         entry_source: "8", dynamic_qrcode: false, install_token: "", dp_source: "", redirect_app: false,
       });
-      persist({ parcels: pddPickupParcels(data) }, observed);
+      const parcels = pddPickupParcels(data);
+      const saved = persist({ parcels }, observed).state;
+      const complete = new Set(parcels.filter((parcel) => parcel.code && parcel.address).map((parcel) => parcel.waybill));
+      const cabinetWaybills = new Set(visibleShipments(saved).filter((row) => eligiblePickup(row) &&
+        (hasPddParcelSource(row) || (row.pickup?.platform === "pinduoduo" && !row.pickup.completedAtMs)) &&
+        !(row.pickup?.code && row.pickup.address)).map(displayWaybill).filter((id) => id && !complete.has(id)));
+      for (const waybill of [...cabinetWaybills].slice(0, PDD_CABINET_LOOKUP_LIMIT)) {
+        if (!current()) throw new PlatformWireError("changed");
+        const cabinet = await readPddCabinet(session, waybill).catch(() => undefined);
+        const details = cabinet ? pddCabinetParcels(cabinet, waybill) : [];
+        if (details.length) persist({ parcels: details }, saved);
+      }
       if (!notePlatformSync(platform, session.generation, Date.now())) {
         throw new PlatformWireError("changed");
       }

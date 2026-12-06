@@ -1048,17 +1048,18 @@ test("U9: PDD order sync attaches pddImport shippingId onto existing cloud-impor
   let userScript = "";
   (globalThis as Record<string, unknown>).WebViewController = class {
     url = "https://mobile.yangkeduo.com/orders.html";
+    sandbox: Record<string, unknown> = {};
     async setCookie() { return true; }
     async addUserScript(opts: { source: string }) {
       userScript = opts.source;
       return "script-id";
     }
-    async loadURL() { return true; }
-    async evaluateJavaScript(script: string) {
+    async loadURL() {
       const currentUrl = new URL("https://mobile.yangkeduo.com/orders.html");
-      const sandbox: Record<string, unknown> = {
+      const sandbox = this.sandbox = {
         location: currentUrl,
-        document: { body: { innerText: "" } },
+        document: { readyState: "complete", body: { innerText: "" }, querySelectorAll: () => [] },
+        Date,
         URL,
         URLSearchParams,
         fetch: async (reqUrl: string) => ({
@@ -1084,7 +1085,11 @@ test("U9: PDD order sync attaches pddImport shippingId onto existing cloud-impor
       runInNewContext(userScript, sandbox);
       await (sandbox.fetch as (u: string) => Promise<unknown>)("https://mobile.yangkeduo.com/proxy/api/api/express_trackbox/list");
       await new Promise((r) => setTimeout(r, 0));
-      return runInNewContext(`(() => {${script}})()`, sandbox);
+      return true;
+    }
+    async evaluateJavaScript(script: string) {
+      clock += 2_500;
+      return runInNewContext("(() => {" + script + "})()", this.sandbox);
     }
     dispose() {}
   };
