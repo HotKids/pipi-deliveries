@@ -1736,7 +1736,8 @@ test("PDD only confirms a successful order list and distinguishes the other manu
   const trackEndpoint = new URL("/proxy/api/api/express/shipping/track", orderEndpoint).href;
   type Fixture = { body: string; code?: string; status?: number; finalUrl?: string; requestUrl?: string; load?: boolean;
     transport?: "xhr" | "rejected" | "unreadable"; matched?: boolean; noHost?: boolean; bridged?: unknown; verification?: boolean;
-    delay?: "start" | "response" | "body" | "control"; stalled?: boolean; noControls?: boolean; otherPage?: boolean };
+    delay?: "start" | "response" | "body" | "control"; stalled?: boolean; noControls?: boolean; otherPage?: boolean;
+    emptyPanel?: "standard" | "compact" | "hidden"; panelAtPoll?: number; orderTab?: string };
   let fixture: Fixture = { body: "{}" };
   const track = { tracking_number: waybill, order_sn: order, shipping_time: (NOW - 60_000) / 1000,
     order_goods: [{ goods_name: "Matched item" }] };
@@ -1766,13 +1767,23 @@ test("PDD only confirms a successful order list and distinguishes the other manu
         open(_method: string, _url: string) {}
         send() { void waitAt("response").then(() => { this.events.get("load")?.(); this.events.get("loadend")?.(); }); }
       }
+      const location = new URL(fixture.otherPage ? "/fixture" : address, address);
+      if (fixture.orderTab) location.searchParams.set("type", fixture.orderTab);
+      const compact = fixture.emptyPanel === "compact";
+      const allLink = { innerText: "查看全部", matches: (selector: string) => selector === "span.go-all-order" };
+      const hint = { tagName: compact ? "SPAN" : "P", innerText: compact ? "没找到订单？试试" : "您还没有相关的订单",
+        nextElementSibling: compact ? allLink : { matches: (selector: string) => selector === "p", querySelector: () => allLink },
+        getClientRects: () => fixture.emptyPanel === "hidden" ? [] : [{}] };
       const context = this.context = {
-        Date, URL, location: new URL(fixture.otherPage ? "/fixture" : address, address), XMLHttpRequest: Xhr,
+        Date, URL, location, XMLHttpRequest: Xhr, getComputedStyle: () => ({ visibility: "visible" }),
         document: { readyState: "complete", body: { innerText: fixture.verification ? "安全验证" : "" },
-          querySelectorAll: (selector: string) => selector === "*" || fixture.noControls ||
-            (fixture.delay === "control" && this.polls < 6) ? [] : [{
-            innerText: "待收货", click() { if (fixture.delay === "control") void sendOrderRequest(); },
-          }] },
+          querySelectorAll: (selector: string) => {
+            if (selector.startsWith(".orders-content")) {
+              return fixture.emptyPanel && this.polls >= (fixture.panelAtPoll ?? 0) ? [hint] : [];
+            }
+            if (selector === "*" || fixture.noControls || (fixture.delay === "control" && this.polls < 6)) return [];
+            return [{ innerText: "待收货", click() { if (fixture.delay === "control") void sendOrderRequest(); } }];
+          } },
         fetch: async () => {
           await waitAt("response");
           if (fixture.transport === "rejected") throw new Error("fixture-marker");
@@ -1814,6 +1825,14 @@ test("PDD only confirms a successful order list and distinguishes the other manu
   registerProjectionViewportHost({ mount: async () => !fixture.noHost, unmount: () => {} });
   try {
     for (fixture of [
+      { body: "{}", emptyPanel: "standard", panelAtPoll: 11, noControls: true, delay: "start", stalled: true },
+      { body: "{}", emptyPanel: "compact", orderTab: "3", delay: "start", stalled: true },
+      { body: "{}", emptyPanel: "hidden", delay: "start", stalled: true, code: "pdd_no_order_response" },
+      { body: "{}", emptyPanel: "standard", orderTab: "1", delay: "start", stalled: true, code: "pdd_no_order_response" },
+      { body: "{}", emptyPanel: "standard", status: 503, delay: "response", code: "pdd_order_http" },
+      { body: "{}", emptyPanel: "standard", verification: true },
+      { body: JSON.stringify({ orders: [track] }), emptyPanel: "standard", matched: true, delay: "body" },
+      { body: JSON.stringify({ orders: [{ ...track, shipping_time: (NOW - 16 * 86_400_000) / 1000 }] }) },
       { body: JSON.stringify({ orders: [track] }), matched: true, delay: "control" },
       { body: JSON.stringify({ orders: [track] }), matched: true, delay: "response" },
       { body: JSON.stringify({ orders: [track] }), matched: true, delay: "response", transport: "xhr" },
@@ -1862,7 +1881,7 @@ test("PDD only confirms a successful order list and distinguishes the other manu
       notePlatformSync("pinduoduo", accountStatus("pinduoduo").generation, previousSync, { discovery: true });
       const result = await refreshPlatformParcels(() => {}, "manual", "pinduoduo");
       const failed = Boolean(fixture.code || fixture.verification);
-      assert.equal(result.failed, failed ? 1 : 0, fixture.code ?? fixture.delay);
+      assert.equal(result.failed, failed ? 1 : 0, fixture.code ?? fixture.emptyPanel ?? fixture.delay);
       assert.equal(accountStatus("pinduoduo").state, "active");
       const after = loadState(now).shipments;
       assert.equal(after.length, 2);
@@ -1874,11 +1893,14 @@ test("PDD only confirms a successful order list and distinguishes the other manu
         assert.equal(accountStatus("pinduoduo").syncedAtMs, previousSync);
         const failure = readDiagnostics().find(entry => entry.details.stage === "pdd_orders");
         assert.equal(failure?.details.failureCode, fixture.code);
+        assert.equal(failure?.details.records, undefined);
         if (fixture.verification) assert.equal(failure?.details.errorCategory, "authorization");
         assert.equal(failure?.details.httpStatus, fixture.status);
         assert.doesNotMatch(JSON.stringify(failure), /fixture-marker|aristotle|shipping\/track|tracking_number|yangkeduo/);
       } else {
         assert.ok(accountStatus("pinduoduo").syncedAtMs > previousSync);
+        const sync = readDiagnostics().find(entry => entry.event === "platform.parcel_sync.completed");
+        assert.equal(sync?.details.records, fixture.matched ? 1 : 0);
         assert.equal(platformRefreshMessage(result), fixture.matched ? "同步完成" : "拼多多暂无可同步快递");
       }
       clearPlatformLogin("pinduoduo", accountStatus("pinduoduo").generation);

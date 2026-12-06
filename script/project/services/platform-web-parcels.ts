@@ -614,6 +614,23 @@ const capturePddOrders = (accountId: string) => `(() => {
       if (typeof token === 'string' && token.trim()) anti = token;
     } catch (_) {}
   }
+  function showsEmptyOrderList() {
+    const type = new URL(location.href).searchParams.get('type') || '0';
+    if (type !== '0' && type !== '3') return false;
+    // The compact empty panel and the footer of a populated list share their text.
+    // Only the empty panel is a direct child of the orders container.
+    const hints = document.querySelectorAll('.orders-content > div > p:first-child, .orders-content > .loading-text > span:first-child');
+    for (const hint of hints) {
+      const compact = hint.tagName === 'SPAN';
+      if ((hint.innerText || '').trim() !== (compact ? '没找到订单？试试' : '您还没有相关的订单')) continue;
+      const next = hint.nextElementSibling;
+      if (!next?.matches(compact ? 'span.go-all-order' : 'p')) continue;
+      const link = compact ? next : next.querySelector('span');
+      if (link?.innerText.trim() === '查看全部' && hint.getClientRects().length &&
+          getComputedStyle(hint).visibility === 'visible') return true;
+    }
+    return false;
+  }
   function advance() {
     const previousY = window.scrollY;
     window.scrollTo?.(0, document.body?.scrollHeight || 0);
@@ -664,7 +681,9 @@ const capturePddOrders = (accountId: string) => `(() => {
     }
     const now = Date.now();
     const onOrdersPage = location.pathname === '/orders.html';
-    if (onOrdersPage && document.readyState !== 'loading' && rounds < 10 && idle < 3 && now >= nextAdvance) {
+    const emptyPanel = onOrdersPage && document.readyState !== 'loading' && showsEmptyOrderList();
+    const loadedEmptyPanel = emptyPanel && document.readyState === 'complete';
+    if (onOrdersPage && !emptyPanel && document.readyState !== 'loading' && rounds < 10 && idle < 3 && now >= nextAdvance) {
       if (rounds) idle = responseCount === previousCount ? idle + 1 : 0;
       if (idle < 3) {
         previousCount = responseCount;
@@ -674,7 +693,8 @@ const capturePddOrders = (accountId: string) => `(() => {
         if (rounds || advanced || responseCount || failureCode !== 'pdd_no_order_response') rounds++;
       }
     }
-    const settled = (!onOrdersPage || idle >= 3 || (rounds >= 10 && now >= nextAdvance)) && probe !== 'running' && !pendingReads;
+    const paginationDone = loadedEmptyPanel || !onOrdersPage || idle >= 3 || (rounds >= 10 && now >= nextAdvance);
+    const settled = paginationDone && probe !== 'running' && !pendingReads;
     let detail = failureCode;
     if (pendingReads) detail = 'pdd_order_pending';
     else if (failureCode === 'pdd_no_order_response') {
@@ -683,8 +703,10 @@ const capturePddOrders = (accountId: string) => `(() => {
       else if (!sawOrderControl) detail = 'pdd_order_no_controls';
     }
     const status = pendingReads ? undefined : httpStatus;
-    if (orderListRead || output.length) {
-      return { state: settled ? 'complete' : 'pending', orders: output, orderListRead, failureCode: detail, httpStatus: status };
+    const confirmedEmpty = loadedEmptyPanel && settled && failureCode === 'pdd_no_order_response';
+    if (orderListRead || output.length || confirmedEmpty) {
+      return { state: settled ? 'complete' : 'pending', orders: output, orderListRead: orderListRead || confirmedEmpty,
+        failureCode: detail, httpStatus: status };
     }
     // An idle page stops advancing. Its first order response can still arrive within the host deadline.
     const awaitingFirstResponse = !responseCount && failureCode === 'pdd_no_order_response';

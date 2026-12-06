@@ -75,7 +75,7 @@ function writeObservedRows(platform: ExpressPlatform, generation: string, keys: 
     }
   }
 }
-type PlatformSyncResult = { added: number; partial: boolean; changed: boolean; pddOrdersEmpty?: boolean };
+type PlatformSyncResult = { added: number; partial: boolean; changed: boolean; pddOrderCount?: number };
 /** Diagnostics only (D116): the stage a round is in, and the first stage that failed in a partial round. */
 type PlatformSyncProgressNote = { stage: string; failedStage?: string; failure?: unknown };
 // A joined caller still learns when a Cainiao round has moved on to its sender appointments.
@@ -724,8 +724,7 @@ async function syncPlatform(
     return { added: 0, partial, changed };
   } else {
     let added = 0;
-    let orderListRead = false;
-    let pddOrdersEmpty = false;
+    let pddOrderCount: number | undefined;
     if (scope.regular) await read("pdd_orders", async () => {
       const captured = await fetchPddOrders(session);
       const observedAt = Date.now();
@@ -735,8 +734,7 @@ async function syncPlatform(
       if (!notePlatformSync(platform, session.generation, Date.now(), { discovery: true })) {
         throw new PlatformWireError("changed");
       }
-      orderListRead = true;
-      pddOrdersEmpty = captured.length === 0;
+      pddOrderCount = orders.length;
       commitObservedKeys(
         platform,
         session.generation,
@@ -762,7 +760,7 @@ async function syncPlatform(
         const details = cabinet ? pddCabinetParcels(cabinet, waybill) : [];
         if (details.length) persist({ parcels: details }, saved);
       }
-      if ((!scope.regular || orderListRead) && !notePlatformSync(platform, session.generation, Date.now())) {
+      if ((!scope.regular || pddOrderCount !== undefined) && !notePlatformSync(platform, session.generation, Date.now())) {
         throw new PlatformWireError("changed");
       }
       commitObservedKeys(
@@ -773,7 +771,7 @@ async function syncPlatform(
       );
     });
     if (!succeeded) throw new PlatformWireError("unavailable");
-    return { added, partial: failed, changed, pddOrdersEmpty };
+    return { added, partial: failed, changed, pddOrderCount };
   }
   if (!succeeded) throw new PlatformWireError("unavailable");
   return { added: 0, partial: failed, changed };
@@ -859,6 +857,7 @@ export async function refreshPlatformParcels(
       if (userInitiated || result.partial || result.changed || result.added > 0) {
         finish(result.partial ? "partial" : "succeeded", {
           succeeded: result.added, changed: result.changed,
+          ...(result.pddOrderCount !== undefined ? { records: result.pddOrderCount } : {}),
           ...(result.partial && note.failedStage ? { stage: note.failedStage, ...diagnosticErrorDetails(note.failure) } : {}),
         }, result.partial ? "warning" : "info");
       } else finish.discard();
@@ -899,7 +898,7 @@ export async function refreshPlatformParcels(
     if (result.status === "fulfilled") {
       summary.succeeded++;
       summary.added += result.value.added;
-      if (result.value.pddOrdersEmpty && !result.value.partial) summary.pddOrdersEmpty = true;
+      if (result.value.pddOrderCount === 0 && !result.value.partial) summary.pddOrdersEmpty = true;
       if (result.value.partial) summary.issues.push({ platform, reason: "partial" });
     } else {
       const expired = result.reason instanceof PlatformWireError && result.reason.reason === "expired";
