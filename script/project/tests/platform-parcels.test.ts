@@ -1735,7 +1735,8 @@ test("PDD only confirms a successful order list and distinguishes the other manu
   const orderEndpoint = "https://mobile.yangkeduo.com/proxy/api/api/aristotle/order_list_v4";
   const trackEndpoint = new URL("/proxy/api/api/express/shipping/track", orderEndpoint).href;
   type Fixture = { body: string; code?: string; status?: number; finalUrl?: string; requestUrl?: string; load?: boolean;
-    transport?: "xhr" | "rejected" | "unreadable"; matched?: boolean; noHost?: boolean; bridged?: unknown; verification?: boolean };
+    transport?: "xhr" | "rejected" | "unreadable"; matched?: boolean; noHost?: boolean; bridged?: unknown; verification?: boolean;
+    delay?: "start" | "response" | "body" | "control"; stalled?: boolean; noControls?: boolean; otherPage?: boolean };
   let fixture: Fixture = { body: "{}" };
   const track = { tracking_number: waybill, order_sn: order, shipping_time: (NOW - 60_000) / 1000,
     order_goods: [{ goods_name: "Matched item" }] };
@@ -1745,12 +1746,16 @@ test("PDD only confirms a successful order list and distinguishes the other manu
   Object.assign(globalThis, { WebViewController: class {
     injected = "";
     context: Record<string, unknown> = {};
+    polls = 0;
+    resume?: () => void;
     async setCookie() { return true; }
     async addUserScript({ source }: { source: string }) { this.injected = source; return "synthetic-orders-hook"; }
     async loadURL(address: string) {
       if (fixture.load === false) return false;
       const requested = fixture.requestUrl ?? orderEndpoint;
       const finalURL = fixture.finalUrl ?? requested;
+      const waitAt = (phase: Fixture["delay"]) => phase === fixture.delay
+        ? new Promise<void>(resolve => { this.resume = resolve; }) : Promise.resolve();
       class Xhr {
         status = fixture.status ?? 200;
         responseURL = finalURL;
@@ -1759,15 +1764,21 @@ test("PDD only confirms a successful order list and distinguishes the other manu
         events = new Map<string, () => void>();
         addEventListener(type: string, callback: () => void) { this.events.set(type, callback); }
         open(_method: string, _url: string) {}
-        send() { this.events.get("load")?.(); this.events.get("loadend")?.(); }
+        send() { void waitAt("response").then(() => { this.events.get("load")?.(); this.events.get("loadend")?.(); }); }
       }
       const context = this.context = {
-        Date, URL, location: new URL(address), XMLHttpRequest: Xhr,
-        document: { readyState: "complete", body: { innerText: fixture.verification ? "安全验证" : "" }, querySelectorAll: () => [] },
+        Date, URL, location: new URL(fixture.otherPage ? "/fixture" : address, address), XMLHttpRequest: Xhr,
+        document: { readyState: "complete", body: { innerText: fixture.verification ? "安全验证" : "" },
+          querySelectorAll: (selector: string) => selector === "*" || fixture.noControls ||
+            (fixture.delay === "control" && this.polls < 6) ? [] : [{
+            innerText: "待收货", click() { if (fixture.delay === "control") void sendOrderRequest(); },
+          }] },
         fetch: async () => {
+          await waitAt("response");
           if (fixture.transport === "rejected") throw new Error("fixture-marker");
           return { ok: (fixture.status ?? 200) < 300, status: fixture.status ?? 200,
             url: finalURL, clone: () => ({ text: async () => {
+              await waitAt("body");
               if (fixture.transport === "unreadable") throw new Error("fixture-marker");
               return fixture.body;
             } }) };
@@ -1776,18 +1787,25 @@ test("PDD only confirms a successful order list and distinguishes the other manu
       context.window = context;
       context.top = context;
       runInNewContext(this.injected, context);
-      if (fixture.transport === "xhr") {
-        const xhr = new Xhr();
-        xhr.open("GET", requested);
-        xhr.send();
-      } else {
-        await (context.fetch as (url: string) => Promise<unknown>)(requested).catch(() => {});
-      }
+      const sendOrderRequest = async () => {
+        if (fixture.transport === "xhr") {
+          const xhr = new Xhr();
+          xhr.open("GET", requested);
+          xhr.send();
+        } else {
+          await (context.fetch as (url: string) => Promise<unknown>)(requested).catch(() => {});
+        }
+      };
+      if (fixture.delay !== "control") void waitAt("start").then(sendOrderRequest);
       await new Promise<void>(resolve => setImmediate(resolve));
       return true;
     }
     async evaluateJavaScript(script: string) {
       now += 2_500;
+      if (++this.polls === 6 && !fixture.stalled) {
+        this.resume?.();
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
       if (fixture.bridged !== undefined) return fixture.bridged;
       return runInNewContext("(function(){" + script + "})()", this.context);
     }
@@ -1796,6 +1814,15 @@ test("PDD only confirms a successful order list and distinguishes the other manu
   registerProjectionViewportHost({ mount: async () => !fixture.noHost, unmount: () => {} });
   try {
     for (fixture of [
+      { body: JSON.stringify({ orders: [track] }), matched: true, delay: "control" },
+      { body: JSON.stringify({ orders: [track] }), matched: true, delay: "response" },
+      { body: JSON.stringify({ orders: [track] }), matched: true, delay: "response", transport: "xhr" },
+      { body: JSON.stringify({ orders: [track] }), matched: true, delay: "body" },
+      { body: '{"orders":[]}', delay: "start", noControls: true },
+      { body: '{"orders":[]}', delay: "response", stalled: true, code: "pdd_order_pending" },
+      { body: '{"orders":[]}', delay: "start", stalled: true, noControls: true, code: "pdd_order_no_controls" },
+      { body: '{}', otherPage: true, requestUrl: otherHost.href, code: "pdd_order_unexpected_page" },
+      { body: '{"orders":[]}', finalUrl: otherHost.href, code: "pdd_order_redirect" },
       { body: "{}", bridged: [], code: "pdd_capture_unavailable" },
       { body: "{}", bridged: { state: "unavailable", failureCode: "fixture-marker", httpStatus: 999 }, code: "pdd_capture_unavailable" },
       { body: "{}", noHost: true, code: "pdd_capture_unavailable" },
@@ -1808,13 +1835,13 @@ test("PDD only confirms a successful order list and distinguishes the other manu
       { body: "", code: "pdd_order_body", transport: "unreadable", status: 200 },
       { body: "fixture-marker", code: "invalid_json", status: 200 },
       { body: "x".repeat(2_097_153), code: "pdd_capture_limit", status: 200 },
-      { body: '{"orders":[]}', requestUrl: trackEndpoint, code: "pdd_no_order_response" },
+      { body: '{"orders":[]}', requestUrl: trackEndpoint, code: "pdd_no_usable_parcel" },
       { body: '{"orders":[]}', requestUrl: trackEndpoint, finalUrl: orderEndpoint, code: "pdd_no_order_response" },
       { body: JSON.stringify(track), requestUrl: otherHost.href, code: "pdd_no_order_response" },
-      { body: JSON.stringify(track), finalUrl: otherHost.href, code: "pdd_no_order_response", transport: "xhr" },
+      { body: JSON.stringify(track), finalUrl: otherHost.href, code: "pdd_order_redirect", transport: "xhr" },
       { body: JSON.stringify(track), requestUrl: new URL("/fixture", orderEndpoint).href, code: "pdd_no_order_response" },
-      { body: '{"tracking_number":"SHORT"}', requestUrl: trackEndpoint, code: "pdd_no_order_response" },
-      { body: JSON.stringify([track, { ...track, order_sn: "fixture-conflict" }]), requestUrl: trackEndpoint, code: "pdd_no_order_response" },
+      { body: '{"tracking_number":"SHORT"}', requestUrl: trackEndpoint, code: "pdd_no_usable_parcel" },
+      { body: JSON.stringify([track, { ...track, order_sn: "fixture-conflict" }]), requestUrl: trackEndpoint, code: "pdd_no_usable_parcel" },
       { body: '{"orders":[]}', load: false, code: "pdd_order_navigation" },
       { body: JSON.stringify(track), requestUrl: trackEndpoint, matched: true, transport: "xhr" },
       { body: '{"orders":[]}' },
@@ -1835,7 +1862,7 @@ test("PDD only confirms a successful order list and distinguishes the other manu
       notePlatformSync("pinduoduo", accountStatus("pinduoduo").generation, previousSync, { discovery: true });
       const result = await refreshPlatformParcels(() => {}, "manual", "pinduoduo");
       const failed = Boolean(fixture.code || fixture.verification);
-      assert.equal(result.failed, failed ? 1 : 0);
+      assert.equal(result.failed, failed ? 1 : 0, fixture.code ?? fixture.delay);
       assert.equal(accountStatus("pinduoduo").state, "active");
       const after = loadState(now).shipments;
       assert.equal(after.length, 2);

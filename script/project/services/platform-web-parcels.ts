@@ -465,6 +465,7 @@ const capturePddOrders = (accountId: string) => `(() => {
   };
   let bytes = 0;
   let responseCount = 0, rounds = 0, idle = 0, previousCount = 0, nextAdvance = 0, orderListRead = false;
+  let pendingReads = 0, sawOrderControl = false;
   let failureCode = 'pdd_no_order_response', httpStatus;
   let anti = '', probe = 'idle', active = true;
   const openedTabs = new Set();
@@ -614,9 +615,15 @@ const capturePddOrders = (accountId: string) => `(() => {
     } catch (_) {}
   }
   function advance() {
+    const previousY = window.scrollY;
     window.scrollTo?.(0, document.body?.scrollHeight || 0);
+    let scrolled = window.scrollY !== previousY;
     for (const node of document.querySelectorAll('*')) {
-      if (node.scrollHeight > node.clientHeight + 80) node.scrollTop = node.scrollHeight;
+      if (node.scrollHeight > node.clientHeight + 80) {
+        const previousTop = node.scrollTop;
+        node.scrollTop = node.scrollHeight;
+        if (node.scrollTop !== previousTop) scrolled = true;
+      }
     }
     const labels = ['加载更多', '查看更多', '查看全部', '待取件', '待收货'];
     const hits = [];
@@ -625,6 +632,7 @@ const capturePddOrders = (accountId: string) => `(() => {
       const index = labels.findIndex((label) => text.includes(label));
       if (index >= 0) hits.push({ node, label: labels[index], exact: text === labels[index], tab: index >= 3 });
     }
+    if (hits.length) sawOrderControl = true;
     for (let pass = 0; pass < 4; pass++) {
       for (let i = 0; i < hits.length; i++) {
         const hit = hits[i];
@@ -633,9 +641,10 @@ const capturePddOrders = (accountId: string) => `(() => {
         hit.node.scrollIntoView?.();
         hit.node.click();
         if (hit.tab) openedTabs.add(hit.label);
-        return;
+        return true;
       }
     }
+    return scrolled;
   }
   const fetchPage = window.fetch;
   window.__pipiDeliveriesPddRead = () => {
@@ -654,19 +663,32 @@ const capturePddOrders = (accountId: string) => `(() => {
       }).catch(() => {}).finally(() => { probe = 'done'; });
     }
     const now = Date.now();
-    if (document.readyState !== 'loading' && rounds < 10 && idle < 3 && now >= nextAdvance) {
+    const onOrdersPage = location.pathname === '/orders.html';
+    if (onOrdersPage && document.readyState !== 'loading' && rounds < 10 && idle < 3 && now >= nextAdvance) {
       if (rounds) idle = responseCount === previousCount ? idle + 1 : 0;
       if (idle < 3) {
-        rounds++;
         previousCount = responseCount;
         nextAdvance = now + 2500;
-        advance();
+        const advanced = advance();
+        // A mounted document can still be waiting for its first receipt tab.
+        if (rounds || advanced || responseCount || failureCode !== 'pdd_no_order_response') rounds++;
       }
     }
-    const settled = (idle >= 3 || (rounds >= 10 && now >= nextAdvance)) && probe !== 'running';
-    const hasResult = orderListRead || output.length > 0;
-    if (settled && !hasResult) return { state: 'unavailable', failureCode, httpStatus };
-    return hasResult ? { state: settled ? 'complete' : 'pending', orders: output, orderListRead, failureCode, httpStatus } : null;
+    const settled = (!onOrdersPage || idle >= 3 || (rounds >= 10 && now >= nextAdvance)) && probe !== 'running' && !pendingReads;
+    let detail = failureCode;
+    if (pendingReads) detail = 'pdd_order_pending';
+    else if (failureCode === 'pdd_no_order_response') {
+      if (responseCount) detail = 'pdd_no_usable_parcel';
+      else if (!onOrdersPage) detail = 'pdd_order_unexpected_page';
+      else if (!sawOrderControl) detail = 'pdd_order_no_controls';
+    }
+    const status = pendingReads ? undefined : httpStatus;
+    if (orderListRead || output.length) {
+      return { state: settled ? 'complete' : 'pending', orders: output, orderListRead, failureCode: detail, httpStatus: status };
+    }
+    // An idle page stops advancing. Its first order response can still arrive within the host deadline.
+    const awaitingFirstResponse = !responseCount && failureCode === 'pdd_no_order_response';
+    return { state: settled && !awaitingFirstResponse ? 'unavailable' : 'pending', failureCode: detail, httpStatus: status };
   };
   window.addEventListener?.('pagehide', () => { active = false; anti = ''; }, { once: true });
   window.fetch = function (...args) {
@@ -674,16 +696,16 @@ const capturePddOrders = (accountId: string) => `(() => {
     const requestUrl = typeof input === 'string' ? input : input?.url ?? input?.href;
     noteRequest(requestUrl, init?.method || input?.method, init?.body);
     const path = approvedPath(requestUrl);
-    return fetchPage.apply(this, args).then(response => {
-      if (path && path === approvedPath(response.url)) {
-        if (response.ok) {
-          noteOrderFailure(path, 'pdd_order_body', response.status);
-          Promise.resolve().then(() => response.clone().text()).then(text => keep(response.url, text, response.status))
-            .catch(() => noteOrderFailure(path, 'pdd_order_body', response.status));
-        } else noteOrderFailure(path, 'pdd_order_http', response.status);
-      }
-      return response;
-    }, error => { noteOrderFailure(path, 'pdd_order_request'); throw error; });
+    const request = fetchPage.apply(this, args);
+    if (!path) return request;
+    pendingReads++;
+    request.then(async response => {
+      if (path !== approvedPath(response.url)) return noteOrderFailure(path, 'pdd_order_redirect');
+      if (!response.ok) return noteOrderFailure(path, 'pdd_order_http', response.status);
+      try { keep(response.url, await response.clone().text(), response.status); }
+      catch (_) { noteOrderFailure(path, 'pdd_order_body', response.status); }
+    }, () => noteOrderFailure(path, 'pdd_order_request')).finally(() => { pendingReads--; });
+    return request;
   };
   const open = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, address, ...args) {
@@ -694,17 +716,25 @@ const capturePddOrders = (accountId: string) => `(() => {
   XMLHttpRequest.prototype.send = function (...args) {
     if (this.__pipiPddRequest) noteRequest(...this.__pipiPddRequest, args[0]);
     const path = approvedPath(this.__pipiPddRequest?.[0]);
-    this.addEventListener('load', () => {
-      if (!path || path !== approvedPath(this.responseURL)) return;
+    if (!path) return send.apply(this, args);
+    const finished = () => {
+      pendingReads--;
+      if (!this.status) return noteOrderFailure(path, 'pdd_order_request');
+      if (path !== approvedPath(this.responseURL)) return noteOrderFailure(path, 'pdd_order_redirect');
       if (this.status < 200 || this.status >= 300) return noteOrderFailure(path, 'pdd_order_http', this.status);
       if (this.responseType === '' || this.responseType === 'text') keep(this.responseURL, this.responseText, this.status);
       else if (this.responseType === 'json') keep(this.responseURL, JSON.stringify(this.response), this.status);
       else noteOrderFailure(path, 'pdd_order_body', this.status);
-    }, { once: true });
-    if (orderPaths.has(path)) this.addEventListener('loadend', () => {
-      if (!this.status) noteOrderFailure(path, 'pdd_order_request');
-    }, { once: true });
-    return send.apply(this, args);
+    };
+    this.addEventListener('loadend', finished, { once: true });
+    pendingReads++;
+    try { return send.apply(this, args); }
+    catch (error) {
+      this.removeEventListener('loadend', finished);
+      pendingReads--;
+      noteOrderFailure(path, 'pdd_order_request');
+      throw error;
+    }
   };
 })();`;
 
@@ -922,6 +952,7 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
     throw pddOrders ? new PddOrderReadError("pdd_order_navigation") : new PlatformWireError("unavailable");
   }
   let partial: unknown;
+  let lastPddProgress: Record<string, unknown> | undefined;
   while (Date.now() < pageDeadline) {
     assertCurrent(platform, session, signal);
     let value: unknown;
@@ -934,20 +965,23 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
       }
       if (error instanceof OperationTimeoutError) {
         if (partial !== undefined) return partial;
+        if (lastPddProgress) throw pddOrderResponseError(lastPddProgress);
         throw error;
       }
       value = null;
     }
     if (value != null) {
       assertCurrent(platform, session, signal);
-      const { state, stage, scheme, hostname } = asPlainObject(value);
+      const page = asPlainObject(value);
+      const { state, stage, scheme, hostname } = page;
       if (state === "expired") {
         if (platform === "jingdong") reportStage?.("jd_sync_session", { jdNativeLoad, jdPage: jdDiagnosticPage(scheme, hostname) });
         await expirePlatformLogin(platform, session.generation);
         throw new PlatformWireError("expired");
       }
-      if (state === "unavailable" && pddOrders) throw pddOrderResponseError(asPlainObject(value));
+      if (state === "unavailable" && pddOrders) throw pddOrderResponseError(page);
       if (state === "verification" || state === "unavailable") throw new PlatformWireError(state);
+      if (pddOrders && state === "pending") lastPddProgress = page;
       if (state !== "pending") {
         if (settlePartial?.(value)) {
           partial = value;
@@ -978,7 +1012,8 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
     if (loadRejected() && !committedDocument) reportStage?.("jd_sync_load_failed", { jdNativeLoad });
     throw new OperationTimeoutError();
   }
-  throw pddOrders ? new PddOrderReadError("pdd_capture_unavailable") : new PlatformWireError("unavailable");
+  if (pddOrders) throw pddOrderResponseError(lastPddProgress ?? {});
+  throw new PlatformWireError("unavailable");
 }
 
 export async function fetchJdParcels(
