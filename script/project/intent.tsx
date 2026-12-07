@@ -271,8 +271,8 @@ async function recognizeShortcutParcel(parameter: NonNullable<typeof Intent.shor
     report(stored ? "pickup_saved" : "no_result", stored?.added ? 1 : 0);
     if (!stored) return "未识别到明确的取件信息。";
     const card = stored.added && independentPickupContent(stored.record);
-    const message = card ? await notifyIndependentPickup(stored.record, card) : "取件码已记录。";
-    if (stored.record.platform && mealCredentialScope()) await synchronizeParcelCloudRecords(4_000).catch(() => undefined);
+    const message = card && stored.record ? await notifyIndependentPickup(stored.record, card) : "取件码已记录。";
+    if (stored.record?.platform && mealCredentialScope()) await synchronizeParcelCloudRecords(4_000).catch(() => undefined);
     return message;
   }
   let rows: ParcelRow[] = [];

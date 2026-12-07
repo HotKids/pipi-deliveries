@@ -262,6 +262,8 @@ export type StandaloneParcelPickup = Readonly<{
   kind: "pickup";
   platform?: PickupPlatform;
   smsStationName?: "欢猫驿站";
+  /** Additional location qualifiers from matching SMS notices, used only on this device. */
+  smsLocationDetails?: Readonly<Record<string, readonly string[]>>;
   waybill?: string;
   code: string;
   capturedAtMs: number;

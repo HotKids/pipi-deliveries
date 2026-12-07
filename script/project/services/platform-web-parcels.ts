@@ -25,11 +25,10 @@ import { isPddOrderFailureCode, jdDiagnosticPage, writeDiagnostic, type Diagnost
 
 const PDD_ORDERS = "https://mobile.yangkeduo.com/orders.html";
 const PDD_ORDER_CONTROLS = ["待收货", "加载更多", "查看更多"];
-export type PddOrderInspection = {
+type PddOrderInspection = {
   viewport: ProjectionViewportHost;
   signal: AbortSignal;
   onControl?: (label: string) => void;
-  onOrderCounts?: (read: number, recent: number) => void;
 };
 class PddOrderReadError extends PlatformWireError {
   constructor(readonly code: PddOrderFailureCode, status?: number) {

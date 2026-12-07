@@ -33,6 +33,7 @@ import type {
 import { nextParcelHandoffDeadline, parcelHandoffDeadline } from "./parcel-handoff-expiry";
 import { activePickupCards, applyRecognizedPickup, nextPickupArtwork, parcelCardKey, type ParcelActivityContent } from "./parcel-pickup";
 import { attachCloudPickup, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
+import { isSmsPickup, matchesSmsPickup, rememberSmsLocation, trackedSmsPickup } from "./sms-pickup-identity";
 import type { PickupArtworkChoice } from "../models";
 import { acceptsPddParcelSource, adoptCloudPddParcelSource, applyCloudPddParcels, cloudPddParcelAppURL, deliveryEstimateApplies, displayedPlatformFields, eligiblePickup, enrichPlatformParcel, keepPlatformFields, matchPlatformParcel, samePlatformTarget, type CloudParcelPddLink, type CloudPddParcel } from "./platform-parcel-merge";
 import { cainiaoStationParcelKey, cainiaoStationWaybillKey, type CainiaoStationArrival,
@@ -773,7 +774,7 @@ function migrate(value: LegacyAppState | AppState, now: number): AppState {
       : base.ignoredCloudManualWaybills,
     now,
   );
-  return {
+  const restored: AppState = {
     version: 2,
     revision: base.revision,
     updatedAtMs: base.updatedAtMs,
@@ -801,6 +802,8 @@ function migrate(value: LegacyAppState | AppState, now: number): AppState {
     feedSlotRebuiltAtMs: feedSlotRebuiltAtMs || now,
     ...(emptyTimelineRetirements.length ? { emptyTimelineRetirements } : {}),
   };
+  const pickupCodeRecords = withoutDuplicateSmsPickups(restored, restored.pickupCodeRecords, now);
+  return pickupCodeRecords === restored.pickupCodeRecords ? restored : { ...restored, pickupCodeRecords };
 }
 
 /**
@@ -3054,15 +3057,30 @@ export function saveRecognizedParcelCode(record: PickupCodeRecord, now = Date.no
   return insertRecognizedParcelCode(record, now).state;
 }
 
-export function insertRecognizedParcelCode(record: PickupCodeRecord, now: number): { state: AppState; added: boolean } {
+export function insertRecognizedParcelCode(record: PickupCodeRecord, now: number): { state: AppState; added: boolean; record?: PickupCodeRecord } {
   return withSharedFileTransaction(() => {
     const previous = loadState(now);
     const saved = previous.pickupCodeRecords ?? [];
-    if (saved.some((item) => item.id === record.id)) return { state: previous, added: false };
+    if (isSmsPickup(record)) {
+      const tracked = visibleShipments(previous, now).some(row => {
+        const pickup = trackedSmsPickup(row);
+        return pickup && matchesSmsPickup(record, pickup);
+      });
+      if (tracked) return { state: previous, added: false };
+      const existing = saved.find(item => item.kind === "pickup" && matchesSmsPickup(record, item));
+      if (existing) {
+        const enriched = isSmsPickup(existing) ? rememberSmsLocation(existing, record) : existing;
+        if (enriched === existing) return { state: previous, added: false, record: existing };
+        const records = saved.map(item => item.id === existing.id ? enriched : item);
+        return { state: saveStateAndPrune(previous, now, {}, previous, records).state, added: false, record: enriched };
+      }
+    }
+    const existing = saved.find((item) => item.id === record.id);
+    if (existing) return { state: previous, added: false, record: existing };
     const deadline = parcelHandoffDeadline(record);
     const stored = deadline !== undefined && deadline <= now ? { ...record, expiredAtMs: deadline } : record;
     const { state } = saveStateAndPrune(previous, now, {}, previous, [...saved, stored]);
-    return { state, added: true };
+    return { state, added: true, record: state.pickupCodeRecords?.find(item => item.id === record.id) };
   });
 }
 
@@ -3532,6 +3550,29 @@ function settleCarrierHolds(
   return settled;
 }
 
+function withoutDuplicateSmsPickups(state: AppState, records: readonly PickupCodeRecord[] | undefined, now: number) {
+  const activeSms = records?.filter(isSmsPickup).filter(record => !record.completedAtMs);
+  if (!records || !activeSms?.length) return records;
+  const owners = visibleShipments(state, now).map(trackedSmsPickup).filter(item => item !== undefined);
+  for (const item of records) {
+    if (item.kind === "pickup" && (!isSmsPickup(item) || item.completedAtMs)) owners.push(item);
+  }
+  const absorbed = new Set<string>();
+  const kept = new Map<string, PickupCodeRecord & { kind: "pickup" }>();
+  for (const sms of activeSms.sort((a, b) => a.capturedAtMs - b.capturedAtMs)) {
+    if (owners.some(item => matchesSmsPickup(sms, item))) {
+      absorbed.add(sms.id);
+      continue;
+    }
+    const existing = [...kept.values()].find(item => matchesSmsPickup(sms, item));
+    if (existing) {
+      absorbed.add(sms.id);
+      kept.set(existing.id, rememberSmsLocation(existing, sms));
+    } else kept.set(sms.id, sms);
+  }
+  return absorbed.size ? records.filter(item => !absorbed.has(item.id)).map(item => kept.get(item.id) ?? item) : records;
+}
+
 function associateSavedPickups(
   state: AppState, records: readonly PickupCodeRecord[] | undefined, now: number,
   previousShipments: readonly Shipment[], options: StateSaveOptions,
@@ -3686,7 +3727,7 @@ function saveStateAndPrune(
     if (!unsubscribes.some(item => item.id === pending.id)) unsubscribes.push(pending);
   }
   const savedPickupCodes = prunePickupCodeRecords(
-    mergedPickupCodes,
+    withoutDuplicateSmsPickups({ ...candidate, shipments: retainedShipments }, mergedPickupCodes, now),
     now,
   );
   const artworkUpdate = notificationCommit.pickupArtworkChoice;

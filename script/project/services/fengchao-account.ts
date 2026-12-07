@@ -126,14 +126,26 @@ async function signInFengchaoOnce(challenge: FengchaoChallenge, code: string): P
   };
 }
 
+export function foldPickupCodeWidth(value: string): string {
+  return value.replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, " ");
+}
+
+function compactPickupCode(value: string): string {
+  return value.replace(/[\s_－—-]/g, "").toUpperCase();
+}
+
+export function platformPickupCodeKey(value: string): string {
+  if (typeof value !== "string") return "";
+  const key = compactPickupCode(foldPickupCodeWidth(value));
+  return /^[A-Z0-9]+$/.test(key) ? key : "";
+}
+
 export function platformPickupCode(raw: unknown, ...identifiers: string[]): string {
-  const code = cleanScalarText(raw).replace(/[\uFF01-\uFF5E]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
-    .replace(/\u3000/g, " ").trim().replace(/^(?:取件码|提货码|取货码|自提码|寄件码|凭码)[:：\s]*/, "")
+  const code = foldPickupCodeWidth(cleanScalarText(raw)).trim().replace(/^(?:取件码|提货码|取货码|自提码|寄件码|凭码)[:：\s]*/, "")
     .split(/[,，;；、]/)[0].trim().replace(/\s*[-－—]\s*/g, "-");
-  const key = (value: string) => value.replace(/[\s_－—-]/g, "").toUpperCase();
   return /^[A-Za-z0-9][A-Za-z0-9_-]{1,19}$/.test(code) &&
     !/^(?:need_?sms|need_?code|null|none|undefined|true|false|nan)$/i.test(code) &&
-    !identifiers.some((id) => id && key(code) === key(id)) ? code : "";
+    !identifiers.some((id) => id && compactPickupCode(code) === compactPickupCode(id)) ? code : "";
 }
 
 function objects(value: unknown): JsonObject[] {

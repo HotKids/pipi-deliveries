@@ -1791,7 +1791,7 @@ test("multi-platform sync reports the total even when PDD has no orders", () => 
   assert.equal(platformRefreshMessage({ ...result, added: 2 }), "已新增 2 件快递");
 });
 
-test("a PDD diagnostic retry opens its own visible order sync after a running ordinary sync", async (t) => {
+test("ordinary PDD syncs share their read and an independent visible read does not import its orders", async (t) => {
   memory.clear();
   t.mock.method(Date, "now", () => NOW);
   t.mock.method(UUID, "string", randomUUID);
@@ -1804,7 +1804,6 @@ test("a PDD diagnostic retry opens its own visible order sync after a running or
   const hiddenReady = Promise.withResolvers<void>();
   const finishHidden = Promise.withResolvers<void>();
   const hidden: WebViewController[] = [], visible: WebViewController[] = [], disposed: WebViewController[] = [];
-  const orderCounts: number[][] = [];
   let hiddenReleases = 0, visibleReleases = 0;
   Object.assign(globalThis, { WebViewController: class {
     async setCookie() { return true; }
@@ -1819,6 +1818,7 @@ test("a PDD diagnostic retry opens its own visible order sync after a running or
     }
     async evaluateJavaScript() {
       const shown = visible.includes(this as unknown as WebViewController);
+      if (!shown) await finishHidden.promise;
       return { state: "complete", orderListRead: true, orders: shown
         ? [{ waybill, orderId: order, title: "Visible order", shippedAt: String((NOW - 5_000) / 1000) }] : [] };
     }
@@ -1828,18 +1828,19 @@ test("a PDD diagnostic retry opens its own visible order sync after a running or
   try {
     const ordinary = refreshPlatformParcels(() => {}, "manual", "pinduoduo");
     await hiddenReady.promise;
-    const diagnostic = refreshPlatformParcels(() => {}, "manual", "pinduoduo", undefined, {
+    const repeated = refreshPlatformParcels(() => {}, "manual", "pinduoduo");
+    const diagnostic = fetchPddOrders(session, {
       signal: new AbortController().signal,
       viewport: { mount: async web => { visible.push(web); return true; }, unmount: () => { visibleReleases++; } },
-      onOrderCounts: (read, recent) => orderCounts.push([read, recent]),
     });
     finishHidden.resolve();
-    const [previous, result] = await Promise.all([ordinary, diagnostic]);
+    const [previous, second, read] = await Promise.all([ordinary, repeated, diagnostic]);
     assert.equal(previous.pddOrdersEmpty, true);
+    assert.deepEqual(second, previous);
+    assert.equal(hidden.length, 1);
     assert.equal(visible.length, 1);
-    assert.deepEqual(orderCounts, [[1, 1]]);
-    assert.equal(result.failed, 0);
-    assert.equal(loadState(NOW).shipments.find(row => row.identity.sourceId === waybill)?.platformFields?.title?.text, "Visible order");
+    assert.deepEqual(read.map(parcel => parcel.title), ["Visible order"]);
+    assert.notEqual(loadState(NOW).shipments.find(row => row.identity.sourceId === waybill)?.platformFields?.title?.text, "Visible order");
     assert.deepEqual(disposed, [hidden[0], visible[0]]);
     assert.deepEqual([hiddenReleases, visibleReleases], [1, 1]);
   } finally {

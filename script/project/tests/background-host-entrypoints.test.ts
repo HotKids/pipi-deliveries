@@ -11,6 +11,7 @@ import { formatCjkSpacing } from "../services/cjk-spacing";
 import { independentPickupContent, PLATFORM_ACCOUNT_NAMES } from "../services/parcel-pickup";
 import { parcelCardArtwork } from "../services/parcel-card-appearance";
 import { SCREEN_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_VERSION, SMS_SHORTCUT_INSTALL_URL, SMS_SHORTCUT_VERSION } from "../services/shortcut-capture";
+import { saveSmsPickupFromIntent } from "../services/parcel-shortcut";
 import type { ParcelActivityCompletion } from "../services/parcel-activity-action";
 
 function executable(name: string): string {
@@ -86,11 +87,11 @@ assert.equal(exited, SCREEN_SHORTCUT_INSTALL_URL);
 
 const smsCard = { kind: "pipi.sms.pickup", station: "菜鸟驿站", pickupCode: "1-2-3010", pickupLocation: "示例站" };
 const smsNotices: { name: string; code: string; details: string[]; parameters: Record<string, string> }[] = [];
-async function runSmsRevision(revision: number, save: () => unknown) {
+async function runSmsRevision(revision: number, save: (...args: any[]) => unknown, sms = smsCard) {
   let result: unknown;
   await runShortcut({
     Intent: {
-      shortcutParameter: { type: "json", value: smsCard }, textsParameter: [`pipi.sms.pickup@${revision}`],
+      shortcutParameter: { type: "json", value: sms }, textsParameter: [`pipi.sms.pickup@${revision}`],
       text: (value: string) => value,
     },
     Script: { exit: (value: unknown) => { result = value; } },
@@ -125,6 +126,11 @@ assert.equal(smsSaves, 2, "a compatible or newer native recipe can send its pick
 await runSmsRevision(SMS_SHORTCUT_VERSION, () => ({ added: false, record: { kind: "pickup", platform: "cainiao" } }));
 await runSmsRevision(SMS_SHORTCUT_VERSION, () => undefined);
 assert.equal(smsNotices.length, 2, "only newly saved cards schedule a notification");
+
+await import("./state-storage-mock");
+await runSmsRevision(SMS_SHORTCUT_VERSION, saveSmsPickupFromIntent, { ...smsCard, pickupLocation: "样例纸鸢园3号柜" });
+await runSmsRevision(SMS_SHORTCUT_VERSION, saveSmsPickupFromIntent, { ...smsCard, station: "欢猫驿站", pickupLocation: "样例纸鸢园快递驿站" });
+assert.equal(smsNotices.length, 3, "one physical pickup across two SMS templates produces a single notification");
 
 const app = executable("app_intents.tsx");
 const AppIntentProtocol = { AppIntent: 0, LiveActivityIntent: 3 };

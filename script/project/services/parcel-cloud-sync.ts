@@ -2325,6 +2325,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           capturedAtMs: capturedAt,
           ...(waybill ? { waybill } : {}),
           ...(sameCapture && existingItem.cainiaoStation ? { cainiaoStation: existingItem.cainiaoStation } : {}),
+          ...(sameCapture && existingItem.smsLocationDetails ? { smsLocationDetails: existingItem.smsLocationDetails } : {}),
           ...(sameCapture && existingItem.stationArrivedAtMs ? { stationArrivedAtMs: existingItem.stationArrivedAtMs } : {}),
           ...(existingItem && (!Object.hasOwn(payload, "location") ||
                 location === [existingItem.locationName, existingItem.address].filter(Boolean).join(" "))

@@ -184,14 +184,61 @@ test("An SMS pickup is synced only when the station is supported by the parcel s
   const scope = resetEnv();
   await seedCloudSessionAndRemote([]);
   const { saveSmsPickupFromIntent } = await import("../services/parcel-shortcut.ts");
-  for (const station of ["欢猫驿站", "菜鸟驿站"]) {
+  for (const [station, pickupCode] of [["欢猫驿站", "5-2-0210"], ["菜鸟驿站", "5-2-0211"]]) {
     saveSmsPickupFromIntent({
-      kind: "pipi.sms.pickup", station, pickupCode: "5-2-0210", pickupLocation: "Sample station",
+      kind: "pipi.sms.pickup", station, pickupCode, pickupLocation: "Sample station",
     }, ++clock);
   }
   reconcileParcelCloudRecordsWithLocal(scope, ++clock);
   const outgoing = Object.values(readParcelCloudState(scope).edits).filter(edit => edit.type === "parcel_pickup");
   assert.deepEqual(outgoing.map(edit => edit.payload?.brandId), ["cainiao"]);
+  assert.equal(pickupCards().length, 2);
+});
+
+test("An SMS and an indexed platform pickup retain the tracked card in either arrival order", async () => {
+  const { savePlatformParcelData } = await import("../services/storage.ts");
+  const { saveSmsPickupFromIntent } = await import("../services/parcel-shortcut");
+  const waybill = "TESTSMSPICKUP210";
+  const sms = { kind: "pipi.sms.pickup", station: "欢猫驿站", pickupCode: "5-2-0210", pickupLocation: "样例星舟园 3号柜" };
+  for (const smsFirst of [false, true]) {
+    resetEnv();
+    const tracked = waitingPickup(waybill);
+    const observed = saveState({ ...loadState(), shipments: [tracked] }, ++clock);
+    if (smsFirst) assert.equal(saveSmsPickupFromIntent(sms, ++clock)?.added, true);
+    const sync = savePlatformParcelData({ observed, owner: "synthetic-station", current: () => true, parcels: [
+      { source: "cainiao", waybill, code: sms.pickupCode, name: "菜鸟驿站（样例星舟园）" },
+    ] }, ++clock);
+    assert.equal(sync.state.shipments[0].pickup?.waybill, waybill);
+    assert.equal(saveSmsPickupFromIntent(sms, ++clock)?.added, false);
+    assert.equal(pickupCards().length, 1);
+    assert.equal(loadState().pickupCodeRecords?.length || 0, 0);
+    const [card] = pickupCards();
+    assert.ok(card.target && "shipmentId" in card.target && card.target.shipmentId === tracked.identity.id);
+    assert.equal(card.location, "菜鸟驿站（样例星舟园）");
+    completeCurrentParcelCard(card, ++clock);
+    assert.equal(saveSmsPickupFromIntent(sms, ++clock)?.added, false);
+    assert.equal(pickupCards().length, 0, "replaying the SMS cannot reopen today's tracked completion");
+  }
+});
+
+test("A later SMS cabinet qualifier stays local across a cloud update", async () => {
+  const scope = resetEnv();
+  await seedCloudSessionAndRemote([]);
+  const { saveSmsPickupFromIntent } = await import("../services/parcel-shortcut");
+  const sms = { kind: "pipi.sms.pickup", station: "菜鸟驿站", pickupCode: "5-2-0212", pickupLocation: "样例云杉园" };
+  const first = saveSmsPickupFromIntent(sms, ++clock)!;
+  saveSmsPickupFromIntent({ ...sms, pickupLocation: "样例云杉园2号柜" }, ++clock);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const snapshot = readParcelCloudState(scope);
+  const [edit] = Object.values(snapshot.edits).filter(item => item.type === "parcel_pickup");
+  assert.equal(edit.payload?.location, sms.pickupLocation);
+  assert.ok(!Object.hasOwn(edit.payload!, "smsLocationDetails"));
+  const remote = { recordId: edit.recordId, type: edit.type, revision: 1, changedAt: ++clock, editedAt: clock,
+    lifecycle: "active" as const, historyAt: 0, deleted: false, payload: { ...edit.payload, note: "Updated" } };
+  writeCloudFixture(scope, { ...snapshot, edits: {}, remote: { [edit.recordId]: remote } });
+  reconcileParcelCloudRecordsWithLocal(scope, clock);
+  assert.equal(loadState().pickupCodeRecords?.find(item => item.id === first.record.id)?.note, "Updated");
+  assert.equal(saveSmsPickupFromIntent({ ...sms, pickupLocation: "样例云杉园3号柜" }, ++clock)?.added, true);
   assert.equal(pickupCards().length, 2);
 });
 

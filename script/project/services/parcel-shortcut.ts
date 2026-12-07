@@ -5,6 +5,7 @@ import { canonicalCarrierName } from "./carrier-presentation";
 import { formatCjkSpacing } from "./cjk-spacing";
 import { deadlineAfter } from "./deadline";
 import { EXPRESS_TOAST_COPY } from "./express-toast-copy";
+import { foldPickupCodeWidth } from "./fengchao-account";
 import { needsManualPhoneTail } from "./jt-h5";
 import { beginDiagnosticOperation, diagnosticErrorDetails, flushDiagnostics, writeDiagnostic } from "./logger";
 import { detectManualCarrier } from "./manual-query";
@@ -17,7 +18,7 @@ import { displayWaybill, selectShipmentTimeline } from "./shipment-policy";
 import { SMS_SHORTCUT_KIND } from "./shortcut-capture";
 import { listHeadline, normalizeWaybill } from "./status";
 import { insertRecognizedParcelCode, loadState, privateHash, saveRecognizedShipmentPickup, visibleShipments } from "./storage";
-import { formatListTime } from "./time-presentation";
+import { smsReceiptDay } from "./sms-pickup-identity";
 import { commitManualShipmentPreview, continueManualShipmentPreview, queryManualShipmentPreview } from "./sync";
 import { MANUAL_QUERY_BUDGET_MS } from "./sync/shared";
 import { manualQueryFailureToast } from "./ui-feedback";
@@ -26,23 +27,24 @@ export const PARCEL_SHORTCUT_PARAMETER = "parcelDraft";
 export const PARCEL_SHORTCUT_RECORD_PARAMETER = "parcelCodeRecord";
 export const MEAL_SHORTCUT_RECORD_PARAMETER = "mealPickupRecord";
 
-export function saveSmsPickupFromIntent(value: Record<string, unknown>, capturedAtMs: number): { record: StandaloneParcelPickup; added: boolean } | undefined {
+export function saveSmsPickupFromIntent(value: Record<string, unknown>, capturedAtMs: number):
+  { added: true; record: StandaloneParcelPickup } | { added: false; record?: StandaloneParcelPickup } | undefined {
   const { kind, station, pickupCode, pickupLocation } = value;
   if (kind !== SMS_SHORTCUT_KIND || (station !== "欢猫驿站" && station !== "菜鸟驿站") ||
-      typeof pickupCode !== "string" || pickupCode.trim() !== pickupCode || !normalizeRecognizedPickupCode(pickupCode) ||
+      typeof pickupCode !== "string" || pickupCode.trim() !== pickupCode ||
+      !normalizeRecognizedPickupCode(foldPickupCodeWidth(pickupCode).replace(/[—_]/g, "-")) ||
       typeof pickupLocation !== "string") return;
   const locationName = pickupLocation.trim();
   if (!locationName || locationName.length > 512 || /[\u0000-\u001f\u007f]/.test(locationName + pickupCode)) return;
-  // A replay on the same receipt day retains the saved card and its completion state.
-  const receiptDay = formatListTime(new Date(capturedAtMs).toISOString()).slice(0, 10);
+  const receiptDay = smsReceiptDay(capturedAtMs);
   const id = "sms:" + privateHash(JSON.stringify([receiptDay, station, pickupCode, locationName]));
   const record: StandaloneParcelPickup = {
     kind: "pickup", id, code: pickupCode, locationName, capturedAtMs,
     ...(station === "菜鸟驿站" ? { platform: "cainiao" } : { smsStationName: station }),
   };
-  const { state, added } = insertRecognizedParcelCode(record, capturedAtMs);
-  const saved = state.pickupCodeRecords?.find(item => item.id === id);
-  return saved?.kind === "pickup" ? { record: saved, added } : undefined;
+  const { record: saved, added } = insertRecognizedParcelCode(record, capturedAtMs);
+  if (saved?.kind === "pickup") return { record: saved, added };
+  if (!added) return { added: false };
 }
 
 export type ParcelShortcutLookup = ParcelLookup & { draftToken?: string; openOnTap?: boolean };

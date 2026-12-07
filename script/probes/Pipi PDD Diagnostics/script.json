@@ -1,0 +1,9 @@
+{
+  "name": "Pipi PDD Diagnostics",
+  "localizedNames": { "en": "Pipi PDD Diagnostics", "zh": "拼多多同步诊断" },
+  "entry": "index.tsx",
+  "icon": "magnifyingglass",
+  "color": "#437896",
+  "version": "0.1.0",
+  "runInApp": true
+}

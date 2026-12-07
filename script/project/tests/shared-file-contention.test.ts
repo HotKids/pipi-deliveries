@@ -7,7 +7,9 @@ import { installNativeSharedFiles } from "./shared-file-native";
 import { sharedData, publishSharedData, withSharedFileTransaction, SharedCommitOutcomeUnknown } from "../services/shared-file-transaction";
 import { acquireDurableRefreshLease } from "../services/refresh-runtime-state";
 import { emptyState, saveState, loadState, commitRefreshState, commitTargetShipmentRefresh } from "../services/storage";
+import { saveSmsPickupFromIntent } from "../services/parcel-shortcut";
 const NOW = Date.UTC(2026, 8, 8, 6);
+const sms = { kind: "pipi.sms.pickup", station: "菜鸟驿站", pickupCode: "5-2-0210", pickupLocation: "样例香杉园" };
 function updated(row: any, detail: string) {
   const timeline = { ...row.timeline, latestDetail: detail, latestTimeText: "2026-09-08 14:00:00",
     statusEventAtMs: NOW, tracks: [{ ...row.timeline.tracks[0], timeMs: NOW, timeText: "2026-09-08 14:00:00", detail }, ...row.timeline.tracks] };
@@ -31,7 +33,10 @@ if (!isMainThread) {
       throw new Error("synthetic lost acknowledgement after retirement");
     }
   });
-  if (workerData.mode === "ambiguous") {
+  if (workerData.mode === "sms") {
+    armed = true;
+    parentPort!.postMessage({ result: saveSmsPickupFromIntent(sms, NOW)?.added });
+  } else if (workerData.mode === "ambiguous") {
     const base = loadState(NOW + 1);
     armed = true;
     try {
@@ -105,6 +110,16 @@ if (!isMainThread) {
   try {
     sharedData();
     const selected = process.env.PIPI_ATOMIC_CASE;
+    if (!selected || selected === "sms") {
+      const losing = start("sms");
+      await losing.paused;
+      const winner = saveSmsPickupFromIntent({ ...sms, station: "欢猫驿站", pickupLocation: "样例香杉园5号柜" }, NOW);
+      losing.resume();
+      assert.equal(winner?.added, true);
+      assert.equal(await losing.result, false, "the losing Shortcut rechecks the winning card before notifying");
+      assert.deepEqual(loadState(NOW).pickupCodeRecords, [winner?.record]);
+      reset();
+    }
     if (!selected || selected === "claim") {
     const a = start("claim"), b = start("claim");
     await Promise.all([a.paused, b.paused]);
