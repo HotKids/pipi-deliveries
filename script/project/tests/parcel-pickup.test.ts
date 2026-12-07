@@ -1149,9 +1149,10 @@ assert.match(tabCardSource, /artwork=\{art \? <PickupTabArtwork\b/,
   "meals, parcels and previews share the same app artwork loader");
 assert.match(activitySettingsSource, /<Text>锁屏预览<\/Text>[\s\S]*?"stop\.circle" : "play\.circle"[\s\S]*?disabled=\{busy\}/);
 assert.match(activitySettingsSource, /<Text>截屏识别<\/Text>[\s\S]*?<Link url=\{SCREEN_SHORTCUT_INSTALL_URL\}>\s*<Text>添加 Pipi 快捷指令<\/Text>/);
-assert.match(activitySettingsSource, /<Text>短信识别<\/Text>[\s\S]*?「运行意图脚本」/);
+assert.match(activitySettingsSource, /<Text>短信识别<\/Text>[\s\S]*?<Link url=\{SMS_SHORTCUT_INSTALL_URL\}>\s*<Text>添加 Pipi SMS 快捷指令<\/Text>/);
+assert.match(activitySettingsSource, /「运行快捷指令」[\s\S]*?Pipi SMS[\s\S]*?「内容」/);
 assert.doesNotMatch(activitySettingsSource, /「在 App 中运行意图」/);
-assert.match(activitySettingsSource, /取件码和寄件码在「\$\{PICKUP_TAB_TITLE\}」中查看/);
+assert.match(activitySettingsSource, /欢猫驿站和菜鸟驿站[\s\S]*?「\$\{PICKUP_TAB_TITLE\}」/);
 assert.match(activitySettingsSource, /<Toggle title="实时活动"/);
 assert.doesNotMatch(activitySettingsSource, /待取码|快递码|已显示|\bstartParcelActivity\b/,
   "the settings cannot start real cards individually");

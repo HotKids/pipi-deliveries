@@ -3184,6 +3184,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
     const activeLocalCodeIds = new Set<string>();
     for (const record of finalAppState.pickupCodeRecords ?? []) {
       activeLocalCodeIds.add(record.id);
+      // The cloud accepts a waybill-less pickup only for a supported platform.
+      if (record.kind === "pickup" && !record.waybill && !record.platform) continue;
       const code = record.code.trim();
       if (!code || record.capturedAtMs <= 0) continue;
       const capturedAt = Math.min(now, Math.trunc(record.capturedAtMs));

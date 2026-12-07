@@ -180,6 +180,21 @@ function writeCloudFixture(scope: string, snapshot: ReturnType<typeof readParcel
     JSON.stringify({ version: 1, scopes: { [scope]: snapshot } }));
 }
 
+test("An SMS pickup is synced only when the station is supported by the parcel service", async () => {
+  const scope = resetEnv();
+  await seedCloudSessionAndRemote([]);
+  const { saveSmsPickupFromIntent } = await import("../services/parcel-shortcut.ts");
+  for (const station of ["欢猫驿站", "菜鸟驿站"]) {
+    saveSmsPickupFromIntent({
+      kind: "pipi.sms.pickup", station, pickupCode: "5-2-0210", pickupLocation: "Sample station",
+    }, ++clock);
+  }
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const outgoing = Object.values(readParcelCloudState(scope).edits).filter(edit => edit.type === "parcel_pickup");
+  assert.deepEqual(outgoing.map(edit => edit.payload?.brandId), ["cainiao"]);
+  assert.equal(pickupCards().length, 2);
+});
+
 test("A waybill pickup is visible before its parcel and attaches once in either arrival order", async () => {
   for (const ownerFirst of [false, true]) {
     const scope = resetEnv();

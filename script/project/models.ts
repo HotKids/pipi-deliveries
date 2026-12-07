@@ -261,6 +261,7 @@ export type StandaloneParcelPickup = Readonly<{
   id: string;
   kind: "pickup";
   platform?: PickupPlatform;
+  smsStationName?: "欢猫驿站";
   waybill?: string;
   code: string;
   capturedAtMs: number;

@@ -10,7 +10,7 @@ import { EXPRESS_TOAST_COPY } from "../services/express-toast-copy";
 import { formatCjkSpacing } from "../services/cjk-spacing";
 import { independentPickupContent, PLATFORM_ACCOUNT_NAMES } from "../services/parcel-pickup";
 import { parcelCardArtwork } from "../services/parcel-card-appearance";
-import { SCREEN_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_VERSION } from "../services/shortcut-capture";
+import { SCREEN_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_VERSION, SMS_SHORTCUT_INSTALL_URL, SMS_SHORTCUT_VERSION } from "../services/shortcut-capture";
 import type { ParcelActivityCompletion } from "../services/parcel-activity-action";
 
 function executable(name: string): string {
@@ -83,6 +83,32 @@ await runShortcut({
   UIImage: { fromFile: () => assert.fail("a stale recipe must open its update before recognizing") },
 });
 assert.equal(exited, SCREEN_SHORTCUT_INSTALL_URL);
+
+const smsCard = { kind: "pipi.sms.pickup", station: "菜鸟驿站", pickupCode: "1-2-3010", pickupLocation: "示例站" };
+async function runSmsRevision(revision: number, save: () => unknown) {
+  let result: unknown;
+  await runShortcut({
+    Intent: {
+      shortcutParameter: { type: "json", value: smsCard }, textsParameter: [`pipi.sms.pickup@${revision}`],
+      text: (value: string) => value,
+    },
+    Script: { exit: (value: unknown) => { result = value; } },
+    saveSmsPickupFromIntent: save,
+    mealCredentialScope: () => undefined,
+  });
+  return result;
+}
+let smsSaves = 0;
+const updateSms = await runSmsRevision(SMS_SHORTCUT_VERSION - 1, () => { smsSaves++; });
+assert.match(SMS_SHORTCUT_INSTALL_URL, /^https:\/\/www\.icloud\.com\/shortcuts\/[a-f0-9]{32}$/);
+assert.notEqual(SMS_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_INSTALL_URL);
+assert.equal(updateSms, SMS_SHORTCUT_INSTALL_URL, "older SMS shortcuts open the same recipe as the SMS button in Settings");
+assert.equal(smsSaves, 0, "the update check must run before the pickup card is saved");
+for (const revision of [SMS_SHORTCUT_VERSION, SMS_SHORTCUT_VERSION + 1]) {
+  const result = await runSmsRevision(revision, () => { smsSaves++; return { platform: "cainiao" }; });
+  assert.equal(result, "已识别快递信息，打开派派助手查看。");
+}
+assert.equal(smsSaves, 2, "a compatible or newer native recipe can send its pickup card");
 
 const app = executable("app_intents.tsx");
 const AppIntentProtocol = { AppIntent: 0, LiveActivityIntent: 3 };

@@ -13,7 +13,7 @@ import {
 import { ParcelActivityError } from "../services/parcel-activity-action";
 import type { ParcelLockScreenStyle } from "../services/parcel-card-appearance";
 import { PICKUP_TAB_TITLE } from "../services/parcel-pickup";
-import { SCREEN_SHORTCUT_INSTALL_URL } from "../services/shortcut-capture";
+import { SCREEN_SHORTCUT_INSTALL_URL, SMS_SHORTCUT_INSTALL_URL } from "../services/shortcut-capture";
 import { transientToast } from "../services/ui-feedback";
 
 export function ParcelShortcutPage() {
@@ -39,14 +39,17 @@ export function ParcelShortcutPage() {
         header={<Text>短信识别</Text>}
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            {`识别到运单号后，打开派派助手确认查询。取件码和寄件码在「${PICKUP_TAB_TITLE}」中查看。`}
+            {`欢猫驿站和菜鸟驿站的取件短信会在「${PICKUP_TAB_TITLE}」生成卡片，显示取件码和地点。`}
           </Text>
         }
       >
+        <Link url={SMS_SHORTCUT_INSTALL_URL}>
+          <Text>添加 Pipi SMS 快捷指令</Text>
+        </Link>
         <VStack alignment="leading" spacing={8}>
-          <Text font="subheadline" lineSpacing={3}>1. 在「快捷指令」中创建「信息」自动化，按发件人或短信内容设置触发条件。</Text>
-          <Text font="subheadline" lineSpacing={3}>2. 添加 Scripting 的「运行意图脚本」，选择「派派助手」。在参数栏选择「快捷指令输入」，再选它的「内容」作为短信正文。</Text>
-          <Text font="subheadline" lineSpacing={3}>3. 如果要跳过空短信，在运行脚本前检查正文。正文为空时，停止这条快捷指令。</Text>
+          <Text font="subheadline" lineSpacing={3}>1. 在「快捷指令」的「自动化」中新建「信息」，设置触发条件并选择「立即运行」。</Text>
+          <Text font="subheadline" lineSpacing={3}>2. 添加「运行快捷指令」动作，选择 Pipi SMS。输入选「快捷指令输入」的「内容」。</Text>
+          <Text font="subheadline" lineSpacing={3}>处理取件短信时如有新版，会打开更新页，点「替换」即可。</Text>
         </VStack>
       </Section>
     </List>

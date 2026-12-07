@@ -5,7 +5,7 @@ import { backgroundHostBootstrap, backgroundRefreshOptions } from "./services/ba
 import {
   beginDiagnosticOperation, diagnosticErrorDetails, flushDiagnostics, writeDiagnostic, writeRuntimeCapabilities,
 } from "./services/logger";
-import { discardShortcutDraft, MEAL_SHORTCUT_RECORD_PARAMETER, notifyScreenPickupSaved, notifyScreenShortcutStatus, PARCEL_SHORTCUT_RECORD_PARAMETER, scheduleScreenShortcutStatus, stageShortcutLookup, submitScreenShortcut } from "./services/parcel-shortcut";
+import { discardShortcutDraft, MEAL_SHORTCUT_RECORD_PARAMETER, notifyScreenPickupSaved, notifyScreenShortcutStatus, PARCEL_SHORTCUT_RECORD_PARAMETER, saveSmsPickupFromIntent, scheduleScreenShortcutStatus, stageShortcutLookup, submitScreenShortcut } from "./services/parcel-shortcut";
 import { normalizeRecognizedPickupCode, recognizeParcelCodes, type ParcelLookup } from "./services/parcel-code-ocr";
 import { retireCompletedParcelActivities, showShortcutPickupActivities } from "./services/parcel-live-activity";
 import { parcelCardArtwork } from "./services/parcel-card-appearance";
@@ -21,7 +21,10 @@ import { synchronizeParcelCloudRecords } from "./services/parcel-cloud-sync";
 import { normalizeWaybill } from "./services/status";
 import { ONLINE_BUDGET_MS, onlineRecognitionIdentity, requestOnlineRecognition } from "./services/recognition/client";
 import { recognitionOperation } from "./services/recognition/settings";
-import { LUCKIN_RESCAN, SCREEN_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_VERSION, screenShortcutVersion } from "./services/shortcut-capture";
+import {
+  LUCKIN_RESCAN, SCREEN_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_VERSION,
+  SMS_SHORTCUT_KIND, SMS_SHORTCUT_INSTALL_URL, SMS_SHORTCUT_VERSION, shortcutVersion,
+} from "./services/shortcut-capture";
 
 function shortcutImagePath(value: string): string | undefined {
   let path = value;
@@ -246,6 +249,12 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
 async function recognizeShortcutParcel(parameter: NonNullable<typeof Intent.shortcutParameter>, automaticRescan: boolean,
   report: (outcome: string, records?: number) => void, note: ScreenNote = {}): Promise<string> {
   const capturedAtMs = Date.now();
+  if (parameter.type === "json" && !Array.isArray(parameter.value) && parameter.value?.kind === SMS_SHORTCUT_KIND) {
+    const stored = saveSmsPickupFromIntent(parameter.value, capturedAtMs);
+    report(stored ? "pickup_saved" : "no_result", stored ? 1 : 0);
+    if (stored?.platform && mealCredentialScope()) await synchronizeParcelCloudRecords(4_000).catch(() => undefined);
+    return stored ? "已识别快递信息，打开派派助手查看。" : "未识别到明确的取件信息。";
+  }
   let rows: ParcelRow[] = [];
   let imageParcel: ReturnType<typeof recognizeParcelCodes> | undefined;
   if (parameter.type === "text") {
@@ -344,8 +353,8 @@ async function run() {
   const paths = imagePaths?.length ? imagePaths : Intent.fileURLsParameter;
   const input = Intent.shortcutParameter;
   const texts = [...(Intent.textsParameter ?? []), ...(input?.type === "text" ? [input.value] : [])];
-  const installedShortcutVersion = screenShortcutVersion(texts);
-  const automaticRescan = installedShortcutVersion !== undefined || texts.includes(LUCKIN_RESCAN);
+  const screenVersion = shortcutVersion(texts, LUCKIN_RESCAN);
+  const automaticRescan = screenVersion !== undefined || texts.includes(LUCKIN_RESCAN);
   const screenshot = paths?.length === 1
     ? { type: "fileURL" as const, value: paths[0] }
     : undefined;
@@ -355,12 +364,12 @@ async function run() {
     const finish = beginDiagnosticOperation("shortcut.screen", {
       stage: screen ? "screenshot" : "text", trigger: automaticRescan ? "luckin_rescan" : "shortcut",
     });
-    if (screen && installedShortcutVersion !== undefined &&
-        installedShortcutVersion < SCREEN_SHORTCUT_VERSION) {
-      // D119: an outdated installed Shortcut is sent to the install page; its run ends with that result.
+    const sms = parameter.type === "json" && !Array.isArray(parameter.value) && parameter.value?.kind === SMS_SHORTCUT_KIND;
+    const revision = sms ? shortcutVersion(Intent.textsParameter ?? [], SMS_SHORTCUT_KIND) : screenVersion;
+    if ((screen || sms) && revision !== undefined && revision < (sms ? SMS_SHORTCUT_VERSION : SCREEN_SHORTCUT_VERSION)) {
       finish("outdated_shortcut");
       flushDiagnostics();
-      Script.exit(Intent.text(SCREEN_SHORTCUT_INSTALL_URL));
+      Script.exit(Intent.text(sms ? SMS_SHORTCUT_INSTALL_URL : SCREEN_SHORTCUT_INSTALL_URL));
       return;
     }
     let outcome = "failed";

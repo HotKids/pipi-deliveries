@@ -215,14 +215,15 @@ export function independentPickupContent(record: PickupCodeRecord): ParcelActivi
   if (record.kind === "handoff") return handoffActivityContent(record);
   const code = cleanString(record.code);
   const waybill = normalizeWaybill(record.waybill || "");
-  if (!(record.platform ? Object.hasOwn(PLATFORM_ACCOUNT_NAMES, record.platform) : waybill)) return null;
+  const smsStation = !record.platform && !waybill && record.smsStationName === "欢猫驿站" ? record.smsStationName : "";
+  if (!(record.platform ? Object.hasOwn(PLATFORM_ACCOUNT_NAMES, record.platform) : waybill || smsStation)) return null;
   if (record.kind !== "pickup" || !code || /[\u0000-\u001f\u007f]/.test(code) ||
     !Number.isSafeInteger(record.capturedAtMs) || record.capturedAtMs <= 0) return null;
   return {
     target: { recordId: record.id },
     platform: record.platform,
     capturedAtMs: record.capturedAtMs,
-    title: cleanString(record.note) || (waybill ? `快递 ${waybill}` : record.platform === "cainiao" ? "菜鸟驿站" :
+    title: cleanString(record.note) || smsStation || (waybill ? `快递 ${waybill}` : record.platform === "cainiao" ? "菜鸟驿站" :
       record.platform === "pinduoduo" ? "多多驿站" : "丰巢快递柜"),
     location: cleanString(record.locationName) || cleanString(record.address),
     ...(record.address ? { address: cleanString(record.address) } : {}),
