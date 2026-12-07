@@ -1165,7 +1165,8 @@ assert.match(activitySettingsSource, /<Text>截屏识别<\/Text>[\s\S]*?<Link ur
 assert.match(activitySettingsSource, /<Text>短信识别<\/Text>[\s\S]*?<Link url=\{SMS_SHORTCUT_INSTALL_URL\}>\s*<Text>添加 Pipi SMS 快捷指令<\/Text>/);
 assert.match(activitySettingsSource, /「运行快捷指令」[\s\S]*?Pipi SMS[\s\S]*?「内容」/);
 assert.doesNotMatch(activitySettingsSource, /「在 App 中运行意图」/);
-assert.match(activitySettingsSource, /欢猫驿站和菜鸟驿站[\s\S]*?「\$\{PICKUP_TAB_TITLE\}」/);
+assert.doesNotMatch(activitySettingsSource, /欢猫驿站|菜鸟驿站/, "the shortcut guide describes pickup messages without naming sample senders");
+assert.match(activitySettingsSource, /<Text>短信识别<\/Text>[\s\S]*?「\$\{PICKUP_TAB_TITLE\}」/);
 assert.match(activitySettingsSource, /<Toggle title="实时活动"/);
 assert.doesNotMatch(activitySettingsSource, /待取码|快递码|已显示|\bstartParcelActivity\b/,
   "the settings cannot start real cards individually");
