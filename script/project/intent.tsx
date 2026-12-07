@@ -203,7 +203,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
   let recognized: Awaited<ReturnType<typeof Vision.recognizeText>>;
   try {
     // A background Run Script can resume native QR and Vision work while refusing new JavaScript timers.
-    recognized = await Vision.recognizeText(image, {
+    recognized = await Vision.recognizeText(rawImage, {
       recognitionLanguages: ["zh-Hans", "en"],
       recognitionLevel: "accurate",
       usesLanguageCorrection: false,
@@ -214,12 +214,19 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
   }
   if (!isCurrent()) return { ...none, cancelled: true };
   const width = image.width * image.scale, height = image.height * image.scale;
-  const rows = parcelImageRows(recognized.candidates, width, height);
+  // Vision can miss order-page buttons after a crop. Filter its original-image text in the cropped QR image's coordinates.
+  const contentFraction = image.height / rawImage.height;
+  const candidates = contentFraction > 0 && contentFraction < 1 ? recognized.candidates
+    .filter(({ boundingBox: box }) => box.y + box.height <= contentFraction)
+    .map(({ content, boundingBox: box }) => ({
+      content, boundingBox: { x: box.x, y: box.y / contentFraction, width: box.width, height: box.height / contentFraction },
+    })) : recognized.candidates;
+  const rows = parcelImageRows(candidates, width, height);
   const parcel = recognizeParcelCodes(rows, capturedAtMs);
-  if (onlineRequiresLocalOcr && !recognized.candidates.length) {
+  if (onlineRequiresLocalOcr && !candidates.length) {
     onlineQR = undefined;
   }
-  if ((!draftQR && !onlineQR && (parcel.lookup || parcel.independent || !recognized.candidates.length)) ||
+  if ((!draftQR && !onlineQR && (parcel.lookup || parcel.independent || !candidates.length)) ||
       !scope || mealCredentialScope() !== scope) {
     return { parcel };
   }
@@ -230,7 +237,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     note.skipReason = "no_meal_rules";
     return { parcel };
   }
-  const meal = await recognizeMealImage(image, recognized.candidates, capturedAtMs, rules, onlineQR, draftQR);
+  const meal = await recognizeMealImage(image, candidates, capturedAtMs, rules, onlineQR, draftQR);
   if (!isCurrent() || mealCredentialScope() !== scope) return { ...none, cancelled: true };
   if (draftQR) {
     const completions = meal.meals.filter(value => value.payload.brandId === "ruixing" &&

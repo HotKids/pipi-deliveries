@@ -375,7 +375,7 @@ for (const phase of ["local", "online-express", "online-empty", "online-error", 
 }
 
 for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code",
-  "local-meal", "online-meal", "luckin-draft", "luckin-auto", "luckin-auto-versioned", "luckin-auto-with-image-array",
+  "local-meal", "online-meal", "luckin-draft", "luckin-auto", "luckin-auto-versioned", "luckin-auto-status-bar", "luckin-auto-with-image-array",
   "luckin-auto-no-banner", "luckin-online-follow-up", "luckin-local-follow-up", "luckin-online-unrelated",
   "local-meal-no-activity", "chayan-redemption"] as const) {
   const calls: string[] = [];
@@ -397,11 +397,17 @@ for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code"
   let final = "";
   let onlineCalls = 0;
   let qrChecks = 0;
+  const contentImage = { width: 800, height: 990, scale: 1 };
+  const rawImage = { width: 800, height: 1100, scale: 1,
+    ...(phase === "luckin-auto-status-bar" ? { croppedTo: () => contentImage } : {}) };
+  const codeLabel = { content: "取餐码", boundingBox: { x: 0.6, y: 0.45, width: 0.1, height: 0.045 } };
+  const statusLabel = { content: "10:00", boundingBox: { x: 0.1, y: 0.89, width: 0.1, height: 0.04 } };
   await runShortcut({
     Intent: { ...intent, text: (value: string) => value },
     Script: { exit: (value: string) => { final = value; } },
-    UIImage: { fromFile: () => ({ width: 800, height: 1100, scale: 1 }) },
-    Vision: { recognizeText: async () => ({ candidates: [{ content: "取餐码" }] }) },
+    Device: { safeAreaInsets: { top: 110 } },
+    UIImage: { fromFile: () => rawImage },
+    Vision: { recognizeText: async (image: unknown) => ({ candidates: image === rawImage ? [statusLabel, codeLabel] : [] }) },
     recognitionOperation: () => ({ mode: phase === "online-meal" || phase.startsWith("luckin-online-") ? "online" : "local",
       config: {}, isCurrent: () => true }),
     ONLINE_BUDGET_MS: 25_000,
@@ -419,6 +425,14 @@ for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code"
     mealFromModel: () => observation,
     recognizeMealImage: async (...args: unknown[]) => {
       if (followUp) assert.equal(args[5], qrPayload);
+      if (phase === "luckin-auto-status-bar") {
+        assert.equal(args[0], contentImage);
+        const lines = args[1] as (typeof codeLabel)[];
+        assert.equal(lines.length, 1);
+        assert.equal(lines[0].content, codeLabel.content);
+        assert.equal(lines[0].boundingBox.y, 0.5);
+        assert.ok(Math.abs(lines[0].boundingBox.height - 0.05) < 1e-8);
+      }
       if (phase === "luckin-online-missing-code") return { meals: [] };
       return orderDraft ? { meals: [], draft: observation } : { meals: [observation] };
     },
