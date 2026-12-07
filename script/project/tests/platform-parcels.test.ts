@@ -1647,7 +1647,16 @@ test("PDD looks up a missing cabinet address only for its own waiting parcel", a
   }
 });
 
-test("PDD order capture follows later pages and reads the account tracking list before it settles", async (t) => {
+function pddNavigation(active: () => string, receive: () => void) {
+  const navigation = {};
+  return ["全部", "待付款", "待收货"].map(label => ({
+    innerText: label,
+    get className() { return "fixture-tab" + (active() === label ? " fixture-selected" : ""); },
+    parentElement: { parentElement: navigation, click: label === "待收货" ? receive : () => {} },
+  }));
+}
+
+test("PDD order capture confirms the receipt tab before paging and retains parcels from both lists", async (t) => {
   let clock = NOW;
   t.mock.method(Date, "now", () => clock);
   memory.clear();
@@ -1659,46 +1668,60 @@ test("PDD order capture follows later pages and reads the account tracking list 
   const extraBill = "YT000000008126";
   const trackboxBill = "YT000000008127";
   const trackBill = "YT000000008128";
+  const receiptBill = "YT000000008130";
   let nextPage = false;
   let leftOrders = false;
   let paginationLabel = "加载更多";
   let trackbox = 0;
+  let actions: string[] = [];
   Object.assign(globalThis, { WebViewController: class {
     injected = "";
     context: Record<string, unknown> = {};
     async setCookie() { return true; }
     async addUserScript({ source }: { source: string }) { this.injected = source; return "synthetic-orders-hook"; }
     async loadURL(address: string) {
+      const location = new URL(address);
+      let attempts = 0;
+      let active = "全部";
+      const tabs = pddNavigation(() => active, () => {
+        actions.push("receipt");
+        location.searchParams.set("type", "3");
+        if (++attempts === 2) {
+          active = "待收货";
+          if (paginationLabel === "查看更多") location.search = "";
+          void (context.fetch as (url: string) => Promise<unknown>)(orderEndpoint);
+        }
+      });
+      const control = (label: string, click: () => void, href?: string) => ({
+        innerText: label, click, contains: () => false,
+        closest: (selector: string) => selector === "a[href]"
+          ? href ? { getAttribute: () => href, target: "" } : null
+          : selector.includes(".orders-content") ? {} : null,
+      });
+      const promo = control("查看更多", () => { leftOrders = true; }, "/fixture-video");
       const context = this.context = {
-        Date, URL, location: new URL(address),
+        Date, URL, location, scrollTo: () => actions.push(active === "待收货" ? "scroll" : "unfiltered scroll"),
         XMLHttpRequest: class { open() {} send() {} },
         document: {
           readyState: "complete", body: { innerText: "", scrollHeight: 500 },
-          querySelectorAll: (selector: string) => selector === "*" || nextPage || leftOrders ? [] : [{
-            innerText: "查看更多",
-            contains: () => false,
-            closest: () => null,
-            click() { leftOrders = true; context.location = new URL("/fixture-promotion", address); },
-          }, {
-            innerText: "查看全部",
-            contains: (element: { href?: string }) => element.href === "/fixture-video",
-            closest: (selector: string) => selector === ".orders-content > .loading-text" ? {} : null,
-            click() { leftOrders = true; context.location = new URL("/fixture-video", address); },
-          }, {
-            innerText: "查看全部",
-            href: "/fixture-video",
-            contains: () => false,
-            closest: (selector: string) => selector === "a[href]"
-              ? { getAttribute: () => "/fixture-video", target: "" } : {},
-            click() { leftOrders = true; context.location = new URL("/fixture-video", address); },
-          }, {
-            innerText: paginationLabel,
-            closest: (selector: string) => selector === ".orders-content" || selector === ".orders-content > .loading-text" ? {} : null,
-            click() {
+          querySelectorAll: (selector: string) => selector === "div.fixed-nav-item-orders > span" ? tabs
+            : selector !== "div,span,button,a,li" || nextPage || leftOrders ? [] : [
+            control("待收货", () => actions.push("order caption")),
+            control("查看全部", () => { leftOrders = true; location.search = "?type=0"; }),
+            control("查看更多", () => { leftOrders = true; }, "/orders.html?type=0&page=2"),
+            control("查看更多", () => { leftOrders = true; }, "/orders.html?type=3&express_tab_id=1&page=2"),
+            {
+              innerText: "查看更多", closest: () => null, contains: () => false,
+              click() { leftOrders = true; },
+            },
+            { ...control("查看更多", () => { leftOrders = true; }), contains: (element: unknown) => element === promo },
+            promo,
+            control(paginationLabel, () => {
+              actions.push("page");
               nextPage = true;
               void (context.fetch as (url: string) => Promise<unknown>)(orderEndpoint);
-            },
-          }],
+            }, paginationLabel === "查看更多" ? "/orders.html?type=3&page=2" : undefined),
+          ],
         },
         fetch: async (url: string, init?: { body?: string }) => {
           const direct = new URL(url).pathname.endsWith("/express_trackbox/list");
@@ -1707,7 +1730,7 @@ test("PDD order capture follows later pages and reads the account tracking list 
             assert.equal(JSON.parse(init?.body || "{}").count, 20);
           }
           const selected = direct ? trackboxBill : new URL(url).pathname.endsWith("/express/shipping/track") ? trackBill
-            : nextPage ? extraBill : waybill;
+            : nextPage ? extraBill : active === "待收货" ? receiptBill : waybill;
           return { ok: true, url, clone: () => ({ text: async () => JSON.stringify({
             result: [{ tracking_number: selected, shipping_time: (NOW - 60_000) / 1000 }],
           }) }) };
@@ -1733,11 +1756,14 @@ test("PDD order capture follows later pages and reads the account tracking list 
   registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
   try {
     const result = await fetchPddOrders(session);
+    assert.deepEqual(actions.slice(0, 4), ["receipt", "receipt", "scroll", "page"]);
+    assert.equal(actions.filter(value => value === "receipt").length, 2);
     assert.equal(leftOrders, false, "the unrelated more link must not take the sync out of the order list");
     assert.equal(nextPage, true);
     assert.equal(trackbox, 1);
-    assert.deepEqual(new Set(result.map(({ waybill }) => waybill)), new Set([waybill, extraBill, trackboxBill, trackBill]));
+    assert.deepEqual(new Set(result.map(({ waybill }) => waybill)), new Set([waybill, receiptBill, extraBill, trackboxBill, trackBill]));
     nextPage = false;
+    actions = [];
     paginationLabel = "查看更多";
     const clicked: string[] = [];
     const inspected = await fetchPddOrders(session, {
@@ -1745,7 +1771,8 @@ test("PDD order capture follows later pages and reads the account tracking list 
       signal: new AbortController().signal,
       onControl: label => clicked.push(label),
     });
-    assert.deepEqual(clicked, ["查看更多"]);
+    assert.deepEqual(clicked, ["待收货", "待收货", "查看更多"]);
+    assert.deepEqual(actions.slice(0, 4), ["receipt", "receipt", "scroll", "page"]);
     assert.equal(leftOrders, false);
     assert.deepEqual(inspected, result);
     assert.ok(result.every((parcel) => recentPddDiscovery(parcel, clock)));
@@ -1868,8 +1895,10 @@ test("PDD only confirms a successful order list and distinguishes the other manu
     nativeCompletion?: "false" | "rejected" | "pending";
     transport?: "xhr" | "rejected" | "unreadable"; matched?: boolean; noHost?: boolean; bridged?: unknown; verification?: boolean;
     delay?: "start" | "response" | "body" | "control"; stalled?: boolean; noControls?: boolean; otherPage?: boolean;
-    emptyPanel?: "standard" | "compact" | "hidden"; panelAtPoll?: number; orderTab?: string };
+    emptyPanel?: "standard" | "compact" | "hidden"; panelAtPoll?: number; headerAtPoll?: number; confirmAtPoll?: number;
+    orderTab?: string; stuckReceipt?: boolean };
   let fixture: Fixture = { body: "{}" };
+  let tabClicks = 0;
   const track = { tracking_number: waybill, order_sn: order, shipping_time: (NOW - 60_000) / 1000,
     order_goods: [{ goods_name: "Matched item" }] };
   const otherWaybill = "YT000000008129";
@@ -1900,6 +1929,14 @@ test("PDD only confirms a successful order list and distinguishes the other manu
       }
       const location = new URL(fixture.otherPage ? "/fixture" : address, address);
       if (fixture.orderTab) location.searchParams.set("type", fixture.orderTab);
+      let activeTab = fixture.orderTab === "3" ? "待收货" : fixture.orderTab === "1" ? "待付款" : "全部";
+      const tabs = pddNavigation(() => activeTab, () => {
+        tabClicks++;
+        if (fixture.stuckReceipt || fixture.confirmAtPoll) return;
+        activeTab = "待收货";
+        location.searchParams.set("type", "3");
+        if (fixture.delay === "control") void sendOrderRequest();
+      });
       const compact = fixture.emptyPanel === "compact";
       const allLink = { innerText: "查看全部", matches: (selector: string) => selector === "span.go-all-order" };
       const hint = { tagName: compact ? "SPAN" : "P", innerText: compact ? "没找到订单？试试" : "您还没有相关的订单",
@@ -1909,11 +1946,16 @@ test("PDD only confirms a successful order list and distinguishes the other manu
         Date, URL, location, XMLHttpRequest: Xhr, getComputedStyle: () => ({ visibility: "visible" }),
         document: { readyState: "complete", body: { innerText: fixture.verification ? "安全验证" : "" },
           querySelectorAll: (selector: string) => {
+            if (fixture.confirmAtPoll && tabClicks && this.polls >= fixture.confirmAtPoll) {
+              activeTab = "待收货";
+              location.searchParams.set("type", "3");
+            }
             if (selector.startsWith(".orders-content")) {
               return fixture.emptyPanel && this.polls >= (fixture.panelAtPoll ?? 0) ? [hint] : [];
             }
-            if (selector === "*" || fixture.noControls || (fixture.delay === "control" && this.polls < 6)) return [];
-            return [{ innerText: "待收货", click() { if (fixture.delay === "control") void sendOrderRequest(); } }];
+            if (selector === "div.fixed-nav-item-orders > span" && !fixture.noControls && this.polls >= (fixture.headerAtPoll ?? 0) &&
+                (fixture.delay !== "control" || this.polls >= 6)) return tabs;
+            return [];
           } },
         fetch: async () => {
           await waitAt("response");
@@ -1959,6 +2001,7 @@ test("PDD only confirms a successful order list and distinguishes the other manu
   registerProjectionViewportHost({ mount: async () => !fixture.noHost, unmount: () => {} });
   try {
     for (fixture of [
+      { body: '{"orders":[]}', emptyPanel: "compact", confirmAtPoll: 8 },
       { body: JSON.stringify({ orders: [track] }), matched: true, nativeCompletion: "false" },
       { body: JSON.stringify({ orders: [track] }), matched: true, nativeCompletion: "rejected" },
       { body: JSON.stringify({ orders: [track] }), matched: true, nativeCompletion: "pending" },
@@ -1967,7 +2010,11 @@ test("PDD only confirms a successful order list and distinguishes the other manu
       { body: "{}", emptyPanel: "standard", panelAtPoll: 11, noControls: true, delay: "start", stalled: true },
       { body: "{}", emptyPanel: "compact", orderTab: "3", delay: "start", stalled: true },
       { body: "{}", emptyPanel: "hidden", delay: "start", stalled: true, code: "pdd_no_order_response" },
-      { body: "{}", emptyPanel: "standard", orderTab: "1", delay: "start", stalled: true, code: "pdd_no_order_response" },
+      { body: "{}", emptyPanel: "standard", orderTab: "1", delay: "start", stalled: true, stuckReceipt: true, code: "pdd_receipt_tab_unconfirmed" },
+      { body: '{"orders":[]}', emptyPanel: "standard", stuckReceipt: true, code: "pdd_receipt_tab_unconfirmed" },
+      { body: JSON.stringify({ orders: [{ ...track, shipping_time: (NOW - 16 * 86_400_000) / 1000 }] }),
+        headerAtPoll: 4, stuckReceipt: true, code: "pdd_receipt_tab_unconfirmed" },
+      { body: "{}", status: 503, emptyPanel: "standard", stuckReceipt: true, code: "pdd_order_http" },
       { body: "{}", emptyPanel: "standard", status: 503, delay: "response", code: "pdd_order_http" },
       { body: "{}", emptyPanel: "standard", verification: true },
       { body: JSON.stringify({ orders: [track] }), emptyPanel: "standard", matched: true, delay: "body" },
@@ -2004,6 +2051,7 @@ test("PDD only confirms a successful order list and distinguishes the other manu
       { body: JSON.stringify(track), requestUrl: trackEndpoint, matched: true, transport: "xhr" },
       { body: '{"orders":[]}' },
     ]) {
+      tabClicks = 0;
       memory.clear();
       setDiagnosticsEnabled(true);
       clearDiagnostics();
@@ -2021,6 +2069,9 @@ test("PDD only confirms a successful order list and distinguishes the other manu
       const result = await refreshPlatformParcels(() => {}, "manual", "pinduoduo");
       const failed = Boolean(fixture.code || fixture.verification);
       assert.equal(result.failed, failed ? 1 : 0, fixture.code ?? fixture.emptyPanel ?? fixture.delay);
+      if (fixture.stuckReceipt) assert.ok(tabClicks > 1 && tabClicks <= 3, `receipt tab click count: ${tabClicks}`);
+      if (fixture.confirmAtPoll) assert.equal(tabClicks, 3);
+      if (fixture.orderTab === "3") assert.equal(tabClicks, 0);
       assert.equal(accountStatus("pinduoduo").state, "active");
       const after = loadState(now).shipments;
       assert.equal(after.length, 2);

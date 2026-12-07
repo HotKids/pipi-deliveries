@@ -906,6 +906,7 @@ export const ACCOUNT_FAILURE_CODES: ReadonlySet<string> = new Set([
 const PDD_ORDER_FAILURE_CATEGORIES = {
   pdd_no_order_response: "unknown",
   pdd_order_no_controls: "unknown",
+  pdd_receipt_tab_unconfirmed: "unknown",
   pdd_order_unexpected_page: "protocol",
   pdd_order_pending: "timeout",
   pdd_order_redirect: "protocol",

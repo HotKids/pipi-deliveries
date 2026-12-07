@@ -24,7 +24,7 @@ import { attachedProjectedOrders } from "./waybill-ownership";
 import { isPddOrderFailureCode, jdDiagnosticPage, writeDiagnostic, type DiagnosticDetails, type PddOrderFailureCode } from "./logger";
 
 const PDD_ORDERS = "https://mobile.yangkeduo.com/orders.html";
-const PDD_ORDER_CONTROLS = ["加载更多", "查看更多", "查看全部", "待取件", "待收货"];
+const PDD_ORDER_CONTROLS = ["待收货", "加载更多", "查看更多"];
 export type PddOrderInspection = {
   viewport: ProjectionViewportHost;
   signal: AbortSignal;
@@ -476,7 +476,8 @@ const capturePddOrders = (accountId: string) => `(() => {
   let observedOrdersDocument = false;
   let failureCode = 'pdd_no_order_response', httpStatus;
   let anti = '', probe = 'idle', active = true;
-  const openedTabs = new Set();
+  let receiptAttempts = 0, nextReceiptAttempt = 0, waitingForReceipt = false;
+  const [receiptLabel, ...pageLabels] = ${JSON.stringify(PDD_ORDER_CONTROLS)};
   function shippingId(row, waybill) {
     if (typeof row.jump_url === 'string') {
       const jump = new URL(row.jump_url, location.href);
@@ -639,52 +640,58 @@ const capturePddOrders = (accountId: string) => `(() => {
     }
     return false;
   }
+  function receiptTab() {
+    const labels = Array.from(document.querySelectorAll('div.fixed-nav-item-orders > span'));
+    if (!labels.length) return;
+    const receipt = labels.find(label => (label.innerText || '').trim() === receiptLabel);
+    if (!receipt) return { active: false };
+    const siblings = labels.filter(label => label.parentElement.parentElement === receipt.parentElement.parentElement);
+    const classes = siblings.map(label => (label.className || '').split(/\\s+/).filter(Boolean));
+    // The selected title has one extra class. Its generated name changes between site builds.
+    const selected = siblings.filter((_, index) => siblings.length > 1 && classes[index].some(name =>
+      classes.every((other, i) => i === index || !other.includes(name))));
+    const type = new URL(location.href).searchParams.get('type');
+    const active = selected.length ? selected.length === 1 && selected[0] === receipt && (!type || type === '3') : type === '3';
+    return { button: receipt.parentElement, active };
+  }
   function advance(onControl) {
     const previousY = window.scrollY;
     window.scrollTo?.(0, document.body?.scrollHeight || 0);
     let scrolled = window.scrollY !== previousY;
-    for (const node of document.querySelectorAll('*')) {
+    for (const node of document.querySelectorAll('.orders-content, .orders-content *')) {
       if (node.scrollHeight > node.clientHeight + 80) {
         const previousTop = node.scrollTop;
         node.scrollTop = node.scrollHeight;
         if (node.scrollTop !== previousTop) scrolled = true;
       }
     }
-    const labels = ${JSON.stringify(PDD_ORDER_CONTROLS)};
+    const page = new URL(location.href);
     const hits = [];
     for (const node of document.querySelectorAll('div,span,button,a,li')) {
       const text = (node.innerText || '').trim();
-      const tab = /^(待取件|待收货)(?:\\s*[（(]?[0-9]+[+]?[）)]?)?$/.exec(text);
-      if (!tab && !labels.includes(text)) continue;
-      const label = tab ? tab[1] : text;
-      hits.push({ node, label, exact: text === label, tab: Boolean(tab) });
+      if (pageLabels.includes(text)) hits.push({ node, label: text });
     }
-    for (let pass = 0; pass < 4; pass++) {
-      for (let i = 0; i < hits.length; i++) {
-        const hit = hits[i];
-        if (hit.exact !== (pass < 2) || hit.tab !== (pass % 2 === 1) || (hit.tab && openedTabs.has(hit.label)) ||
-          (hits[i + 1] && hit.node.contains(hits[i + 1].node))) continue;
-        // A promotional link can supply the entire caption of its wrapper.
-        // Check the innermost control before treating its caption as pagination.
-        const link = hit.node.closest?.('a[href]');
-        let ordersLink = false;
-        if (link) {
-          const href = (link.getAttribute('href') || '').trim();
-          let target;
-          try { target = new URL(href, document.baseURI || location.href); } catch (_) { continue; }
-          if ((link.target && link.target.toLowerCase() !== '_self') ||
-            target.origin !== location.origin || target.pathname !== '/orders.html') continue;
-          ordersLink = Boolean(href && !href.startsWith('#') && target.search !== location.search);
-        }
-        if (!hit.tab && !ordersLink && !hit.node.closest?.(
-          hit.label === '加载更多' ? '.orders-content' : '.orders-content > .loading-text')) continue;
-        sawOrderControl = true;
-        hit.node.scrollIntoView?.();
-        onControl?.(hit.label);
-        hit.node.click();
-        if (hit.tab) openedTabs.add(hit.label);
-        return true;
+    for (let i = 0; i < hits.length; i++) {
+      const hit = hits[i];
+      if (hits[i + 1] && hit.node.contains(hits[i + 1].node)) continue;
+      // A promotional link can supply the entire caption of its wrapper.
+      const link = hit.node.closest?.('a[href]');
+      if (link) {
+        const href = (link.getAttribute('href') || '').trim();
+        let target;
+        try { target = new URL(href, document.baseURI || location.href); } catch (_) { continue; }
+        if (!href || href.startsWith('#') || (link.target && link.target.toLowerCase() !== '_self') ||
+          target.username || target.password || target.origin !== page.origin || target.pathname !== page.pathname ||
+          target.search === page.search || target.searchParams.get('type') !== '3' ||
+          ['express_tab_id','express_type'].some(key => target.searchParams.get(key) !== page.searchParams.get(key))) continue;
+      } else if (!hit.node.closest?.(hit.label === '加载更多' ? '.orders-content' : '.orders-content > .loading-text')) {
+        continue;
       }
+      sawOrderControl = true;
+      hit.node.scrollIntoView?.();
+      onControl?.(hit.label);
+      hit.node.click();
+      return true;
     }
     return scrolled;
   }
@@ -706,15 +713,34 @@ const capturePddOrders = (accountId: string) => `(() => {
     }
     const now = Date.now();
     const onOrdersPage = location.pathname === '/orders.html';
-    const emptyPanel = onOrdersPage && document.readyState !== 'loading' && showsEmptyOrderList();
+    const mounted = onOrdersPage && document.readyState !== 'loading';
+    const receipt = mounted ? receiptTab() : undefined;
+    if (receipt) {
+      sawOrderControl = true;
+      waitingForReceipt = !receipt.active;
+    }
+    if (waitingForReceipt) {
+      // The previous list and its empty panel can remain visible while the tab click is ignored.
+      observedOrdersDocument = false;
+      const code = failureCode === 'pdd_no_order_response' || (orderListRead && failureCode === 'pdd_order_shape')
+        ? 'pdd_receipt_tab_unconfirmed' : failureCode;
+      const status = code === 'pdd_receipt_tab_unconfirmed' ? undefined : httpStatus;
+      if (receipt?.button && receiptAttempts < 3 && now >= nextReceiptAttempt) {
+        receiptAttempts++;
+        nextReceiptAttempt = now + 2500;
+        onControl?.(receiptLabel);
+        receipt.button.click();
+      }
+      return { state: 'pending', waitingForReceipt: true, failureCode: code, httpStatus: status };
+    }
+    const emptyPanel = mounted && showsEmptyOrderList();
     const loadedEmptyPanel = emptyPanel && document.readyState === 'complete';
-    if (onOrdersPage && !emptyPanel && document.readyState !== 'loading' && rounds < 10 && idle < 3 && now >= nextAdvance) {
+    if (receipt?.active && !emptyPanel && rounds < 10 && idle < 3 && now >= nextAdvance) {
       if (rounds) idle = responseCount === previousCount ? idle + 1 : 0;
       if (idle < 3) {
         previousCount = responseCount;
         nextAdvance = now + 2500;
         const advanced = advance(onControl);
-        // A mounted document can still be waiting for its first receipt tab.
         if (rounds || advanced || responseCount || failureCode !== 'pdd_no_order_response') rounds++;
       }
     }
@@ -1037,7 +1063,10 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
       }
       if (state === "unavailable" && pddOrders) throw pddOrderResponseError(page);
       if (state === "verification" || state === "unavailable") throw new PlatformWireError(state);
-      if (pddOrders && state === "pending") lastPddProgress = page;
+      if (pddOrders && state === "pending") {
+        lastPddProgress = page;
+        if (page.waitingForReceipt === true) partial = undefined;
+      }
       if (state !== "pending") {
         if (settlePartial?.(value)) {
           partial = value;
