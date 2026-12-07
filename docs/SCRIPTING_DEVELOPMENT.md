@@ -44,6 +44,12 @@ The behavior suite uses Node.js 24 in CI and the repository's TypeScript loader.
 
 For native API type checks, use declarations synchronized from the installed Scripting App with `scripting-cli`, together with the [official documentation index](https://scriptingapp.github.io/llms.txt). Repository behavior tests and package checks do not prove real WidgetKit scheduling, host permissions or notification delivery; those require the actual iOS host.
 
+## Foreground diagnostics on iPhone
+
+Create a separately named diagnostic project with its own script directory and display name. Check the device's selected project and the server's sync directory before the first sync. Keep diagnostic entry points, synthetic records and placeholder account rows out of the installed formal script. Preserve its navigation, bindings, Shortcuts, widgets and host-managed update source. Ship reviewed formal changes through the normal package update.
+
+For an account sync failure, start with the event recorded for that attempt in **诊断日志**. In the diagnostic project, show the same WebView controller used by **立即同步** on screen. Observe the initial page, the control selected and the resulting page in the existing signed-in session. Preserve the normal credential store and login state. Safari and a second provider login cannot verify this flow. The provider's already signed-in app can confirm that an order exists. Verify the repair by matching the reported carrier and waybill tail in the parcel list after syncing. Keep credentials, URL parameters and full waybills out of diagnostic output.
+
 ## Version and track selection
 
 `script/project/script.json.version` must equal `SCRIPT_VERSION` in `services/build-track.ts`; these declarations are the source of truth for the current version. Read the selected track, client build, origin and gateway protocol from that same `build-track.ts` declaration rather than copying their values into this guide.
