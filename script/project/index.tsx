@@ -29,9 +29,10 @@ import {
 import type { AppState, Shipment } from "./models";
 import { HomePage } from "./pages/HomePage";
 import { presentPlatformLogin } from "./pages/PlatformAccountPages";
-import { accountStatus, onPlatformAccountsChanged, PLATFORM_SOURCES } from "./services/platform-accounts";
+import { onPlatformAccountsChanged, PLATFORM_SOURCES } from "./services/platform-accounts";
 import {
-  currentExpiredLogin, expiredPlatformLogins, platformLoginTarget, reconcilePlatformLoginReminders,
+  currentExpiredLogin, dismissPlatformLoginReminder, expiredPlatformLogins, platformLoginTarget, reconcilePlatformLoginReminders,
+  visibleExpiredPlatformLogin,
   type PlatformLoginTarget,
 } from "./services/platform-login-reminders";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -354,6 +355,15 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
       target.platform === next[index].platform && target.generation === next[index].generation) ? previous : next);
   }
 
+  function dismissExpiredLogin(target: PlatformLoginTarget) {
+    try {
+      dismissPlatformLoginReminder(target);
+      reloadExpiredLogins();
+    } catch {
+      setPlatformNotice({ text: "关闭提醒失败，请重试" });
+    }
+  }
+
   async function openExpiredLogin(target: PlatformLoginTarget | undefined) {
     if (!target || openingPlatformLogin.current) return;
     openingPlatformLogin.current = true;
@@ -377,13 +387,11 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
     void openExpiredLogin(platformLoginTarget(Notification.current?.request.content.userInfo));
     return onPlatformAccountsChanged(platform => {
       try {
-        const status = accountStatus(platform);
+        const target = visibleExpiredPlatformLogin(platform);
         setExpiredLogins(previous => {
-          const existing = previous.find(target => target.platform === platform);
-          const expired = status.state === "expired";
-          if (expired ? existing?.generation === status.generation : !existing) return previous;
-          const next = previous.filter(target => target.platform !== platform);
-          if (expired) next.push({ platform, generation: status.generation });
+          if (previous.find(item => item.platform === platform)?.generation === target?.generation) return previous;
+          const next = previous.filter(item => item.platform !== platform);
+          if (target) next.push(target);
           return next.sort((a, b) => PLATFORM_SOURCES.indexOf(a.platform) - PLATFORM_SOURCES.indexOf(b.platform));
         });
       } catch {
@@ -929,6 +937,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
           platformNotice={platformNotice}
           expiredLogins={expiredLogins}
           onOpenExpiredLogin={target => void openExpiredLogin(target)}
+          onDismissExpiredLogin={dismissExpiredLogin}
           onOpenSettings={() => {
             setSettingsRootRequest(value => value + 1);
             selection.setValue("settings");

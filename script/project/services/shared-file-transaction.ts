@@ -2,9 +2,11 @@ import { removeBestEffort } from "./durable-files";
 import type { CloudParcelMetadataCache } from "./cloud-parcel-metadata";
 import { writeDiagnostic } from "./logger";
 import { sha256Hex } from "./scripting-data";
+import type { ExpressPlatform } from "./platform-accounts";
 
 type SharedData = {
-  platformLoginReminders?: Partial<Record<import("./platform-accounts").ExpressPlatform, string>>;
+  platformLoginReminders?: Partial<Record<ExpressPlatform, string>>;
+  platformLoginDismissals?: Partial<Record<ExpressPlatform, string>>;
   refresh?: unknown;
   stateRef?: string;
   previousStateRef?: string;

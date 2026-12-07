@@ -702,7 +702,7 @@ const activityGlobals = {
   writeDiagnostic: () => {},
   beginDiagnosticOperation: () => () => {},
 };
-const createHost = () => runInNewContext(service + "\n({ startParcelActivity, startAllParcelActivities, stopParcelActivity, startParcelActivityPreview, stopParcelActivityPreview, onParcelActivityChanged, nativePickupTabCloseId, reconcileParcelActivity, parcelActivitySceneChanged, parcelActivityStatus, parcelActivityTarget, completeParcelActivity, showShortcutPickupActivities, setParcelLockScreenStyle });", { ...activityGlobals });
+const createHost = () => runInNewContext(service + "\n({ startParcelActivity, startAllParcelActivities, stopParcelActivity, startParcelActivityPreview, stopParcelActivityPreview, onParcelActivityChanged, nativePickupTabCloseId, reconcileParcelActivity, retireExpiredMealActivities, parcelActivitySceneChanged, parcelActivityStatus, parcelActivityTarget, completeParcelActivity, showShortcutPickupActivities, setParcelLockScreenStyle });", { ...activityGlobals });
 const host = createHost();
 const hasActivity = async () => (await host.parcelActivityStatus()).count > 0;
 const target = parcelActivityContent(current)!.target;
@@ -1031,6 +1031,35 @@ assert.equal(activityGlobals.completeMeal(activeMeal.target.mealScope, activeMea
 host.reconcileParcelActivity(undefined);
 await host.parcelActivityStatus();
 assert.deepEqual(activeCodes(), [firstPickup.code], "meal cleanup also works before the parcel state has loaded");
+await host.stopParcelActivity();
+
+now = mealDeadline - 500;
+meals = [dueMeal, activeMeal];
+await host.startAllParcelActivities();
+const observedMealId = receipts().find(receipt => native.get(receipt.id)?.code === dueMeal.code)!.id;
+const unsubscribeStale = host.onParcelActivityChanged(() => {});
+const reportStale = () => {
+  native.get(observedMealId)!.state = "stale";
+  for (const listen of activityUpdateListeners) listen({ id: observedMealId, state: "stale" });
+};
+reportStale();
+await host.parcelActivityStatus();
+assert.equal(native.get(observedMealId)!.state, "stale", "the committed meal is still in its pickup window");
+now = mealDeadline;
+reportStale();
+await host.parcelActivityStatus();
+assert.equal(native.get(observedMealId)!.state, "ended",
+  "a host receiving ActivityKit's stale event must end the meal when its saved deadline has passed");
+unsubscribeStale();
+await host.startParcelActivityPreview();
+now = activeMeal.expiresAtMs;
+loadFailed = true;
+const parcelReadsBeforeWake = stateReads;
+await host.retireExpiredMealActivities();
+assert.equal(stateReads, parcelReadsBeforeWake, "widget expiry is independent of the parcel feed and its network refresh");
+assert.deepEqual(activeCodes().sort(), [firstPickup.code, PARCEL_ACTIVITY_PREVIEW.code].sort(),
+  "the widget retires the expired meal while preserving the real parcel and preview");
+loadFailed = false;
 await host.stopParcelActivity();
 
 const activityCardSource = readFileSync(new URL("../components/ParcelLiveActivityCard.tsx", import.meta.url), "utf8");

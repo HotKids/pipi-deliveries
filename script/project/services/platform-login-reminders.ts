@@ -12,20 +12,35 @@ export function platformLoginTarget(info?: Readonly<Record<string, unknown>> | n
   return platform && typeof generation === "string" && generation ? { platform, generation } : undefined;
 }
 
-export function currentExpiredLogin({ platform, generation }: PlatformLoginTarget): boolean {
+export function visibleExpiredPlatformLogin(platform: ExpressPlatform): PlatformLoginTarget | undefined {
   const account = accountStatus(platform);
-  return account.state === "expired" && account.generation === generation;
+  if (account.state !== "expired" || sharedData().platformLoginDismissals?.[platform] === account.generation) return;
+  return { platform, generation: account.generation };
+}
+
+export function currentExpiredLogin({ platform, generation }: PlatformLoginTarget): boolean {
+  return visibleExpiredPlatformLogin(platform)?.generation === generation;
 }
 
 export function expiredPlatformLogins(): PlatformLoginTarget[] {
   return PLATFORM_SOURCES.flatMap(platform => {
     try {
-      const account = accountStatus(platform);
-      return account.state === "expired" ? [{ platform, generation: account.generation }] : [];
+      const target = visibleExpiredPlatformLogin(platform);
+      return target ? [target] : [];
     } catch {
       return [];
     }
   });
+}
+
+export function dismissPlatformLoginReminder(target: PlatformLoginTarget): boolean {
+  const dismissed = withSharedFileTransaction(() => {
+    if (!currentExpiredLogin(target)) return false;
+    publishSharedData({ platformLoginDismissals: { ...sharedData().platformLoginDismissals, [target.platform]: target.generation } });
+    return true;
+  });
+  if (dismissed) void removePlatformLoginReminder(target.platform, target.generation);
+  return dismissed;
 }
 
 function claimReminder(platform: ExpressPlatform, generation: string): boolean {

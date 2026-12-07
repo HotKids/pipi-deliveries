@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 const home = readFileSync(new URL("../pages/HomePage.tsx", import.meta.url), "utf8");
 const app = readFileSync(new URL("../index.tsx", import.meta.url), "utf8");
 const settings = readFileSync(new URL("../pages/SettingsPage.tsx", import.meta.url), "utf8");
+const row = readFileSync(new URL("../components/DeliveryNoticeRow.tsx", import.meta.url), "utf8");
 const bannerStart = home.indexOf("const shownAccessKeyNotice =");
 assert.ok(bannerStart > 0);
 const banner = home.slice(bannerStart, home.indexOf("\n  return (", bannerStart));
@@ -19,14 +20,14 @@ assert.match(home, /return subscribeAccessKeyReminder\(setAccessKeyNoticeKind\)/
 assert.match(home, /\[dismissedAccessKeyNotice, setDismissedAccessKeyNotice\] = useState<AccessKeyReminder \| null>\(null\)/);
 assert.match(banner, /accessKeyNoticeKind && accessKeyNoticeKind !== dismissedAccessKeyNotice/,
   "closing hides the notice that was shown, and a different notice still appears");
-assert.match(banner, /action=\{\(\) => setDismissedAccessKeyNotice\(shownAccessKeyNotice\)\}/);
+assert.match(banner, /onDismiss=\{\(\) => setDismissedAccessKeyNotice\(shownAccessKeyNotice\)\}/);
 
 // Every notice opens Settings, where the key is entered; the 401 notice keeps its text (owner decision 2026-11-21:
 // 「已失效」提醒也能点进设置（推荐）).
-assert.match(banner, /const openAccessKeySettings = shownAccessKeyNotice \? props\.onOpenSettings : undefined;/);
+assert.match(banner, /<DeliveryNoticeRow message=\{ACCESS_KEY_NOTICE_COPY\[shownAccessKeyNotice\]\} onOpen=\{props\.onOpenSettings\}/);
 assert.doesNotMatch(banner, /!== "rejected"/, "the rejected notice is tappable too");
-assert.match(banner, /\{openAccessKeySettings \? \(\s*<Button buttonStyle="plain" action=\{openAccessKeySettings\}>\s*\{accessKeyNoticeText\}\s*<\/Button>\s*\) : accessKeyNoticeText\}/);
-assert.match(banner, /frame=\{\{ maxWidth: "infinity", minHeight: 44, alignment: "leading" \}\}\s*contentShape="rect"/,
+assert.match(row, /\{props\.onOpen \? <Button buttonStyle="plain" action=\{props\.onOpen\}>\{text\}<\/Button> : text\}/);
+assert.match(row, /frame=\{\{ maxWidth: "infinity", minHeight: 44, alignment: "leading" \}\}\s*contentShape="rect"/,
   "the text keeps a 44-point target inside the existing row height");
 assert.match(home, /onOpenSettings\?: \(\) => void;/);
 assert.match(app, /<HomePage[\s\S]*?onOpenSettings=\{\(\) => \{\s*setSettingsRootRequest\(value => value \+ 1\);\s*selection\.setValue\("settings"\);\s*\}\}/,
@@ -39,15 +40,21 @@ assert.match(settings, /useEffect\(\(\) => \{\s*if \(props\.rootRequest\) setDes
   "each request closes the open sub-page (recognition, diagnostics, phones and the rest)");
 assert.match(app, /<Tab key="settings" title="设置" systemImage="gearshape\.fill" value="settings">/);
 
-assert.match(banner, /background="secondarySystemBackground"/);
-assert.match(banner, /systemName="xmark"\s*font=\{16\}\s*foregroundStyle="secondaryLabel"/);
-assert.match(banner, /frame=\{\{ width: 44, height: 44 \}\}/);
-assert.match(banner, /cornerRadius: 20/);
-assert.equal((banner.match(/foregroundStyle="secondaryLabel"/g) ?? []).length, 2);
+assert.match(row, /background="secondarySystemBackground"/);
+assert.match(row, /systemName="xmark"\s*font=\{16\}\s*foregroundStyle="secondaryLabel"/);
+assert.match(row, /frame=\{\{ width: 44, height: 44 \}\}/);
+assert.match(row, /cornerRadius: 20/);
+assert.equal((row.match(/foregroundStyle="secondaryLabel"/g) ?? []).length, 2);
 assert.doesNotMatch(banner, /Storage|Keychain|fetch|postGateway|refreshAllShipments|saveGatewayToken/,
   "dismissing the common Home banner adds neither a persistent setting nor network work");
-assert.match(home, /\{accessKeyNotice \? \(\s*<Section listSectionMargins=\{0\} listSectionSpacing=\{16\} listSectionSeparator="hidden">\s*\{accessKeyNotice\}\s*<\/Section>\s*\) : null\}\s*\{shipments\.length \? \(/,
-  "the notice has 16 points between sections and stays ahead of the shipment rows");
-assert.match(banner, /listRowInsets=\{\{ top: 0, bottom: 0, leading: ROOT_PAGE_MARGIN, trailing: ROOT_PAGE_MARGIN \}\}/,
+assert.match(row, /<Section listSectionMargins=\{0\} listSectionSpacing=\{16\} listSectionSeparator="hidden">/);
+assert.match(home, /\{accessKeyNotice\}\s*\{shipments\.length \? \(/, "notices stay ahead of the shipment rows");
+assert.match(row, /listRowInsets=\{\{ top: 0, bottom: 0, leading: ROOT_PAGE_MARGIN, trailing: ROOT_PAGE_MARGIN \}\}/,
   "the notice and the filter use the same left and right inset");
+assert.match(row, /accessibilityLabel="关闭提示" role="close" buttonStyle="plain" action=\{props\.onDismiss\}/);
+assert.doesNotMatch(row, /contextMenu|onLongPress/);
+assert.match(home, /props\.expiredLogins\?\.map\(target => \(\s*<DeliveryNoticeRow[\s\S]*?onOpen=\{\(\) => props\.onOpenExpiredLogin\?\.\(target\)\}[\s\S]*?onDismiss=\{\(\) => props\.onDismissExpiredLogin\?\.\(target\)\}/);
+const deliveryTab = app.slice(app.indexOf('<Tab key="deliveries"'), app.indexOf('<Tab key="settings"'));
+assert.match(deliveryTab, /expiredLogins=\{expiredLogins\}/);
+assert.doesNotMatch(app.replace(deliveryTab, ""), /expiredLogins=\{expiredLogins\}|<DeliveryNoticeRow/);
 console.log("Home Access Key notice copy, placement, dismissal, Settings entry and semantic theme checks passed");

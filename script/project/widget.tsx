@@ -2,7 +2,7 @@ import { Script, Widget } from "scripting";
 import type { AppState, WidgetSnapshot } from "./models";
 import { formatCjkSpacing } from "./services/cjk-spacing";
 import { loadState, loadWidgetSnapshot, peekStateRevision, refreshDueWatchShipments, visibleShipments } from "./services/storage";
-import { retireCompletedParcelActivities } from "./services/parcel-live-activity";
+import { retireCompletedParcelActivities, retireExpiredMealActivities } from "./services/parcel-live-activity";
 import { buildWidgetSnapshot } from "./services/status";
 import {
   lastNetworkRefreshSuccessAtMs,
@@ -182,6 +182,7 @@ async function run() {
       /* Domestic refresh still runs with its own state load. */
     }
   }
+  if (typeof retireExpiredMealActivities === "function") await retireExpiredMealActivities();
   const preparationMs = Date.now() - prepStartedAtMs;
   let shouldRefresh = true;
   let backedOffAfterFailure = false;

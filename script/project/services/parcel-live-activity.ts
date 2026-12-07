@@ -38,11 +38,11 @@ type ParcelActivityChange =
 const activityListeners = new Set<(change: ParcelActivityChange) => void>();
 
 export function onParcelActivityChanged(listener: (change: ParcelActivityChange) => void): () => void {
-  if (!activityListeners.size) LiveActivity.addActivityUpdateListener?.(observeEndedActivity);
+  if (!activityListeners.size) LiveActivity.addActivityUpdateListener?.(observeActivityState);
   activityListeners.add(listener);
   return () => {
     if (activityListeners.delete(listener) && !activityListeners.size) {
-      LiveActivity.removeActivityUpdateListener?.(observeEndedActivity);
+      LiveActivity.removeActivityUpdateListener?.(observeActivityState);
     }
   };
 }
@@ -51,7 +51,11 @@ function notifyActivityChanged(change: ParcelActivityChange): void {
   for (const listener of activityListeners) listener(change);
 }
 
-function observeEndedActivity({ id, state }: LiveActivityDetail): void {
+function observeActivityState({ id, state }: LiveActivityDetail): void {
+  if (state === "stale") {
+    void retireExpiredMealActivities(id);
+    return;
+  }
   if (state !== "ended" && state !== "dismissed") return;
   void serialize(async () => {
     const receipt = parcelActivityRegistry().receipts.find(item => item.id === id);
@@ -266,15 +270,29 @@ async function closeActivity(receipt: Receipt, isCurrent: ActivityOwnership): Pr
   }
 }
 
-async function retireInactiveMealActivities(isCurrent: ActivityOwnership): Promise<void> {
+function isInactiveMeal(receipt: Receipt, activityId?: string): boolean {
+  const target = receipt.target;
+  return (!activityId || receipt.id === activityId) && !!target && "mealId" in target && !mealForActivityTarget(target);
+}
+
+async function retireInactiveMealActivities(isCurrent: ActivityOwnership, activityId?: string): Promise<void> {
   for (const receipt of parcelActivityRegistry().receipts) {
-    if (!receipt.target || !("mealId" in receipt.target)) continue;
     try {
-      if (!mealForActivityTarget(receipt.target)) await closeActivity(receipt, isCurrent);
+      if (isInactiveMeal(receipt, activityId)) await closeActivity(receipt, isCurrent);
     } catch {
       writeDiagnostic("activity.parcel.expiry.failed", {}, "warning");
     }
   }
+}
+
+export function retireExpiredMealActivities(activityId?: string): Promise<void> {
+  return serialize(async () => {
+    // Most widget timelines only reuse a snapshot. Take the shared lease only for a due meal,
+    // then recheck the current receipts in case another runtime has already retired it.
+    if (parcelActivityRegistry().receipts.some(receipt => isInactiveMeal(receipt, activityId))) {
+      await withActivityOwnership(isCurrent => retireInactiveMealActivities(isCurrent, activityId));
+    }
+  }).catch(() => writeDiagnostic("activity.parcel.expiry.failed", {}, "warning"));
 }
 
 async function updateActivity(receipt: Receipt, content: ParcelActivityContent, lockScreenStyle: ParcelLockScreenStyle,

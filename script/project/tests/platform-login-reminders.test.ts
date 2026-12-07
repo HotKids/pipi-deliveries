@@ -21,7 +21,7 @@ test("re-authorizing the same Cainiao account keeps its artwork but fences a lat
 });
 
 import { expirePlatformLogin } from "../services/platform-accounts";
-import { currentExpiredLogin, deliverPlatformLoginReminder, expiredPlatformLogins, platformLoginTarget,
+import { currentExpiredLogin, deliverPlatformLoginReminder, dismissPlatformLoginReminder, expiredPlatformLogins, platformLoginTarget,
   reconcilePlatformLoginReminders } from "../services/platform-login-reminders";
 import { readPdd } from "../services/platform-wire";
 
@@ -105,6 +105,52 @@ test("a legacy expired cabinet login exposes recovery without issuing a retroact
   await reconcilePlatformLoginReminders();
   assert.deepEqual(expiredPlatformLogins(), [{ platform: "fengchao", generation: "legacy-fc" }]);
   assert.equal(host.calls(), 0);
+});
+
+test("deleting one expired login silences that generation across reconciles and rearms on a fresh login", async t => {
+  memory.clear();
+  const host = notifications(t);
+  const target = (platform: "pinduoduo" | "jingdong") => ({ platform, generation: accountStatus(platform).generation });
+  for (const platform of ["pinduoduo", "jingdong"] as const) {
+    assert.ok(savePlatformLogin(platform, "", { kind: "web", cookies }, "fixture-owner"));
+    await expirePlatformLogin(platform, target(platform).generation);
+  }
+  const pdd = target("pinduoduo"), jd = target("jingdong");
+  assert.equal(host.shown.size, 2);
+  assert.ok(dismissPlatformLoginReminder(pdd));
+  assert.equal(accountStatus("pinduoduo").state, "expired");
+  await reconcilePlatformLoginReminders();
+  assert.deepEqual(expiredPlatformLogins(), [jd]);
+  assert.equal(currentExpiredLogin(pdd), false);
+  assert.deepEqual([...host.shown.values()].map(r => platformLoginTarget(r.content.userInfo)), [jd]);
+  await deliverPlatformLoginReminder(pdd.platform, pdd.generation);
+  assert.equal(host.calls(), 2);
+
+  assert.ok(savePlatformLogin("pinduoduo", pdd.generation, { kind: "web", cookies }, "fixture-owner"));
+  const next = target("pinduoduo");
+  await expirePlatformLogin(next.platform, next.generation);
+  assert.equal(dismissPlatformLoginReminder(pdd), false);
+  assert.deepEqual(expiredPlatformLogins(), [jd, next]);
+  assert.equal(host.calls(), 3);
+});
+
+test("an in-flight notification is withdrawn when the user deletes its banner", async t => {
+  memory.clear();
+  const host = notifications(t);
+  let accept!: (accepted: boolean) => void;
+  host.outcomes.push(() => new Promise<boolean>(resolve => { accept = resolve; }));
+  assert.ok(savePlatformLogin("jingdong", "", { kind: "web", cookies }, "fixture-owner"));
+  const generation = accountStatus("jingdong").generation;
+  const expiring = expirePlatformLogin("jingdong", generation);
+  await Promise.resolve();
+  assert.equal(host.calls(), 1);
+  assert.ok(dismissPlatformLoginReminder({ platform: "jingdong", generation }));
+  accept(true);
+  await expiring;
+  await reconcilePlatformLoginReminders();
+  assert.equal(host.calls(), 1);
+  assert.equal(host.shown.size, 0);
+  assert.deepEqual(expiredPlatformLogins(), []);
 });
 
 test("a temporary provider outage keeps the PDD login and does not issue a notification", async t => {

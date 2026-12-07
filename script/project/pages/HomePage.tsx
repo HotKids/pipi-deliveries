@@ -10,10 +10,8 @@ import {
   NavigationStack,
   Picker,
   ProgressView,
-  Rectangle,
   ScrollView,
   Section,
-  Spacer,
   Text,
   TextField,
   VStack,
@@ -29,7 +27,8 @@ import {
 import type { AppState, RefreshSummary, Shipment, StatusSemantic } from "../models";
 import { ShipmentRow } from "../components/ShipmentRow";
 import { EmptyTabState } from "../components/EmptyDeliveryVehicle";
-import { ROOT_PAGE_MARGIN, RootTabList } from "../components/RootPageHeader";
+import { RootTabList } from "../components/RootPageHeader";
+import { DeliveryNoticeRow } from "../components/DeliveryNoticeRow";
 import { ROOT_PAGE_BG, TAB_FAB_SCROLL_INSET, TabFloatingActionButton } from "../components/TabFloatingActionButton";
 import { synchronizeParcelCloudRecords } from "../services/parcel-cloud-sync";
 import {
@@ -176,6 +175,7 @@ export function HomePage(props: {
   platformNotice?: Readonly<{ text: string }>;
   expiredLogins?: readonly PlatformLoginTarget[];
   onOpenExpiredLogin?: (target: PlatformLoginTarget) => void;
+  onDismissExpiredLogin?: (target: PlatformLoginTarget) => void;
   /** Shows the Settings tab, where the Access Key is entered. */
   onOpenSettings?: () => void;
 }) {
@@ -517,49 +517,9 @@ export function HomePage(props: {
   }, [accessKeyNoticeKind]);
   const shownAccessKeyNotice = accessKeyNoticeKind && accessKeyNoticeKind !== dismissedAccessKeyNotice
     ? accessKeyNoticeKind : null;
-  // Every notice opens the Settings root, where the key is entered again; the rejected notice keeps its text
-  // (owner decision 2026-11-21: 「已失效」提醒也能点进设置（推荐）).
-  const openAccessKeySettings = shownAccessKeyNotice ? props.onOpenSettings : undefined;
-  const accessKeyNoticeText = shownAccessKeyNotice ? (
-    <Text
-      font={14}
-      foregroundStyle="secondaryLabel"
-      frame={{ maxWidth: "infinity", minHeight: 44, alignment: "leading" }}
-      contentShape="rect"
-    >
-      {ACCESS_KEY_NOTICE_COPY[shownAccessKeyNotice]}
-    </Text>
-  ) : <VStack />;
   const accessKeyNotice = shownAccessKeyNotice ? (
-    <VStack listRowInsets={{ top: 0, bottom: 0, leading: ROOT_PAGE_MARGIN, trailing: ROOT_PAGE_MARGIN }}
-      listRowBackground={<Rectangle fill="clear" />} listRowSeparator="hidden">
-      <HStack
-        spacing={0}
-        padding={{ leading: 16, trailing: 8, vertical: 8 }}
-        background="secondarySystemBackground"
-        clipShape={{ type: "rect", cornerRadius: 20, style: "continuous" }}
-      >
-        {openAccessKeySettings ? (
-          <Button buttonStyle="plain" action={openAccessKeySettings}>
-            {accessKeyNoticeText}
-          </Button>
-        ) : accessKeyNoticeText}
-        <Button
-          accessibilityLabel="关闭提示"
-          role="close"
-          buttonStyle="plain"
-          action={() => setDismissedAccessKeyNotice(shownAccessKeyNotice)}
-        >
-          <Image
-            systemName="xmark"
-            font={16}
-            foregroundStyle="secondaryLabel"
-            frame={{ width: 44, height: 44 }}
-            contentShape="rect"
-          />
-        </Button>
-      </HStack>
-    </VStack>
+    <DeliveryNoticeRow message={ACCESS_KEY_NOTICE_COPY[shownAccessKeyNotice]} onOpen={props.onOpenSettings}
+      onDismiss={() => setDismissedAccessKeyNotice(shownAccessKeyNotice)} />
   ) : null;
 
   const shipmentListFooter = (
@@ -671,24 +631,12 @@ export function HomePage(props: {
           topAccessory={visibleFilters.length > 1 ? (
             <ShipmentFilterBar visibleFilters={visibleFilters} filter={filter} groups={groups} onSelect={showFilter} />
           ) : null}>
-          {props.expiredLogins?.length ? (
-            <Section listSectionMargins={0} listSectionSpacing={16} listSectionSeparator="hidden">
-              {props.expiredLogins.map(target => (
-                <Button key={target.platform} buttonStyle="plain" action={() => props.onOpenExpiredLogin?.(target)}>
-                  <HStack spacing={8} frame={{ maxWidth: "infinity", minHeight: 44, alignment: "leading" }} contentShape="rect">
-                    <Text>{PLATFORM_NAMES[target.platform]}登录已失效</Text>
-                    <Spacer />
-                    <Text font={14} foregroundStyle="link">重新登录</Text>
-                  </HStack>
-                </Button>
-              ))}
-            </Section>
-          ) : null}
-          {accessKeyNotice ? (
-            <Section listSectionMargins={0} listSectionSpacing={16} listSectionSeparator="hidden">
-              {accessKeyNotice}
-            </Section>
-          ) : null}
+          {props.expiredLogins?.map(target => (
+            <DeliveryNoticeRow key={target.platform} message={PLATFORM_NAMES[target.platform] + "登录已失效，点按重新登录。"}
+              onOpen={() => props.onOpenExpiredLogin?.(target)}
+              onDismiss={() => props.onDismissExpiredLogin?.(target)} />
+          ))}
+          {accessKeyNotice}
           {shipments.length ? (
             <Section listSectionMargins={{ edges: "vertical", length: 0 }}
               footer={shipmentListFooter}

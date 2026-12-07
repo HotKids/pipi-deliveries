@@ -156,6 +156,21 @@ await runInNewContext(stripTypeScriptTypes(widgetRun) + "\nrun()", {
   shouldRunWidgetNetworkRefresh, bestEffortWidgetRefresh, widgetReloadPolicy,
 });
 assert.deepEqual(presented, [fallbackView], "bootstrap failure must still present one cached view");
+const cachedTimelineEvents: string[] = [];
+await runInNewContext(stripTypeScriptTypes(widgetRun) + "\nrun()", {
+  Widget: { family: "systemMedium", present: () => cachedTimelineEvents.push("present") },
+  createDiagnosticFlowId: () => "synthetic-cached-widget",
+  writeRuntimeCapabilities() {}, writeDiagnostic() {}, flushDiagnostics() {}, beginDiagnosticFlow() {},
+  widgetRunGapMs() {}, readWidgetRunAtMs() {}, recordWidgetRunAtMs() {}, backgroundHostBootstrap() {},
+  lastNetworkRefreshSuccessAtMs: () => Date.now(),
+  refreshAllShipments() { assert.fail("the cached timeline must stay offline"); },
+  retireExpiredMealActivities: async () => { cachedTimelineEvents.push("retire"); },
+  widgetContent: () => fallbackView, widgetPresentationKind, createWidgetStateHolder: () => ({ state: null }),
+  WIDGET_REFRESH_BUDGET_MS, WIDGET_REFRESH_WAIT_MS, WIDGET_RELOAD_AFTER_MS,
+  shouldRunWidgetNetworkRefresh, bestEffortWidgetRefresh, widgetReloadPolicy,
+});
+assert.deepEqual(cachedTimelineEvents, ["retire", "present"],
+  "a cached timeline must retire expired meal activities before handing control back to WidgetKit");
 const indexSource = await readFile(resolve(projectDir, "index.tsx"), "utf8");
 const { readSyncSource } = await import("./sync-source-helper");
 const syncSource = readSyncSource();
