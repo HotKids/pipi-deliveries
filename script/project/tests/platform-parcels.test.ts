@@ -1681,6 +1681,12 @@ test("PDD order capture follows later pages and reads the account tracking list 
             click() { leftOrders = true; context.location = new URL("/fixture-promotion", address); },
           }, {
             innerText: "查看全部",
+            contains: (element: { href?: string }) => element.href === "/fixture-video",
+            closest: (selector: string) => selector === ".orders-content > .loading-text" ? {} : null,
+            click() { leftOrders = true; context.location = new URL("/fixture-video", address); },
+          }, {
+            innerText: "查看全部",
+            href: "/fixture-video",
             contains: () => false,
             closest: (selector: string) => selector === "a[href]"
               ? { getAttribute: () => "/fixture-video", target: "" } : {},

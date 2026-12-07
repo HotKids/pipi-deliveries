@@ -653,32 +653,31 @@ const capturePddOrders = (accountId: string) => `(() => {
     const hits = [];
     for (const node of document.querySelectorAll('div,span,button,a,li')) {
       const text = (node.innerText || '').trim();
-      const index = labels.findIndex((label) => text.includes(label));
-      if (index < 0) continue;
-      const link = node.closest?.('a[href]');
-      let ordersLink = false;
-      if (link) {
-        const href = (link.getAttribute('href') || '').trim();
-        let target;
-        try { target = new URL(href, location.href); } catch (_) { continue; }
-        if ((link.target && link.target.toLowerCase() !== '_self') ||
-          target.origin !== location.origin || target.pathname !== '/orders.html') continue;
-        ordersLink = Boolean(href && !href.startsWith('#') && target.search !== location.search);
-      }
-      const tab = index >= 3;
-      const exact = text === labels[index];
-      // The order page also embeds product promotions labelled "查看更多".
-      if (!tab && !exact) continue;
-      if (!tab && !ordersLink && !node.closest?.(index === 0 ? '.orders-content' : '.orders-content > .loading-text')) continue;
-      if (tab && !exact && !/^(?:待取件|待收货)\\s*[（(]?[0-9]+[+]?[）)]?$/.test(text)) continue;
-      hits.push({ node, label: labels[index], exact, tab });
+      const tab = /^(待取件|待收货)(?:\\s*[（(]?[0-9]+[+]?[）)]?)?$/.exec(text);
+      if (!tab && !labels.includes(text)) continue;
+      const label = tab ? tab[1] : text;
+      hits.push({ node, label, exact: text === label, tab: Boolean(tab) });
     }
-    if (hits.length) sawOrderControl = true;
     for (let pass = 0; pass < 4; pass++) {
       for (let i = 0; i < hits.length; i++) {
         const hit = hits[i];
         if (hit.exact !== (pass < 2) || hit.tab !== (pass % 2 === 1) || (hit.tab && openedTabs.has(hit.label)) ||
           (hits[i + 1] && hit.node.contains(hits[i + 1].node))) continue;
+        // A promotional link can supply the entire caption of its wrapper.
+        // Check the innermost control before treating its caption as pagination.
+        const link = hit.node.closest?.('a[href]');
+        let ordersLink = false;
+        if (link) {
+          const href = (link.getAttribute('href') || '').trim();
+          let target;
+          try { target = new URL(href, document.baseURI || location.href); } catch (_) { continue; }
+          if ((link.target && link.target.toLowerCase() !== '_self') ||
+            target.origin !== location.origin || target.pathname !== '/orders.html') continue;
+          ordersLink = Boolean(href && !href.startsWith('#') && target.search !== location.search);
+        }
+        if (!hit.tab && !ordersLink && !hit.node.closest?.(
+          hit.label === '加载更多' ? '.orders-content' : '.orders-content > .loading-text')) continue;
+        sawOrderControl = true;
         hit.node.scrollIntoView?.();
         onControl?.(hit.label);
         hit.node.click();
