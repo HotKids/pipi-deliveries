@@ -289,8 +289,9 @@ export function recognizeMealText(
       ? model : undefined;
     const onlineProduct = verifiedOnlineQR
       ? stripOnlineMealGreeting(rules.parsed, modelText(verifiedOnlineQR, "productName")) : "";
-    const onlineMerchant = verifiedOnlineQR
-      ? stripOnlineMealGreeting(rules.parsed, modelText(verifiedOnlineQR, "merchantName")) : "";
+    const merchantFields = verifiedOnlineQR ?? (onlineLuckin && !result.merchantName ? model : undefined);
+    const onlineMerchant = merchantFields
+      ? stripOnlineMealGreeting(rules.parsed, modelText(merchantFields, "merchantName")) : "";
     const payload: MealPayload = {
       brandId: result.brandId, brandName: result.brandName, code: result.code,
       merchantName: chineseParentheses(onlineMerchant ? cleanMerchant(onlineMerchant, rules.parsed) : result.merchantName),

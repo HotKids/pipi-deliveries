@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createPickupRuntime } from "../services/meal/pickup-runtime";
 import { recognizeMealText } from "../services/meal/recognize";
-import { currentMeal, putMealObservations, readMeals, stageLuckinDraft } from "../services/meal/records";
+import { currentMeal, mergeLuckinDraft, putMealObservations, readMeals, stageLuckinDraft } from "../services/meal/records";
 import { installSharedFileMock } from "./shared-file-mock";
 
 const raw = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
@@ -28,7 +28,7 @@ function detail(merchant: string) {
 }
 const modal = [row("瑞幸咖啡", 40), row("取餐码 842", 180), row("待取餐", 235)];
 
-for (const merchant of [store, store + " (No.31415)"]) {
+for (const merchant of [store, store + " (No.31415)", store + "（No.Z7401）"]) {
   test(`completed scan retains the branch on the same page: ${merchant}`, () => {
     const { meals } = recognizeMealText([...detail(merchant), row("取餐码 842", 190)],
       width, height, capture, [qr], rules);
@@ -58,6 +58,34 @@ test("an address alone cannot fill either the shop or product field", () => {
   assert.ok(draft);
   assert.equal(draft.payload.merchantName, "");
   assert.equal(draft.payload.productName, product);
+});
+
+test("a valid first-page draft uses the online merchant when Vision has no branch", () => {
+  const model = { brand: "瑞幸咖啡", merchantName: "云帆示例（中庭店" };
+  const page = recognizeMealText(detail(address), width, height, capture, [], rules, model);
+  assert.deepEqual(page.meals, []);
+  assert.ok(page.draft);
+  const next = recognizeMealText(modal, width, height, capture + 1000, [qr], rules);
+  assert.equal(mergeLuckinDraft(next.meals[0], page.draft).payload.merchantName, "云帆示例（中庭店）");
+  const withBranch = recognizeMealText(detail(store), width, height, capture, [], rules, model);
+  assert.equal(withBranch.draft?.payload.merchantName, store);
+});
+
+test("a complete Luckin order with the code above its label is saved from one screen", () => {
+  const page = [
+    row("瑞幸咖啡", 40), row("已制作完成，请前往自提点凭取餐码取餐。", 90),
+    row("842", 166, 400), row("取餐码", 210, 400),
+    row(store, 360), row(product, 520, 200), row("大杯/冰/不另外加糖", 564, 200),
+  ];
+  const model = { brand: "瑞幸咖啡", productName: product };
+  const result = recognizeMealText(page, width, height, capture, [qr], rules, model);
+  assert.equal(result.draft, undefined);
+  assert.equal(result.meals.length, 1);
+  const { payload } = result.meals[0];
+  assert.equal(payload.code, "842");
+  assert.equal(payload.qrPayload, qr);
+  assert.equal(payload.merchantName, store);
+  assert.equal(payload.productName, product);
 });
 
 test("the branch inside a brand's parentheses is preserved", () => {
