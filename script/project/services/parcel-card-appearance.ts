@@ -1,7 +1,7 @@
 import type { ColorStringHex } from "scripting";
 import { carrierArtworkAccent } from "./carrier-presentation";
 import { clampCapsuleBackgroundHex, isCapsuleTooCloseToSurface } from "./meal/pickup-artwork";
-import type { ParcelActivityContent } from "./parcel-pickup";
+import { canChooseHandoffArtwork, type ParcelActivityContent } from "./parcel-pickup";
 import { blendStatusColor, rgbLuminance } from "./status";
 
 export const PARCEL_LOCK_SCREEN_BOX = "box-lock-screen.png";
@@ -44,9 +44,11 @@ export function parcelCardArtwork(card: Pick<ParcelActivityContent,
     mealStickerWatch: mealWatchAsset(card.mealStyle?.stickerAsset),
     mark: mealAsset(card.mealBrandId ? `brand-${card.mealBrandId}.png` : undefined),
   };
-  const platform = card.artworkChoice ?? card.platform;
+  const handoff = card.kind === "handoff";
+  const choice = !handoff || canChooseHandoffArtwork(card.platform, card.carrierIcon) ? card.artworkChoice : undefined;
+  const platform = choice ?? card.platform;
   const icon = card.carrierIcon === "jdshopping" ? "jd" : card.carrierIcon;
-  if (icon && !card.artworkChoice && (card.kind !== "handoff" || !platform) && COURIER_STICKERS.has(icon)) {
+  if (icon && !choice && (!handoff || !platform) && COURIER_STICKERS.has(icon)) {
     const markIcon = card.carrierIcon ?? icon;
     return {
       sticker: { path: `parcel-activity/${icon}.png`, name: `${icon}.png` },

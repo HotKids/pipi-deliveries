@@ -373,6 +373,26 @@ for (const label of ["取件码", "寄件码"]) {
 const brandedSender = parse(pdd + "\n顺丰速运承运\n运单号：" + number).independent!;
 assert.equal(parcelCardArtwork(independentPickupContent({ ...brandedSender, id: "branded-shipping" })!).sticker?.path,
   "platform-accounts/pinduoduo.png");
+const confirmedSender = parse("菜鸟\n待上门取件\n寄件码 K019\n顺丰速运承运\n运单号：" + number).independent!;
+for (const [record, sticker, mark] of [
+  [brandedSender, "platform-accounts/pinduoduo.png", "parcel-activity/island-platform-pinduoduo.png"],
+  [confirmedSender, "platform-accounts/cainiao.png", "parcel-activity/island-platform-cainiao.png"],
+  [decoratedHandoff, "parcel-activity/sf.png", "parcel-activity/island-carrier-sf.png"],
+] as const) {
+  const saved = { ...record, id: "synthetic-shipping-art" };
+  const [home] = activePickupCards([], [saved], { "record:synthetic-shipping-art": "douyin" });
+  assert.equal(nextPickupArtwork(home), undefined, "provider evidence or a resolved carrier disables the artwork action");
+  assert.equal(home.artworkChoice, undefined, "a previous local selection does not override the latest parcel evidence");
+  for (const content of [home, { ...home, artworkSwitchable: true, artworkChoice: "douyin" } as const]) {
+    const art = parcelCardArtwork(content);
+    assert.equal(art.sticker?.path, sticker, "Home and old Lock Screen payloads use the same preferred artwork");
+    assert.equal(art.mark?.path, mark, "the Dynamic Island uses the corresponding mark");
+  }
+}
+const neutralSender = parse("寄件详情\n待上门取件\n取件码 K019").independent!;
+const [unattributed] = activePickupCards([], [{ ...neutralSender, id: "neutral-art" }], { "record:neutral-art": "douyin" });
+assert.equal(nextPickupArtwork(unattributed), undefined, "the neutral sender template has no channel picker");
+assert.equal(unattributed.artworkChoice, undefined);
 assert.equal(parcelCardArtwork({ platform: "pinduoduo", carrierIcon: "sf", code: "6291" }).sticker?.name, "sf.png");
 assert.equal(parcelCardArtwork({ artworkChoice: "fengchao", platform: "pinduoduo", carrierIcon: "sf", code: "6291" }).sticker?.name, "fengchao.png");
 assert.equal(parse(sending.replace("顺丰速运承运", "顺丰速运承运\n中通快递承运") + "\n取件码 6213").independent?.carrierCode, undefined);

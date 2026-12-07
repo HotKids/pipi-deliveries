@@ -3976,10 +3976,12 @@ console.log("Enhanced binding persistence and stale-result fences passed");
   assert.deepEqual(loadState(NOW + 1).pickupArtworkChoices, locked.pickupArtworkChoices);
 
   memory.clear();
-  const initial = saveRecognizedParcelCode({
-    id: "artwork-handoff", kind: "handoff", platform: "pinduoduo", code: "F832",
+  const template = {
+    id: "artwork-handoff", kind: "handoff" as const, platform: "pinduoduo" as const, code: "F832",
+    waybill: "7" + "0".repeat(12),
     capturedAtMs: NOW, windowText: "15:00–17:00",
-  }, NOW);
+  };
+  const initial = saveRecognizedParcelCode(template, NOW);
   const original = activePickupCards([], initial.pickupCodeRecords)[0];
   const changed = toggleParcelArtwork(original, NOW + 1);
   assert.equal(changed.pickupArtworkChoices?.[parcelCardKey(original)], "cainiao");
@@ -3991,4 +3993,16 @@ console.log("Enhanced binding persistence and stale-result fences passed");
   assert.equal(visible.artworkChoice, "cainiao");
   assert.equal(visible.platform, "pinduoduo");
   assert.equal(toggleParcelArtwork(visible, NOW + 5).pickupArtworkChoices?.[parcelCardKey(visible)], "jingdong");
+
+  const beforeLink = loadState(NOW + 6);
+  const [oldCard] = activePickupCards([], beforeLink.pickupCodeRecords, beforeLink.pickupArtworkChoices);
+  saveRecognizedParcelCode({ ...template, id: "carrier-evidence-rescan", carrierCode: "SF" }, NOW + 7);
+  const linked = loadState(NOW + 8);
+  const [linkedCard] = activePickupCards([], linked.pickupCodeRecords, linked.pickupArtworkChoices);
+  assert.equal(linked.pickupCodeRecords?.length, 1);
+  assert.equal(linkedCard.carrierIcon, "sf");
+  assert.equal(linkedCard.artworkChoice, undefined, "the restored ledger cannot mask a newly identified carrier");
+  assert.throws(() => toggleParcelArtwork(oldCard, NOW + 9), "a stale row cannot write after the carrier is identified");
+  assert.throws(() => toggleParcelArtwork(linkedCard, NOW + 9), "a direct caller cannot change verified artwork");
+  assert.deepEqual(loadState(NOW + 10), linked);
 }

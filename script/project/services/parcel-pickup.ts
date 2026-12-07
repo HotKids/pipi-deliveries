@@ -59,6 +59,11 @@ function artworkOrder(card: ParcelActivityContent) {
   return card.kind === "handoff" ? HANDOFF_ARTWORK : STATION_ARTWORK;
 }
 
+export function canChooseHandoffArtwork(platform?: PickupPlatform, carrierIcon?: string): boolean {
+  // The return template can be recognized without naming the order platform.
+  return platform === "pinduoduo" && !carrierIcon;
+}
+
 export function withPickupArtwork(card: ParcelActivityContent, choices?: PickupArtworkChoices): ParcelActivityContent {
   const choice = card.artworkSwitchable ? choices?.[parcelCardKey(card)] : undefined;
   return choice && artworkOrder(card).includes(choice) ? { ...card, artworkChoice: choice } : card;
@@ -210,7 +215,7 @@ export function handoffActivityContent(handoff: ParcelHandoffRecord): ParcelActi
     ...(carrierIcon ? { carrierIcon } : {}),
     capturedAtMs: handoff.capturedAtMs,
     expiresAtMs,
-    ...(handoff.platform === "pinduoduo" && (expiresAtMs === undefined || expiresAtMs > Date.now())
+    ...(canChooseHandoffArtwork(handoff.platform, carrierIcon) && (expiresAtMs === undefined || expiresAtMs > Date.now())
       ? { artworkSwitchable: true as const } : {}),
     title: cleanString(handoff.note) || cleanString(handoff.providerTitle) || "寄件码",
     location: appointment ? appointment + " 上门" : "",
