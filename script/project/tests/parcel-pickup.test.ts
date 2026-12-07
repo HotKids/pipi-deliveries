@@ -325,13 +325,70 @@ assert.deepEqual(handoffParsed.independent, {
 });
 const pdd = "退货详情\n待快递员取件\n取件码 6821\n请在快递员上门后出示";
 const handoffAndWaybill = parse(pdd + "\n09:00–10:00上门取件\n运单号：" + number);
-assert.equal(handoffAndWaybill.lookup?.waybill, number);
-assert.equal(handoffAndWaybill.lookup?.pickup, undefined);
+assert.equal(handoffAndWaybill.lookup, undefined);
 assert.deepEqual(handoffAndWaybill.independent, {
-  kind: "handoff", platform: "pinduoduo", code: "6821", capturedAtMs: capture, windowText: "09:00–10:00",
+  kind: "handoff", platform: "pinduoduo", waybill: number, code: "6821", capturedAtMs: capture, windowText: "09:00–10:00",
 });
 assert.equal(parse(pdd + "\n取件码 9621").independent, undefined);
 assert.equal(parse("待上门取件\n寄件码 9326").independent, undefined);
+const sending = "寄件详情\n待上门取件\n预约 17:00–19:00 上门取件\n顺丰速运承运";
+const syntheticSf = "SF" + "0".repeat(11) + "391";
+const decoratedAttribution = "［顺丰速运承运（示例服务）］服务说明";
+const carrierPage = ["寄件详情", "待上门取件", "取件码 6213", decoratedAttribution];
+const decoratedHandoff = parse([...carrierPage, syntheticSf + " 示"].join("\n")).independent!;
+assert.deepEqual([decoratedHandoff.carrierCode, decoratedHandoff.waybill], ["SF", syntheticSf]);
+for (const invalidLine of ["订单号：" + syntheticSf, syntheticSf + " TEST91234567", "仅供示例 " + syntheticSf]) {
+  assert.equal(parse([...carrierPage, invalidLine].join("\n")).independent?.waybill, undefined);
+}
+for (const kind of ["pickup", "handoff"] as const) {
+  const data = { id: "synthetic-sf-record", kind, capturedAtMs: capture, waybill: syntheticSf, code: "6213" };
+  assert.equal(parcelCardArtwork(independentPickupContent(data)!).sticker?.name, "sf.png");
+  assert.equal(parcelCardArtwork(independentPickupContent({ ...data, carrierCode: "ZTO" })!).sticker?.name, "zto.png");
+  assert.notEqual(parcelCardArtwork(independentPickupContent({ ...data, waybill: "SFTEST12345678" })!).sticker?.name, "sf.png");
+}
+for (const attribution of ["[顺丰速运承运(示例服务)]", "顺丰速运 承运（示例服务）"]) {
+  const recognized = parse(["寄件详情", "待上门取件", "取件码 6213", attribution, syntheticSf].join("\n"));
+  assert.equal(recognized.lookup, undefined);
+  assert.deepEqual(recognized.independent, {
+    kind: "handoff", code: "6213", capturedAtMs: capture, waybill: syntheticSf, carrierCode: "SF",
+  });
+}
+const recipientWithCarrier = parse("菜鸟驿站\n顺丰速运\n取件码 6213").independent!;
+assert.equal(recipientWithCarrier.carrierCode, "SF");
+assert.equal(parcelCardArtwork(independentPickupContent({ ...recipientWithCarrier, id: "synthetic-receipt" })!).sticker?.name, "sf.png");
+assert.equal(parse("菜鸟驿站\n顺丰速运\n中通快递\n取件码 6213").independent?.carrierCode, undefined);
+for (const label of ["取件码", "寄件码"]) {
+  const generic = parse(sending + "\n" + label + "\n6213\n运单号：" + number);
+  assert.equal(generic.lookup, undefined);
+  assert.deepEqual(generic.independent, {
+    kind: "handoff", waybill: number, carrierCode: "SF", code: "6213", capturedAtMs: capture, windowText: "17:00–19:00",
+  });
+  const card = independentPickupContent({ ...generic.independent!, id: "synthetic-shipping" });
+  assert.equal(card?.title, "寄件码");
+  assert.equal(card?.code, "6213");
+  assert.equal(card?.platform, undefined);
+  assert.equal(parcelCardArtwork(card!).sticker?.path, "parcel-activity/sf.png");
+  assert.equal(parcelCardArtwork(card!).mark?.path, "parcel-activity/island-carrier-sf.png");
+}
+const brandedSender = parse(pdd + "\n顺丰速运承运\n运单号：" + number).independent!;
+assert.equal(parcelCardArtwork(independentPickupContent({ ...brandedSender, id: "branded-shipping" })!).sticker?.path,
+  "platform-accounts/pinduoduo.png");
+assert.equal(parcelCardArtwork({ platform: "pinduoduo", carrierIcon: "sf", code: "6291" }).sticker?.name, "sf.png");
+assert.equal(parcelCardArtwork({ artworkChoice: "fengchao", platform: "pinduoduo", carrierIcon: "sf", code: "6291" }).sticker?.name, "fengchao.png");
+assert.equal(parse(sending.replace("顺丰速运承运", "顺丰速运承运\n中通快递承运") + "\n取件码 6213").independent?.carrierCode, undefined);
+assert.equal(parse(sending + "\n取件码 6213\n寄件码 7421").independent, undefined);
+const disputed = recognizeParcelCodes(parcelTextRows(sending + "\n取件码 6213\n寄件码 7421\n运单号：" + number), capture,
+  { waybill: number, capturedAtMs: capture, pickup: { code: "6213" } });
+assert.deepEqual(disputed, { lookup: { waybill: number, capturedAtMs: capture } },
+  "a model returning one code cannot reinterpret ambiguous sender credentials as a recipient pickup");
+assert.equal(parse("寄件详情\n取件码 6213").independent, undefined);
+assert.equal(parse(sending + "\n取件码 6213\n运单号 TEST81234567\n运单号 TEST91234567").independent?.waybill,
+  undefined, "two waybills cannot be associated with one handoff");
+const plainWaybill = "5280000000007";
+const plainSendingRows = parcelTextRows(sending + "\n" + plainWaybill + " 复制\n取件码 6213");
+assert.equal(recognizeParcelCodes(plainSendingRows, capture).independent?.waybill, plainWaybill);
+assert.equal(recognizeParcelCodes(plainSendingRows, capture, { waybill: "TEST91234567", capturedAtMs: capture })
+  .independent?.waybill, undefined, "different credible screenshot and online numbers leave the sender card unlinked");
 
 function row(text: string, left: number, top: number) {
   return { text, bounds: { left, top, right: left + 280, bottom: top + 28 } };
@@ -342,7 +399,7 @@ const waybillRow = row("韵达快递 " + number, 165, 110);
 const cards = recognizeParcelCodes([stationRow, codeRow, {
   text: "6666", bounds: { left: 10, top: 95, right: 80, bottom: 106 },
 }, waybillRow], capture);
-assert.deepEqual(cards.lookup?.pickup, { code: "5-2-1234", locationName: "上海示例广场店" });
+assert.deepEqual(cards.lookup?.pickup, { code: "5-2-1234", locationName: "上海示例广场店", carrierCode: "YD" });
 assert.equal(recognizeParcelCodes([stationRow, row("10-02", 160, 70), waybillRow], capture).lookup?.pickup, undefined);
 assert.equal(recognizeParcelCodes([stationRow, codeRow, row("快递单号 " + number, 165, 110)], capture).lookup?.pickup, undefined);
 

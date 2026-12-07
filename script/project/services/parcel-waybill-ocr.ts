@@ -34,6 +34,13 @@ function waybillsOnRow(row: ParcelRow): string[] {
     .filter(Boolean);
 }
 
+export function adjacentCarrierWaybills(row: ParcelRow | undefined): string[] {
+  const leading = row?.text.trimStart().match(/^[A-Za-z0-9-]+/)?.[0];
+  if (!row || !leading || !waybillCandidate(leading, !!row.bounds)) return [];
+  // A copy control can follow the reference as an OCR glyph. Preserve competing numbers for ambiguity checks.
+  return waybillsOnRow(row);
+}
+
 function height(bounds: Bounds): number {
   return bounds.bottom - bounds.top;
 }

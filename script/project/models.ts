@@ -188,6 +188,7 @@ export type PickupArtworkChoices = Readonly<Record<string, PickupArtworkChoice |
 
 export type ParcelPickup = Readonly<{
   platform?: PickupPlatform;
+  carrierCode?: string;
   cainiaoArrival?: Readonly<{ owner: string; atMs: number }>;
   cloudRecordId?: string;
   editedAtMs?: number;
@@ -244,7 +245,9 @@ export type WatchFeedbackRecord = Readonly<{
 export type ParcelHandoffRecord = Readonly<{
   id: string;
   kind: "handoff";
-  platform: Extract<PickupPlatform, "cainiao" | "pinduoduo">;
+  platform?: Extract<PickupPlatform, "cainiao" | "pinduoduo">;
+  waybill?: string;
+  carrierCode?: string;
   code: string;
   capturedAtMs: number;
   windowStartAtMs?: number;
@@ -265,6 +268,7 @@ export type StandaloneParcelPickup = Readonly<{
   /** Additional location qualifiers from matching SMS notices, used only on this device. */
   smsLocationDetails?: Readonly<Record<string, readonly string[]>>;
   waybill?: string;
+  carrierCode?: string;
   code: string;
   capturedAtMs: number;
   locationName?: string;

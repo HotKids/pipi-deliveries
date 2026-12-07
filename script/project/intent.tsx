@@ -6,13 +6,13 @@ import { backgroundHostBootstrap, backgroundRefreshOptions } from "./services/ba
 import {
   beginDiagnosticOperation, diagnosticErrorDetails, flushDiagnostics, writeDiagnostic, writeRuntimeCapabilities,
 } from "./services/logger";
-import { discardShortcutDraft, MEAL_SHORTCUT_RECORD_PARAMETER, notifyScreenPickupSaved, notifyScreenShortcutStatus, PARCEL_SHORTCUT_RECORD_PARAMETER, saveSmsPickupFromIntent, scheduleScreenShortcutStatus, stageShortcutLookup, submitScreenShortcut } from "./services/parcel-shortcut";
+import { MEAL_SHORTCUT_RECORD_PARAMETER, notifyScreenPickupSaved, notifyScreenShortcutStatus, PARCEL_SHORTCUT_RECORD_PARAMETER, saveSmsPickupFromIntent, scheduleScreenShortcutStatus, stageShortcutLookup, submitScreenShortcut } from "./services/parcel-shortcut";
 import { normalizeRecognizedPickupCode, recognizeParcelCodes, type ParcelLookup } from "./services/parcel-code-ocr";
 import { retireCompletedParcelActivities, showShortcutPickupActivities } from "./services/parcel-live-activity";
 import { parcelCardArtwork } from "./services/parcel-card-appearance";
 import { independentPickupContent, PLATFORM_ACCOUNT_NAMES } from "./services/parcel-pickup";
 import { isParcelWaybill, parcelImageRows, parcelTextRows, type ParcelRow } from "./services/parcel-waybill-ocr";
-import { refreshDueWatchShipments, saveRecognizedParcelCode } from "./services/storage";
+import { refreshDueWatchShipments, insertRecognizedParcelCode } from "./services/storage";
 import { ensureMealRules, loadCachedMealRules } from "./services/carrier-authority";
 import { mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage } from "./services/meal/recognize";
 import { currentMeal, currentLuckinDraft, putMealObservations, readMeals, stageLuckinDraft } from "./services/meal/records";
@@ -115,6 +115,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
   };
   const scope = mealCredentialScope();
   let onlineQR: Record<string, unknown> | undefined;
+  let onlineParcel: ParcelLookup | undefined;
   let onlineRequiresLocalOcr = false;
   let onlineFallbackNotice = "";
   const draft = scope ? currentLuckinDraft(scope, capturedAtMs) : undefined;
@@ -136,8 +137,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
       const result = operation.config ? await requestOnlineRecognition(operation.config, image, onlineDeadline, undefined, "shortcut") : null;
       if (!isCurrent()) return { ...none, cancelled: true };
       if (result?.family === "express" && Date.now() < onlineDeadline) {
-        const lookup = modelParcel(result.fields, capturedAtMs);
-        if (lookup) return { parcel: { lookup } };
+        onlineParcel = modelParcel(result.fields, capturedAtMs);
       }
       if (result?.family === "pickup" && scope && mealCredentialScope() === scope) {
         const rules = await ensureMealRules();
@@ -181,7 +181,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
           }
         }
       }
-      if (!onlineQR) {
+      if (!onlineQR && !onlineParcel) {
         writeDiagnostic("recognition.online.fallback", operation.config
           ? { ...onlineRecognitionIdentity(operation.config), result: "no_match" } : { result: "configuration" });
         onlineFallbackNotice = operation.config
@@ -209,6 +209,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
       usesLanguageCorrection: false,
     });
   } catch (error) {
+    if (onlineParcel) return { parcel: { lookup: onlineParcel } };
     if (onlineRequiresLocalOcr || !onlineQR) throw error;
     recognized = { candidates: [] } as unknown as Awaited<ReturnType<typeof Vision.recognizeText>>;
   }
@@ -222,7 +223,9 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
       content, boundingBox: { x: box.x, y: box.y / contentFraction, width: box.width, height: box.height / contentFraction },
     })) : recognized.candidates;
   const rows = parcelImageRows(candidates, width, height);
-  const parcel = recognizeParcelCodes(rows, capturedAtMs);
+  // The online express family has no sender role. The visible template decides which card owns its code.
+  const parcel = recognizeParcelCodes(rows, capturedAtMs, onlineParcel);
+  if (onlineParcel) return { parcel };
   if (onlineRequiresLocalOcr && !candidates.length) {
     onlineQR = undefined;
   }
@@ -325,17 +328,11 @@ async function recognizeShortcutParcel(parameter: NonNullable<typeof Intent.shor
     const message = "未识别到明确的运单号、取件码或寄件码。";
     return parameter.type === "fileURL" ? notifyScreenShortcutStatus("未识别到明确的取餐码、运单号、取件码或寄件码。") : message;
   }
-  const token = lookup && parameter.type === "text" ? stageShortcutLookup(lookup) : "";
-  const record = independent ? { ...independent, id: UUID.string() } : undefined;
-  try {
-    if (record) saveRecognizedParcelCode(record);
-  } catch (error) {
-    if (token) discardShortcutDraft(token);
-    throw error;
-  }
+  if (lookup && parameter.type === "text" && !lookup.pickup) stageShortcutLookup(lookup);
+  const record = independent ? insertRecognizedParcelCode({ ...independent, id: UUID.string() }, capturedAtMs).record : undefined;
   report(record ? record.kind === "handoff" ? "handoff_saved" : "pickup_saved"
-    : lookup && parameter.type === "text" ? "lookup_staged" : "waybill_recognized", record ? 1 : 0);
-  if (parameter.type === "fileURL") {
+    : lookup?.pickup ? "pickup_recognized" : lookup && parameter.type === "text" ? "lookup_staged" : "waybill_recognized", record ? 1 : 0);
+  if (parameter.type === "fileURL" || lookup?.pickup) {
     if (lookup) {
       const msg = await submitScreenShortcut(lookup, showShortcutPickupActivities);
       if (typeof synchronizeParcelCloudRecords === "function" && mealCredentialScope()) {

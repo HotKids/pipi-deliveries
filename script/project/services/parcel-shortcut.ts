@@ -12,7 +12,8 @@ import { detectManualCarrier } from "./manual-query";
 import { shipmentNotificationPresentation } from "./notification-events";
 import { scheduleShipmentNotification } from "./notifications";
 import { normalizeRecognizedPickupCode, type ParcelLookup } from "./parcel-code-ocr";
-import { parcelActivityContent, type ParcelActivityTarget } from "./parcel-pickup";
+import { independentPickupContent, parcelActivityContent, type ParcelActivityTarget } from "./parcel-pickup";
+import { parcelCardArtwork } from "./parcel-card-appearance";
 import { isParcelWaybill } from "./parcel-waybill-ocr";
 import { displayWaybill, selectShipmentTimeline } from "./shipment-policy";
 import { SMS_SHORTCUT_KIND } from "./shortcut-capture";
@@ -290,6 +291,23 @@ async function notifyScreenShipment(
 }
 
 export async function submitScreenShortcut(lookup: ParcelLookup, presentPickup: PresentPickup): Promise<string> {
+  if (lookup.pickup) {
+    const { state, record } = insertRecognizedParcelCode({
+      id: UUID.string(), kind: "pickup", waybill: lookup.waybill, capturedAtMs: lookup.capturedAtMs, ...lookup.pickup,
+    }, Date.now());
+    const owner = visibleShipments(state).find(row => row.pickup?.waybill === lookup.waybill &&
+      row.pickup.code === lookup.pickup!.code && parcelActivityContent(row));
+    if (!record && owner) return notifyScreenShipment({ shipment: owner, added: false }, { code: lookup.pickup.code, present: presentPickup });
+    const card = record && independentPickupContent(record);
+    if (!record || !card?.target) return notifyScreenShortcutStatus("取件码已记录。");
+    const message = await notifyScreenPickupSaved({
+      name: card.title, code: card.code, details: [card.location],
+      iconPath: parcelCardArtwork(card).mark?.path,
+      parameters: { [PARCEL_SHORTCUT_RECORD_PARAMETER]: record.id },
+    });
+    await presentPickup([card.target]);
+    return message;
+  }
   const finish = beginDiagnosticOperation("shortcut.query", { stage: "manual_query" });
   let needsPhoneTail = false;
   let queryFailed = false;
@@ -298,7 +316,7 @@ export async function submitScreenShortcut(lookup: ParcelLookup, presentPickup: 
     const result = await queryScreenShortcut(lookup);
     if (result.shipment) {
       finish("committed", { records: 1 });
-      return notifyScreenShipment(result, lookup.pickup ? { code: lookup.pickup.code, present: presentPickup } : undefined);
+      return notifyScreenShipment(result);
     }
     needsPhoneTail = result.needsPhoneTail;
   } catch (error) {

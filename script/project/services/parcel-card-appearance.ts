@@ -46,7 +46,7 @@ export function parcelCardArtwork(card: Pick<ParcelActivityContent,
   };
   const platform = card.artworkChoice ?? card.platform;
   const icon = card.carrierIcon === "jdshopping" ? "jd" : card.carrierIcon;
-  if (icon && card.kind !== "handoff" && COURIER_STICKERS.has(icon)) {
+  if (icon && !card.artworkChoice && (card.kind !== "handoff" || !platform) && COURIER_STICKERS.has(icon)) {
     const markIcon = card.carrierIcon ?? icon;
     return {
       sticker: { path: `parcel-activity/${icon}.png`, name: `${icon}.png` },

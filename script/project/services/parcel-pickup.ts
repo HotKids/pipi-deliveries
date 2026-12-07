@@ -1,6 +1,7 @@
 import type { ParcelHandoffRecord, PickupArtworkChoice, PickupArtworkChoices, PickupCodeRecord, PickupPlatform, Shipment } from "../models";
 import { formatCjkSpacing } from "./cjk-spacing";
 import { canonicalCarrierName, courierIconName } from "./carrier-presentation";
+import { resolveParcelCodeCarrier } from "./carrier-query";
 import { parcelArtworkCarrierUnmatched } from "./carrier-gate";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { normalizeWaybill, shipmentPresentationStatus, waybillSuffix } from "./status";
@@ -178,10 +179,15 @@ function appointmentPart(value: number | undefined): string {
   return Number.isFinite(date.getTime()) ? formatListTime(date.toISOString()) : "";
 }
 
+function capturedCarrierIcon(code?: string, waybill?: string): string | undefined {
+  const carrier = resolveParcelCodeCarrier(code, normalizeWaybill(waybill ?? ""));
+  return carrier ? courierIconName(carrier.standardCode, carrier.displayName) : undefined;
+}
+
 export function handoffActivityContent(handoff: ParcelHandoffRecord): ParcelActivityContent | null {
   const code = cleanString(handoff.code);
   if (!code || /[\u0000-\u001f\u007f]/.test(code) ||
-    (handoff.platform !== "cainiao" && handoff.platform !== "pinduoduo") ||
+    (handoff.platform !== undefined && handoff.platform !== "cainiao" && handoff.platform !== "pinduoduo") ||
     !Number.isSafeInteger(handoff.capturedAtMs) || handoff.capturedAtMs <= 0 ||
     handoff.completedAtMs || handoff.expiredAtMs) {
     return null;
@@ -195,14 +201,16 @@ export function handoffActivityContent(handoff: ParcelHandoffRecord): ParcelActi
     ? start.slice(5) + "–" + (start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end.slice(5))
     : cleanString(handoff.windowText) || start.slice(5);
   const expiresAtMs = parcelHandoffDeadline(handoff);
+  const carrierIcon = capturedCarrierIcon(handoff.carrierCode, handoff.waybill);
   return {
     kind: "handoff",
     ...(start ? { businessDateKey: start.slice(0, 10) } : {}),
     target: handoff.id ? { recordId: handoff.id } : undefined,
     platform: handoff.platform,
+    ...(carrierIcon ? { carrierIcon } : {}),
     capturedAtMs: handoff.capturedAtMs,
     expiresAtMs,
-    ...(handoff.platform !== "cainiao" && (expiresAtMs === undefined || expiresAtMs > Date.now())
+    ...(handoff.platform === "pinduoduo" && (expiresAtMs === undefined || expiresAtMs > Date.now())
       ? { artworkSwitchable: true as const } : {}),
     title: cleanString(handoff.note) || cleanString(handoff.providerTitle) || "寄件码",
     location: appointment ? appointment + " 上门" : "",
@@ -215,6 +223,7 @@ export function independentPickupContent(record: PickupCodeRecord): ParcelActivi
   if (record.kind === "handoff") return handoffActivityContent(record);
   const code = cleanString(record.code);
   const waybill = normalizeWaybill(record.waybill || "");
+  const carrierIcon = capturedCarrierIcon(record.carrierCode, waybill);
   const smsStation = !record.platform && !waybill && record.smsStationName === "欢猫驿站" ? record.smsStationName : "";
   if (!(record.platform ? Object.hasOwn(PLATFORM_ACCOUNT_NAMES, record.platform) : waybill || smsStation)) return null;
   if (record.kind !== "pickup" || !code || /[\u0000-\u001f\u007f]/.test(code) ||
@@ -222,6 +231,7 @@ export function independentPickupContent(record: PickupCodeRecord): ParcelActivi
   return {
     target: { recordId: record.id },
     platform: record.platform,
+    ...(carrierIcon ? { carrierIcon } : {}),
     capturedAtMs: record.capturedAtMs,
     title: cleanString(record.note) || smsStation || (waybill ? `快递 ${waybill}` : record.platform === "cainiao" ? "菜鸟驿站" :
       record.platform === "pinduoduo" ? "多多驿站" : "丰巢快递柜"),
@@ -273,11 +283,12 @@ export function parcelActivityContent(shipment: Shipment): ParcelActivityContent
   }
   const carrier = canonicalCarrierName(shipment.identity.companyName);
   const unknownCarrier = parcelArtworkCarrierUnmatched(shipment);
-  const carrierIcon = unknownCarrier ? "default" : courierIconName(shipment.identity.courierCode, shipment.identity.companyName);
+  const carrierIcon = unknownCarrier ? capturedCarrierIcon(pickup.carrierCode, waybill) ?? "default" :
+    courierIconName(shipment.identity.courierCode, shipment.identity.companyName);
   return {
     target: { shipmentId: shipment.identity.id, waybill, waybillGeneration },
     platform: pickup.platform,
-    ...(unknownCarrier && !pickup.platform ? { artworkSwitchable: true as const } : {}),
+    ...(unknownCarrier && carrierIcon === "default" && !pickup.platform ? { artworkSwitchable: true as const } : {}),
     ...(carrierIcon !== "default" ? { carrierIcon } : {}),
     capturedAtMs: pickup.capturedAtMs,
     title: cleanString(shipment.note) || `${carrier} ${waybillSuffix(waybill)}`,
@@ -302,7 +313,9 @@ export function applyRecognizedPickup(shipment: Shipment, lookup: ParcelLookup):
     ...shipment,
     pickup: {
       waybill, waybillGeneration: generation, capturedAtMs: lookup.capturedAtMs, code: lookup.pickup.code,
-      platform: sameCode ? previous?.platform : undefined,
+      platform: lookup.pickup.platform || (sameCode ? previous?.platform : undefined),
+      ...(lookup.pickup.carrierCode || sameCode && previous?.carrierCode
+        ? { carrierCode: lookup.pickup.carrierCode || previous?.carrierCode } : {}),
       locationName: lookup.pickup.locationName || (sameCode ? previous?.locationName : undefined),
       address: sameCode ? previous?.address : undefined,
     },

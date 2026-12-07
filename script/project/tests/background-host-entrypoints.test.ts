@@ -230,6 +230,7 @@ const text = (value: string) => ({ shortcutParameter: { type: "text", value } })
 const file = (value: string) => ({ shortcutParameter: { type: "fileURL", value } });
 for (const [intent, expected, fileRead, record, failedSave] of [
   [text("快递单号：" + track + " 取件码 A1-2345"), track],
+  [text("快递单号：" + track), track],
   [text("菜鸟驿站\n取件码 A1-2345"), "", undefined, "pickup"],
   [text("菜鸟\n待上门取件\n寄件码 ABC123"), "", undefined, "handoff"],
   [file("file:///synthetic/Photo%201.png"), track, "/synthetic/Photo 1.png"],
@@ -245,9 +246,10 @@ for (const [intent, expected, fileRead, record, failedSave] of [
   [{ textsParameter: ["快递单号：" + track] }, ""],
   [text("运单号 TEST81234567\n运单号 TEST91234567"), ""],
   [file("file:///synthetic/unreadable.png"), "", "/synthetic/unreadable.png"],
-  [text("菜鸟\n待上门取件\n寄件码 ABC123\n快递单号：" + track), track, undefined, "handoff", true],
+  [text("菜鸟\n待上门取件\n寄件码 ABC123\n快递单号：" + track), "", undefined, "handoff", true],
 ] as const) {
-  const screenSubmission = Boolean(expected && fileRead);
+  const plainText = "shortcutParameter" in intent && intent.shortcutParameter?.value === "快递单号：" + track;
+  const screenSubmission = Boolean(expected && !plainText);
   let staged: ParcelLookup | undefined;
   let queried: ParcelLookup | undefined;
   const saved: string[] = [];
@@ -291,10 +293,11 @@ for (const [intent, expected, fileRead, record, failedSave] of [
       staged = lookup;
       return "draft-token";
     },
-    saveRecognizedParcelCode: (value: { kind: string; id: string }) => {
+    insertRecognizedParcelCode: (value: { kind: string; id: string }) => {
       assert.equal(value.id, "synthetic-record");
       if (failedSave) throw new Error("synthetic write failure");
       saved.push(value.kind);
+      return { added: true, record: value };
     },
     submitScreenShortcut: async (lookup: ParcelLookup) => { queried = lookup; return "已添加 测试快递"; },
     showShortcutPickupActivities: async (targets: { recordId: string }[]) => {
@@ -319,17 +322,59 @@ for (const [intent, expected, fileRead, record, failedSave] of [
   });
   assert.equal(staged?.waybill ?? "", screenSubmission ? "" : expected);
   assert.equal(queried?.waybill ?? "", screenSubmission ? expected : "");
-  if (expected && !record) assert.equal((queried ?? staged)?.pickup?.code, "A1-2345");
+  if (expected && !plainText && !record) assert.equal((queried ?? staged)?.pickup?.code, "A1-2345");
   assert.deepEqual(saved, record && !failedSave ? [record] : []);
   assert.deepEqual(activityRecords, record === "pickup" && fileRead ? ["synthetic-record"] : []);
   assert.equal(foregroundCalls, 0, "recognition never opens the main app");
   assert.deepEqual(decodedFiles, fileRead ? [fileRead] : []);
-  assert.deepEqual(discarded, failedSave ? ["draft-token"] : []);
+  assert.deepEqual(discarded, []);
   if (failedSave) assert.match(String(result), /处理快递识别结果失败/);
   else if (screenSubmission) assert.match(String(result), /已添加 测试快递/);
   else if (activityRecords.length) assert.equal(result, "已添加 丰巢 · 1-23-456");
   else if (expected || record) assert.match(String(result), /已识别快递信息/);
   else assert.match(String(result), /未识别|无法读取|请传入|请运行/);
+}
+
+for (const conflicting of [false, true]) {
+  const saved: { kind: string; code: string; carrierCode?: string; platform?: string; waybill?: string }[] = [];
+  const lookups: ParcelLookup[] = [];
+  const messages: string[] = [];
+  const lines = ["寄件详情", "待上门取件", "预约 17:00–19:00 上门取件", "取件码 6203", "［顺丰速运承运（示例服务）］服务说明", track + " 示"];
+  if (conflicting) lines.push("寄件码 6294");
+  const candidates = lines.flatMap((line, index) => {
+    const box = { x: 0.1, y: 0.9 - index * 0.09, width: 0.55, height: 0.03 };
+    return line.startsWith("［") ? [
+      { content: "［顺丰速运", boundingBox: { ...box, width: 0.2 } },
+      { content: "承运（示例服务）］服务说明", boundingBox: { ...box, x: 0.31, width: 0.3 } },
+    ] : [{ content: line, boundingBox: box }];
+  });
+  await runShortcut({
+    Intent: { ...file("/synthetic/sending.png"), text: (value: string) => value },
+    UIImage: { fromFile: () => ({ width: 800, height: 1200, scale: 1 }) },
+    Script: { exit() {} }, UUID: { string: () => "synthetic-shipping" },
+    recognitionOperation: () => ({ mode: "online", config: {}, isCurrent: () => true }), ONLINE_BUDGET_MS: 25000,
+    mealCredentialScope: () => "", requestOnlineRecognition: async () => ({
+      family: "express", fields: { waybill: track, pickupCode: "6203" },
+    }),
+    Vision: { recognizeText: async () => ({ candidates }) },
+    normalizeWaybill, isParcelWaybill, normalizeRecognizedPickupCode, parcelImageRows, recognizeParcelCodes,
+    independentPickupContent, parcelCardArtwork, PLATFORM_ACCOUNT_NAMES,
+    PARCEL_SHORTCUT_RECORD_PARAMETER: "parcelCodeRecord",
+    insertRecognizedParcelCode(record: typeof saved[number]) { saved.push(record); return { added: true, record }; },
+    submitScreenShortcut: async (lookup: ParcelLookup) => { lookups.push(lookup); return "Tracked"; },
+    notifyScreenPickupSaved: async (notice: { code: string }) => { messages.push(notice.code); return notice.code; },
+    showShortcutPickupActivities: async (targets: { recordId: string }[]) => targets[0].recordId === "synthetic-shipping",
+  });
+  if (conflicting) {
+    assert.equal(saved.length, 0);
+    assert.equal(lookups.length, 1);
+    assert.equal(lookups[0].pickup, undefined);
+  } else {
+    assert.equal(lookups.length, 0);
+    assert.deepEqual(saved.map(row => [row.kind, row.platform, row.carrierCode, row.waybill, row.code]),
+      [["handoff", undefined, "SF", track, "6203"]]);
+    assert.deepEqual(messages, ["6203"]);
+  }
 }
 
 // Exercise the same production shortcut with the selected provider conclusive, unavailable or unable to match.
@@ -355,7 +400,7 @@ for (const phase of ["local", "online-express", "online-empty", "online-error", 
     // The fallback record names the configured provider, protocol and model (owner 2026-11-21: 记上（推荐）).
     onlineRecognitionIdentity: (config: unknown) => ({ onlineProvider: "gemini", config }),
     waitForRefresh: (work: unknown) => work,
-    recognizeParcelCodes: () => ({}),
+    recognizeParcelCodes,
     parcelImageRows, parcelTextRows, normalizeWaybill, isParcelWaybill, normalizeRecognizedPickupCode,
     submitScreenShortcut: (lookup: ParcelLookup) => {
       assert.equal(lookup.waybill, track);
@@ -370,7 +415,7 @@ for (const phase of ["local", "online-express", "online-empty", "online-error", 
     flushDiagnostics() {},
   });
   assert.deepEqual(calls, phase === "local" ? ["local"] :
-    phase === "online-express" ? ["provider", "query"] :
+    phase === "online-express" ? ["provider", "local", "query"] :
     phase === "cancelled" ? ["provider"] : ["provider", "local"]);
   if (phase === "online-empty" || phase === "online-error") {
     assert.equal(fallbacks.length, 1);
@@ -515,6 +560,7 @@ for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code"
 
 const shortcutService = executable("services/parcel-shortcut.ts");
 const screenshotLookup: ParcelLookup = { waybill: track, capturedAtMs: Date.now(), pickup: { code: "A1-2345" } };
+const waybillOnly: ParcelLookup = { waybill: track, capturedAtMs: screenshotLookup.capturedAtMs };
 const nativeTitle = "中通快递 4567 · 运输中";
 const latestBody = "快件到达示例分拨中心";
 const savedShipment = { identity: { id: "synthetic-shipment", waybill: track }, timeline: {
@@ -538,6 +584,14 @@ function screenshotRuntime(mode: "new" | "known" | "partial" | "phone" | "empty"
     Path, isParcelWaybill, normalizeRecognizedPickupCode, listHeadline, normalizeWaybill,
     EXPRESS_TOAST_COPY, MANUAL_QUERY_BUDGET_MS: 30_000,
     backgroundHostBootstrap() {},
+    independentPickupContent, parcelCardArtwork,
+    insertRecognizedParcelCode: (record: { kind: "pickup"; code: string; waybill: string }) => {
+      assert.equal(record.waybill, track);
+      assert.equal(record.code, screenshotLookup.pickup!.code);
+      calls.push("saved pickup");
+      if (mode === "known") return { state: { shipments: [{ ...savedShipment, pickup: { waybill: track, code: record.code } }] } };
+      return { record, state: currentState() };
+    },
     deadlineAfter: (budgetMs: number) => NOW_FOR_SHORTCUT + budgetMs,
     loadState: currentState,
     visibleShipments: (state: ReturnType<typeof currentState>) => state.shipments,
@@ -610,9 +664,12 @@ function screenshotRuntime(mode: "new" | "known" | "partial" | "phone" | "empty"
     submitScreenShortcutPhoneTail: (token: string, tail: string,
       present?: (targets: { shipmentId: string }[]) => Promise<boolean>) => Promise<{ done: boolean; message: string }>;
   };
-  const present = async (targets: { shipmentId: string }[]) => {
-    assert.equal(shipments.length, 1, "the activity follows the durable shipment commit");
-    assert.equal(targets[0].shipmentId, savedShipment.identity.id);
+  const present = async (targets: { shipmentId: string; recordId?: string }[]) => {
+    if (targets[0].recordId) assert.ok(calls.includes("saved pickup"), "the activity follows the durable pickup commit");
+    else {
+      assert.equal(shipments.length, 1, "the activity follows the durable shipment commit");
+      assert.equal(targets[0].shipmentId, savedShipment.identity.id);
+    }
     calls.push("activity");
     return activity === true;
   };
@@ -646,8 +703,8 @@ for (const [brand, code, expectedTitle] of [["瑞幸咖啡", "949", "已添加 �
 for (const mode of ["new", "known", "partial", "noBanner"] as const) {
   const host = screenshotRuntime(mode);
   const title = mode === "known" ? nativeTitle : `已添加 ${nativeTitle}`;
-  assert.equal(await host.submitScreenShortcut(screenshotLookup), `${title}\n${latestBody}`);
-  assert.deepEqual(host.calls, mode === "known" ? ["attach existing", "tracking notification"] : [
+  assert.equal(await host.submitScreenShortcut(waybillOnly), `${title}\n${latestBody}`);
+  assert.deepEqual(host.calls, mode === "known" ? ["tracking notification"] : [
     "carrier", "picker", "commit", ...(mode === "partial" ? ["continue"] : []), "tracking notification",
     ...(mode === "noBanner" ? ["notification unavailable"] : []),
   ]);
@@ -659,9 +716,9 @@ for (const mode of ["new", "known", "partial", "noBanner"] as const) {
 }
 
 for (const accepted of [true, false]) {
-  const host = screenshotRuntime("new", accepted);
+  const host = screenshotRuntime("known", accepted);
   assert.equal(await host.submitScreenShortcut(screenshotLookup), `已添加 中通快递 · A1-2345\n示例驿站\n${latestBody}`);
-  assert.deepEqual(host.calls.slice(3), ["activity"]);
+  assert.deepEqual(host.calls, ["saved pickup", "activity"]);
   assert.equal(host.banners.length, 1);
   assert.equal(host.banners[0].iconImageData, "/synthetic/assets/couriers/zto.png");
 }
@@ -671,7 +728,7 @@ assert.ok(!trackingOnly.calls.includes("activity"));
 assert.equal(trackingOnly.banners[0].body, latestBody);
 
 const needsTail = screenshotRuntime("phone");
-assert.equal(await needsTail.submitScreenShortcut(screenshotLookup), "请长按通知，输入手机号后 4 位。");
+assert.equal(await needsTail.submitScreenShortcut(waybillOnly), "请长按通知，输入手机号后 4 位。");
 assert.equal(needsTail.banners[0].customUI, true);
 assert.equal(needsTail.banners[0].tapAction, "none");
 assert.equal(needsTail.banners[0].actions, undefined);
@@ -688,22 +745,18 @@ assert.equal(needsTail.banners[1].body, latestBody);
 assert.equal((await needsTail.submitScreenShortcutPhoneTail(screenShortcutDraft, "0007")).done, true);
 assert.equal(needsTail.banners.length, 2, "a consumed prompt cannot repeat the query or notification");
 
-// G-MED-18 (2026-11-20 review): a pickup code recognized with the waybill is announced and offered as a Live Activity
-// after the phone tail too, as on the direct path.
+// A first-seen waybill never blocks an explicitly captured pickup code on the carrier's required phone tail.
 for (const accepted of [true, false]) {
   const coded = screenshotRuntime("phone", accepted);
-  assert.equal(await coded.submitScreenShortcut(screenshotLookup), "请长按通知，输入手机号后 4 位。");
-  const { screenShortcutDraft: draft } = coded.banners[0].userInfo as { screenShortcutDraft: string };
-  const reply = await coded.submitScreenShortcutPhoneTail(draft, "0007");
-  assert.equal(reply.done, true);
-  assert.equal(reply.message, `已添加 中通快递 · A1-2345\n示例驿站\n${latestBody}`);
-  assert.equal(coded.calls.at(-1), "activity", "the pickup code reaches its Live Activity");
-  assert.equal(coded.banners[1].title, "已添加 中通快递 · A1-2345");
-  assert.equal(coded.banners[1].iconImageData, "/synthetic/assets/couriers/zto.png");
+  assert.match(await coded.submitScreenShortcut(screenshotLookup), /A1-2345/);
+  assert.deepEqual(coded.calls, ["saved pickup", "activity"]);
+  assert.equal(coded.banners[0].customUI, undefined);
+  assert.equal(coded.files.size, 0);
+  assert.match((coded.banners[0].tapAction as { url: string }).url, /parcelCodeRecord=/);
 }
 
 const noTracks = screenshotRuntime("empty");
-assert.equal(await noTracks.submitScreenShortcut(screenshotLookup), EXPRESS_TOAST_COPY.manualQueryNoTrack);
+assert.equal(await noTracks.submitScreenShortcut(waybillOnly), EXPRESS_TOAST_COPY.manualQueryNoTrack);
 assert.equal(noTracks.files.size, 1);
 assert.equal(noTracks.banners[0].tapAction, "none");
 assert.equal(noTracks.banners[0].customUI, undefined);

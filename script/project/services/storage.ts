@@ -31,14 +31,14 @@ import type {
   WidgetSnapshot,
 } from "../models";
 import { nextParcelHandoffDeadline, parcelHandoffDeadline } from "./parcel-handoff-expiry";
-import { activePickupCards, applyRecognizedPickup, nextPickupArtwork, parcelCardKey, type ParcelActivityContent } from "./parcel-pickup";
-import { attachCloudPickup, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
+import { activePickupCards, applyRecognizedPickup, nextPickupArtwork, parcelActivityContent, parcelCardKey, type ParcelActivityContent } from "./parcel-pickup";
+import { attachCloudPickup, linkedHandoffIdentity, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
 import { isSmsPickup, matchesSmsPickup, rememberSmsLocation, trackedSmsPickup } from "./sms-pickup-identity";
 import type { PickupArtworkChoice } from "../models";
 import { acceptsPddParcelSource, adoptCloudPddParcelSource, applyCloudPddParcels, cloudPddParcelAppURL, deliveryEstimateApplies, displayedPlatformFields, eligiblePickup, enrichPlatformParcel, keepPlatformFields, matchPlatformParcel, samePlatformTarget, type CloudParcelPddLink, type CloudPddParcel } from "./platform-parcel-merge";
 import { cainiaoStationParcelKey, cainiaoStationWaybillKey, type CainiaoStationArrival,
   type CainiaoStationSnapshot, type PlatformParcel } from "./platform-parcel-data";
-import type { CabinetParcel } from "./fengchao-account";
+import { platformPickupCodeKey, type CabinetParcel } from "./fengchao-account";
 import type { ParcelLookup } from "./parcel-code-ocr";
 import {
   buildWidgetSnapshot,
@@ -3077,6 +3077,39 @@ export function insertRecognizedParcelCode(record: PickupCodeRecord, now: number
     }
     const existing = saved.find((item) => item.id === record.id);
     if (existing) return { state: previous, added: false, record: existing };
+    if (record.waybill) {
+      const key = platformPickupCodeKey(record.code);
+      const handoffKey = record.kind === "handoff" ? linkedHandoffIdentity(record) : undefined;
+      const prior = record.kind === "handoff"
+        ? handoffKey && saved.find(item => item.kind === "handoff" && linkedHandoffIdentity(item) === handoffKey)
+        : key && saved.find(item => item.kind === "pickup" && item.waybill === record.waybill &&
+          platformPickupCodeKey(item.code) === key && (!item.platform || !record.platform || item.platform === record.platform) &&
+          !item.completedAtMs);
+      if (prior) {
+        const updated = { ...prior, platform: prior.platform ?? record.platform, carrierCode: record.carrierCode ?? prior.carrierCode } as PickupCodeRecord;
+        if (updated.platform === prior.platform && updated.carrierCode === prior.carrierCode) return { state: previous, added: false, record: prior };
+        const records = saved.map(item => item.id === prior.id ? updated : item);
+        return { state: saveStateAndPrune(previous, now, {}, previous, records).state, added: false, record: updated };
+      }
+      if (record.kind === "pickup") {
+        const owners = visibleShipments(previous, now).filter(row => displayWaybill(row) === record.waybill);
+        const owner = owners.length === 1 ? owners[0] : undefined;
+        if (owner && !owner.identity.sender && (owner.waybillReuseAtMs ?? 0) <= record.capturedAtMs) {
+          const same = Boolean(key && owner.pickup && key === platformPickupCodeKey(owner.pickup.code) && parcelActivityContent(owner));
+          const candidate = same ? owner : applyRecognizedPickup(owner, { waybill: record.waybill, capturedAtMs: record.capturedAtMs,
+            pickup: { code: record.code, locationName: record.locationName, platform: record.platform, carrierCode: record.carrierCode } });
+          if ((same || candidate !== owner) && candidate.pickup && parcelActivityContent(candidate)) {
+            const pickup = { ...candidate.pickup, platform: candidate.pickup.platform ?? record.platform,
+              carrierCode: record.carrierCode || candidate.pickup.carrierCode,
+              locationName: record.locationName || candidate.pickup.locationName,
+              cloudRecordId: (same && owner.pickup?.cloudRecordId) || record.id };
+            if (same && stableJson(pickup) === stableJson(owner.pickup)) return { state: previous, added: false };
+            const shipments = previous.shipments.map(row => row === owner ? { ...candidate, pickup } : row);
+            return { state: saveState({ ...previous, shipments }, now, {}, previous), added: !same };
+          }
+        }
+      }
+    }
     const deadline = parcelHandoffDeadline(record);
     const stored = deadline !== undefined && deadline <= now ? { ...record, expiredAtMs: deadline } : record;
     const { state } = saveStateAndPrune(previous, now, {}, previous, [...saved, stored]);
@@ -3471,6 +3504,8 @@ export function savePlatformParcelData(input: {
         : undefined;
       const next = {
         ...record, ...preservedWindow, capturedAtMs: saved?.capturedAtMs || record.capturedAtMs,
+        ...(saved?.waybill && !record.waybill ? { waybill: saved.waybill } : {}),
+        ...(saved?.carrierCode && !record.carrierCode ? { carrierCode: saved.carrierCode } : {}),
         providerTitle: record.providerTitle || saved?.providerTitle,
         ...(saved?.note ? { note: saved.note } : {}),
         ...(saved?.editedAtMs ? { editedAtMs: saved.editedAtMs } : {}),

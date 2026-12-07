@@ -43,6 +43,7 @@ const {
   mergeParcelCloudWatchFeedback,
   parcelDetailRecordId,
   prepareParcelBatch,
+  parcelPullRequest,
   readParcelCloudState,
   reconcileParcelCloudRecordsWithLocal,
   resetParcelCloudDeniedBackoffForTests,
@@ -61,6 +62,8 @@ const {
   completeCurrentParcelCard,
   deleteIndependentParcelCode,
   emptyState,
+  insertRecognizedParcelCode,
+  completeIndependentParcelCode,
   forceCompleteShipment,
   loadState,
   removeShipmentWithCleanup,
@@ -179,6 +182,173 @@ function writeCloudFixture(scope: string, snapshot: ReturnType<typeof readParcel
   memory.set("file:/group/pipi-deliveries/parcel-cloud-sync-v1.json",
     JSON.stringify({ version: 1, scopes: { [scope]: snapshot } }));
 }
+
+test("New linked handoffs use the Android wire IDs for the same code and appointment", async () => {
+  const scope = resetEnv(1000);
+  await seedCloudSessionAndRemote([]);
+  const waybill = "SF" + "0".repeat(12) + "2";
+  const base = { kind: "handoff" as const, waybill, code: "A123", capturedAtMs: clock };
+  // Shared with Android's linked-handoff cloud identity vectors.
+  const vectors = [
+    [{}, "06226742-95ae-582c-96f1-64be11e544ec"],
+    [{ windowStartAtMs: 2000, windowEndAtMs: 4000, windowText: "ignored label" }, "afeb885d-c37f-5806-bd98-50bb30bfe95c"],
+    [{ windowText: "预约/次日" }, "8b47eaf6-e5f4-5c24-b52e-87137ce8f1ee"],
+  ] as const;
+  for (const [window] of vectors) {
+    assert.equal(insertRecognizedParcelCode({ ...base, ...window, id: randomUUID() }, clock).added, true);
+  }
+  assert.equal(insertRecognizedParcelCode({ ...base, code: "B123", id: randomUUID() }, clock).added, true);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const state = readParcelCloudState(scope);
+  assert.equal(Object.keys(state.edits).length, 4);
+  for (const [, wireId] of vectors) {
+    assert.ok(state.edits[wireId], wireId);
+    const pending = { ...state, edits: { [wireId]: state.edits[wireId] } };
+    assert.equal(prepareParcelBatch(pending, randomUUID()).batch?.mutations[0].recordId, wireId);
+  }
+});
+
+test("A peer sync before first upload and an existing legacy mapping both preserve the local handoff", async () => {
+  const waybill = "SF" + "0".repeat(12) + "2";
+  for (const wireId of ["06226742-95ae-582c-96f1-64be11e544ec", randomUUID()]) {
+    const scope = resetEnv();
+    const localId = randomUUID(), capturedAt = clock;
+    insertRecognizedParcelCode({ id: localId, kind: "handoff", waybill, code: "A123", capturedAtMs: capturedAt }, clock);
+    const remote = { recordId: wireId, type: "parcel_handoff", revision: 1, changedAt: ++clock, editedAt: clock,
+      lifecycle: "active", historyAt: 0, deleted: false, payload: { platform: "unknown", waybill, code: "A123", capturedAt: capturedAt - 6500 } };
+    await seedCloudSessionAndRemote([remote]);
+    assert.deepEqual(loadState(clock).pickupCodeRecords?.map(item => item.id), [localId]);
+    assert.equal(readParcelCloudState(scope).synced[wireId].localKey, "code:" + localId);
+    const prior = readParcelCloudState(scope);
+    writeCloudFixture(scope, { ...prior, remote: {} });
+    completeIndependentParcelCode(localId, ++clock);
+    reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    assert.deepEqual(Object.keys(readParcelCloudState(scope).edits), [wireId]);
+  }
+});
+
+test("A captured handoff links a real waybill without creating a shipment and survives a second device and older replay", async () => {
+  let scope = resetEnv();
+  await seedCloudSessionAndRemote([]);
+  const id = randomUUID(), waybill = "TEST81234567", capturedAt = clock;
+  const handoff = { id, kind: "handoff" as const, waybill, carrierCode: "SF", code: "5063", capturedAtMs: capturedAt };
+  insertRecognizedParcelCode(handoff, clock);
+  assert.equal(insertRecognizedParcelCode({ ...handoff, id: randomUUID(), capturedAtMs: ++clock }, clock).record?.id, id);
+  assert.equal(pickupCards().length, 1);
+  assert.equal(loadState().shipments.length, 0);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const local = readParcelCloudState(scope);
+  assert.equal(parcelPullRequest(local).includeParcelCodeLinks, true);
+  const batch = prepareParcelBatch(local, randomUUID()).batch!;
+  assert.equal(batch.includeParcelCodeLinks, true);
+  const payload = batch.mutations[0].payload!;
+  assert.equal(payload.platform, "unknown");
+  assert.equal(payload.waybill, waybill);
+  assert.equal(payload.carrierCode, "SF");
+
+  scope = resetEnv(clock);
+  const remote = { recordId: id, type: "parcel_handoff" as const, revision: 1, changedAt: clock, editedAt: clock,
+    lifecycle: "active" as const, historyAt: 0, deleted: false, payload };
+  await seedCloudSessionAndRemote([remote]);
+  let record = loadState().pickupCodeRecords![0];
+  assert.equal(record.platform, undefined);
+  assert.equal(record.waybill, waybill);
+  assert.equal(record.carrierCode, "SF");
+  assert.equal(pickupCards()[0].carrierIcon, "sf");
+  assert.equal(loadState().shipments.length, 0);
+  const oldPayload = { platform: "unknown", code: handoff.code, capturedAt, note: "Example note" };
+  writeCloudFixture(scope, { ...readParcelCloudState(scope), remote: { [id]: {
+    ...remote, revision: 2, editedAt: ++clock, payload: oldPayload,
+  } } });
+  assert.equal(readParcelCloudState(scope).remote[id].payload?.note, "Example note");
+  assert.equal(readParcelCloudState(scope).synced[id].revision, 1);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(readParcelCloudState(scope).synced[id].revision, 2);
+  record = loadState().pickupCodeRecords![0];
+  assert.deepEqual([record.waybill, record.carrierCode, record.note], [waybill, "SF", "Example note"]);
+  completeIndependentParcelCode(id, ++clock);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const completion = readParcelCloudState(scope).edits[id];
+  assert.deepEqual([completion.lifecycle, completion.payload?.waybill, completion.payload?.carrierCode], ["history", waybill, "SF"]);
+  assert.equal(loadState().shipments.length, 0);
+  assert.equal(pickupCards().length, 0);
+});
+
+test("Upgrading the projection replays known handoffs at the same revision and imports formerly hidden ones", async () => {
+  const { parcelCodeCarrier } = await import("../services/parcel-cloud-pickup");
+  assert.equal(parcelCodeCarrier("v1-hold_new"), "V1-HOLD_NEW");
+  assert.equal(parcelCodeCarrier("z".repeat(32)), "Z".repeat(32));
+  assert.equal(parcelCodeCarrier("z".repeat(33)), undefined);
+  const scope = resetEnv();
+  const capturedAt = clock - 2_000;
+  const known = { recordId: randomUUID(), type: "parcel_handoff" as const, revision: 1, changedAt: capturedAt, editedAt: capturedAt,
+    lifecycle: "active" as const, historyAt: 0, deleted: false, payload: { platform: "cainiao", code: "3049", capturedAt } };
+  await seedCloudSessionAndRemote([known]);
+  const snapshot = readParcelCloudState(scope);
+  writeCloudFixture(scope, { ...snapshot, parcelCodeLinksSnapshot: undefined });
+  const waybill = "TEST81234568";
+  const unknown = { ...known, recordId: randomUUID(), revision: 2,
+    payload: { ...known.payload, platform: "unknown", code: "8432", waybill, carrierCode: "SF" } };
+  await seedCloudSessionAndRemote([{ ...known, payload: { ...known.payload, waybill, carrierCode: "SF" } }, unknown]);
+  assert.equal(readParcelCloudState(scope).parcelCodeLinksSnapshot, true);
+  const records = loadState().pickupCodeRecords ?? [];
+  assert.deepEqual(records.map(row => [row.platform, row.waybill, row.carrierCode]), [
+    ["cainiao", waybill, "SF"], [undefined, waybill, "SF"],
+  ]);
+  assert.equal(pickupCards().length, 2);
+});
+
+test("An existing pickup owner and a first-seen pickup both retain their card without a tracking query", () => {
+  for (const tracked of [false, true]) {
+    resetEnv();
+    const waybill = "TEST91234568", id = randomUUID();
+    if (tracked) saveState({ ...loadState(), shipments: [waitingPickup(waybill)] }, ++clock);
+    const pickup = { id, kind: "pickup" as const, waybill, carrierCode: "SF", code: "6-24-03", capturedAtMs: ++clock };
+    insertRecognizedParcelCode(pickup, clock);
+    insertRecognizedParcelCode({ ...pickup, id: randomUUID(), capturedAtMs: ++clock }, clock);
+    const state = loadState();
+    assert.equal(pickupCards().length, 1);
+    assert.equal(state.shipments.length, tracked ? 1 : 0);
+    assert.equal(state.pickupCodeRecords?.length || 0, tracked ? 0 : 1);
+    const target = pickupCards()[0].target!;
+    assert.equal(tracked ? "shipmentId" in target : "recordId" in target && target.recordId === id, true);
+    if (tracked) assert.equal(state.shipments[0].pickup?.cloudRecordId, id);
+  }
+});
+
+test("A first-seen pickup keeps its station and carrier sticker after reload, another device and a legacy replay", async () => {
+  const { recognizeParcelCodes } = await import("../services/parcel-code-ocr");
+  const { parcelTextRows } = await import("../services/parcel-waybill-ocr");
+  const { parcelCardArtwork } = await import("../services/parcel-card-appearance");
+  let scope = resetEnv();
+  await seedCloudSessionAndRemote([]);
+  const waybill = "5280000000007", id = randomUUID();
+  const { lookup } = recognizeParcelCodes(parcelTextRows("菜鸟驿站\n顺丰速运承运\n运单号 " + waybill + "\n取件码 6-24-03"), clock);
+  assert.deepEqual([lookup?.pickup?.platform, lookup?.pickup?.carrierCode], ["cainiao", "SF"]);
+  insertRecognizedParcelCode({ ...lookup!.pickup!, id, kind: "pickup", capturedAtMs: clock, waybill }, clock);
+  const verify = () => {
+    assert.equal(loadState().shipments.length, 0);
+    const [record] = loadState().pickupCodeRecords!;
+    assert.deepEqual([record.platform, record.carrierCode, record.waybill], ["cainiao", "SF", waybill]);
+    assert.equal(parcelCardArtwork(pickupCards()[0]).sticker?.name, "sf.png");
+  };
+  verify();
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const payload = readParcelCloudState(scope).edits[id].payload!;
+  assert.deepEqual([payload.brandId, payload.carrierCode], ["cainiao", "SF"]);
+  scope = resetEnv(clock);
+  const remote = { recordId: id, type: "parcel_pickup" as const, revision: 1, changedAt: clock, editedAt: clock,
+    lifecycle: "active" as const, historyAt: 0, deleted: false, payload };
+  await seedCloudSessionAndRemote([remote]);
+  verify();
+  const { carrierCode, ...old } = payload;
+  writeCloudFixture(scope, { ...readParcelCloudState(scope), remote: { [id]: {
+    ...remote, revision: 2, editedAt: ++clock, payload: { ...old, note: "Updated elsewhere" },
+  } } });
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  verify();
+  assert.equal(loadState().pickupCodeRecords![0].note, "Updated elsewhere");
+});
 
 test("An SMS pickup is synced only when the station is supported by the parcel service", async () => {
   const scope = resetEnv();

@@ -1,8 +1,9 @@
 import type { ParcelHandoffRecord, PickupPlatform, StandaloneParcelPickup } from "../models";
-import { parcelWaybillEvidence, type ParcelRow } from "./parcel-waybill-ocr";
+import { resolveCarrierName, resolveParcelCodeCarrier } from "./carrier-query";
+import { adjacentCarrierWaybills, parcelWaybillEvidence, type ParcelRow } from "./parcel-waybill-ocr";
 import { formatListTime } from "./time-presentation";
 
-export type RecognizedPickup = Readonly<{ code: string; locationName?: string }>;
+export type RecognizedPickup = Readonly<{ code: string; locationName?: string; platform?: PickupPlatform; carrierCode?: string }>;
 export type ParcelLookup = Readonly<{
   waybill: string;
   capturedAtMs: number;
@@ -90,18 +91,23 @@ function appointmentDate(value: string | undefined, capturedAtMs: number): strin
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === day ? day : "";
 }
 
-function recognizeHandoff(lines: readonly string[], capturedAtMs: number): IndependentCode | undefined {
+function recognizeHandoff(lines: readonly string[], capturedAtMs: number, waybill: string, carrierCode?: string):
+  Omit<ParcelHandoffRecord, "id"> | null | undefined {
   const text = lines.join("\n");
   const pinduoduo = /换货详情|退货详情/.test(text) && text.includes("待快递员取件") && text.includes("请在快递员上门后出示");
   const cainiao = text.includes("菜鸟") && text.includes("待上门取件") && text.includes("寄件码");
-  if (pinduoduo === cainiao) return undefined;
-  const codes = labeledCodes(lines, cainiao ? "寄件码" : "取件码");
-  if (codes.size !== 1) return undefined;
+  const neutral = lines.some(line => line.trim() === "寄件详情") && text.includes("待上门取件");
+  if (!pinduoduo && !cainiao && !neutral) return undefined;
+  if (pinduoduo && cainiao) return null;
+  const pickup = labeledCodes(lines, "取件码"), sending = labeledCodes(lines, "寄件码");
+  const codes = new Set([...pickup, ...sending]);
+  if (codes.size !== 1 || cainiao && !sending.size || pinduoduo && !pickup.size) return null;
   const windows = new Set(lines.filter((line) => line.includes("上门取件"))
     .map((line) => line.match(WINDOW)?.[0]).filter(Boolean));
-  if (windows.size > 1) return undefined;
+  if (windows.size > 1) return null;
   const record: Omit<ParcelHandoffRecord, "id"> = {
-    kind: "handoff", platform: cainiao ? "cainiao" : "pinduoduo", capturedAtMs, code: [...codes][0],
+    kind: "handoff", ...(cainiao ? { platform: "cainiao" } : pinduoduo ? { platform: "pinduoduo" } : {}),
+    ...(waybill ? { waybill } : {}), ...(carrierCode ? { carrierCode } : {}), capturedAtMs, code: [...codes][0],
   };
   const range = [...windows][0]?.match(WINDOW);
   if (!range || Number(range[2]) > 23 || Number(range[3]) > 59 ||
@@ -124,19 +130,43 @@ function recognizeHandoff(lines: readonly string[], capturedAtMs: number): Indep
     { ...record, windowText, windowStartAtMs, windowEndAtMs };
 }
 
-export function recognizeParcelCodes(rows: readonly ParcelRow[], capturedAtMs: number): {
+export function recognizeParcelCodes(rows: readonly ParcelRow[], capturedAtMs: number, online?: ParcelLookup): {
   lookup?: ParcelLookup;
   independent?: IndependentCode;
 } {
-  const { waybill, candidateCount, carrierRow } = parcelWaybillEvidence(rows);
+  const { waybill: localWaybill, candidateCount, carrierRow } = parcelWaybillEvidence(rows);
+  const waybill = localWaybill || (!candidateCount && online?.waybill) || "";
+  const onlinePickup = online?.waybill === waybill ? online.pickup : undefined;
   const lines = rows.map((row) => row.text);
-  const handoff = recognizeHandoff(lines, capturedAtMs);
-  if (handoff) return { independent: handoff, ...(waybill ? { lookup: { waybill, capturedAtMs } } : {}) };
+  const carriers = new Set<string>();
+  const handoffWaybills = new Set([localWaybill, online?.waybill].filter((value): value is string => !!value).map(value => value.toUpperCase()));
+  for (const [i, line] of lines.entries()) {
+    // Shipping attribution can wrap the carrier in brackets and append a service name after 承运.
+    const operator = line.trim().match(/^(?:\[|［|【)?\s*(.+?)\s*承运/u)?.[1];
+    const name = operator ?? (waybill ? line.replace(waybill, "") : line);
+    const carrier = name && resolveCarrierName(name);
+    if (carrier) {
+      carriers.add(carrier.standardCode);
+      if (operator) {
+        for (const adjacent of adjacentCarrierWaybills(rows[i + 1])) handoffWaybills.add(adjacent.toUpperCase());
+      }
+    }
+  }
+  const recognizedCarrier = (reference: string) => carriers.size > 1 ? undefined :
+    resolveParcelCodeCarrier(carriers.values().next().value, reference)?.standardCode;
+  const handoffWaybill = candidateCount < 2 && handoffWaybills.size === 1 ? [...handoffWaybills][0] : "";
+  const handoff = recognizeHandoff(lines, capturedAtMs, handoffWaybill, recognizedCarrier(handoffWaybill));
+  if (handoff) return { independent: handoff };
+  if (handoff === null) return handoffWaybill ? { lookup: { waybill: handoffWaybill, capturedAtMs } } : {};
 
   const codes = labeledCodes(lines, "取件码");
+  const carrierCode = recognizedCarrier(waybill);
   const stations = new Set(lines.map((line) => line.trim().replace(/\s+/g, " ")).filter((line) => STATION_ROW.test(line)));
   let locationName = stations.size === 1 ? [...stations][0] : undefined;
   let code = codes.size === 1 ? [...codes][0] : "";
+  const brands = (Object.keys(PICKUP_BRANDS) as PickupPlatform[])
+    .filter((platform) => lines.some((line) => line.includes(PICKUP_BRANDS[platform])));
+  const platform = brands.length === 1 ? brands[0] : undefined;
   if (waybill) {
     if (!codes.size && carrierRow >= 0) {
       const codeRow = closestAbove(rows, carrierRow);
@@ -146,11 +176,12 @@ export function recognizeParcelCodes(rows: readonly ParcelRow[], capturedAtMs: n
         if (STORE_ROW.test(store)) locationName = store;
       }
     }
-    return { lookup: { waybill, capturedAtMs, ...(code ? { pickup: { code, locationName } } : {}) } };
+    if (!codes.size && !code && onlinePickup) code = onlinePickup.code;
+    if (code && onlinePickup?.code === code) locationName ||= onlinePickup.locationName;
+    return { lookup: { waybill, capturedAtMs, ...(code ? { pickup: { code, locationName,
+      ...(platform ? { platform } : {}), ...(carrierCode ? { carrierCode } : {}) } } : {}) } };
   }
 
-  const brands = (Object.keys(PICKUP_BRANDS) as PickupPlatform[])
-    .filter((platform) => lines.some((line) => line.includes(PICKUP_BRANDS[platform])));
-  if (candidateCount || !code || brands.length !== 1) return {};
-  return { independent: { kind: "pickup", platform: brands[0], code, locationName, capturedAtMs } };
+  if (candidateCount || !code || !platform) return {};
+  return { independent: { kind: "pickup", platform, code, locationName, capturedAtMs, ...(carrierCode ? { carrierCode } : {}) } };
 }

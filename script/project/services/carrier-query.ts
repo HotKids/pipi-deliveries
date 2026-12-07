@@ -257,6 +257,12 @@ export function resolveCarrierName(name: string): CarrierQueryRecord | null {
   return ACTIVE_INDEXES.byName.get(normalizeCarrierName(name)) || null;
 }
 
+/** A verified SF reference can identify the carrier when the parcel-code record has no known explicit carrier. */
+export function resolveParcelCodeCarrier(code?: string, normalizedWaybill?: string): CarrierQueryRecord | null {
+  return resolveCarrierQuery(code ?? "") ||
+    (/^SF[0-9]{4,62}$/i.test(normalizedWaybill ?? "") ? resolveCarrierQuery("SF") : null);
+}
+
 /** Resolves one raw upstream cpCode, including approved trailing-* prefix rules. */
 export function resolveCarrierCpCode(
   code: string,
