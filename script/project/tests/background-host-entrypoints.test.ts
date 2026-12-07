@@ -25,7 +25,7 @@ function runShortcut(bindings: Record<string, unknown>) {
     // The host's own diagnostic calls (D103, D119); this harness checks the host's behaviour, not its lines.
     writeRuntimeCapabilities: () => {}, diagnosticErrorDetails: () => ({}), writeDiagnostic: () => {},
     flushDiagnostics: () => {},
-    hasCurrentLuckinDraft: () => false,
+    currentLuckinDraft: () => undefined,
     ...bindings,
   });
 }
@@ -332,7 +332,8 @@ for (const phase of ["local", "online-express", "online-empty", "online-error", 
   if (phase === "cancelled") assert.match(final, /识别已取消/);
 }
 
-for (const phase of ["local-meal", "online-meal", "luckin-draft", "luckin-auto", "luckin-auto-versioned", "luckin-auto-with-image-array",
+for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code",
+  "local-meal", "online-meal", "luckin-draft", "luckin-auto", "luckin-auto-versioned", "luckin-auto-with-image-array",
   "luckin-auto-no-banner", "luckin-online-follow-up", "luckin-local-follow-up", "luckin-online-unrelated",
   "local-meal-no-activity", "chayan-redemption"] as const) {
   const calls: string[] = [];
@@ -340,8 +341,9 @@ for (const phase of ["local-meal", "online-meal", "luckin-draft", "luckin-auto",
   const scope = "synthetic-scope";
   const brandId = phase === "chayan-redemption" ? "chayanyuese" : "ruixing";
   const followUp = phase === "luckin-online-follow-up" || phase === "luckin-local-follow-up";
-  const hasPendingDraft = followUp || phase === "luckin-online-unrelated";
-  const qrPayload = followUp ? "a1234567AA0=" : undefined;
+  const retryCodePage = phase === "luckin-online-unreadable-qr" || phase === "luckin-online-missing-code";
+  const hasPendingDraft = followUp || retryCodePage || phase === "luckin-online-unrelated";
+  const qrPayload = followUp || phase === "luckin-online-missing-code" ? "a1234567AA0=" : undefined;
   const observation = { payload: { code: phase === "chayan-redemption" ? "" : "0123", brandId, qrPayload } };
   const rescan = "pipi.luckin.rescan";
   const imagePath = "/synthetic/meal.png";
@@ -362,15 +364,20 @@ for (const phase of ["local-meal", "online-meal", "luckin-draft", "luckin-auto",
       config: {}, isCurrent: () => true }),
     ONLINE_BUDGET_MS: 25_000,
     mealCredentialScope: () => scope,
-    hasCurrentLuckinDraft: () => hasPendingDraft,
+    currentLuckinDraft: () => hasPendingDraft ? { ...observation, automaticRescan: followUp || retryCodePage } : undefined,
     readLuckinPickupQR: async () => { qrChecks++; return qrPayload; },
     requestOnlineRecognition: async () => { onlineCalls++; return { family: "pickup", fields: {} }; },
     onlineRecognitionIdentity: () => ({}),
-    ensureMealRules: async () => ({}),
+    loadCachedMealRules: () => ({}),
+    ensureMealRules: async () => {
+      assert.equal(followUp || retryCodePage, false, "the scheduled code page only reads the stored rule pack");
+      return {};
+    },
     onlineMealRequiresQR: () => false,
     mealFromModel: () => observation,
     recognizeMealImage: async (...args: unknown[]) => {
       if (followUp) assert.equal(args[5], qrPayload);
+      if (phase === "luckin-online-missing-code") return { meals: [] };
       return orderDraft ? { meals: [], draft: observation } : { meals: [observation] };
     },
     putMealObservations: (account: string, entries: unknown[]) => {
@@ -394,7 +401,10 @@ for (const phase of ["local-meal", "online-meal", "luckin-draft", "luckin-auto",
       assert.deepEqual([...notice.details], ["已合并的商品名", "已合并的门店"]);
       calls.push("notification");
     },
-    stageLuckinDraft: () => calls.push("draft"),
+    stageLuckinDraft: (_scope: string, _draft: unknown, optedIn: boolean) => {
+      assert.equal(optedIn, automatic);
+      calls.push("draft");
+    },
     showShortcutPickupActivities: async (targets: { mealId: string; mealScope: string }[]) => {
       assert.equal(targets[0].mealId, "meal-id");
       assert.equal(targets[0].mealScope, scope);
@@ -412,11 +422,21 @@ for (const phase of ["local-meal", "online-meal", "luckin-draft", "luckin-auto",
       return phase !== "luckin-auto-no-banner";
     },
     synchronizeMeals: async () => { calls.push("sync"); },
-    waitForRefresh: (work: unknown) => work,
+    waitForRefresh: (work: unknown) => {
+      if (followUp || retryCodePage) throw new Error("Timers cannot be scheduled in this Shortcut extension");
+      return work;
+    },
     recognizeParcelCodes: () => followUp ? { lookup: { waybill: track, capturedAtMs: Date.now() } } : {},
     parcelImageRows: () => [],
     writeDiagnostic() {}, flushDiagnostics() {},
   });
+  if (retryCodePage) {
+    assert.equal(onlineCalls, 0, "the automatic second capture stays on-device even without a usable QR");
+    assert.deepEqual(calls, ["notification"]);
+    assert.match(final, /瑞幸取餐码/);
+    assert.deepEqual(notices, [final]);
+    continue;
+  }
   if (automatic) {
     if (phase === "luckin-auto-no-banner") assert.match(final, /再运行一次截屏识别/);
     else assert.equal(final, rescan, "the host can wait and capture a new image only after the draft and prompt");

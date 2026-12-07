@@ -36,7 +36,7 @@ const { mealCredentialScope } = await import("../services/meal/rules.ts");
 const { createPickupRuntime } = await import("../services/meal/pickup-runtime.ts");
 const { resolvePickupVisualStyle } = await import("../services/meal/pickup-artwork.ts");
 const { mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText } = await import("../services/meal/recognize.ts");
-const { currentMeal, hasCurrentLuckinDraft, putMealObservations, readMeals } = await import("../services/meal/records.ts");
+const { currentMeal, currentLuckinDraft, putMealObservations, readMeals } = await import("../services/meal/records.ts");
 const {
   PARCEL_CLOUD_QUARANTINE_MAX_REJECTIONS,
   PARCEL_CLOUD_QUARANTINE_TTL_MS,
@@ -1194,7 +1194,7 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
         },
         readMeals,
         currentMeal,
-        hasCurrentLuckinDraft,
+        currentLuckinDraft,
         readLuckinPickupQR,
         stageLuckinDraft: () => {},
         MEAL_SHORTCUT_RECORD_PARAMETER: "mealPickupRecord",

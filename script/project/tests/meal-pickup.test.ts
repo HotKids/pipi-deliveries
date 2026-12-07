@@ -9,7 +9,7 @@ import { chineseParentheses, mealFromModel, onlineMealRequiresQR, recognizeMealT
 import { decodeMealQRs } from "../services/meal/qr";
 import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
 import { PARCEL_STATUS_CAPSULE_TONES } from "../services/status-tones.generated";
-import { completeMeal, currentMeal, putMealObservations, readMeals, stageLuckinDraft, updateMeals,
+import { completeMeal, currentLuckinDraft, currentMeal, putMealObservations, readMeals, stageLuckinDraft, updateMeals,
   type MealEnvelope, type MealSession } from "../services/meal/records";
 import { applyMealPage, applyMealReceipt, mealPullRequest, prepareMealBatch, recoverMealConflict } from "../services/meal/cloud";
 import { mealCompactCode } from "../services/parcel-pickup";
@@ -358,7 +358,9 @@ const starbucksCard = cards.mealCard(starbucksScope, starbucksId, readMeals(star
 assert.equal(starbucksCard.code, "96.笑一个吧", "the Lock Screen, expanded island and copy keep the full code");
 assert.equal(starbucksCard.mealCompactCode, "96", "the compact island shows only the Starbucks number");
 const scope = "a".repeat(64);
-stageLuckinDraft(scope, order.draft!);
+stageLuckinDraft(scope, order.draft!, true);
+assert.equal(currentLuckinDraft(scope, now + 1)?.automaticRescan, true);
+assert.equal(currentLuckinDraft("b".repeat(64), now + 1), undefined);
 assert.deepEqual(readMeals(scope).edits, {}, "a first-page draft is never uploaded");
 const [picked] = putMealObservations(scope, [match!], true);
 assert.equal(readMeals(scope).luckinDraft, undefined);
@@ -391,6 +393,8 @@ assert.equal(cards.mealRedemption({ ...chayanOrdinary!.payload, qrPayload: " SYN
   "ordinary Chayan with a numeric pickup code never degrades to 待核销");
 assert.equal(currentMeal(readMeals("b".repeat(64)), picked, now), undefined);
 stageLuckinDraft(scope, order.draft!);
+assert.equal(currentLuckinDraft(scope, now + 1)?.automaticRescan, undefined);
+assert.equal(currentLuckinDraft(scope, now + 120001), undefined);
 const [separate] = putMealObservations(scope, [second(now + 120001, ["a1234567AA0="]).meals[0]], true);
 assert.notEqual(currentMeal(readMeals(scope), separate, now)?.productName, "耶加雪菲·美式");
 assert.equal(completeMeal(scope, picked, now + 5), true);

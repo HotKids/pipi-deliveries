@@ -79,7 +79,7 @@ export type MealSnapshot = {
   edits: Record<string, MealEdit>;
   style: Record<string, PickupVisualStyle>;
   batch?: MealBatch;
-  luckinDraft?: MealObservation;
+  luckinDraft?: MealObservation & { automaticRescan?: true };
 };
 type MealPartitions = Record<string, MealSnapshot>;
 
@@ -125,13 +125,14 @@ function draftIsCurrent(draft: MealObservation | undefined, capturedAt: number):
     capturedAt - draft.payload.createdAt <= LUCKIN_DRAFT_AGE_MS);
 }
 
-export function hasCurrentLuckinDraft(scope: string, capturedAt: number): boolean {
-  return draftIsCurrent(readMeals(scope).luckinDraft, capturedAt);
+export function currentLuckinDraft(scope: string, capturedAt: number): MealSnapshot["luckinDraft"] {
+  const draft = readMeals(scope).luckinDraft;
+  return draftIsCurrent(draft, capturedAt) ? draft : undefined;
 }
 
-export function stageLuckinDraft(scope: string, draft: MealObservation): void {
+export function stageLuckinDraft(scope: string, draft: MealObservation, automaticRescan = false): void {
   updateMeals(scope, state => state.luckinDraft && state.luckinDraft.payload.createdAt > draft.payload.createdAt
-    ? state : { ...state, luckinDraft: draft });
+    ? state : { ...state, luckinDraft: automaticRescan ? { ...draft, automaticRescan: true } : draft });
 }
 
 export function mergeLuckinDraft(entry: MealObservation, draft: MealObservation | undefined): MealObservation {

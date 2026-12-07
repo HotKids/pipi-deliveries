@@ -84,6 +84,11 @@ export function cachedMealRules(): MealRules | null {
   return scope && loadedMealOffer?.scope === scope ? compileMealRules(loadedMealOffer) : null;
 }
 
+export function loadCachedMealRules(): MealRules | null {
+  if (!loadedMealOffer) loadCarrierAuthorityCache();
+  return cachedMealRules();
+}
+
 /**
  * The current Access Key's meal rules, requested while none were accepted for it. `meal_sync` marks the app's
  * meal pull (launch, foreground return, list pull, 立即同步, a key change), which does not run without them and
@@ -103,8 +108,7 @@ export async function ensureMealRules(
 async function currentMealRules(request: MealRulesRequest): Promise<MealRules | null> {
   const scope = mealCredentialScope();
   if (!scope) return null;
-  if (!loadedMealOffer) loadCarrierAuthorityCache();
-  const cached = cachedMealRules();
+  const cached = loadCachedMealRules();
   if (cached) return cached;
   const backoff = mealRulesRetry?.scope === scope && Date.now() < mealRulesRetry.notBeforeMs;
   if (!request.explicit && backoff && inFlight?.mealScope !== scope) return null;

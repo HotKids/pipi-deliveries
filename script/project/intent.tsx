@@ -12,16 +12,15 @@ import { parcelCardArtwork } from "./services/parcel-card-appearance";
 import { independentPickupContent, PLATFORM_ACCOUNT_NAMES } from "./services/parcel-pickup";
 import { isParcelWaybill, parcelImageRows, parcelTextRows, type ParcelRow } from "./services/parcel-waybill-ocr";
 import { refreshDueWatchShipments, saveRecognizedParcelCode } from "./services/storage";
-import { ensureMealRules } from "./services/carrier-authority";
+import { ensureMealRules, loadCachedMealRules } from "./services/carrier-authority";
 import { mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage } from "./services/meal/recognize";
-import { currentMeal, hasCurrentLuckinDraft, putMealObservations, readMeals, stageLuckinDraft } from "./services/meal/records";
+import { currentMeal, currentLuckinDraft, putMealObservations, readMeals, stageLuckinDraft } from "./services/meal/records";
 import { mealCredentialScope } from "./services/meal/rules";
 import { synchronizeMeals } from "./services/meal/cloud";
 import { synchronizeParcelCloudRecords } from "./services/parcel-cloud-sync";
 import { normalizeWaybill } from "./services/status";
 import { ONLINE_BUDGET_MS, onlineRecognitionIdentity, requestOnlineRecognition } from "./services/recognition/client";
 import { recognitionOperation } from "./services/recognition/settings";
-import { waitForRefresh } from "./services/deadline";
 import { LUCKIN_RESCAN, SCREEN_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_VERSION, screenShortcutVersion } from "./services/shortcut-capture";
 
 function shortcutImagePath(value: string): string | undefined {
@@ -44,6 +43,7 @@ type ScreenResult = {
   parcel: ReturnType<typeof recognizeParcelCodes>;
   meals?: { ids: string[]; scope: string };
   draft?: true;
+  retryLuckinCode?: true;
   cancelled?: true;
 };
 
@@ -98,7 +98,7 @@ function cropStatusBarStrip(image: UIImage): UIImage {
   }
 }
 
-async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, note: ScreenNote = {}): Promise<ScreenResult> {
+async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, automaticRescan: boolean, note: ScreenNote): Promise<ScreenResult> {
   const image = cropStatusBarStrip(rawImage);
   const operation = recognitionOperation();
   const deadline = capturedAtMs + 45_000;
@@ -113,11 +113,18 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
   let onlineQR: Record<string, unknown> | undefined;
   let onlineRequiresLocalOcr = false;
   let onlineFallbackNotice = "";
-  // A matching QR completes the local draft. A direct model result could save the code page on its own.
-  const draftRules = scope && hasCurrentLuckinDraft(scope, capturedAtMs)
-    ? await waitForRefresh(ensureMealRules(), deadline) : undefined;
-  const draftQR = draftRules ? await waitForRefresh(readLuckinPickupQR(image, draftRules), deadline) : undefined;
+  const draft = scope ? currentLuckinDraft(scope, capturedAtMs) : undefined;
+  // The installed Shortcut opts in on the first capture and passes only the image on its scheduled follow-up.
+  const localFollowUp = draft?.automaticRescan === true && !automaticRescan;
+  if (draft) note.stage = "meal_recognition";
+  const draftRules = draft ? (localFollowUp ? loadCachedMealRules() : await ensureMealRules()) : undefined;
   if (!isCurrent()) return { ...none, cancelled: true };
+  const draftQR = draftRules ? await readLuckinPickupQR(image, draftRules) : undefined;
+  if (!isCurrent()) return { ...none, cancelled: true };
+  if (localFollowUp && !draftQR) {
+    if (!draftRules) note.skipReason = "no_meal_rules";
+    return { ...none, retryLuckinCode: true };
+  }
   if (operation.mode === "online" && !draftQR) {
     note.stage = "online_recognition";
     const onlineDeadline = Math.min(deadline - 20_000, Date.now() + ONLINE_BUDGET_MS);
@@ -129,7 +136,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
         if (lookup) return { parcel: { lookup } };
       }
       if (result?.family === "pickup" && scope && mealCredentialScope() === scope) {
-        const rules = await waitForRefresh(ensureMealRules(), onlineDeadline);
+        const rules = await ensureMealRules();
         if (!isCurrent()) return { ...none, cancelled: true };
         if (rules && mealCredentialScope() === scope && Date.now() < onlineDeadline) {
           if (onlineMealRequiresQR(result.fields, rules)) onlineQR = result.fields;
@@ -191,11 +198,12 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
   note.stage = "vision_ocr";
   let recognized: Awaited<ReturnType<typeof Vision.recognizeText>>;
   try {
-    recognized = await waitForRefresh(Vision.recognizeText(image, {
+    // A background Run Script can resume native QR and Vision work while refusing new JavaScript timers.
+    recognized = await Vision.recognizeText(image, {
       recognitionLanguages: ["zh-Hans", "en"],
       recognitionLevel: "accurate",
       usesLanguageCorrection: false,
-    }), deadline);
+    });
   } catch (error) {
     if (onlineRequiresLocalOcr || !onlineQR) throw error;
     recognized = { candidates: [] } as unknown as Awaited<ReturnType<typeof Vision.recognizeText>>;
@@ -212,22 +220,23 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, n
     return { parcel };
   }
   note.stage = "meal_recognition";
-  const rules = draftRules ?? await waitForRefresh(ensureMealRules(), deadline);
+  const rules = draftRules ?? await ensureMealRules();
+  if (!isCurrent()) return { ...none, cancelled: true };
   if (!rules) {
     note.skipReason = "no_meal_rules";
     return { parcel };
   }
-  const meal = await waitForRefresh(recognizeMealImage(image, recognized.candidates, capturedAtMs, rules, onlineQR, draftQR), deadline);
+  const meal = await recognizeMealImage(image, recognized.candidates, capturedAtMs, rules, onlineQR, draftQR);
   if (!isCurrent() || mealCredentialScope() !== scope) return { ...none, cancelled: true };
   if (draftQR) {
     const completions = meal.meals.filter(value => value.payload.brandId === "ruixing" &&
       value.payload.code && value.payload.qrPayload);
     return completions.length === 1
       ? { ...none, meals: { ids: putMealObservations(scope, completions, true), scope } }
-      : none;
+      : { ...none, retryLuckinCode: true };
   }
   if (meal.draft) {
-    stageLuckinDraft(scope, meal.draft);
+    stageLuckinDraft(scope, meal.draft, automaticRescan);
     return { parcel, draft: true };
   }
   if (!meal.meals.length) return { parcel };
@@ -248,10 +257,16 @@ async function recognizeShortcutParcel(parameter: NonNullable<typeof Intent.shor
       report("input_unavailable");
       return notifyScreenShortcutStatus("无法读取当前屏幕的截屏，请重新运行指令。");
     }
-    const { parcel, meals, draft, cancelled } = await recognizeShortcutImage(image, capturedAtMs, note);
+    const { parcel, meals, draft, retryLuckinCode, cancelled } = await recognizeShortcutImage(image, capturedAtMs, automaticRescan, note);
     if (cancelled) {
       report("cancelled");
       return "识别已取消，请重新运行。";
+    }
+    if (retryLuckinCode) {
+      report("no_result");
+      return notifyScreenShortcutStatus(note.skipReason === "no_meal_rules"
+        ? "瑞幸取餐码识别规则暂不可用，请稍后重试。"
+        : "未识别到瑞幸取餐码，请打开取餐码页面重试。");
     }
     if (draft) {
       const manual = "已识别瑞幸订单，请打开取餐码再运行一次截屏识别。";
