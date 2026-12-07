@@ -15,7 +15,7 @@ import {
   type CainiaoStationArrival, type CainiaoStationSnapshot, type PlatformParcel,
 } from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening, supportsCabinetOpening } from "./fengchao-account";
-import { fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, isJdOrderEstimateCoolingDown, missingJdDeliveryEstimate } from "./platform-web-parcels";
+import { fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, isJdOrderEstimateCoolingDown, missingJdDeliveryEstimate, type PddOrderInspection } from "./platform-web-parcels";
 import {
   capturedJdOrder, deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel, hasPddParcelSource, mayDiscoverJdOrder,
 } from "./platform-parcel-merge";
@@ -563,9 +563,9 @@ async function syncPlatform(
   platform: ExpressPlatform, session: PlatformSession, scope: ReadScope, publish: (state: AppState) => void,
   before: AppState, visible: readonly Shipment[], onSenderStage: () => void,
   note: PlatformSyncProgressNote,
-  mode: RefreshMode, cainiao?: CainiaoReadProgress,
+  mode: RefreshMode, cainiao?: CainiaoReadProgress, inspection?: PddOrderInspection,
 ): Promise<PlatformSyncResult> {
-  const current = () => projectionSceneActive() && currentPlatformSession(platform, session.generation) != null;
+  const current = () => !inspection?.signal.aborted && projectionSceneActive() && currentPlatformSession(platform, session.generation) != null;
   const now = Date.now();
   let changed = false;
   const persist = (value: Omit<Parameters<typeof savePlatformParcelData>[0], "observed" | "owner" | "current">,
@@ -726,7 +726,7 @@ async function syncPlatform(
     let added = 0;
     let pddOrderCount: number | undefined;
     if (scope.regular) await read("pdd_orders", async () => {
-      const captured = await fetchPddOrders(session);
+      const captured = await fetchPddOrders(session, inspection);
       const observedAt = Date.now();
       const orders = captured.filter((parcel) => recentPddDiscovery(parcel, observedAt));
       added = await importPddParcels(session, orders, publish);
@@ -779,7 +779,7 @@ async function syncPlatform(
 
 export async function refreshPlatformParcels(
   publish: (state: AppState) => void, mode: RefreshMode, only?: ExpressPlatform,
-  onProgress?: PlatformSyncProgress,
+  onProgress?: PlatformSyncProgress, inspectPddOrders?: PddOrderInspection,
 ): Promise<PlatformRefreshResult> {
   const summary: PlatformRefreshResult = { succeeded: 0, failed: 0, added: 0, issues: [] };
   if (!projectionSceneActive()) return summary;
@@ -807,11 +807,13 @@ export async function refreshPlatformParcels(
     }
     const current = inFlight.get(platform);
     const running = current?.generation === session.generation ? current : undefined;
+    const inspection = mode === "manual" && only === "pinduoduo" ? inspectPddOrders : undefined;
     const fullCainiao = platform === "cainiao" && mode === "manual" && !only;
     if (fullCainiao && running?.cainiao?.reading) {
       running.cainiao.limit = CAINIAO_MANUAL_PAGES;
     }
-    if (running && (!fullCainiao || running.cainiao?.limit === CAINIAO_MANUAL_PAGES)) {
+    // A visible retry needs its own viewport even if an earlier hidden sync is still running.
+    if (running && !inspection && (!fullCainiao || running.cainiao?.limit === CAINIAO_MANUAL_PAGES)) {
       if (mode === "observe") running.recheck = true;
       const task = mode === "manual" ? running.task : running.task.then((outcome) => ({ ...outcome, added: 0 }));
       return [{ platform, task, sender: running.sender }];
@@ -840,15 +842,15 @@ export async function refreshPlatformParcels(
       let active = session;
       let previous: PlatformSyncResult | undefined;
       if (running) {
-        // A manual request arriving after the paging loop resumes only the unfinished reads.
         previous = await running.task.catch(() => undefined);
         const currentSession = currentPlatformSession(platform, session.generation);
         if (!currentSession || !projectionSceneActive()) throw new PlatformWireError("changed");
         active = currentSession;
         input = readSnapshot();
       }
+      if (inspection?.signal.aborted) throw new PlatformWireError("changed");
       const result = await syncPlatform(platform, active, initialScope ?? plan(active, input), publish,
-        input.state, input.visible, onSenderStage, note, mode, cainiao);
+        input.state, input.visible, onSenderStage, note, mode, cainiao, inspection);
       return previous?.changed ? { ...result, changed: true } : result;
     };
     const task = run().then(result => {

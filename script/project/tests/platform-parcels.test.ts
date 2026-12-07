@@ -1716,6 +1716,15 @@ test("PDD order capture follows later pages and reads the account tracking list 
     assert.equal(nextPage, true);
     assert.equal(trackbox, 1);
     assert.deepEqual(new Set(result.map(({ waybill }) => waybill)), new Set([waybill, extraBill, trackboxBill, trackBill]));
+    nextPage = false;
+    const clicked: string[] = [];
+    const inspected = await fetchPddOrders(session, {
+      viewport: { mount: async () => true, unmount: () => {} },
+      signal: new AbortController().signal,
+      onControl: label => clicked.push(label),
+    });
+    assert.deepEqual(clicked, ["加载更多"]);
+    assert.deepEqual(inspected, result);
     assert.ok(result.every((parcel) => recentPddDiscovery(parcel, clock)));
     assert.equal(recentPddDiscovery({ source: "pinduoduo", waybill }, clock), false);
     assert.equal(recentPddDiscovery({ source: "pinduoduo", waybill, shippedAt: String((NOW - 16 * 86_400_000) / 1000) }, clock), false);
@@ -1730,6 +1739,95 @@ test("multi-platform sync reports the total even when PDD has no orders", () => 
   const result = { succeeded: 4, failed: 0, added: 0, issues: [], pddOrdersEmpty: true };
   assert.equal(platformRefreshMessage(result), "同步完成");
   assert.equal(platformRefreshMessage({ ...result, added: 2 }), "已新增 2 件快递");
+});
+
+test("a PDD diagnostic retry opens its own visible order sync after a running ordinary sync", async (t) => {
+  memory.clear();
+  t.mock.method(Date, "now", () => NOW);
+  t.mock.method(UUID, "string", randomUUID);
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected external read"); });
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-order-list", "示例昵称");
+  const session = platformSession("pinduoduo")!;
+  const base = shipment({ pddImport: { ownerKey: session.ownerKey, orderId: order } });
+  saveState({ ...emptyState(), shipments: [{ ...base, timeline: { ...base.timeline, semantic: "TRANSIT" } }] }, NOW);
+  const original = globalThis.WebViewController;
+  const hiddenReady = Promise.withResolvers<void>();
+  const finishHidden = Promise.withResolvers<void>();
+  const hidden: WebViewController[] = [], visible: WebViewController[] = [], disposed: WebViewController[] = [];
+  let hiddenReleases = 0, visibleReleases = 0;
+  Object.assign(globalThis, { WebViewController: class {
+    async setCookie() { return true; }
+    async addUserScript() { return "synthetic-orders"; }
+    async loadURL(url: string) {
+      assert.equal(new URL(url).pathname, "/orders.html");
+      if (hidden.includes(this as unknown as WebViewController)) {
+        hiddenReady.resolve();
+        await finishHidden.promise;
+      }
+      return true;
+    }
+    async evaluateJavaScript() {
+      const shown = visible.includes(this as unknown as WebViewController);
+      return { state: "complete", orderListRead: true, orders: shown
+        ? [{ waybill, orderId: order, title: "Visible order", shippedAt: String((NOW - 5_000) / 1000) }] : [] };
+    }
+    dispose() { disposed.push(this as unknown as WebViewController); }
+  } });
+  registerProjectionViewportHost({ mount: async web => { hidden.push(web); return true; }, unmount: () => { hiddenReleases++; } });
+  try {
+    const ordinary = refreshPlatformParcels(() => {}, "manual", "pinduoduo");
+    await hiddenReady.promise;
+    const diagnostic = refreshPlatformParcels(() => {}, "manual", "pinduoduo", undefined, {
+      signal: new AbortController().signal,
+      viewport: { mount: async web => { visible.push(web); return true; }, unmount: () => { visibleReleases++; } },
+    });
+    finishHidden.resolve();
+    const [previous, result] = await Promise.all([ordinary, diagnostic]);
+    assert.equal(previous.pddOrdersEmpty, true);
+    assert.equal(visible.length, 1);
+    assert.equal(result.failed, 0);
+    assert.equal(loadState(NOW).shipments.find(row => row.identity.sourceId === waybill)?.platformFields?.title?.text, "Visible order");
+    assert.deepEqual(disposed, [hidden[0], visible[0]]);
+    assert.deepEqual([hiddenReleases, visibleReleases], [1, 1]);
+  } finally {
+    finishHidden.resolve();
+    globalThis.WebViewController = original;
+    registerProjectionViewportHost(null);
+    clearPlatformLogin("pinduoduo", session.generation);
+  }
+});
+
+test("leaving a visible PDD retry releases the displayed controller without recording an empty sync", async (t) => {
+  memory.clear();
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected external read"); });
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-order-list", "示例昵称");
+  const session = platformSession("pinduoduo")!;
+  const original = globalThis.WebViewController;
+  const loading = Promise.withResolvers<void>();
+  const finishLoad = Promise.withResolvers<boolean>();
+  const abort = new AbortController();
+  let released = 0, disposed = 0;
+  Object.assign(globalThis, { WebViewController: class {
+    async setCookie() { return true; }
+    async addUserScript() { return "synthetic-orders"; }
+    loadURL() { loading.resolve(); return finishLoad.promise; }
+    dispose() { disposed++; }
+  } });
+  try {
+    const task = fetchPddOrders(session, {
+      viewport: { mount: async () => true, unmount: () => { released++; } },
+      signal: abort.signal,
+    });
+    await loading.promise;
+    abort.abort();
+    await assert.rejects(task, (error: { reason?: string }) => error.reason === "changed");
+    assert.deepEqual([released, disposed], [1, 1]);
+    assert.equal(accountStatus("pinduoduo").state, "active");
+  } finally {
+    finishLoad.resolve(true);
+    globalThis.WebViewController = original;
+    clearPlatformLogin("pinduoduo", session.generation);
+  }
 });
 
 test("PDD only confirms a successful order list and distinguishes the other manual sync outcomes", async (t) => {

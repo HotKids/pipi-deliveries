@@ -511,7 +511,7 @@ export function SettingsPage(props: {
               setNotice(message);
             }} />
           ) : destination === "diagnostics" ? (
-            <DiagnosticLogPage onCountChange={setDiagnosticCount} />
+            <DiagnosticLogPage onCountChange={setDiagnosticCount} onStateChange={props.onStateChange} />
           ) : (
             <Text>设置</Text>
           ),

@@ -36,6 +36,8 @@ import {
 } from "../services/logger";
 import { copyText } from "../services/clipboard";
 import { SAVE_FAILED_TOAST, transientToast } from "../services/ui-feedback";
+import type { AppState } from "../models";
+import { PddOrderSyncPage } from "./PddOrderSyncPage";
 
 const ACTION_FAILED_TOAST = "操作失败，请稍后重试";
 
@@ -1323,11 +1325,12 @@ function levelColor(
       : "accentColor";
 }
 
-function EntryRow({ item, footer, showSeparator, separatorLeading = 28 }: {
+function EntryRow({ item, footer, showSeparator, separatorLeading = 28, inspectPdd }: {
   item: DiagnosticEntry;
   footer?: VirtualNode | null;
   showSeparator?: boolean;
   separatorLeading?: number;
+  inspectPdd: () => void;
 }) {
   const details = detailsText(item);
   return (
@@ -1362,12 +1365,19 @@ function EntryRow({ item, footer, showSeparator, separatorLeading = 28 }: {
           <Text font="footnote" lineSpacing={2} foregroundStyle="secondaryLabel">{details}</Text>
         ) : null}
         {footer ?? null}
+        {item.event === "platform.parcel_sync.completed" && item.details.sourceProvider === "pinduoduo" &&
+          item.details.stage === "pdd_orders" && item.level !== "info" ? (
+          <Button title="查看订单同步过程" buttonStyle="borderless" action={inspectPdd} />
+        ) : null}
       </VStack>
     </HStack>
   );
 }
 
-export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: number) => void }) {
+export function DiagnosticLogPage({ onCountChange, onStateChange }: {
+  onCountChange: (count: number) => void;
+  onStateChange: (state: AppState) => void;
+}) {
   const [items, setItems] = useState<DiagnosticEntry[]>(peekRecentDiagnostics);
   const [snapshotLoaded, setSnapshotLoaded] = useState(
     () => hasLoadedDiagnosticsSnapshot() || items.length > 0,
@@ -1376,6 +1386,7 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
   const [recording, setRecording] = useState(() => diagnosticsEnabled());
   const [category, setCategory] = useState<DiagnosticCategory | "all">("all");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [inspectPdd, setInspectPdd] = useState(false);
   const loadAbortRef = useRef<AbortController | null>(null);
   const allGroups = useMemo(() => groupDiagnostics(items), [items]);
   const groups = useMemo(
@@ -1433,11 +1444,12 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
     const recent = peekRecentDiagnostics();
     const menuItems = recent.length >= items.length ? recent : items;
     if (menuItems !== items) showItems(menuItems);
-    const keys: Array<"toggle" | "copy" | "clear"> = ["toggle", "copy", "clear"];
+    const keys = ["toggle", "copy", "clear", "pdd"] as const;
     const labels = {
       toggle: { label: activeRecording ? "停止记录" : "开始记录" },
       copy: { label: "复制日志" },
       clear: { label: "清空日志", destructive: true },
+      pdd: { label: "查看拼多多订单同步过程" },
     } as const;
     const index = await Dialog.actionSheet({
       title: "诊断日志",
@@ -1445,7 +1457,9 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
       actions: keys.map((key) => labels[key]),
     });
     const action = index == null || index < 0 ? null : keys[index] ?? null;
-    if (action === "toggle") {
+    if (action === "pdd") {
+      setInspectPdd(true);
+    } else if (action === "toggle") {
       const next = !activeRecording;
       if (!setDiagnosticsEnabled(next)) {
         setNotice(SAVE_FAILED_TOAST);
@@ -1516,6 +1530,11 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
         reloadDiagnosticsOnAppear();
       }}
       onDisappear={cancelSnapshotLoad}
+      navigationDestination={{
+        isPresented: inspectPdd,
+        onChanged: setInspectPdd,
+        content: inspectPdd ? <PddOrderSyncPage onStateChange={onStateChange} /> : <Spacer />,
+      }}
       toast={transientToast(notice, setNotice)}
       toolbar={{
         topBarTrailing: (
@@ -1606,7 +1625,7 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
               </Button>
             ) : null;
             return [
-              <EntryRow key={group.key} item={group.head} footer={toggle}
+              <EntryRow key={group.key} item={group.head} footer={toggle} inspectPdd={() => setInspectPdd(true)}
                 showSeparator={(open && group.steps.length > 0) || hasMoreGroups} />,
               ...(open ? group.steps.map((step, stepIndex) => (
                 <HStack key={step.id} padding={{ leading: 28 }} listRowSeparator="hidden"
@@ -1614,7 +1633,7 @@ export function DiagnosticLogPage({ onCountChange }: { onCountChange: (count: nu
                     alignment: "bottom",
                     content: <Divider padding={{ leading: 56 }} />,
                   } : undefined}>
-                  <EntryRow item={step} />
+                  <EntryRow item={step} inspectPdd={() => setInspectPdd(true)} />
                 </HStack>
               )) : []),
             ];

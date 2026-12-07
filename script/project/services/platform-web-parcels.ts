@@ -15,7 +15,7 @@ import {
 } from "./platform-wire";
 import { platformPickupCode } from "./fengchao-account";
 import { pddProductImageURL } from "./product-image-url";
-import { acquireProjectionViewport, projectionSceneActive, releaseProjectionViewport } from "./projection-viewport";
+import { acquireProjectionViewport, projectionSceneActive, releaseProjectionViewport, type ProjectionViewportHost } from "./projection-viewport";
 import { displayWaybill } from "./shipment-policy";
 import { normalizeWaybill, shipmentPresentationStatus } from "./status";
 import { runParcelWebRead } from "./sync";
@@ -24,6 +24,8 @@ import { attachedProjectedOrders } from "./waybill-ownership";
 import { isPddOrderFailureCode, jdDiagnosticPage, writeDiagnostic, type DiagnosticDetails, type PddOrderFailureCode } from "./logger";
 
 const PDD_ORDERS = "https://mobile.yangkeduo.com/orders.html";
+const PDD_ORDER_CONTROLS = ["加载更多", "查看更多", "查看全部", "待取件", "待收货"];
+export type PddOrderInspection = { viewport: ProjectionViewportHost; signal: AbortSignal; onControl?: (label: string) => void };
 class PddOrderReadError extends PlatformWireError {
   constructor(readonly code: PddOrderFailureCode, status?: number) {
     super("unavailable", status);
@@ -631,7 +633,7 @@ const capturePddOrders = (accountId: string) => `(() => {
     }
     return false;
   }
-  function advance() {
+  function advance(onControl) {
     const previousY = window.scrollY;
     window.scrollTo?.(0, document.body?.scrollHeight || 0);
     let scrolled = window.scrollY !== previousY;
@@ -642,7 +644,7 @@ const capturePddOrders = (accountId: string) => `(() => {
         if (node.scrollTop !== previousTop) scrolled = true;
       }
     }
-    const labels = ['加载更多', '查看更多', '查看全部', '待取件', '待收货'];
+    const labels = ${JSON.stringify(PDD_ORDER_CONTROLS)};
     const hits = [];
     for (const node of document.querySelectorAll('div,span,button,a,li')) {
       const text = (node.innerText || '').trim();
@@ -656,6 +658,7 @@ const capturePddOrders = (accountId: string) => `(() => {
         if (hit.exact !== (pass < 2) || hit.tab !== (pass % 2 === 1) || (hit.tab && openedTabs.has(hit.label)) ||
           (hits[i + 1] && hit.node.contains(hits[i + 1].node))) continue;
         hit.node.scrollIntoView?.();
+        onControl?.(hit.label);
         hit.node.click();
         if (hit.tab) openedTabs.add(hit.label);
         return true;
@@ -664,7 +667,7 @@ const capturePddOrders = (accountId: string) => `(() => {
     return scrolled;
   }
   const fetchPage = window.fetch;
-  window.__pipiDeliveriesPddRead = () => {
+  window.__pipiDeliveriesPddRead = (onControl) => {
     if (!active) return null;
     if (anti && probe === 'idle') {
       const token = anti;
@@ -688,7 +691,7 @@ const capturePddOrders = (accountId: string) => `(() => {
       if (idle < 3) {
         previousCount = responseCount;
         nextAdvance = now + 2500;
-        const advanced = advance();
+        const advanced = advance(onControl);
         // A mounted document can still be waiting for its first receipt tab.
         if (rounds || advanced || responseCount || failureCode !== 'pdd_no_order_response') rounds++;
       }
@@ -891,7 +894,7 @@ async function withProviderPage<T>(
   platform: WebPlatform, session: PlatformSession,
   read: (controller: WebViewController, deadline: number, reportStage: ReportStage) => Promise<T>,
   signal?: AbortSignal,
-  priority: "interactive" | "background" = signal ? "interactive" : "background",
+  viewport: ProjectionViewportHost = { mount: acquireProjectionViewport, unmount: releaseProjectionViewport },
 ): Promise<T> {
   const deadline = Date.now() + 30_000;
   let stage: JdSyncStage = "jd_sync_queue";
@@ -905,7 +908,7 @@ async function withProviderPage<T>(
         : await openProviderController(platform, session.credentials.cookies, "default", deadline, signal);
       try {
         stage = "jd_sync_viewport";
-        if (!await waitForRefresh(acquireProjectionViewport(web), deadline, signal)) throw new PlatformWireError("unavailable");
+        if (!await waitForRefresh(viewport.mount(web), deadline, signal)) throw new PlatformWireError("unavailable");
         const capture = read(web, deadline, (next, page) => {
           stage = next;
           pageDetails = page;
@@ -927,10 +930,10 @@ async function withProviderPage<T>(
           }
         });
       } finally {
-        releaseProjectionViewport();
+        viewport.unmount();
         if (platform !== "jingdong") web.dispose();
       }
-    }, deadline, signal, priority);
+    }, deadline, signal, signal ? "interactive" : "background");
   } catch (error) {
     if (platform === "jingdong" && !signal?.aborted) {
       writeDiagnostic("platform.jingdong.sync.failed", {
@@ -948,7 +951,7 @@ async function withProviderPage<T>(
 async function pageResult(platform: WebPlatform, session: PlatformSession, web: WebViewController,
   url: string, script: string, deadline: number, reportStage?: ReportStage,
   keepPartial?: (value: unknown) => boolean, signal?: AbortSignal,
-  settlePartial?: (value: unknown) => boolean): Promise<unknown> {
+  settlePartial?: (value: unknown) => boolean, onPddControl?: (label: string) => void): Promise<unknown> {
   assertCurrent(platform, session, signal);
   const pddOrders = platform === "pinduoduo" && url === PDD_ORDERS;
   const pageDeadline = pddOrders ? deadline : Math.min(deadline, Date.now() + 12_000);
@@ -995,6 +998,9 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
     if (value != null) {
       assertCurrent(platform, session, signal);
       const page = asPlainObject(value);
+      if (pddOrders && onPddControl && typeof page.selectedControl === "string" && PDD_ORDER_CONTROLS.includes(page.selectedControl)) {
+        onPddControl(page.selectedControl);
+      }
       const { state, stage, scheme, hostname } = page;
       if (state === "expired") {
         if (platform === "jingdong") reportStage?.("jd_sync_session", { jdNativeLoad, jdPage: jdDiagnosticPage(scheme, hostname) });
@@ -1395,11 +1401,12 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
   }, signal);
 }
 
-export async function fetchPddOrders(session: PlatformSession): Promise<PlatformParcel[]> {
+export async function fetchPddOrders(session: PlatformSession, inspection?: PddOrderInspection): Promise<PlatformParcel[]> {
   return withProviderPage("pinduoduo", session, async (web, deadline) => {
     const account = session.credentials.kind === "web"
       ? cookieValue(cookiesForURL(session.credentials.cookies, PDD_ORDERS), "pdd_user_id") : "";
-    await addPddCapture(web, capturePddOrders(account), deadline).catch(error => {
+    await addPddCapture(web, capturePddOrders(account), deadline, inspection?.signal).catch(error => {
+      if (inspection?.signal.aborted) throw new PlatformWireError("changed");
       if (error instanceof OperationTimeoutError) throw error;
       throw new PddOrderReadError("pdd_capture_unavailable");
     });
@@ -1407,8 +1414,12 @@ export async function fetchPddOrders(session: PlatformSession): Promise<Platform
       if (window !== window.top || location.origin !== 'https://mobile.yangkeduo.com') return null;
       if (/login\.html|passport/.test(location.pathname)) return { state: 'expired' };
       if (/安全验证|滑动验证/.test(document.body?.innerText || '')) return { state: 'verification' };
-      return window.__pipiDeliveriesPddRead?.() ?? null;
-    `, deadline, undefined, (value) => Array.isArray(asPlainObject(value).orders));
+    ` + (inspection?.onControl ? `
+      let selectedControl;
+      const result = window.__pipiDeliveriesPddRead?.(label => { selectedControl = label; });
+      return result && selectedControl ? { ...result, selectedControl } : result ?? null;
+    ` : "return window.__pipiDeliveriesPddRead?.() ?? null;"),
+    deadline, undefined, (value) => Array.isArray(asPlainObject(value).orders), inspection?.signal, undefined, inspection?.onControl);
     const orders = new Map<string, PlatformParcel>();
     const conflicts = new Set<string>();
     const capture = asPlainObject(response);
@@ -1434,7 +1445,8 @@ export async function fetchPddOrders(session: PlatformSession): Promise<Platform
     const matched = [...orders.values()].filter(({ waybill }) => !conflicts.has(waybill));
     if (!matched.length && capture.orderListRead !== true) throw pddOrderResponseError(capture);
     return matched;
-  }).catch(error => {
+  }, inspection?.signal, inspection?.viewport).catch(error => {
+    if (inspection?.signal.aborted) throw new PlatformWireError("changed");
     if (error instanceof PlatformWireError && error.reason === "unavailable" && !(error instanceof PddOrderReadError)) {
       throw new PddOrderReadError("pdd_capture_unavailable");
     }
