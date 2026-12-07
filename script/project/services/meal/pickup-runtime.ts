@@ -203,7 +203,7 @@ export interface PickupRuntime {
 // Until a device's cached pre-rev-9 Worker offer refreshes, missing onlineBrandMatching fields fall back to
 // this generated projection of tools/pickup_runtime_overrides.json (owned by tools/generate_pickup_runtime.mjs;
 // removable once pre-rev-9 cached offers on disk have aged out).
-// BEGIN GENERATED ONLINE BRAND MATCHING FALLBACK
+// BEGIN GENERATED CACHED MEAL RULE PROJECTIONS
 const DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK = {
   "structuredFields": [
     "brandName",
@@ -250,13 +250,18 @@ const DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK = {
     "weak_brand_keywords"
   ]
 } as const
-// END GENERATED ONLINE BRAND MATCHING FALLBACK
+
+const REV10_MERCHANT_FIELDS = {
+  "edgeSuffixRegex": "\\s*(?:[>›»》〉→©ⓒ®☎📞🧭●○◎◉⊙□■▣]+|[（(]\\s*No[.．]\\s*\\d*\\s*[）)]|[（(]\\s*(?:\\.{2,}|…+)?|\\.{3,}|…+)\\s*$",
+  "addressRegex": ".*(?:省.*市|市.*区|区.*(?:街道|镇|乡)|(?:街道|镇|乡).*(?:路|街|道)|(?:路|街|道).*\\d+号|[A-Za-z0-9-]{1,16}号?(?:铺位|商铺)|\\d+号门(?!店)|(?:负?\\d+|[BFL]\\d+)(?:楼|层)(?![^\\d（）()]*店[）)]*$)).*"
+} as const
+// END GENERATED CACHED MEAL RULE PROJECTIONS
 
 export const KNOWN_ONLINE_EVALUATION_STEPS: ReadonlySet<string> = new Set(
   DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK.evaluationSteps,
 )
 
-export function createPickupRuntime(source: unknown): PickupRuntime {
+export function createPickupRuntime(source: unknown, verifiedPackSha256?: string): PickupRuntime {
   const root = objectAt(source, "pickup runtime")
   const schemaVersion = integerAt(root, "schemaVersion")
   if (schemaVersion < 3) throw new Error("Pickup runtime schemaVersion 3 or newer is required")
@@ -558,14 +563,19 @@ export function createPickupRuntime(source: unknown): PickupRuntime {
       stepWords: stringsAt(stepRow, "words"),
       stepMinHits: positiveIntegerAt(stepRow, "minHits"),
     },
-    local: localPolicy(objectField(postV2Source, "localHeuristics")),
+    local: localPolicy(objectField(postV2Source, "localHeuristics"), verifiedPackSha256),
   }
 }
 
-function localPolicy(source: JsonObject): PickupLocalPolicy {
+function localPolicy(source: JsonObject, verifiedPackSha256?: string): PickupLocalPolicy {
   const code = objectField(source, "code")
-  const merchant = objectField(source, "merchant")
-  const productSource = objectField(source, "product")
+  let merchant = objectField(source, "merchant")
+  let productSource = objectField(source, "product")
+  // A Shortcut can use the published rev10 cache offline until the next daily catalog refresh.
+  if (verifiedPackSha256 === "b752f211577db507042db3ac86c52d5075eeedc35800b6c99a54337bcd248a83") {
+    merchant = { ...merchant, edgeSuffixRegex: REV10_MERCHANT_FIELDS.edgeSuffixRegex }
+    productSource = { ...productSource, addressRegex: REV10_MERCHANT_FIELDS.addressRegex }
+  }
   return {
     code: {
       labelPrefix: requiredPattern(code, "labelPrefixRegex", "localHeuristics.code"),

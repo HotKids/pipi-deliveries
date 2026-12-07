@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import test from "node:test";
 import { installSharedFileMock } from "./shared-file-mock";
+import { recognizeMealText } from "../services/meal/recognize";
+import { compileMealRules } from "../services/meal/rules";
 
 // Meal rules after a failed first fetch (owner decision, 2026-11-21: 取餐规则包失败后及时重试). Only an
 // accepted rule pack settles a key's rules: a later meal pull asks again, while the carrier table's own
@@ -151,3 +155,51 @@ assert.equal((await ensureMealRules(undefined, post(async () => assert.fail("acc
 assert.deepEqual(requests, ["with_rules"]);
 assert.equal(await refreshCarrierAuthorityIfNeeded(Date.now() + 60_000, post(async () => assert.fail("table cooldown"))), false);
 console.log("meal rule retry after a failed first fetch checks passed");
+
+// The signed revision 10 blob is already in the repository history. An exported source tree
+// can supply the published sidecar without committing a second copy of its contents.
+const releasedDigest = "b752f211577db507042db3ac86c52d5075eeedc35800b6c99a54337bcd248a83";
+const archived = process.env.PIPI_TEST_MEAL_RULES_REV10
+  ? readFileSync(process.env.PIPI_TEST_MEAL_RULES_REV10, "utf8")
+  : spawnSync("git", ["cat-file", "blob", "08d34f15c38af90efc465faabdee56883d87fd11"],
+      { cwd: new URL(".", import.meta.url), encoding: "utf8" }).stdout;
+
+test("a cached revision 10 keeps its numbered Luckin branch when the Shortcut is offline", {
+  skip: !archived && "the released blob is absent; supply PIPI_TEST_MEAL_RULES_REV10",
+}, async () => {
+  assert.equal(sha256Hex(archived), releasedDigest);
+  clock += 24 * 60 * 60_000;
+  const released = { pack: archived, sha256: releasedDigest };
+  assert.ok(await refreshCarrierAuthorityIfNeeded(clock, post(async () => ({ ...table, mealRules: released }))));
+  resetCarrierAuthorityRuntimeForTesting();
+  assert.ok(loadCarrierAuthorityCache());
+  const before = requests.length;
+  const cached = await ensureMealRules(undefined, failing);
+  assert.ok(cached);
+  assert.equal(requests.length, before, "the Shortcut must be able to recognize offline");
+  const row = (content: string, y: number) => ({
+    content, boundingBox: { x: 0.1, y, width: 0.4, height: 0.03 },
+  });
+  const detail = [
+    row("瑞幸咖啡", 0.95), row("精心制作中", 0.88), row("取餐码", 0.82),
+    row("云帆示例广场2楼平台店 (NO.31415)", 0.7), row("薄荷美式", 0.52),
+    row("大杯/冰/不另外加糖", 0.44), row("共1件商品", 0.24),
+  ];
+  const draft = recognizeMealText(detail, 1000, 1040, clock, [], cached).draft;
+  assert.equal(draft?.payload.merchantName, "云帆示例广场2楼平台店");
+  const normal = recognizeMealText([...detail, row("取餐码 842", 0.79)], 1000, 1040,
+    clock, ["a1234567AA0="], cached).meals[0];
+  assert.equal(normal?.payload.merchantName, draft.payload.merchantName);
+});
+
+test("other verified rule packs preserve their own merchant and address patterns", () => {
+  const custom = JSON.parse(pack);
+  const local = custom.postV2Overrides.localHeuristics;
+  local.merchant.edgeSuffixRegex = "archived-suffix$";
+  local.product.addressRegex = "^custom-address$";
+  const future = JSON.stringify(custom);
+  assert.equal(compileMealRules({ pack: future, sha256: releasedDigest }), null);
+  const rules = compileMealRules({ pack: future, sha256: sha256Hex(future) });
+  assert.equal(rules?.parsed.local.merchant.edgeSuffix.source, "archived-suffix$");
+  assert.equal(rules?.parsed.local.product.address.source, "^custom-address$");
+});

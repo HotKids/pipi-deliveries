@@ -33,7 +33,7 @@ export function compileMealRules(offer: MealRuleOffer): MealRules | null {
   try {
     if (sha256Hex(offer.pack) !== offer.sha256) return null;
     const raw: unknown = JSON.parse(offer.pack);
-    const rules = { raw, parsed: createPickupRuntime(raw) };
+    const rules = { raw, parsed: createPickupRuntime(raw, offer.sha256) };
     compiled = { offer, rules };
     return rules;
   } catch { return null; }

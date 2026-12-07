@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { createPickupRuntime } from "../services/meal/pickup-runtime";
+import { recognizeMealText } from "../services/meal/recognize";
+import { currentMeal, putMealObservations, readMeals, stageLuckinDraft } from "../services/meal/records";
+import { installSharedFileMock } from "./shared-file-mock";
+
+const raw = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
+const rules = { raw, parsed: createPickupRuntime(raw) };
+const width = 1000, height = 1040;
+const capture = Date.UTC(2026, 10, 22, 2);
+const qr = "a1234567AA0=";
+const store = "云帆示例广场11号门店";
+const product = "薄荷美式";
+const address = "示例路11号2楼";
+
+function row(content: string, y: number, x = 20) {
+  return { content, boundingBox: { x: x / width, y: 1 - (y + 30) / height, width: 0.45, height: 30 / height } };
+}
+
+function detail(merchant: string) {
+  return [
+    row("瑞幸咖啡", 40), row("精心制作中", 90), row("取餐码", 90, 870),
+    row(merchant, 250), row(address, 310), row(product, 500, 200),
+    row("大杯/冰/不另外加糖", 555, 200), row("共1件商品", 760),
+  ];
+}
+const modal = [row("瑞幸咖啡", 40), row("取餐码 842", 180), row("待取餐", 235)];
+
+for (const merchant of [store, store + " (No.31415)"]) {
+  test(`completed scan retains the branch on the same page: ${merchant}`, () => {
+    const { meals } = recognizeMealText([...detail(merchant), row("取餐码 842", 190)],
+      width, height, capture, [qr], rules);
+    assert.equal(meals.length, 1);
+    assert.equal(meals[0].payload.merchantName, store);
+    assert.equal(meals[0].payload.productName, product);
+  });
+}
+
+test("the second scan keeps the first page's numbered branch, including the original product below its address", () => {
+  installSharedFileMock(new Map());
+  const scope = "a".repeat(64);
+  const first = recognizeMealText(detail(store + "（No.31415）"), width, height, capture, [], rules);
+  assert.deepEqual(first.meals, []);
+  assert.ok(first.draft);
+  stageLuckinDraft(scope, first.draft, true);
+  const { meals } = recognizeMealText(modal, width, height, capture + 1000, [qr], rules);
+  const [id] = putMealObservations(scope, meals, true);
+  const saved = currentMeal(readMeals(scope), id, capture + 1000);
+  assert.equal(saved?.merchantName, store);
+  assert.equal(saved?.productName, product);
+  assert.equal(saved?.qrPayload, qr);
+});
+
+test("an address alone cannot fill either the shop or product field", () => {
+  const { draft } = recognizeMealText(detail(address), width, height, capture, [], rules);
+  assert.ok(draft);
+  assert.equal(draft.payload.merchantName, "");
+  assert.equal(draft.payload.productName, product);
+});
+
+test("the branch inside a brand's parentheses is preserved", () => {
+  const { draft } = recognizeMealText(detail("瑞幸咖啡（云帆示例店）"), width, height, capture, [], rules);
+  assert.equal(draft?.payload.merchantName, "云帆示例店");
+  assert.equal(draft?.payload.productName, product);
+});
+
+test("a branch captured from part of an OCR line anchors product selection below that line", () => {
+  const branch = "瑞幸咖啡（示例（春）风店）";
+  const page = [row("可可拿铁 ¥21", 160), ...detail(branch + "提供会议服务")];
+  const { draft } = recognizeMealText(page, width, height, capture, [], rules);
+  assert.equal(draft?.payload.merchantName, branch);
+  assert.equal(draft?.payload.productName, product);
+});

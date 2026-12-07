@@ -23,7 +23,7 @@ export function ParcelShortcutPage() {
         header={<Text>截屏识别</Text>}
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            {`运单会在后台查询，通知会显示最新轨迹。需要验证时，可在通知中输入手机尾号。取餐码会存入「${PICKUP_TAB_TITLE}」。`}
+            {`运单在后台查询，通知显示最新轨迹。需验证时，在通知中输入手机尾号。取餐码存入「${PICKUP_TAB_TITLE}」。`}
           </Text>
         }
       >
@@ -31,15 +31,15 @@ export function ParcelShortcutPage() {
           <Text>添加 Pipi 快捷指令</Text>
         </Link>
         <VStack alignment="leading" spacing={8}>
-          <Text font="subheadline" lineSpacing={3}>在物流页或取餐订单页，通过控制中心、操作按钮或轻点背面运行 Pipi。</Text>
-          <Text font="subheadline" lineSpacing={3}>收到补扫提示时，在 3 秒内打开取餐码，Pipi 会自动识别二维码。</Text>
+          <Text font="subheadline" lineSpacing={3}>查看物流或取餐订单时，可通过控制中心、操作按钮或轻点背面运行 Pipi。</Text>
+          <Text font="subheadline" lineSpacing={3}>如需补扫二维码，请在提示后 3 秒内打开取餐码。</Text>
         </VStack>
       </Section>
       <Section
         header={<Text>短信识别</Text>}
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            {`新取件码会存入「${PICKUP_TAB_TITLE}」。通知会显示取件码和地点，点按可查看取件卡。\n\n两条快捷指令有新版时都会提示更新，点按「替换」即可。`}
+            {`新取件码自动存入「${PICKUP_TAB_TITLE}」。通知显示取件码和地点，点按可查看取件卡。\n\n快捷指令有更新时，按提示选择「替换」。`}
           </Text>
         }
       >
@@ -47,8 +47,8 @@ export function ParcelShortcutPage() {
           <Text>添加 Pipi SMS 快捷指令</Text>
         </Link>
         <VStack alignment="leading" spacing={8}>
-          <Text font="subheadline" lineSpacing={3}>在「快捷指令」的「自动化」中新建「信息」自动化，设置触发条件并选择「立即运行」。</Text>
-          <Text font="subheadline" lineSpacing={3}>添加「运行快捷指令」操作，选择 Pipi SMS，将输入设为「快捷指令输入」的「内容」。</Text>
+          <Text font="subheadline" lineSpacing={3}>在「快捷指令」中新建「信息」自动化，设置触发条件并选择「立即运行」。</Text>
+          <Text font="subheadline" lineSpacing={3}>添加「运行快捷指令」，选择 Pipi SMS。输入设为「快捷指令输入」的「内容」。</Text>
         </VStack>
       </Section>
     </List>

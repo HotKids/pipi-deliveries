@@ -89,8 +89,7 @@ export function parsePickupCredentials(
   const selected = redemption ? [] : selectCodes(rankCodes(blocks, input.screenWidth, runtime))
   if (!redemption && selected.length === 0) return []
 
-  const baselineMerchant = firstExtract(blocks, runtime.base.merchantName)
-  const merchantChoice = bestMerchant(baselineMerchant, blocks, runtime)
+  const merchantChoice = bestMerchant(blocks, runtime)
   const merchantName = merchantChoice?.value ?? ""
   const claimed = claimedRows(selected, merchantChoice?.index ?? -1)
   const baselineProduct = baselineProductName(blocks, runtime)
@@ -172,17 +171,7 @@ export function parseLuckinDraft(
   const brand = identifyBrand(runtime, input.host, text, []) ?? brandHint
   const status = activeStatus(blocks, runtime)
   if (brand?.id !== "ruixing" || !hasPageEvidence(runtime, text, brand) || !status) return undefined
-  let merchant = bestMerchant(firstExtract(blocks, runtime.base.merchantName), blocks, runtime)
-  if (!merchant) {
-    for (const [index, row] of blocks.entries()) {
-      const marker = row.text.search(/[(（]NO\./u)
-      const value = marker > 0 ? row.text.slice(0, marker).trim() : ""
-      if (value.length >= 2 && value.endsWith("店")) {
-        merchant = { value, index, score: 0 }
-        break
-      }
-    }
-  }
+  const merchant = bestMerchant(blocks, runtime)
   const merchantRow = merchant?.index ?? -1
   const productName = chooseProduct(baselineProductName(blocks, runtime), blocks, [],
     claimedRows([], merchantRow), merchantRow, runtime)
@@ -1229,25 +1218,17 @@ function isValidCodeShape(source: string, runtime: PickupRuntime): boolean {
 }
 
 function bestMerchant(
-  baseline: string,
   blocks: readonly PickupOcrBlock[],
   runtime: PickupRuntime,
 ): MerchantChoice | undefined {
-  let best = merchantChoice(baseline, -1, 120, runtime)
+  const baseline = firstFieldMatch(blocks, runtime.base.merchantName)
+  let best = baseline && merchantChoice(baseline.value, baseline.index, 120, runtime)
   for (let index = 0; index < blocks.length; index += 1) {
     const line = blocks[index].text
     const embedded = embeddedStore(line, runtime)
     const candidate = merchantChoice(embedded || line, index, embedded ? 220 : 100, runtime)
     if (candidate && (!best || candidate.score > best.score
         || (candidate.score === best.score && candidate.index < best.index))) best = candidate
-  }
-  if (best && best.index < 0) {
-    for (let index = 0; index < blocks.length; index += 1) {
-      const line = blocks[index].text
-      const embedded = embeddedStore(line, runtime)
-      const visible = merchantChoice(embedded || line, index, embedded ? 220 : 100, runtime)
-      if (visible?.value === best.value) return { ...best, index: visible.index }
-    }
   }
   return best
 }
@@ -1622,13 +1603,19 @@ function firstExtract(
   blocks: readonly PickupOcrBlock[],
   rules: readonly PickupFieldRule[],
 ): string {
-  for (const block of blocks) {
+  return firstFieldMatch(blocks, rules)?.value ?? ""
+}
+
+function firstFieldMatch(
+  blocks: readonly PickupOcrBlock[],
+  rules: readonly PickupFieldRule[],
+): { value: string; index: number } | undefined {
+  for (const [index, block] of blocks.entries()) {
     for (const rule of rules) {
       const value = rule.regex.extractAll(block.text, rule.groupIndex)[0]
-      if (value) return value
+      if (value) return { value, index }
     }
   }
-  return ""
 }
 
 function hasSpecStructure(text: string): boolean {
