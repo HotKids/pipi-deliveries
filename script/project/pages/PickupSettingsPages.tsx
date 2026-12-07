@@ -39,7 +39,7 @@ export function ParcelShortcutPage() {
         header={<Text>短信识别</Text>}
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            {`欢猫驿站和菜鸟驿站的取件短信会在「${PICKUP_TAB_TITLE}」生成卡片，显示取件码和地点。`}
+            {`欢猫驿站和菜鸟驿站的新取件码会自动存入「${PICKUP_TAB_TITLE}」。通知会显示取件码和地点，点按可查看卡片。`}
           </Text>
         }
       >

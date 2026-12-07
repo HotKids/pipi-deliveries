@@ -1,4 +1,5 @@
 import { Intent, Script } from "scripting";
+import type { PickupCodeRecord } from "./models";
 import { refreshIntentMessage } from "./services/refresh-result";
 import { enrichPendingCloudShipments, refreshAllShipments } from "./services/sync";
 import { backgroundHostBootstrap, backgroundRefreshOptions } from "./services/background-refresh";
@@ -246,14 +247,26 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
   return { parcel, meals: { ids: putMealObservations(scope, meal.meals, true), scope } };
 }
 
+function notifyIndependentPickup(record: PickupCodeRecord, card: NonNullable<ReturnType<typeof independentPickupContent>>) {
+  return notifyScreenPickupSaved({
+    name: record.platform ? PLATFORM_ACCOUNT_NAMES[record.platform] : card.title,
+    code: card.code, details: [record.note, card.location],
+    iconPath: parcelCardArtwork(card).mark?.path,
+    parameters: { [PARCEL_SHORTCUT_RECORD_PARAMETER]: record.id },
+  });
+}
+
 async function recognizeShortcutParcel(parameter: NonNullable<typeof Intent.shortcutParameter>, automaticRescan: boolean,
   report: (outcome: string, records?: number) => void, note: ScreenNote = {}): Promise<string> {
   const capturedAtMs = Date.now();
   if (parameter.type === "json" && !Array.isArray(parameter.value) && parameter.value?.kind === SMS_SHORTCUT_KIND) {
     const stored = saveSmsPickupFromIntent(parameter.value, capturedAtMs);
-    report(stored ? "pickup_saved" : "no_result", stored ? 1 : 0);
-    if (stored?.platform && mealCredentialScope()) await synchronizeParcelCloudRecords(4_000).catch(() => undefined);
-    return stored ? "已识别快递信息，打开派派助手查看。" : "未识别到明确的取件信息。";
+    report(stored ? "pickup_saved" : "no_result", stored?.added ? 1 : 0);
+    if (!stored) return "未识别到明确的取件信息。";
+    const card = stored.added && independentPickupContent(stored.record);
+    const message = card ? await notifyIndependentPickup(stored.record, card) : "取件码已记录。";
+    if (stored.record.platform && mealCredentialScope()) await synchronizeParcelCloudRecords(4_000).catch(() => undefined);
+    return message;
   }
   let rows: ParcelRow[] = [];
   let imageParcel: ReturnType<typeof recognizeParcelCodes> | undefined;
@@ -326,12 +339,7 @@ async function recognizeShortcutParcel(parameter: NonNullable<typeof Intent.shor
     if (record?.kind === "pickup" || record?.kind === "handoff") {
       const card = independentPickupContent(record);
       if (card?.target) {
-        const message = await notifyScreenPickupSaved({
-          name: PLATFORM_ACCOUNT_NAMES[record.platform], code: card.code,
-          details: [record.note, card.location],
-          iconPath: parcelCardArtwork(card).mark?.path,
-          parameters: { [PARCEL_SHORTCUT_RECORD_PARAMETER]: record.id },
-        });
+        const message = await notifyIndependentPickup(record, card);
         await showShortcutPickupActivities([card.target]);
         if (typeof synchronizeParcelCloudRecords === "function" && mealCredentialScope()) {
           await synchronizeParcelCloudRecords(4_000).catch(() => undefined);

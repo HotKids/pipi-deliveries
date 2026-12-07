@@ -3051,13 +3051,18 @@ export function expireDueParcelHandoffs(now = Date.now()): AppState {
 }
 
 export function saveRecognizedParcelCode(record: PickupCodeRecord, now = Date.now()): AppState {
+  return insertRecognizedParcelCode(record, now).state;
+}
+
+export function insertRecognizedParcelCode(record: PickupCodeRecord, now: number): { state: AppState; added: boolean } {
   return withSharedFileTransaction(() => {
     const previous = loadState(now);
     const saved = previous.pickupCodeRecords ?? [];
-    if (saved.some((item) => item.id === record.id)) return previous;
+    if (saved.some((item) => item.id === record.id)) return { state: previous, added: false };
     const deadline = parcelHandoffDeadline(record);
     const stored = deadline !== undefined && deadline <= now ? { ...record, expiredAtMs: deadline } : record;
-    return saveStateAndPrune(previous, now, {}, previous, [...saved, stored]).state;
+    const { state } = saveStateAndPrune(previous, now, {}, previous, [...saved, stored]);
+    return { state, added: true };
   });
 }
 

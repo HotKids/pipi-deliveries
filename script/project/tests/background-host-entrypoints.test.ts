@@ -85,6 +85,7 @@ await runShortcut({
 assert.equal(exited, SCREEN_SHORTCUT_INSTALL_URL);
 
 const smsCard = { kind: "pipi.sms.pickup", station: "菜鸟驿站", pickupCode: "1-2-3010", pickupLocation: "示例站" };
+const smsNotices: { name: string; code: string; details: string[]; parameters: Record<string, string> }[] = [];
 async function runSmsRevision(revision: number, save: () => unknown) {
   let result: unknown;
   await runShortcut({
@@ -94,6 +95,12 @@ async function runSmsRevision(revision: number, save: () => unknown) {
     },
     Script: { exit: (value: unknown) => { result = value; } },
     saveSmsPickupFromIntent: save,
+    independentPickupContent, parcelCardArtwork, PLATFORM_ACCOUNT_NAMES,
+    PARCEL_SHORTCUT_RECORD_PARAMETER: "parcelCodeRecord",
+    notifyScreenPickupSaved: async (notice: typeof smsNotices[number]) => {
+      smsNotices.push(notice);
+      return `已添加 ${notice.name} · ${notice.code}`;
+    },
     mealCredentialScope: () => undefined,
   });
   return result;
@@ -105,10 +112,19 @@ assert.notEqual(SMS_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_INSTALL_URL);
 assert.equal(updateSms, SMS_SHORTCUT_INSTALL_URL, "older SMS shortcuts open the same recipe as the SMS button in Settings");
 assert.equal(smsSaves, 0, "the update check must run before the pickup card is saved");
 for (const revision of [SMS_SHORTCUT_VERSION, SMS_SHORTCUT_VERSION + 1]) {
-  const result = await runSmsRevision(revision, () => { smsSaves++; return { platform: "cainiao" }; });
-  assert.equal(result, "已识别快递信息，打开派派助手查看。");
+  const record = { kind: "pickup", platform: "cainiao", code: smsCard.pickupCode,
+    locationName: smsCard.pickupLocation, capturedAtMs: 1, id: "sms:synthetic" };
+  const result = await runSmsRevision(revision, () => { smsSaves++; return { record, added: true }; });
+  assert.match(String(result), /已添加/);
+  const notice = smsNotices.at(-1)!;
+  assert.equal(notice.code, record.code);
+  assert.equal(notice.details.filter(Boolean).join(""), record.locationName);
+  assert.equal(notice.parameters.parcelCodeRecord, record.id);
 }
 assert.equal(smsSaves, 2, "a compatible or newer native recipe can send its pickup card");
+await runSmsRevision(SMS_SHORTCUT_VERSION, () => ({ added: false, record: { kind: "pickup", platform: "cainiao" } }));
+await runSmsRevision(SMS_SHORTCUT_VERSION, () => undefined);
+assert.equal(smsNotices.length, 2, "only newly saved cards schedule a notification");
 
 const app = executable("app_intents.tsx");
 const AppIntentProtocol = { AppIntent: 0, LiveActivityIntent: 3 };
