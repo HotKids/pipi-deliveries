@@ -11,7 +11,10 @@ def main():
     args = parser.parse_args()
     probe = Path(__file__).resolve().parent / "Pipi PDD Diagnostics"
     project = probe.parent.parent / "project"
-    destination = args.scripts_directory / probe.name
+    scripts = args.scripts_directory.resolve()
+    if any((parent / "script.json").is_file() for parent in (scripts, *scripts.parents)):
+        parser.error("Select the scripts directory outside a Scripting project.")
+    destination = scripts / probe.name
     manifest = destination / "script.json"
     if destination.is_symlink() or (manifest.exists() and json.loads(manifest.read_text()).get("name") != probe.name):
         parser.error("The destination must be the separate Pipi PDD Diagnostics project.")

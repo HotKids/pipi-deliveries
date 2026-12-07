@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,6 +8,9 @@ import { fileURLToPath } from "node:url";
 const project = fileURLToPath(new URL("../", import.meta.url));
 const probes = resolve(project, "../probes");
 const source = (path: string) => readFileSync(path, "utf8");
+const scratch = execFileSync("python3", [join(project, "tools/package-files.py"), "--temp-root"],
+  { encoding: "utf8" }).trim();
+mkdirSync(scratch, { recursive: true });
 
 test("the distributable app has ordinary PDD sync and no interactive order inspection entry", () => {
   const files = execFileSync("python3", [join(project, "tools/package-files.py")], { encoding: "utf8" }).trim().split("\n");
@@ -22,7 +24,7 @@ test("the distributable app has ordinary PDD sync and no interactive order inspe
 });
 
 test("the independently prepared PDD project reads its own orders without importing them into the delivery app", () => {
-  const scripts = mkdtempSync(join(tmpdir(), "pipi-pdd-probe-"));
+  const scripts = mkdtempSync(join(scratch, "pipi-pdd-probe-"));
   try {
     const formal = join(scripts, "Pipi Deliveries");
     mkdirSync(formal);
@@ -47,6 +49,26 @@ test("the independently prepared PDD project reads its own orders without import
     prepare();
     assert.equal(source(join(debug, "script.json")), localManifest);
     assert.equal(source(join(formal, "index.tsx")), "existing formal script");
+  } finally {
+    rmSync(scripts, { recursive: true, force: true });
+  }
+});
+
+test("diagnostic preparation refuses a Scripting project or its subdirectory as the scripts directory", () => {
+  const scripts = mkdtempSync(join(scratch, "pipi-project-selection-"));
+  try {
+    const formal = join(scripts, "Pipi Deliveries");
+    const subdirectory = join(formal, "services");
+    mkdirSync(subdirectory, { recursive: true });
+    const manifest = source(join(project, "script.json"));
+    writeFileSync(join(formal, "script.json"), manifest);
+    for (const directory of [formal, subdirectory]) {
+      assert.throws(() => execFileSync("python3", [join(probes, "prepare-pdd-diagnostics.py"), directory], {
+        stdio: "pipe",
+      }), /scripts directory outside a Scripting project/);
+      assert.ok(!existsSync(join(directory, "Pipi PDD Diagnostics")));
+    }
+    assert.equal(source(join(formal, "script.json")), manifest);
   } finally {
     rmSync(scripts, { recursive: true, force: true });
   }
