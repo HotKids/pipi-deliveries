@@ -473,6 +473,7 @@ const capturePddOrders = (accountId: string) => `(() => {
   let bytes = 0;
   let responseCount = 0, rounds = 0, idle = 0, previousCount = 0, nextAdvance = 0, orderListRead = false;
   let pendingReads = 0, sawOrderControl = false;
+  let observedOrdersDocument = false;
   let failureCode = 'pdd_no_order_response', httpStatus;
   let anti = '', probe = 'idle', active = true;
   const openedTabs = new Set();
@@ -727,7 +728,9 @@ const capturePddOrders = (accountId: string) => `(() => {
       else if (!sawOrderControl) detail = 'pdd_order_no_controls';
     }
     const status = pendingReads ? undefined : httpStatus;
-    const confirmedEmpty = loadedEmptyPanel && settled && failureCode === 'pdd_no_order_response';
+    // The first paint can show an empty panel before the list starts loading.
+    const confirmedEmpty = observedOrdersDocument && loadedEmptyPanel && settled && failureCode === 'pdd_no_order_response';
+    if (onOrdersPage && document.readyState !== 'loading') observedOrdersDocument = true;
     if (orderListRead || output.length || confirmedEmpty) {
       return { state: settled ? 'complete' : 'pending', orders: output, orderListRead: orderListRead || confirmedEmpty,
         failureCode: detail, httpStatus: status };
@@ -976,8 +979,8 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
   assertCurrent(platform, session, signal);
   const pddOrders = platform === "pinduoduo" && url === PDD_ORDERS;
   const pageDeadline = pddOrders ? deadline : Math.min(deadline, Date.now() + 12_000);
-  let jdNativeLoad: NonNullable<DiagnosticDetails["jdNativeLoad"]> = "pending";
-  const loadRejected = () => jdNativeLoad === "returned_false" || jdNativeLoad === "rejected";
+  let nativeLoad: NonNullable<DiagnosticDetails["jdNativeLoad"]> = "pending";
+  const loadRejected = () => nativeLoad === "returned_false" || nativeLoad === "rejected";
   let committedDocument = false;
   if (platform === "jingdong") {
     // The same browser can still display the previous order page until navigation commits.
@@ -987,18 +990,22 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
     script = "if (window.__pipiDeliveriesPreviousJDPage === true) return {state:'pending',stage:'jd_sync_document'};\n" + script;
     reportStage?.("jd_sync_document");
   }
-  const load = pddOrders ? Promise.resolve().then(() => web.loadURL(url)).catch(() => {
-    throw new PddOrderReadError("pdd_order_navigation");
-  }) : web.loadURL(url);
-  if (platform === "jingdong") {
-    // Like Pipi's JD probe, accept the matching document as soon as it renders.
-    void load.then((loaded) => { jdNativeLoad = loaded ? "returned_true" : "returned_false"; },
-      () => { jdNativeLoad = "rejected"; });
-  } else if (!await waitForRefresh(load, pageDeadline, signal)) {
-    throw pddOrders ? new PddOrderReadError("pdd_order_navigation") : new PlatformWireError("unavailable");
+  if (platform === "jingdong" || pddOrders) {
+    // A provider can commit the order page while the original native navigation is cancelled.
+    void (async () => {
+      try {
+        nativeLoad = await web.loadURL(url) ? "returned_true" : "returned_false";
+      } catch {
+        nativeLoad = "rejected";
+      }
+    })();
+  } else if (!await waitForRefresh(web.loadURL(url), pageDeadline, signal)) {
+    throw new PlatformWireError("unavailable");
   }
   let partial: unknown;
   let lastPddProgress: Record<string, unknown> | undefined;
+  const pddFailure = () => lastPddProgress ? pddOrderResponseError(lastPddProgress)
+    : new PddOrderReadError(loadRejected() ? "pdd_order_navigation" : "pdd_capture_unavailable");
   while (Date.now() < pageDeadline) {
     assertCurrent(platform, session, signal);
     let value: unknown;
@@ -1007,11 +1014,11 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
     } catch (error) {
       assertCurrent(platform, session, signal);
       if (platform === "jingdong") {
-        reportStage?.(loadRejected() && !committedDocument ? "jd_sync_load_failed" : "jd_sync_script", { jdNativeLoad });
+        reportStage?.(loadRejected() && !committedDocument ? "jd_sync_load_failed" : "jd_sync_script", { jdNativeLoad: nativeLoad });
       }
       if (error instanceof OperationTimeoutError) {
         if (partial !== undefined) return partial;
-        if (lastPddProgress) throw pddOrderResponseError(lastPddProgress);
+        if (pddOrders && (lastPddProgress || loadRejected())) throw pddFailure();
         throw error;
       }
       value = null;
@@ -1024,7 +1031,7 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
       }
       const { state, stage, scheme, hostname } = page;
       if (state === "expired") {
-        if (platform === "jingdong") reportStage?.("jd_sync_session", { jdNativeLoad, jdPage: jdDiagnosticPage(scheme, hostname) });
+        if (platform === "jingdong") reportStage?.("jd_sync_session", { jdNativeLoad: nativeLoad, jdPage: jdDiagnosticPage(scheme, hostname) });
         await expirePlatformLogin(platform, session.generation);
         throw new PlatformWireError("expired");
       }
@@ -1041,12 +1048,12 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
         partial = value;
       }
       if (stage === "jd_sync_document") {
-        reportStage?.(loadRejected() ? "jd_sync_load_failed" : stage, { jdNativeLoad });
+        reportStage?.(loadRejected() ? "jd_sync_load_failed" : stage, { jdNativeLoad: nativeLoad });
       } else if (stage === "jd_sync_viewport" || stage === "jd_sync_orders" || stage === "jd_sync_order_navigation" ||
         stage === "jd_sync_order_entry" || stage === "jd_sync_order_cards" || stage === "jd_sync_unexpected_page") {
         committedDocument = true;
         reportStage?.(stage, {
-          jdNativeLoad,
+          jdNativeLoad: nativeLoad,
           ...(stage === "jd_sync_unexpected_page" ? { jdPage: jdDiagnosticPage(scheme, hostname) } : undefined),
         });
       }
@@ -1058,10 +1065,10 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
     return partial;
   }
   if (platform === "jingdong") {
-    if (loadRejected() && !committedDocument) reportStage?.("jd_sync_load_failed", { jdNativeLoad });
+    if (loadRejected() && !committedDocument) reportStage?.("jd_sync_load_failed", { jdNativeLoad: nativeLoad });
     throw new OperationTimeoutError();
   }
-  if (pddOrders) throw pddOrderResponseError(lastPddProgress ?? {});
+  if (pddOrders) throw pddFailure();
   throw new PlatformWireError("unavailable");
 }
 

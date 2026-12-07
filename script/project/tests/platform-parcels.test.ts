@@ -1865,6 +1865,7 @@ test("PDD only confirms a successful order list and distinguishes the other manu
   const orderEndpoint = "https://mobile.yangkeduo.com/proxy/api/api/aristotle/order_list_v4";
   const trackEndpoint = new URL("/proxy/api/api/express/shipping/track", orderEndpoint).href;
   type Fixture = { body: string; code?: string; status?: number; finalUrl?: string; requestUrl?: string; load?: boolean;
+    nativeCompletion?: "false" | "rejected" | "pending";
     transport?: "xhr" | "rejected" | "unreadable"; matched?: boolean; noHost?: boolean; bridged?: unknown; verification?: boolean;
     delay?: "start" | "response" | "body" | "control"; stalled?: boolean; noControls?: boolean; otherPage?: boolean;
     emptyPanel?: "standard" | "compact" | "hidden"; panelAtPoll?: number; orderTab?: string };
@@ -1939,6 +1940,9 @@ test("PDD only confirms a successful order list and distinguishes the other manu
       };
       if (fixture.delay !== "control") void waitAt("start").then(sendOrderRequest);
       await new Promise<void>(resolve => setImmediate(resolve));
+      if (fixture.nativeCompletion === "false") return false;
+      if (fixture.nativeCompletion === "rejected") throw new Error("native navigation replaced");
+      if (fixture.nativeCompletion === "pending") return new Promise<boolean>(() => {});
       return true;
     }
     async evaluateJavaScript(script: string) {
@@ -1955,6 +1959,11 @@ test("PDD only confirms a successful order list and distinguishes the other manu
   registerProjectionViewportHost({ mount: async () => !fixture.noHost, unmount: () => {} });
   try {
     for (fixture of [
+      { body: JSON.stringify({ orders: [track] }), matched: true, nativeCompletion: "false" },
+      { body: JSON.stringify({ orders: [track] }), matched: true, nativeCompletion: "rejected" },
+      { body: JSON.stringify({ orders: [track] }), matched: true, nativeCompletion: "pending" },
+      { body: "{}", verification: true, nativeCompletion: "false" },
+      { body: "{}", nativeCompletion: "false", delay: "start", stalled: true, code: "pdd_no_order_response" },
       { body: "{}", emptyPanel: "standard", panelAtPoll: 11, noControls: true, delay: "start", stalled: true },
       { body: "{}", emptyPanel: "compact", orderTab: "3", delay: "start", stalled: true },
       { body: "{}", emptyPanel: "hidden", delay: "start", stalled: true, code: "pdd_no_order_response" },
