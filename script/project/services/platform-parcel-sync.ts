@@ -729,6 +729,7 @@ async function syncPlatform(
       const captured = await fetchPddOrders(session, inspection);
       const observedAt = Date.now();
       const orders = captured.filter((parcel) => recentPddDiscovery(parcel, observedAt));
+      inspection?.onOrderCounts?.(captured.length, orders.length);
       added = await importPddParcels(session, orders, publish);
       persist({ parcels: orders }, readAppStateSnapshot().state);
       if (!notePlatformSync(platform, session.generation, Date.now(), { discovery: true })) {

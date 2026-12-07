@@ -1660,6 +1660,8 @@ test("PDD order capture follows later pages and reads the account tracking list 
   const trackboxBill = "YT000000008127";
   const trackBill = "YT000000008128";
   let nextPage = false;
+  let leftOrders = false;
+  let paginationLabel = "加载更多";
   let trackbox = 0;
   Object.assign(globalThis, { WebViewController: class {
     injected = "";
@@ -1672,8 +1674,20 @@ test("PDD order capture follows later pages and reads the account tracking list 
         XMLHttpRequest: class { open() {} send() {} },
         document: {
           readyState: "complete", body: { innerText: "", scrollHeight: 500 },
-          querySelectorAll: (selector: string) => selector === "*" || nextPage ? [] : [{
-            innerText: "加载更多",
+          querySelectorAll: (selector: string) => selector === "*" || nextPage || leftOrders ? [] : [{
+            innerText: "查看更多",
+            contains: () => false,
+            closest: () => null,
+            click() { leftOrders = true; context.location = new URL("/fixture-promotion", address); },
+          }, {
+            innerText: "查看全部",
+            contains: () => false,
+            closest: (selector: string) => selector === "a[href]"
+              ? { getAttribute: () => "/fixture-video", target: "" } : {},
+            click() { leftOrders = true; context.location = new URL("/fixture-video", address); },
+          }, {
+            innerText: paginationLabel,
+            closest: (selector: string) => selector === ".orders-content" || selector === ".orders-content > .loading-text" ? {} : null,
             click() {
               nextPage = true;
               void (context.fetch as (url: string) => Promise<unknown>)(orderEndpoint);
@@ -1713,17 +1727,20 @@ test("PDD order capture follows later pages and reads the account tracking list 
   registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
   try {
     const result = await fetchPddOrders(session);
+    assert.equal(leftOrders, false, "the unrelated more link must not take the sync out of the order list");
     assert.equal(nextPage, true);
     assert.equal(trackbox, 1);
     assert.deepEqual(new Set(result.map(({ waybill }) => waybill)), new Set([waybill, extraBill, trackboxBill, trackBill]));
     nextPage = false;
+    paginationLabel = "查看更多";
     const clicked: string[] = [];
     const inspected = await fetchPddOrders(session, {
       viewport: { mount: async () => true, unmount: () => {} },
       signal: new AbortController().signal,
       onControl: label => clicked.push(label),
     });
-    assert.deepEqual(clicked, ["加载更多"]);
+    assert.deepEqual(clicked, ["查看更多"]);
+    assert.equal(leftOrders, false);
     assert.deepEqual(inspected, result);
     assert.ok(result.every((parcel) => recentPddDiscovery(parcel, clock)));
     assert.equal(recentPddDiscovery({ source: "pinduoduo", waybill }, clock), false);
@@ -1754,6 +1771,7 @@ test("a PDD diagnostic retry opens its own visible order sync after a running or
   const hiddenReady = Promise.withResolvers<void>();
   const finishHidden = Promise.withResolvers<void>();
   const hidden: WebViewController[] = [], visible: WebViewController[] = [], disposed: WebViewController[] = [];
+  const orderCounts: number[][] = [];
   let hiddenReleases = 0, visibleReleases = 0;
   Object.assign(globalThis, { WebViewController: class {
     async setCookie() { return true; }
@@ -1780,11 +1798,13 @@ test("a PDD diagnostic retry opens its own visible order sync after a running or
     const diagnostic = refreshPlatformParcels(() => {}, "manual", "pinduoduo", undefined, {
       signal: new AbortController().signal,
       viewport: { mount: async web => { visible.push(web); return true; }, unmount: () => { visibleReleases++; } },
+      onOrderCounts: (read, recent) => orderCounts.push([read, recent]),
     });
     finishHidden.resolve();
     const [previous, result] = await Promise.all([ordinary, diagnostic]);
     assert.equal(previous.pddOrdersEmpty, true);
     assert.equal(visible.length, 1);
+    assert.deepEqual(orderCounts, [[1, 1]]);
     assert.equal(result.failed, 0);
     assert.equal(loadState(NOW).shipments.find(row => row.identity.sourceId === waybill)?.platformFields?.title?.text, "Visible order");
     assert.deepEqual(disposed, [hidden[0], visible[0]]);

@@ -27,6 +27,7 @@ function pageLabel(raw: string | null): string | undefined {
 export function PddOrderSyncPage({ onStateChange }: { onStateChange: (state: AppState) => void }) {
   const [view, setView] = useState<ProjectionViewportView | null>(null);
   const [steps, setSteps] = useState<string[]>([]);
+  const [orderCounts, setOrderCounts] = useState("");
   const [result, setResult] = useState("");
   const run = useRef<AbortController | null>(null);
 
@@ -35,6 +36,7 @@ export function PddOrderSyncPage({ onStateChange }: { onStateChange: (state: App
     const abort = new AbortController();
     run.current = abort;
     setSteps([]);
+    setOrderCounts("");
     setView(null);
     setResult("");
     function note(label: string) {
@@ -57,6 +59,9 @@ export function PddOrderSyncPage({ onStateChange }: { onStateChange: (state: App
         unmount: host.unmount,
       },
       onControl: label => note("点击" + label),
+      onOrderCounts: (read, recent) => {
+        if (!abort.signal.aborted) setOrderCounts(`读到 ${read} 个运单 · 近 14 天 ${recent} 个`);
+      },
     }).then(outcome => {
       if (!abort.signal.aborted) setResult(platformRefreshMessage(outcome));
     }, () => {
@@ -70,6 +75,7 @@ export function PddOrderSyncPage({ onStateChange }: { onStateChange: (state: App
       onAppear={start} onDisappear={() => { run.current?.abort(); run.current = null; }}>
       {steps.length ? <Text font="footnote" foregroundStyle="secondaryLabel"
         padding={{ horizontal: 16 }}>{steps.join(" → ")}</Text> : null}
+      {orderCounts ? <Text font="footnote" foregroundStyle="secondaryLabel">{orderCounts}</Text> : null}
       {view ? <WebView key={view.id} controller={view.controller}
         frame={{ maxWidth: "infinity", maxHeight: "infinity" }} onAppear={view.appeared} />
         : result ? <Text>{result}</Text> : <ProgressView />}
