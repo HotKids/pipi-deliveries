@@ -131,6 +131,14 @@ await import("./state-storage-mock");
 await runSmsRevision(SMS_SHORTCUT_VERSION, saveSmsPickupFromIntent, { ...smsCard, pickupLocation: "样例纸鸢园3号柜" });
 await runSmsRevision(SMS_SHORTCUT_VERSION, saveSmsPickupFromIntent, { ...smsCard, station: "欢猫驿站", pickupLocation: "样例纸鸢园快递驿站" });
 assert.equal(smsNotices.length, 3, "one physical pickup across two SMS templates produces a single notification");
+const unsignedSms = { ...smsCard, station: "", pickupCode: "A-007", pickupLocation: "样例北门服务台" };
+await runSmsRevision(SMS_SHORTCUT_VERSION, saveSmsPickupFromIntent, unsignedSms);
+const unsignedNotice = smsNotices.at(-1)!;
+assert.equal(unsignedNotice.name, "取件码");
+assert.equal(unsignedNotice.code, unsignedSms.pickupCode);
+assert.equal(unsignedNotice.details.filter(Boolean).join(""), unsignedSms.pickupLocation);
+await runSmsRevision(SMS_SHORTCUT_VERSION, saveSmsPickupFromIntent, { ...unsignedSms, station: "样例便利" });
+assert.equal(smsNotices.length, 4, "a later signature for the same code and location does not notify twice");
 
 const app = executable("app_intents.tsx");
 const AppIntentProtocol = { AppIntent: 0, LiveActivityIntent: 3 };

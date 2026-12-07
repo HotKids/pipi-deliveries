@@ -11,7 +11,7 @@ import { beginDiagnosticOperation, diagnosticErrorDetails, flushDiagnostics, wri
 import { detectManualCarrier } from "./manual-query";
 import { shipmentNotificationPresentation } from "./notification-events";
 import { scheduleShipmentNotification } from "./notifications";
-import { normalizeRecognizedPickupCode, type ParcelLookup } from "./parcel-code-ocr";
+import { normalizeRecognizedPickupCode, pickupPlatformFromText, type ParcelLookup } from "./parcel-code-ocr";
 import { independentPickupContent, parcelActivityContent, type ParcelActivityTarget } from "./parcel-pickup";
 import { parcelCardArtwork } from "./parcel-card-appearance";
 import { isParcelWaybill } from "./parcel-waybill-ocr";
@@ -31,17 +31,19 @@ export const MEAL_SHORTCUT_RECORD_PARAMETER = "mealPickupRecord";
 export function saveSmsPickupFromIntent(value: Record<string, unknown>, capturedAtMs: number):
   { added: true; record: StandaloneParcelPickup } | { added: false; record?: StandaloneParcelPickup } | undefined {
   const { kind, station, pickupCode, pickupLocation } = value;
-  if (kind !== SMS_SHORTCUT_KIND || (station !== "欢猫驿站" && station !== "菜鸟驿站") ||
+  if (kind !== SMS_SHORTCUT_KIND ||
       typeof pickupCode !== "string" || pickupCode.trim() !== pickupCode ||
       !normalizeRecognizedPickupCode(foldPickupCodeWidth(pickupCode).replace(/[—_]/g, "-")) ||
       typeof pickupLocation !== "string") return;
   const locationName = pickupLocation.trim();
   if (!locationName || locationName.length > 512 || /[\u0000-\u001f\u007f]/.test(locationName + pickupCode)) return;
+  const sender = typeof station === "string" && !/[\u0000-\u001f\u007f]/.test(station) ? station.trim() : "";
+  const platform = pickupPlatformFromText([sender]);
   const receiptDay = smsReceiptDay(capturedAtMs);
-  const id = "sms:" + privateHash(JSON.stringify([receiptDay, station, pickupCode, locationName]));
+  const id = "sms:" + privateHash(JSON.stringify([receiptDay, sender, pickupCode, locationName]));
   const record: StandaloneParcelPickup = {
     kind: "pickup", id, code: pickupCode, locationName, capturedAtMs,
-    ...(station === "菜鸟驿站" ? { platform: "cainiao" } : { smsStationName: station }),
+    ...(platform ? { platform } : sender ? { smsStationName: sender } : {}),
   };
   const { record: saved, added } = insertRecognizedParcelCode(record, capturedAtMs);
   if (saved?.kind === "pickup") return { record: saved, added };

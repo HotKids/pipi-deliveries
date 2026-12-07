@@ -47,8 +47,8 @@ export function ParcelShortcutPage() {
           <Text>添加 Pipi SMS 快捷指令</Text>
         </Link>
         <VStack alignment="leading" spacing={8}>
-          <Text font="subheadline" lineSpacing={3}>在「快捷指令」中新建「信息」自动化，设置触发条件并选择「立即运行」。</Text>
-          <Text font="subheadline" lineSpacing={3}>添加「运行快捷指令」，选择 Pipi SMS。输入设为「快捷指令输入」的「内容」。</Text>
+          <Text font="subheadline" lineSpacing={3}>添加 Pipi SMS 后，启用指令顶部的「收到信息」自动化。</Text>
+          <Text font="subheadline" lineSpacing={3}>如未显示触发条件，新建「信息」自动化，设为包含「取件」时立即运行。添加「运行快捷指令」操作，选择 Pipi SMS，传入信息的「内容」。</Text>
         </VStack>
       </Section>
     </List>

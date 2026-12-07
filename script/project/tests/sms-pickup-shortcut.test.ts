@@ -8,7 +8,6 @@ import { completeCurrentParcelCard, loadState } from "../services/storage";
 const sample = { kind: "pipi.sms.pickup", station: "欢猫驿站", pickupCode: "062035", pickupLocation: "样例站A02柜" };
 const huanmao = saveSmsPickupFromIntent(sample, NOW)!;
 const cainiao = saveSmsPickupFromIntent({ ...sample, station: "菜鸟驿站", pickupCode: "4-5-0612", pickupLocation: "样例乙店" }, NOW)!;
-assert.equal(saveSmsPickupFromIntent({ ...sample, station: "其他" }, NOW), undefined);
 assert.equal(saveSmsPickupFromIntent({ ...sample, pickupCode: "" }, NOW), undefined);
 assert.equal(saveSmsPickupFromIntent({ ...sample, kind: "unrelated" }, NOW), undefined);
 const snapshot = loadState(NOW);
@@ -35,6 +34,18 @@ const replay = saveSmsPickupFromIntent(sample, NOW + 3000);
 assert.equal(replay?.added, false);
 assert.equal(replay?.record.completedAtMs, NOW + 2000);
 assert.equal(loadState(NOW + 3000).pickupCodeRecords?.length, 2);
+
+for (const [station, title] of [["样例便利", "样例便利"], ["", "取件码"], [undefined, "取件码"]] as const) {
+  memory.clear();
+  const payload = { ...sample, station, pickupLocation: "样例北门服务台" };
+  assert.equal(saveSmsPickupFromIntent(payload, NOW)?.added, true);
+  const state = loadState(NOW);
+  const [card] = activePickupCards(state.shipments, state.pickupCodeRecords);
+  assert.equal(card?.title, title);
+  assert.equal(card?.location, payload.pickupLocation);
+  assert.equal(parcelCardArtwork(card!).sticker?.name, "pipi.png");
+  assert.equal(saveSmsPickupFromIntent({ ...payload, station: "另一个签名" }, NOW + 1000)?.added, false);
+}
 
 const oneDay = 86_400_000;
 memory.clear();

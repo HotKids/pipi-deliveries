@@ -6,6 +6,7 @@ import { parcelArtworkCarrierUnmatched } from "./carrier-gate";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { normalizeWaybill, shipmentPresentationStatus, waybillSuffix } from "./status";
 import { cleanString } from "./value-guards";
+import { isSmsPickup } from "./sms-pickup-identity";
 import { formatListTime } from "./time-presentation";
 import { parcelHandoffDeadline } from "./parcel-handoff-expiry";
 import type { PickupVisualStyle } from "./meal/pickup-artwork";
@@ -229,7 +230,8 @@ export function independentPickupContent(record: PickupCodeRecord): ParcelActivi
   const code = cleanString(record.code);
   const waybill = normalizeWaybill(record.waybill || "");
   const carrierIcon = capturedCarrierIcon(record.carrierCode, waybill);
-  const smsStation = !record.platform && !waybill && record.smsStationName === "欢猫驿站" ? record.smsStationName : "";
+  const smsStation = !record.platform && !waybill
+    ? cleanString(record.smsStationName) || (isSmsPickup(record) ? "取件码" : "") : "";
   if (!(record.platform ? Object.hasOwn(PLATFORM_ACCOUNT_NAMES, record.platform) : waybill || smsStation)) return null;
   if (record.kind !== "pickup" || !code || /[\u0000-\u001f\u007f]/.test(code) ||
     !Number.isSafeInteger(record.capturedAtMs) || record.capturedAtMs <= 0) return null;

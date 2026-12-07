@@ -18,6 +18,12 @@ const STATION_ROW = new RegExp("^" + PLACE_CHARS + "{1,20}?驿站(?:\\s*" + PLAC
 const STORE_ROW = new RegExp("^" + PLACE_CHARS + "{2,30}(?:店|驿站|站点|快递柜)$");
 const PICKUP_BRANDS: Record<PickupPlatform, string> = { cainiao: "菜鸟驿站", pinduoduo: "多多驿站", fengchao: "丰巢" };
 
+export function pickupPlatformFromText(lines: readonly string[]): PickupPlatform | undefined {
+  const brands = (Object.keys(PICKUP_BRANDS) as PickupPlatform[])
+    .filter(platform => lines.some(line => line.includes(PICKUP_BRANDS[platform])));
+  return brands.length === 1 ? brands[0] : undefined;
+}
+
 export function normalizeRecognizedPickupCode(value: string): string {
   const code = value.replace(/\s+/g, "").toUpperCase();
   return CODE_PATTERN.test(code) ? code : "";
@@ -164,9 +170,7 @@ export function recognizeParcelCodes(rows: readonly ParcelRow[], capturedAtMs: n
   const stations = new Set(lines.map((line) => line.trim().replace(/\s+/g, " ")).filter((line) => STATION_ROW.test(line)));
   let locationName = stations.size === 1 ? [...stations][0] : undefined;
   let code = codes.size === 1 ? [...codes][0] : "";
-  const brands = (Object.keys(PICKUP_BRANDS) as PickupPlatform[])
-    .filter((platform) => lines.some((line) => line.includes(PICKUP_BRANDS[platform])));
-  const platform = brands.length === 1 ? brands[0] : undefined;
+  const platform = pickupPlatformFromText(lines);
   if (waybill) {
     if (!codes.size && carrierRow >= 0) {
       const codeRow = closestAbove(rows, carrierRow);
