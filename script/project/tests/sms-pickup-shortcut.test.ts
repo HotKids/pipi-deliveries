@@ -20,7 +20,10 @@ assert.deepEqual(choices.map(card => [card.title, card.code, card.location]),
 assert.equal(huanmao.record.platform, undefined);
 assert.equal(cainiao.record.platform, "cainiao");
 assert.ok(huanmao.added && cainiao.added);
-assert.deepEqual(parcelCardArtwork(choices[0]!), {});
+assert.deepEqual(parcelCardArtwork(choices[0]!), {
+  sticker: { path: "parcel-activity/pipi.png", name: "pipi.png" },
+});
+assert.equal(parcelCardArtwork(choices[1]!).sticker?.name, "cainiao.png");
 assert.deepEqual(saveSmsPickupFromIntent(sample, NOW), { record: huanmao.record, added: false });
 assert.deepEqual(saveSmsPickupFromIntent(sample, NOW + 1000), { record: huanmao.record, added: false });
 assert.equal(loadState(NOW + 1000).revision, snapshot.revision);

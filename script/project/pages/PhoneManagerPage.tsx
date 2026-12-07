@@ -51,7 +51,6 @@ import { activeWatchScope } from "../services/international-records";
 
 const ACCOUNT_ICON_SIZE = 32;
 const XIAOMI_BRAND_ORANGE = "#FF6900";
-const SENDER_SYNCING = "寄件同步中";
 
 /** Whether a saved Access Key lets the existing cloud record pulls run (meal codes or international parcels). */
 function cloudRecordsAvailable(): boolean {
@@ -85,7 +84,6 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
   const [visible, setVisible] = useState(false);
   const [platformAccounts, setPlatformAccounts] = useState<Partial<Record<ExpressPlatform, AccountStatus>>>({});
   const [syncingPlatforms, setSyncingPlatforms] = useState<readonly ExpressPlatform[]>([]);
-  const [sendingPlatforms, setSendingPlatforms] = useState<readonly ExpressPlatform[]>([]);
   const [cloudSyncAvailable, setCloudSyncAvailable] = useState(false);
   const [stationIdentity, setStationIdentity] = useState(readStationIdentitySettings);
   const mountedRef = useRef(true);
@@ -258,19 +256,13 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
     try {
       const result = await props.onPlatformRefresh(platform, (source, running, stage) => {
         if (!mountedRef.current) return;
-        // A Cainiao round that committed its recipients shows its icon and new time while sender appointments load.
-        const sending = running && stage === "sender";
-        setSyncingPlatforms(current => running && !sending ? [...current, source] : current.filter(item => item !== source));
-        setSendingPlatforms(current => sending ? [...current, source] : current.filter(item => item !== source));
+        setSyncingPlatforms(current => running && stage !== "sender" ? [...current, source] : current.filter(item => item !== source));
       });
       if (mountedRef.current) setNotice(result);
     } catch {
       if (mountedRef.current) setNotice(EXPRESS_TOAST_COPY.refreshFailed);
     } finally {
-      if (mountedRef.current) {
-        setSyncingPlatforms([]);
-        setSendingPlatforms([]);
-      }
+      if (mountedRef.current) setSyncingPlatforms([]);
     }
   }
 
@@ -470,7 +462,6 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
               subtitle={account ? platformAccountSubtitle(account) : ""}
               state={account?.state}
               syncing={syncingPlatforms.includes(platform)}
-              sending={sendingPlatforms.includes(platform)}
               disabled={busy}
               onTap={() => void managePlatform(platform)}
             />
@@ -511,13 +502,12 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
   );
 }
 
-function PlatformAccountRow({ platform, title, subtitle, state, syncing, sending, disabled, onTap }: {
+function PlatformAccountRow({ platform, title, subtitle, state, syncing, disabled, onTap }: {
   platform: ExpressPlatform | "samsung";
   title: string;
   subtitle: string;
   state?: AccountStatus["state"];
   syncing?: boolean;
-  sending?: boolean;
   disabled: boolean;
   onTap: () => void;
 }) {
@@ -546,7 +536,7 @@ function PlatformAccountRow({ platform, title, subtitle, state, syncing, sending
         </VStack>
         <Spacer />
         <Text font="footnote" foregroundStyle="secondaryLabel" fixedSize={{ horizontal: true, vertical: false }}>
-          {sending ? SENDER_SYNCING : copy.status}
+          {copy.status}
         </Text>
         <Image systemName="chevron.right" font={12} foregroundStyle="tertiaryLabel" />
       </HStack>

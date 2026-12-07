@@ -36,7 +36,7 @@ function mealWatchAsset(asset?: string) {
 }
 
 export function parcelCardArtwork(card: Pick<ParcelActivityContent,
-  "kind" | "mealStyle" | "mealBrandId" | "artworkChoice" | "platform" | "carrierIcon">) {
+  "kind" | "mealStyle" | "mealBrandId" | "artworkChoice" | "platform" | "carrierIcon"> & { code?: string }) {
   if (card.kind === "meal") return {
     meal: mealAsset(card.mealStyle?.artworkAsset),
     mealWatch: mealWatchAsset(card.mealStyle?.artworkAsset),
@@ -54,7 +54,10 @@ export function parcelCardArtwork(card: Pick<ParcelActivityContent,
       accent: carrierArtworkAccent(markIcon),
     };
   }
-  if (!platform) return {};
+  if (!platform) {
+    if (!card.code || card.kind === "handoff") return {};
+    return { sticker: { path: "parcel-activity/pipi.png", name: "pipi.png" } };
+  }
   const mark = { path: `parcel-activity/island-platform-${platform}.png`, name: `island-platform-${platform}.png` };
   if (card.kind === "handoff" && platform !== "fengchao") {
     return {
@@ -124,11 +127,11 @@ export function pickupCardPalette(card: ParcelActivityContent) {
   }
   const accent = parcelCardArtwork(card).accent;
   const base = parcelCardPalette(accent);
-  const brandCapsule = accent ? expressBrandCapsule(Number.parseInt(accent.slice(1), 16)) : undefined;
+  const brandCapsule: ColorStringHex = accent ? expressBrandCapsule(Number.parseInt(accent.slice(1), 16)) : "#000000";
   return {
     ...base,
-    ...(brandCapsule ? { brandCapsule } : {}),
-    capsuleForeground: "white" as const,
+    brandCapsule,
+    capsuleForeground: "#FFFFFF" as ColorStringHex,
   };
 }
 
@@ -139,22 +142,17 @@ export function pickupCardAppearance(palette: ReturnType<typeof pickupCardPalett
   const light = style === "white";
   const background = light ? WHITE : 0;
   const ink = light ? "#111111" : "#ffffff";
-  const brandCode = palette.code === "white" ? WHITE : Number.parseInt(palette.code.slice(1), 16);
-  const brandCapsule = "brandCapsule" in palette ? palette.brandCapsule : undefined;
-  const surfaceCapsule = brandCapsule ? resolveCardCapsule(brandCapsule, 0xff000000 + background) : undefined;
+  const brandCode = Number.parseInt(palette.code.slice(1), 16);
+  const surfaceCapsule = resolveCardCapsule(palette.brandCapsule, 0xff000000 + background);
+  const lightNeutral = light && surfaceCapsule === NEUTRAL_CAPSULE;
   return {
     ...palette,
     ...(light ? { titleColor: ink, locationColor: "#57575b", dotColor: "rgba(17,17,17,0.18)" } as const
       : PICKUP_CARD_FOREGROUND),
     background: asColor(background),
     code: light ? (contrast(brandCode, background) >= 3 ? palette.code : ink) : palette.code,
-    ...(surfaceCapsule !== undefined
-      ? (light && surfaceCapsule === NEUTRAL_CAPSULE
-        ? { capsule: "rgba(0,0,0,0.10)", capsuleForeground: ink } as const
-        : { capsule: surfaceCapsule, capsuleForeground: palette.capsuleForeground })
-      : light && palette.capsule === NEUTRAL_CAPSULE
-        ? { capsule: "rgba(0,0,0,0.10)", capsuleForeground: ink } as const
-        : {}),
+    capsule: lightNeutral ? "rgba(0,0,0,0.10)" as const : surfaceCapsule,
+    capsuleForeground: lightNeutral ? ink : palette.capsuleForeground,
   };
 }
 
@@ -243,7 +241,7 @@ export function liftCodeColorForContrast(brand: number, surface: number, minCont
 }
 
 export function parcelCardPalette(accent?: string) {
-  if (!accent) return { gradient: [asColor(LEFT), asColor(RIGHT)], code: "white",
+  if (!accent) return { gradient: [asColor(LEFT), asColor(RIGHT)], code: "#FFFFFF",
     capsule: NEUTRAL_CAPSULE } as const;
   const brand = Number.parseInt(accent.slice(1), 16);
   const right = blendStatusColor(RIGHT, brand, OVERLAY);

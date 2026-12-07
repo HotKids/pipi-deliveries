@@ -81,7 +81,7 @@ assert.deepEqual(parcelPickupSubtitle(previewAddress), { text: "旺旺多多驿�
 assert.deepEqual(parcelPickupSubtitle(previewAddress, previewAddress.address, true), { text: "示例路 8 号", symbol: "mappin.circle.fill" });
 assert.deepEqual(parcelPickupSubtitle({ ...PARCEL_ACTIVITY_PREVIEW, location: "" }), { text: "请及时取件", symbol: "doc.text.fill" });
 assert.deepEqual(parcelCardPalette(), {
-  gradient: ["#22262d", "#38232d"], code: "white", capsule: "rgba(255,255,255,0.16)",
+  gradient: ["#22262d", "#38232d"], code: "#FFFFFF", capsule: "rgba(255,255,255,0.16)",
 });
 assert.deepEqual(parcelCardPalette("#1e88e5"), {
   gradient: ["#223243", "#352f43"], code: "#1e88e5", capsule: "#1e88e5",
@@ -255,11 +255,24 @@ assert.equal(blackAppearance.code, previewPalette.code);
 assert.equal(whiteAppearance.code, previewPalette.code);
 assert.equal(whiteAppearance.capsule, previewPalette.capsule);
 assert.equal(pickupCardAppearance(jpgPalette, "black").code, jpgPalette.code, "§3.8: black lockscreen preserves raw meal brand codeColor");
-const neutralPalette = pickupCardPalette({ ...PARCEL_ACTIVITY_PREVIEW, platform: undefined });
-const neutralOnWhite = pickupCardAppearance(neutralPalette, "white");
-assert.equal(neutralOnWhite.code, "#111111");
-assert.equal(neutralOnWhite.capsuleForeground, "#111111");
-assert.equal(neutralOnWhite.capsule, "rgba(0,0,0,0.10)");
+const smsPickup = independentPickupContent({
+  id: "sms-neutral", kind: "pickup", code: "T012",
+  smsStationName: "欢猫驿站", capturedAtMs: 1,
+});
+assert.ok(smsPickup?.target);
+const neutralParcel = pickupCardPalette(smsPickup);
+assert.equal(parcelCardArtwork({ ...smsPickup, code: "" }).sticker, undefined);
+const neutralMeal = pickupCardPalette({
+  kind: "meal", code: "T012", title: "Test", location: "",
+  mealStyle: resolvePickupVisualStyle(mealRules, { brandId: "pickup", productName: "", evidenceText: "" }),
+});
+for (const surface of [undefined, "black", "white"] as const) {
+  const parcel = pickupCardAppearance(neutralParcel, surface);
+  const meal = pickupCardAppearance(neutralMeal, surface);
+  assert.equal(parcel.capsule, meal.capsule, `neutral pickup capsule on ${surface ?? "home"}`);
+  assert.equal(parcel.code, meal.code);
+  assert.equal(parcel.capsuleForeground, meal.capsuleForeground);
+}
 
 const exampleDay = new Date(2026, 10, 18, 14);
 const datedHandoff = handoffActivityContent({

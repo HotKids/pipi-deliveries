@@ -12,8 +12,6 @@ import { activePickupCards } from "../services/parcel-pickup";
 import { providerDefaults, recognitionOperation, recognitionSettings, saveRecognitionSettings,
   type Provider, type RecognitionDraft } from "../services/recognition/settings";
 
-// Owner 2026-11-21 (Deliveries iOS): 更多数据源的「立即同步」also starts the cloud record pull, the Cainiao row shows
-// 寄件同步中 once its recipients are committed (IOS-PARITY-11), and a saved 智能识别 configuration closes its page.
 
 Object.assign(globalThis, { UUID: { string: randomUUID } });
 const { completeCurrentParcelCard, emptyState, loadState, saveState } = await import("../services/storage");
@@ -378,7 +376,7 @@ const managerHandlers = managerSource.slice(
   managerSource.indexOf("export function PhoneManagerPage("),
   managerSource.indexOf("  return (\n    <List"),
 );
-const managerExports = "setVisible, syncNow, syncingPlatforms, sendingPlatforms, cloudSyncAvailable, notice, busy";
+const managerExports = "setVisible, syncNow, syncingPlatforms, cloudSyncAvailable, notice, busy";
 
 function manager(options: { cloud: boolean; activeCainiao: boolean; cloudRefresh?: () => Promise<void> }) {
   const timers: Array<() => void> = [];
@@ -433,9 +431,7 @@ test("立即同步 starts the cloud record pull with the platform sync and frees
   progress("cainiao", true, "sender");
   assert.deepEqual(Array.from(page.mounted.render().syncingPlatforms), [],
     "the Cainiao icon returns once its recipients commit");
-  assert.deepEqual(Array.from(page.mounted.render().sendingPlatforms), ["cainiao"], "the row reads 寄件同步中");
   progress("cainiao", false);
-  assert.deepEqual(Array.from(page.mounted.render().sendingPlatforms), []);
   assert.equal(page.mounted.render().busy, true, "the page is busy while the platforms sync");
   finish("同步完成");
   await sync;
@@ -486,13 +482,29 @@ test("without an authorized Access Key the cloud pull is skipped without a messa
   idle.mounted.unmount();
 });
 
+test("the platform row renders the account's current login status during synchronization", () => {
+  const row = managerSource.slice(managerSource.indexOf("function PlatformAccountRow("));
+  const text = row.match(/<Text\b[^>]*fixedSize=\{[^>]*>\s*\{([^{}]+)\}\s*<\/Text>/);
+  assert.ok(text, "the trailing Text renders the login status");
+  const body = row.slice(0, row.indexOf("  return ("));
+  const constants = managerSource.slice(managerSource.indexOf("const ACCOUNT_ICON_SIZE"), managerSource.indexOf("/** Whether a saved Access Key"));
+  const render = runInNewContext(stripTypeScriptTypes(
+    constants + body + "\nreturn " + text[1] + ";\n}\nPlatformAccountRow", { mode: "transform" },
+  ));
+  for (const [state, expected] of [["active", "已登录"], ["offline", "未登录"], ["expired", "已失效"], [undefined, ""]]) {
+    for (const platform of ["cainiao", "jingdong", "pinduoduo", "fengchao", "samsung"]) {
+      const row = { platform, state, disabled: true };
+      assert.equal(render(row), expected);
+      assert.equal(render({ ...row, syncing: true }), expected);
+      if (platform === "cainiao") assert.equal(render({ ...row, sending: true }), expected);
+    }
+  }
+});
+
 test("the account page wires 立即同步, the row status and the shared cloud owner", () => {
   assert.match(managerSource,
     /title="立即同步"[^>]*disabled=\{busy \|\| !cloudSyncAvailable &&\s*!Object\.values\(platformAccounts\)\.some\(\(item\) => item\?\.state === "active"\)\}\s*action=\{\(\) => void syncNow\(\)\}/,
     "the button is available for a logged-in platform or an authorized Access Key");
-  assert.match(managerSource, /sending=\{sendingPlatforms\.includes\(platform\)\}/);
-  assert.match(managerSource, /\{sending \? SENDER_SYNCING : copy\.status\}/);
-  assert.match(managerSource, /const SENDER_SYNCING = "寄件同步中";/);
   assert.match(managerSource, /Boolean\(mealCredentialScope\(\) \|\| activeWatchScope\(\)\)/);
   assert.match(settingsSource, /<PhoneManagerPage[\s\S]*?onCloudRecordsRefresh=\{props\.onCloudRecordsRefresh\}/);
   assert.match(appSource, /<SettingsPage [\s\S]*?onCloudRecordsRefresh=\{\(\) => refreshCloudRecords\("sync_now"\)\}/);

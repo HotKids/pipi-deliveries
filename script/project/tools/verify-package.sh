@@ -77,6 +77,7 @@ for required in \
   assets/parcel-activity/box-frames.png \
   assets/parcel-activity/cainiao.png \
   assets/parcel-activity/pinduoduo.png \
+  assets/parcel-activity/pipi.png \
   assets/parcel-activity/fengchao.png \
   assets/platform-accounts/cainiao.png \
   assets/platform-accounts/jingdong.png \
