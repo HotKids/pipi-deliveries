@@ -828,6 +828,7 @@ function assertCurrent(platform: WebPlatform, session: PlatformSession, signal?:
 
 const JD_ESTIMATE_ORDER_COOLDOWN_MS = 10 * 60_000;
 const JD_WAYBILL_DISCOVERY_COOLDOWN_MS = 60 * 60_000;
+const JD_MISMATCHED_ORDER_EXPIRY_MS = 60 * 60_000;
 const JD_DISCOVERY_STORAGE_KEY = "pipi.deliveries.jd.discovery.v1";
 const JD_ESTIMATE_READS_PER_ROUND_CAP = 4;
 const JD_MANUAL_DISCOVERY_LIMIT = 16;
@@ -849,16 +850,47 @@ function readJdDiscoveryState(generation: string): JdPersistedDiscoveryState {
     try {
       const raw = Storage.get<string>(JD_DISCOVERY_STORAGE_KEY, { shared: true });
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<JdPersistedDiscoveryState>;
-        if (parsed?.generation === generation && isPlainObject(parsed.waybillCooldowns) && isPlainObject(parsed.checkedOrders)) {
+        const parsed = JSON.parse(raw) as Partial<JdPersistedDiscoveryState> & {
+          mismatchedOrders?: unknown;
+        };
+        if (parsed?.generation === generation) {
           const waybillCooldowns: Record<string, number> = {};
-          for (const [wb, at] of Object.entries(parsed.waybillCooldowns)) {
-            if (typeof at === "number" && Number.isFinite(at)) waybillCooldowns[wb] = at;
+          if (isPlainObject(parsed.waybillCooldowns)) {
+            for (const [wb, at] of Object.entries(parsed.waybillCooldowns)) {
+              if (typeof at === "number" && Number.isFinite(at)) waybillCooldowns[wb] = at;
+            }
           }
           const checkedOrders: Record<string, JdCheckedOrderEntry> = {};
-          for (const [oid, entry] of Object.entries(parsed.checkedOrders)) {
-            if (isPlainObject(entry) && typeof entry.waybill === "string" && typeof entry.atMs === "number" && Number.isFinite(entry.atMs)) {
-              checkedOrders[oid] = { waybill: entry.waybill, atMs: entry.atMs };
+          if (isPlainObject(parsed.checkedOrders)) {
+            for (const [oid, entry] of Object.entries(parsed.checkedOrders)) {
+              if (isPlainObject(entry) && typeof entry.waybill === "string") {
+                const atMs = typeof entry.atMs === "number" && Number.isFinite(entry.atMs) ? entry.atMs : 0;
+                checkedOrders[oid] = { waybill: entry.waybill, atMs };
+              } else if (typeof entry === "string") {
+                checkedOrders[oid] = { waybill: entry, atMs: 0 };
+              }
+            }
+          } else if (Array.isArray(parsed.checkedOrders)) {
+            for (const item of parsed.checkedOrders) {
+              if (typeof item === "string" && item) checkedOrders[item] = { waybill: "", atMs: 0 };
+            }
+          }
+          if (isPlainObject(parsed.mismatchedOrders)) {
+            for (const [oid, entry] of Object.entries(parsed.mismatchedOrders)) {
+              if (oid in checkedOrders) continue;
+              if (typeof entry === "number" && Number.isFinite(entry)) {
+                checkedOrders[oid] = { waybill: "__mismatch__", atMs: entry };
+              } else if (isPlainObject(entry)) {
+                const wb = typeof entry.waybill === "string" ? entry.waybill : "__mismatch__";
+                const atMs = typeof entry.atMs === "number" && Number.isFinite(entry.atMs) ? entry.atMs : 0;
+                checkedOrders[oid] = { waybill: wb, atMs };
+              }
+            }
+          } else if (Array.isArray(parsed.mismatchedOrders)) {
+            for (const item of parsed.mismatchedOrders) {
+              if (typeof item === "string" && item && !(item in checkedOrders)) {
+                checkedOrders[item] = { waybill: "__mismatch__", atMs: 0 };
+              }
             }
           }
           return { generation, waybillCooldowns, checkedOrders };
@@ -1258,10 +1290,12 @@ export async function fetchJdParcels(
     });
     const discoveryState = readJdDiscoveryState(session.generation);
     let discoveryStateDirty = false;
-    const isConfirmedMismatchedOrder = (orderId: string, expectedWaybill: string) => Boolean(
-      expectedWaybill && discoveryState.checkedOrders[orderId]?.waybill &&
-      discoveryState.checkedOrders[orderId]!.waybill !== expectedWaybill,
-    );
+    const isConfirmedMismatchedOrder = (orderId: string, expectedWaybill: string) => {
+      const entry = expectedWaybill ? discoveryState.checkedOrders[orderId] : undefined;
+      if (!entry?.waybill || entry.waybill === expectedWaybill || !(entry.atMs > 0)) return false;
+      const elapsed = Date.now() - entry.atMs;
+      return elapsed >= 0 && elapsed < JD_MISMATCHED_ORDER_EXPIRY_MS;
+    };
     const discoveryLimit = options?.bypassEstimateCooldown ? JD_MANUAL_DISCOVERY_LIMIT : JD_ESTIMATE_READS_PER_ROUND_CAP;
     const associatedRows = new Set(jdOrders.values());
     const discoveryTargets = new Map<string, Shipment>();

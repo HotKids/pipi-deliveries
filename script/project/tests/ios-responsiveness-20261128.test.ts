@@ -583,26 +583,26 @@ function decodePngRgba(filePath: string): {
   ]) {
     const fullPath = join(activityDir, name);
     const { width, height, rgba } = decodePngRgba(fullPath);
-    assert.equal(width, 60, `${name}: width must be 60`);
-    assert.equal(height, 60, `${name}: height must be 60`);
+    assert.equal(width, 156, `${name}: width must be 156`);
+    assert.equal(height, 156, `${name}: height must be 156`);
 
     const alphaAt = (x: number, y: number) => rgba[(y * width + x) * 4 + 3]!;
     // Outer 1px border (including all 4 corners) must be 100% transparent.
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 156; i++) {
       assert.equal(alphaAt(i, 0), 0, `${name}: top edge (x=${i}, y=0) must be transparent`);
-      assert.equal(alphaAt(i, 59), 0, `${name}: bottom edge (x=${i}, y=59) must be transparent`);
+      assert.equal(alphaAt(i, 155), 0, `${name}: bottom edge (x=${i}, y=155) must be transparent`);
       assert.equal(alphaAt(0, i), 0, `${name}: left edge (x=0, y=${i}) must be transparent`);
-      assert.equal(alphaAt(59, i), 0, `${name}: right edge (x=59, y=${i}) must be transparent`);
+      assert.equal(alphaAt(155, i), 0, `${name}: right edge (x=155, y=${i}) must be transparent`);
     }
-    // Diagonal corners inside the 58×58 box (e.g. (3, 3), (56, 3), (3, 56), (56, 56)) must also be transparent (true circle, not square!).
-    for (const [cx, cy] of [[3, 3], [56, 3], [3, 56], [56, 56]] as const) {
+    // Diagonal corners inside the 152×152 box must also be transparent (true circle, not square!).
+    for (const [cx, cy] of [[8, 8], [147, 8], [8, 147], [147, 147]] as const) {
       assert.equal(alphaAt(cx, cy), 0, `${name}: circle exterior (${cx},${cy}) must be transparent`);
     }
 
-    // Non-transparent bounding box must be exact 1..58 on both X and Y (58×58 1:1 circle).
-    let minX = 60, maxX = -1, minY = 60, maxY = -1;
-    for (let y = 0; y < 60; y++) {
-      for (let x = 0; x < 60; x++) {
+    // Non-transparent bounding box must be exact 2..153 on both X and Y (152×152 1:1 circle).
+    let minX = 156, maxX = -1, minY = 156, maxY = -1;
+    for (let y = 0; y < 156; y++) {
+      for (let x = 0; x < 156; x++) {
         if (alphaAt(x, y) > 0) {
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
@@ -611,12 +611,12 @@ function decodePngRgba(filePath: string): {
         }
       }
     }
-    assert.equal(minX, 1, `${name}: minX must be 1`);
-    assert.equal(maxX, 58, `${name}: maxX must be 58`);
-    assert.equal(minY, 1, `${name}: minY must be 1`);
-    assert.equal(maxY, 58, `${name}: maxY must be 58`);
+    assert.equal(minX, 2, `${name}: minX must be 2`);
+    assert.equal(maxX, 153, `${name}: maxX must be 153`);
+    assert.equal(minY, 2, `${name}: minY must be 2`);
+    assert.equal(maxY, 153, `${name}: maxY must be 153`);
     assert.equal(maxX - minX, maxY - minY, `${name}: circle width and height must be identical (1:1)`);
-    assert.equal(alphaAt(30, 30), 255, `${name}: center pixel must be opaque`);
+    assert.equal(alphaAt(78, 78), 255, `${name}: center pixel must be opaque`);
   }
 
   // Verify parcelCardArtwork mark vs sticker routing across station, handoff, and couriers.

@@ -184,14 +184,27 @@ export function deleteMeal(scope: string, id: string, now = Date.now()): boolean
     deleted = Boolean(payload);
     if (!payload) return state;
     const remote = state.remote[id];
+    const inFlightMutation = state.batch?.mutations[0];
+    const inFlightUpload = inFlightMutation?.recordId === id && inFlightMutation.operation !== "delete";
     const edits = { ...state.edits };
     const style = { ...state.style };
     delete style[id];
-    if (!remote || remote.deleted) {
+    if ((!remote || remote.deleted) && !inFlightUpload) {
       delete edits[id];
       return { ...state, edits, style };
     }
-    edits[id] = { mutationId, editedAt: now, payload, requiresExisting: true, deleted: true };
+    const priorEditedAt = Math.max(
+      remote?.editedAt ?? 0,
+      inFlightUpload ? inFlightMutation.editedAt : 0,
+      state.edits[id]?.editedAt ?? 0,
+    );
+    edits[id] = {
+      mutationId,
+      editedAt: Math.max(now, priorEditedAt + 1),
+      payload,
+      requiresExisting: true,
+      deleted: true,
+    };
     return { ...state, edits, style };
   });
   return deleted;

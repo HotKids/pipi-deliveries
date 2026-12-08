@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "description": "Cross-client deterministic UUIDv5 vectors for parcel-pickup-link:<len>:<normalizedWaybill><len>:<codeKey> (namespace 4d953a34-7399-5d91-a36b-b23cccf42c49).",
+  "vectors": [
+    {
+      "label": "canonical uppercase alphanumeric waybill and hyphenated pickup code",
+      "waybill": "TESTLINK0001",
+      "code": "12-3-4567",
+      "normalizedWaybill": "TESTLINK0001",
+      "codeKey": "1234567",
+      "expectedRecordId": "2938db05-e162-5bc2-93e9-5ef03f20fdbf"
+    },
+    {
+      "label": "lowercase waybill with spaces and hyphens normalizes to identical UUIDv5",
+      "waybill": "  test-link 0001  ",
+      "code": " 12 - 3 - 4567 ",
+      "normalizedWaybill": "TESTLINK0001",
+      "codeKey": "1234567",
+      "expectedRecordId": "2938db05-e162-5bc2-93e9-5ef03f20fdbf"
+    },
+    {
+      "label": "fullwidth and mixed-case pickup code with punctuation waybill",
+      "waybill": "syn_wb-9002/a",
+      "code": "Ａ-08-91",
+      "normalizedWaybill": "SYNWB9002A",
+      "codeKey": "A0891",
+      "expectedRecordId": "8fdb7f1d-f47e-549d-a932-794b2dcc878f"
+    },
+    {
+      "label": "waybill containing only non-alphanumeric characters yields empty recordId",
+      "waybill": " --- /   ",
+      "code": "12-3456",
+      "normalizedWaybill": "",
+      "codeKey": "123456",
+      "expectedRecordId": ""
+    }
+  ]
+}

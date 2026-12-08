@@ -1260,9 +1260,198 @@ assert.equal(emptyBrandFallsBackToSupplemental.payload.brandId, "xingbake");
   const shangpinZongjiaOnly = parseMeta([["商品总价 ¥40", 320]]);
   assert.equal(shangpinZongjiaOnly?.totalAmount, undefined, "商品总价 alone is never treated as order total");
 
+  // 6.6 #1 (Revision 14 R37 tightening): spaced 商品 总价 / 商品  总价 and 共1份餐具 are ignored.
+  assert.equal(parseMeta([["商品 总价 ¥40", 320]])?.totalAmount, undefined, "商品 总价 ¥40 ignored");
+  assert.equal(parseMeta([["商品  总价 ¥40", 320]])?.totalAmount, undefined, "商品  总价 ¥40 ignored");
+  assert.equal(parseMeta([["共1份餐具", 320]])?.itemCount, undefined, "共1份餐具 ignored");
+  assert.equal(parseMeta([["共 2 份", 320]])?.itemCount, 2, "共 2 份 recognized");
+
   const jianAndHeji = parseMeta([["共 2 件 合计 ¥30", 320]]);
   assert.equal(jianAndHeji?.itemCount, 2);
   assert.equal(jianAndHeji?.totalAmount, "30");
+}
+
+// R43: Luckin 1-screenshot complete card when online model reads valid pickupCode and screen has a SINGLE valid Luckin QR.
+{
+  const luckinOrderNoLocalCode = candidates([
+    ["瑞幸咖啡", 40],
+    ["精心制作中", 90, 30, 250],
+    ["取餐码", 90, 900, 1050],
+    ["示例海岸城2楼平台店 (NO.90021)", 260, 30, 620],
+    ["生椰拿铁", 430, 250, 560],
+    ["×1", 490, 250, 320],
+    ["共 1 份 总价 ¥18", 650, 30, 360],
+  ]);
+  const onlineLuckinWithCode = {
+    brand: "瑞幸咖啡",
+    pickupCode: "482",
+    merchantName: "示例海岸城店 (NO.90021)",
+    productName: "耶加雪菲·美式",
+    productSpec: "小黑杯/热/不另外加糖",
+  };
+
+  // (a) 1 valid Luckin QR + online pickupCode + no local OCR code -> complete card
+  const singleQrComplete = recognizeMealText(
+    luckinOrderNoLocalCode,
+    width,
+    height,
+    now,
+    ["a1234567AA0="],
+    rules,
+    onlineLuckinWithCode,
+  );
+  assert.equal(singleQrComplete.draft, undefined);
+  assert.equal(singleQrComplete.meals.length, 1);
+  assert.equal(singleQrComplete.meals[0]?.payload.brandId, "ruixing");
+  assert.equal(singleQrComplete.meals[0]?.payload.code, "482");
+  assert.equal(singleQrComplete.meals[0]?.payload.merchantName, "示例海岸城店");
+  assert.equal(singleQrComplete.meals[0]?.payload.productName, "耶加雪菲·美式");
+  assert.equal(singleQrComplete.meals[0]?.payload.qrPayload, "a1234567AA0=");
+  assert.equal(singleQrComplete.meals[0]?.payload.drinkTemperature, "hot");
+  assert.equal(singleQrComplete.meals[0]?.payload.itemCount, 1);
+  assert.equal(singleQrComplete.meals[0]?.payload.totalAmount, "18");
+
+  // (b) 2 distinct valid Luckin QRs -> falls back to draft (both when local code is absent and when local code is present)
+  const twoQrsOnlineOnly = recognizeMealText(
+    luckinOrderNoLocalCode,
+    width,
+    height,
+    now,
+    ["a1234567AA0=", "a7654321AA1="],
+    rules,
+    onlineLuckinWithCode,
+  );
+  assert.deepEqual(twoQrsOnlineOnly.meals, []);
+  assert.equal(twoQrsOnlineOnly.draft?.payload.brandId, "ruixing");
+  assert.equal(twoQrsOnlineOnly.draft?.payload.code, "");
+
+  const twoQrsWithLocalCode = recognizeMealText(
+    [...luckinOrderNoLocalCode, ...candidates([["取餐码 482", 180]])],
+    width,
+    height,
+    now,
+    ["a1234567AA0=", "a7654321AA1="],
+    rules,
+    onlineLuckinWithCode,
+  );
+  assert.deepEqual(twoQrsWithLocalCode.meals, [], "2 distinct valid Luckin QRs must not ambiguously pair even with local code");
+  assert.equal(twoQrsWithLocalCode.draft?.payload.brandId, "ruixing");
+
+  // (c) 0 valid Luckin QRs -> falls back to draft
+  const zeroQrs = recognizeMealText(
+    luckinOrderNoLocalCode,
+    width,
+    height,
+    now,
+    [],
+    rules,
+    onlineLuckinWithCode,
+  );
+  assert.deepEqual(zeroQrs.meals, []);
+  assert.equal(zeroQrs.draft?.payload.brandId, "ruixing");
+  assert.equal(zeroQrs.draft?.payload.code, "");
+
+  // Excluded/invalid online pickupCode or cancelled page never emits a complete Luckin card
+  const excludedOnlineCode = recognizeMealText(
+    luckinOrderNoLocalCode,
+    width,
+    height,
+    now,
+    ["a1234567AA0="],
+    rules,
+    { ...onlineLuckinWithCode, pickupCode: "0.0" },
+  );
+  assert.deepEqual(excludedOnlineCode.meals, []);
+  assert.equal(excludedOnlineCode.draft?.payload.brandId, "ruixing");
+
+  const cancelledLuckin = recognizeMealText(
+    [...luckinOrderNoLocalCode, ...candidates([["订单已取消", 170]])],
+    width,
+    height,
+    now,
+    ["a1234567AA0="],
+    rules,
+    onlineLuckinWithCode,
+  );
+  assert.deepEqual(cancelledLuckin, { meals: [] });
+}
+
+// 6.6 #3 (R30 / Popup 1 A2): empty productName cup selection parity
+{
+  // (a) Online mealFromModel with empty productName, productSpec "招牌奶茶", and brandContext "柠檬鲜果横幅"
+  //     selects hot cup unaffected by brandContext (both listed tea brand and unlisted tea).
+  const listedOnlineEmptyProduct = mealFromModel(
+    {
+      brand: "麒麟大口茶",
+      brandContext: "柠檬鲜果横幅",
+      pickupCode: "0526",
+      productName: "",
+      productSpec: "招牌奶茶",
+    },
+    now,
+    rules,
+  );
+  assert.equal(listedOnlineEmptyProduct?.payload.brandId, "qilindakoucha");
+  assert.equal(listedOnlineEmptyProduct?.payload.productName, "");
+  assert.equal(listedOnlineEmptyProduct?.payload.drinkTemperature, undefined);
+  assert.equal(listedOnlineEmptyProduct?.artwork.artworkAsset, "aod_static_tea_common_hot.webp");
+
+  const unlistedOnlineEmptyProduct = mealFromModel(
+    {
+      brand: "",
+      brandContext: "柠檬鲜果横幅",
+      pickupCode: "0527",
+      productName: "",
+      productSpec: "招牌奶茶",
+    },
+    now,
+    rules,
+  );
+  assert.equal(unlistedOnlineEmptyProduct?.payload.drinkTemperature, undefined);
+  assert.equal(unlistedOnlineEmptyProduct?.artwork.category, "tea");
+  assert.equal(unlistedOnlineEmptyProduct?.artwork.artworkAsset, "aod_static_tea_common_hot.webp");
+
+  // (b) Local recognizeMealText with empty productName uses whole-page OCR text (milk-tea cue selects hot cup;
+  //     whole-page fruit cue in coldFirst overrides milk-tea cue to its colored cold cup per R30).
+  const localEmptyProductMilkOnly = recognizeMealText(
+    candidates([
+      ["麒麟大口茶", 40],
+      ["取餐码 0526", 120],
+      ["待取餐", 180],
+      ["大杯/标准糖/奶茶", 260],
+    ]),
+    width,
+    height,
+    now,
+    [],
+    rules,
+  ).meals[0];
+  assert.equal(localEmptyProductMilkOnly?.payload.brandId, "qilindakoucha");
+  assert.equal(localEmptyProductMilkOnly?.payload.productName, "");
+  assert.equal(localEmptyProductMilkOnly?.payload.drinkTemperature, undefined);
+  assert.equal(localEmptyProductMilkOnly?.artwork.artworkAsset, "aod_static_tea_common_hot.webp");
+
+  const localEmptyProductWithFruitBanner = recognizeMealText(
+    candidates([
+      ["麒麟大口茶", 40],
+      ["取餐码 0526", 120],
+      ["待取餐", 180],
+      ["大杯/标准糖/柠檬", 260],
+      ["大杯/标准糖/奶茶", 320],
+    ]),
+    width,
+    height,
+    now,
+    [],
+    rules,
+  ).meals[0];
+  assert.equal(localEmptyProductWithFruitBanner?.payload.productName, "");
+  assert.equal(localEmptyProductWithFruitBanner?.payload.drinkTemperature, undefined);
+  assert.equal(localEmptyProductWithFruitBanner?.artwork.artworkAsset, "aod_static_tea_yellow.webp");
+  assert.deepEqual(localEmptyProductWithFruitBanner?.artwork.temperaturePair, {
+    hot: "aod_static_tea_common_hot.webp",
+    cold: "aod_static_tea_yellow.webp",
+  });
 }
 
 console.log("Meal pickup, QR, local outbox and cloud recovery tests passed");

@@ -111,12 +111,16 @@ export function applyMealPage(current: MealSnapshot, expected: MealSnapshot, res
 
 function reconcileMealEdits(state: MealSnapshot, previous: MealSnapshot, completeSnapshot = false): MealSnapshot {
   const edits = { ...state.edits };
-  const currentBatch = state.batch?.mutations[0].mutationId;
+  const inFlight = state.batch?.mutations[0];
+  const currentBatch = inFlight?.mutationId;
   for (const [id, edit] of Object.entries(edits)) {
     if (edit.mutationId === currentBatch) continue;
     const cloud = state.remote[id];
-    if (cloud ? cloud.editedAt >= edit.editedAt || cloud.deleted && (cloud.reason === "retention" || Boolean(edit.deleted)) :
-      completeSnapshot && edit.requiresExisting) delete edits[id];
+    if (cloud
+      ? cloud.editedAt >= edit.editedAt || cloud.deleted && (cloud.reason === "retention" || Boolean(edit.deleted))
+      : completeSnapshot && edit.requiresExisting && inFlight?.recordId !== id) {
+      delete edits[id];
+    }
   }
   const style = Object.fromEntries(Object.entries(state.style).filter(([id, artwork]) => {
     const cloud = state.remote[id];

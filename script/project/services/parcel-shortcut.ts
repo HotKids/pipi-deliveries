@@ -301,9 +301,12 @@ export async function submitScreenShortcut(lookup: ParcelLookup, presentPickup: 
       id: linkedKey ? parcelDetailRecordId("parcel-pickup-link:", linkedKey) : UUID.string(),
       kind: "pickup", waybill: lookup.waybill, capturedAtMs: lookup.capturedAtMs, ...lookup.pickup,
     }, Date.now());
-    const owner = visibleShipments(state).find(row => row.pickup?.waybill === lookup.waybill &&
-      row.pickup.code === lookup.pickup!.code && parcelActivityContent(row));
-    if (!record && owner) return notifyScreenShipment({ shipment: owner, added: false }, { code: lookup.pickup.code, present: presentPickup });
+    const owner = visibleShipments(state).find(row =>
+      (linkedKey
+        ? linkedPickupIdentity({ waybill: row.pickup?.waybill, code: row.pickup?.code }) === linkedKey
+        : row.pickup?.waybill === lookup.waybill && row.pickup.code === lookup.pickup!.code) &&
+      parcelActivityContent(row));
+    if (!record && owner?.pickup) return notifyScreenShipment({ shipment: owner, added: false }, { code: owner.pickup.code, present: presentPickup });
     const card = record && independentPickupContent(record);
     if (!record || !card?.target) return notifyScreenShortcutStatus("取件码已记录。");
     const message = await notifyScreenPickupSaved({

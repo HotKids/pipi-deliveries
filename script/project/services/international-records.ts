@@ -3,7 +3,7 @@ import { SCRIPT_BUILD_TRACK } from "./build-track";
 import { gatewayCredentialForLocalCache } from "./credentials";
 import { readDurableTextCandidates, removeDurableText } from "./durable-files";
 import { GatewayError, postGateway } from "./gateway";
-import { asPlainObject, cleanString, positiveFiniteTime } from "./value-guards";
+import { asPlainObject, cleanString, cloudRecordTime, positiveFiniteTime } from "./value-guards";
 import { diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { headlineTrack } from "./status";
 import { formatListTime } from "./time-presentation";
@@ -46,7 +46,7 @@ function heldTrackCount(value: unknown, semantic: StatusSemantic, trackCount: nu
 export function internationalShipmentSnapshot(value: unknown, now: number): Shipment {
   const row = asPlainObject(value);
   const id = cleanString(row.id), waybill = cleanString(row.waybill);
-  const updatedAtMs = positiveFiniteTime(row.updatedAt, now);
+  const updatedAtMs = cloudRecordTime(row.updatedAt, now) ?? 0;
   const companyName = cleanString(row.carrierName), semantic = cleanString(row.status) as StatusSemantic;
   const statusText = cleanString(row.statusText);
   const courierCode = WATCH_ICONS.has(cleanString(row.icon)) ? `watch-${row.icon}` : "watch";

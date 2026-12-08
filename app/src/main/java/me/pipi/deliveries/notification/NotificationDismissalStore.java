@@ -124,6 +124,11 @@ public final class NotificationDismissalStore {
         prefs(context).edit().clear().apply();
     }
 
+    public static void clearKey(Context context, NotificationKey key) {
+        clear(context, key);
+    }
+
+    @SuppressLint("ApplySharedPref")
     static void clear(Context context, NotificationKey key) {
         if (key != null) {
             String persistenceKey = key.persistenceKey();
@@ -138,7 +143,7 @@ public final class NotificationDismissalStore {
                 .remove(key.persistenceKey())
                 .remove(key.persistenceKey() + ":active")
                 .remove(key.persistenceKey() + ":token")
-                .apply();
+                .commit();
     }
 
     /**

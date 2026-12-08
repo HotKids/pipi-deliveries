@@ -481,29 +481,69 @@ const NOW = Date.UTC(2026, 11, 31, 15, 0, 0); // 2026-12-31 23:00:00 CST (+08:00
     model: "",
   }, "");
 
-  // IOS-SR-09: movie, train, flight structural consistency validation
-  const envelope = (family: string, body: Record<string, unknown>) => JSON.stringify({
-    express: null, pickup: null, flight: null, train: null, movie: null, taxi: null,
-    [family]: body,
-  });
+  // IOS-SR-09 (6.2 #7): movie, train, flight structural consistency validation (wire.ts:167-173)
+  const envelope = (family: "pickup" | "express" | "movie" | "train" | "flight", body: Record<string, unknown>) =>
+    JSON.stringify({
+      pickup: null,
+      express: null,
+      movie: null,
+      train: null,
+      flight: null,
+      [family]: body,
+    });
+  const validMovie = {
+    showName: "测试电影",
+    showDate: "2026-12-31",
+    showStartTime: "20:00",
+    showEndTime: "22:00",
+    showAddress: "测试影城",
+    hallName: "1号厅",
+    seatInfo: ["5排6座"],
+    ticketCount: 1,
+    ticketCode: "123456",
+    reservationNo: null,
+    price: "45.00",
+    ticketStatus: null,
+  };
+  const validTrain = {
+    dateRaw: "2026-12-31 08:00",
+    trainNo: "G1234",
+    depStation: "北京南",
+    arrStation: "上海虹桥",
+    seat: "05车06F号",
+  };
+  const validFlight = {
+    dateRaw: "2026-12-31 09:00",
+    flightNo: "CA1501",
+  };
+  // Baselines must succeed so each negative test changes only the single targeted constraint.
+  assert.equal(parseRecognitionResult(envelope("movie", validMovie))?.family, "movie");
+  assert.equal(parseRecognitionResult(envelope("movie", { ...validMovie, seatInfo: [], ticketCount: null }))?.family, "movie");
+  assert.equal(parseRecognitionResult(envelope("movie", { ...validMovie, showStartTime: null }))?.family, "movie");
+  assert.equal(parseRecognitionResult(envelope("train", validTrain))?.family, "train");
+  assert.equal(parseRecognitionResult(envelope("flight", validFlight))?.family, "flight");
+
+  // 1) movie: empty seatInfo AND null showStartTime -> rejected (wire.ts:169)
   assert.throws(() => parseRecognitionResult(envelope("movie", {
-    movieName: "测试电影", cinemaName: "测试影城", hallName: null, showStartTime: null,
-    showEndTime: null, seatInfo: [], ticketCode: "123456", reservationNo: null, ticketCount: null,
+    ...validMovie,
+    seatInfo: [],
+    ticketCount: null,
+    showStartTime: null,
   })));
+  // 2) movie: non-empty seatInfo whose length disagrees with ticketCount -> rejected (wire.ts:170)
   assert.throws(() => parseRecognitionResult(envelope("movie", {
-    movieName: "测试电影", cinemaName: "测试影城", hallName: null, showStartTime: "2026-12-31 20:00",
-    showEndTime: null, seatInfo: ["5排6座"], ticketCode: "123456", reservationNo: null, ticketCount: 2,
+    ...validMovie,
+    ticketCount: 2,
   })));
+  // 3) train: malformed trainNo -> rejected (wire.ts:172)
   assert.throws(() => parseRecognitionResult(envelope("train", {
-    trainNo: "INVALID99", departureStation: "北京南", arrivalStation: "上海虹桥",
-    departureDate: "2026-12-31", departureTime: "08:00", arrivalTime: "12:30",
-    seatClass: null, coachNo: null, seatNo: null, ticketGate: null,
+    ...validTrain,
+    trainNo: "INVALID99",
   })));
+  // 4) flight: malformed flightNo -> rejected (wire.ts:173)
   assert.throws(() => parseRecognitionResult(envelope("flight", {
-    flightNo: "BAD", airline: null, departureCity: "北京", arrivalCity: "上海",
-    departureAirport: "首都", arrivalAirport: "虹桥", departureTerminal: null, arrivalTerminal: null,
-    departureDate: "2026-12-31", scheduledDepartureTime: "09:00", scheduledArrivalTime: "11:15",
-    boardingGate: null, seatNo: null, baggageCarousel: null,
+    ...validFlight,
+    flightNo: "BAD",
   })));
 }
 

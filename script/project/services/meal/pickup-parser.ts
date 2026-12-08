@@ -135,9 +135,65 @@ export function parsePickupCredentials(
       merchantName,
       recognizedAtMs: input.recognizedAtMs,
       expiresAtMs, waitTime, status,
-      qrPayload: barcodes.find(barcode => candidateBrand?.qrPattern?.matches(barcode)) ?? "",
+      qrPayload: uniqueMatchingBarcode(candidateBrand, barcodes) ?? "",
     }
   })
+}
+
+export function uniqueMatchingBarcode(
+  brand: PickupBrandRule | undefined,
+  rawBarcodes: readonly string[],
+): string | undefined {
+  const qrPattern = brand?.qrPattern
+  if (!qrPattern) return undefined
+  let uniqueTrimmed: string | undefined
+  for (const raw of rawBarcodes) {
+    const trimmed = raw.trim()
+    if (!trimmed || !qrPattern.matches(trimmed)) continue
+    if (uniqueTrimmed === undefined) {
+      uniqueTrimmed = trimmed
+    } else if (uniqueTrimmed !== trimmed) {
+      return undefined
+    }
+  }
+  return uniqueTrimmed
+}
+
+export function hasCancellationStatus(
+  blocks: readonly PickupOcrBlock[],
+  runtime: PickupRuntime,
+): boolean {
+  return blocks.some((row) => !isStepRow(runtime, row.text) && runtime.cancellationStatus.finds(row.text))
+}
+
+export function extractLocalOrderFields(
+  input: PickupParseInput,
+  runtime: PickupRuntime,
+): { merchantName: string; productName: string; status: string; waitTime: string } {
+  const blocks = input.blocks
+    .map((row) => ({ ...row, text: normalizePickupText(row.text) }))
+    .sort((a, b) => a.top - b.top || a.left - b.left)
+  if (blocks.length === 0) {
+    return { merchantName: "", productName: "", status: "", waitTime: "" }
+  }
+  const merchant = bestMerchant(blocks, runtime)
+  const merchantRow = merchant?.index ?? -1
+  const productName = chooseProduct(
+    baselineProductName(blocks, runtime),
+    blocks,
+    [],
+    claimedRows([], merchantRow),
+    merchantRow,
+    runtime,
+  )
+  const status = activeStatus(blocks, runtime)
+  const waitTime = firstExtract(blocks, runtime.base.waitTime) || firstExtract(blocks, runtime.postV2.waitTime)
+  return {
+    merchantName: merchant?.value ?? "",
+    productName,
+    status,
+    waitTime,
+  }
 }
 
 export function redemptionIdentity(runtime: PickupRuntime, text: string): PickupBrandRule | undefined {
@@ -894,7 +950,7 @@ function mayUseBrandHint(
 }
 
 function barcodeMatches(brand: PickupBrandRule, barcodes: readonly string[]): boolean {
-  return Boolean(brand.qrPattern && barcodes.some((value) => brand.qrPattern?.matches(value)))
+  return Boolean(uniqueMatchingBarcode(brand, barcodes))
 }
 
 function rankCodes(
@@ -1220,6 +1276,17 @@ function replaceLetterOWithZero(source: string): string {
 function isExcludedCode(code: string, runtime: PickupRuntime): boolean {
   const digitVariant = replaceLetterOWithZero(code)
   return runtime.scoring.rejects.some(({ regex }) => regex.matches(code) || regex.matches(digitVariant))
+}
+
+export function cleanValidatedOnlineCode(source: string, runtime: PickupRuntime): string {
+  const code = cleanCode(source, runtime)
+  if (!isValidCodeShape(code, runtime)
+      || isExcludedCode(code, runtime)
+      || runtime.local.code.noise.matches(code)
+      || looksLikePrice(code, runtime)
+      || isStatusText(code, runtime)
+      || !ASCII_CREDENTIAL.test(code)) return ""
+  return repairSelectedCode(code)
 }
 
 export function repairSelectedCode(source: string): string {

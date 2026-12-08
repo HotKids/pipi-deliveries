@@ -249,20 +249,33 @@ export function independentPickupContent(record: PickupCodeRecord): ParcelActivi
   };
 }
 
-function normalizedPickupLocations(locationName?: string, address?: string): Set<string> {
+export function normalizedPickupLocations(locationName?: string, address?: string): Set<string> {
   const name = cleanString(locationName).replace(/\s+/g, " ").trim();
   const addr = cleanString(address).replace(/\s+/g, " ").trim();
   const combined = [name, addr].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
   return new Set([name, addr, combined].filter(Boolean));
 }
 
-function isCloudWaybillLessCainiaoPickup(record: PickupCodeRecord): boolean {
+export function isCloudWaybillLessCainiaoPickup(record: PickupCodeRecord): boolean {
   return record.kind === "pickup" &&
     record.platform === "cainiao" &&
     !normalizeWaybill(record.waybill || "") &&
     !record.cainiaoStation &&
     !record.id.startsWith("cn-station:") &&
     !record.id.startsWith("cn-multistation:");
+}
+
+export function matchesWaybillLessCainiaoDuplicate(
+  sourceLocations: ReadonlySet<string>,
+  hasCainiaoSource: boolean,
+  candidate: PickupCodeRecord,
+): boolean {
+  if (!isCloudWaybillLessCainiaoPickup(candidate)) return false;
+  const cloudLoc = [cleanString(candidate.locationName), cleanString(candidate.address)]
+    .filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  return cloudLoc
+    ? [...sourceLocations].some(loc => loc === cloudLoc || cloudLoc.startsWith(loc + " "))
+    : hasCainiaoSource;
 }
 
 export function activePickupCards(
@@ -319,12 +332,8 @@ export function activePickupCards(
     } else if (!record.completedAtMs && isCloudWaybillLessCainiaoPickup(record)) {
       const codeKey = platformPickupCodeKey(record.code) || cleanString(record.code);
       const localMatch = codeKey ? localCainiaoByCode.get(codeKey) : undefined;
-      if (localMatch) {
-        const cloudLoc = [cleanString(record.locationName), cleanString(record.address)]
-          .filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
-        if (cloudLoc ? ([...localMatch.locations].some(loc => loc === cloudLoc || cloudLoc.startsWith(loc + " "))) : localMatch.hasCainiao) {
-          continue;
-        }
+      if (localMatch && matchesWaybillLessCainiaoDuplicate(localMatch.locations, localMatch.hasCainiao, record)) {
+        continue;
       }
     }
     const card = independentPickupContent(record);
@@ -375,12 +384,14 @@ export function applyRecognizedPickup(shipment: Shipment, lookup: ParcelLookup):
       status === "COMPLETED" || status === "CANCELLED") return shipment;
   const previous = shipment.pickup?.waybillGeneration === generation && shipment.pickup.waybill === waybill
     ? shipment.pickup : undefined;
-  if (previous && (previous.completedAtMs || previous.capturedAtMs >= lookup.capturedAtMs)) return shipment;
+  if (previous && lookup.capturedAtMs <= Math.max(previous.capturedAtMs, previous.completedAtMs ?? 0)) return shipment;
   const sameCode = previous?.code === lookup.pickup.code;
   return {
     ...shipment,
     pickup: {
+      ...(sameCode && previous?.cloudRecordId ? { cloudRecordId: previous.cloudRecordId } : {}),
       waybill, waybillGeneration: generation, capturedAtMs: lookup.capturedAtMs, code: lookup.pickup.code,
+      ...(previous?.completedAtMs ? { editedAtMs: lookup.capturedAtMs } : {}),
       platform: lookup.pickup.platform || (sameCode ? previous?.platform : undefined),
       ...(lookup.pickup.carrierCode || sameCode && previous?.carrierCode
         ? { carrierCode: lookup.pickup.carrierCode || previous?.carrierCode } : {}),

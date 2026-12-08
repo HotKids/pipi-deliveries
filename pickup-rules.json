@@ -2303,9 +2303,12 @@
         "aod": ""
       },
       "paletteRef": "v2-color-spec",
+      "paletteOverride": {
+        "codeColor": "#BD6D60"
+      },
       "palette": {
         "buttonBg": "#6E261D",
-        "codeColor": "#6E261D",
+        "codeColor": "#BD6D60",
         "cardBg": "#1F6E261D",
         "notificationColor": "#6E261D",
         "notificationFallbackColor": "#2D2D30",
@@ -2543,7 +2546,7 @@
       },
       "palette": {
         "buttonBg": "#41200D",
-        "codeColor": "#41200D",
+        "codeColor": "#A47C67",
         "cardBg": "#1F41200D",
         "notificationColor": "#41200D",
         "notificationFallbackColor": "#2D2D30",
@@ -2616,7 +2619,7 @@
       },
       "palette": {
         "buttonBg": "#112A8E",
-        "codeColor": "#FCCB26",
+        "codeColor": "#5C85F0",
         "cardBg": "#1F112A8E",
         "notificationColor": "#112A8E",
         "notificationFallbackColor": "#387AFF",
@@ -2653,10 +2656,10 @@
         "aod": ""
       },
       "palette": {
-        "buttonBg": "#5E3A5C",
-        "codeColor": "#9E769C",
-        "cardBg": "#1F5E3A5C",
-        "notificationColor": "#5E3A5C",
+        "buttonBg": "#5E3D52",
+        "codeColor": "#9E7990",
+        "cardBg": "#1F5E3D52",
+        "notificationColor": "#5E3D52",
         "notificationFallbackColor": "#2D2D30",
         "notificationIcon": "emoji_food_beverage"
       },
@@ -3389,12 +3392,12 @@
       "(?:预计取餐时间|预计取餐)\\s*[：:]?\\s*((?:[01]?[0-9]|2[0-3]):[0-5][0-9])(?![0-9])"
     ],
     "itemCountPatterns": [
-      "共\\s*([0-9]+)\\s*(?:件|份)(?:商品)?"
+      "共\\s*([0-9]+)\\s*(?:件(?:商品)?|(?:份商品|份)(?=$|[\\s，,。；;：:、·/／|｜)）】\\]}]))"
     ],
     "totalAmountPatterns": [
       "(?:实付款|实付)\\s*[：:]?\\s*[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.A-Za-z]|[,，][0-9])(?:\\s*元)?",
       "(?:合计|总计)\\s*[：:]?\\s*[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.A-Za-z]|[,，][0-9])(?:\\s*元)?",
-      "(?<!商品)总价\\s*[：:]?\\s*[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.A-Za-z]|[,，][0-9])(?:\\s*元)?"
+      "(?<!商品)(?<!商品\\s)(?<!商品\\s\\s)总价\\s*[：:]?\\s*[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.A-Za-z]|[,，][0-9])(?:\\s*元)?"
     ],
     "onlinePrompt": "Copy optional waitTime, itemCount, and totalAmount only from explicitly visible evidence for this same order. waitTime is the stated estimated pickup time; never use order/payment/system clocks, never calculate a clock from a duration. Preserve legacy literal waitTime values. itemCount is an explicit total number of ordered items, not a pickup code, queue position, points, or a product specification. totalAmount is the explicitly labelled RMB paid total (prefer 实付/实付款, then 合计/总计, then 总价 (never 商品总价)), never a unit price, original price, coupon, delivery fee, or a computed sum. Keep its visible decimal places; zero is a valid price. Missing or contradictory values are null. Never combine separate orders. Return waitTime and totalAmount as JSON strings and itemCount as a JSON integer.",
     "nonOrderTotalLinePatterns": [

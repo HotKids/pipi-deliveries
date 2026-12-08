@@ -164,10 +164,22 @@ const jpgStyle = resolvePickupVisualStyle(mealRules, {
   brandId: brandedMeal.mealBrandId, productName: brandedMeal.title, evidenceText: "",
 });
 const jpgPalette = pickupCardPalette({ ...brandedMeal, mealStyle: jpgStyle });
-assert.equal(jpgPalette.code, "#6E261D", "JPG uses Pipi's configured pickup code color");
+assert.equal(jpgPalette.code, "#BD6D60", "JPG uses Pipi's Revision 14 pickup code color");
 assert.equal("brandCapsule" in jpgPalette ? jpgPalette.brandCapsule : "", clampCapsuleBackgroundHex(jpgStyle.buttonColor));
 assert.equal(jpgPalette.capsule, clampCapsuleBackgroundHex(jpgStyle.buttonColor), "§3.3: JPG #6E261D evaluated against #000000 keeps brand capsule");
 assert.equal(jpgPalette.capsuleForeground, "#FFFFFF");
+
+// 6.6 #1 (Revision 14): kawangka, qilindakoucha, taikechayuan, and jpgcoffee palettes
+for (const [brandId, expectedButton, expectedCode] of [
+  ["kawangka", "#5E3D52", "#9E7990"],
+  ["qilindakoucha", "#112A8E", "#5C85F0"],
+  ["taikechayuan", "#41200D", "#A47C67"],
+  ["jpgcoffee", "#6E261D", "#BD6D60"],
+] as const) {
+  const rev14Style = resolvePickupVisualStyle(mealRules, { brandId, productName: "测试饮品", evidenceText: "" });
+  assert.equal(rev14Style.buttonColor, expectedButton, `${brandId} Revision 14 buttonColor`);
+  assert.equal(rev14Style.codeColor, expectedCode, `${brandId} Revision 14 codeColor`);
+}
 assert.equal(parcelCardPalette("#C1E801").capsule.toLowerCase(), "#a2c700", "§3.3: express capsule clamps luminance <= 0.4857");
 
 // I19-2 & §3.3: Black/dark capsule contrast fallback matrix evaluated against pure black #000000
@@ -722,7 +734,7 @@ const activityGlobals = {
   writeDiagnostic: () => {},
   beginDiagnosticOperation: () => () => {},
 };
-const createHost = () => runInNewContext(service + "\n({ startParcelActivity, startAllParcelActivities, stopParcelActivity, startParcelActivityPreview, stopParcelActivityPreview, onParcelActivityChanged, nativePickupTabCloseId, reconcileParcelActivity, retireExpiredMealActivities, parcelActivitySceneChanged, parcelActivityStatus, parcelActivityTarget, completeParcelActivity, showShortcutPickupActivities, setParcelLockScreenStyle });", { ...activityGlobals });
+const createHost = () => runInNewContext(service + "\n({ startParcelActivity, startAllParcelActivities, stopParcelActivity, startParcelActivityPreview, stopParcelActivityPreview, onParcelActivityChanged, nativePickupTabCloseId, reconcileParcelActivity, retireCompletedParcelActivities, retireExpiredMealActivities, parcelActivitySceneChanged, parcelActivityStatus, parcelActivityTarget, completeParcelActivity, showShortcutPickupActivities, setParcelLockScreenStyle });", { ...activityGlobals });
 const host = createHost();
 const hasActivity = async () => (await host.parcelActivityStatus()).count > 0;
 const target = parcelActivityContent(current)!.target;
@@ -1081,6 +1093,40 @@ assert.deepEqual(activeCodes().sort(), [firstPickup.code, PARCEL_ACTIVITY_PREVIE
   "the widget retires the expired meal while preserving the real parcel and preview");
 loadFailed = false;
 await host.stopParcelActivity();
+
+// G5: Background refresh passing a stale snapshot cannot retire a Live Activity just committed on disk by a Shortcut.
+{
+  meals = [];
+  records = [firstPickup];
+  parcelRevision++;
+  await host.startAllParcelActivities();
+  assert.deepEqual(activeCodes(), [firstPickup.code]);
+  const staleBeforeShortcut = snapshot();
+  const concurrentShortcutPickup: PickupCodeRecord = {
+    id: "synthetic-shortcut-pickup",
+    kind: "pickup",
+    platform: "cainiao",
+    code: "8-12-9090",
+    locationName: "示例菜鸟驿站",
+    capturedAtMs: now + 1,
+  };
+  records = [firstPickup, concurrentShortcutPickup];
+  parcelRevision++;
+  assert.equal(await host.showShortcutPickupActivities([{ recordId: concurrentShortcutPickup.id }]), true);
+  assert.deepEqual(activeCodes().sort(), [firstPickup.code, concurrentShortcutPickup.code].sort());
+  await host.retireCompletedParcelActivities(staleBeforeShortcut);
+  assert.deepEqual(
+    activeCodes().sort(),
+    [firstPickup.code, concurrentShortcutPickup.code].sort(),
+    "G5: stale pre-sync snapshot must not retire an active pickup card already committed on disk",
+  );
+  // Once actually completed on disk, retireCompletedParcelActivities retires it cleanly.
+  records = [firstPickup, { ...concurrentShortcutPickup, completedAtMs: now + 2 }];
+  parcelRevision++;
+  await host.retireCompletedParcelActivities(snapshot());
+  assert.deepEqual(activeCodes(), [firstPickup.code]);
+  await host.stopParcelActivity();
+}
 
 const activityCardSource = readFileSync(new URL("../components/ParcelLiveActivityCard.tsx", import.meta.url), "utf8");
 const fullBox = readFileSync(new URL("../assets/parcel-activity/box.png", import.meta.url));

@@ -3,7 +3,10 @@ import { visionBoundingBoxToOcrBlock, type VisionBoundingBox } from "./ocr-geome
 import {
   classifyMealCategory,
   cleanMerchant,
+  cleanValidatedOnlineCode,
   contentBrand,
+  extractLocalOrderFields,
+  hasCancellationStatus,
   inferBrandFromCode,
   isValidUnlistedBrandName,
   normalizePickupText,
@@ -19,6 +22,7 @@ import {
   stripOnlineImageFilenameLines,
   stripOnlineMealGreeting,
   trimOnlineMealField,
+  uniqueMatchingBarcode,
 } from "./pickup-parser";
 import { recognizeMealTemperature, resolvePickupVisualStyle } from "./pickup-artwork";
 import { mealOrderMetadata } from "./order-metadata";
@@ -238,7 +242,11 @@ function readNativeMealQR(image: UIImage): Promise<string | null> {
 
 export async function readLuckinPickupQR(image: UIImage, rules: MealRules): Promise<string | undefined> {
   const raw = await readNativeMealQR(image);
-  return raw && rules.parsed.brandsById.get("ruixing")?.qrPattern?.matches(raw.trim()) ? raw : undefined;
+  const luckin = rules.parsed.brandsById.get("ruixing");
+  if (!raw || !luckin?.qrPattern?.matches(raw.trim())) return undefined;
+  const decoded = readMealQRs(image);
+  if (decoded.length > 1 && !uniqueMatchingBarcode(luckin, [raw, ...decoded])) return undefined;
+  return raw;
 }
 
 export async function recognizeMealImage(image: UIImage, candidates: readonly Candidate[], capturedAt: number,
@@ -257,7 +265,14 @@ export async function recognizeMealImage(image: UIImage, candidates: readonly Ca
   }
   const qrPayloads = verifiedQR ? [verifiedQR] : explicitRedemption
     ? readMealQRs(image)
-    : await readNativeMealQR(image).then(value => value ? [value] : []);
+    : await readNativeMealQR(image).then(value => {
+        if (!value) return [];
+        if (rules.parsed.brandsById.get("ruixing")?.qrPattern?.matches(value.trim())) {
+          const decoded = readMealQRs(image);
+          if (decoded.length > 1) return [value, ...decoded];
+        }
+        return [value];
+      });
   return recognizeMealText(candidates, width, height, capturedAt, qrPayloads, rules, model);
 }
 
@@ -345,5 +360,49 @@ export function recognizeMealText(
     }
   }
   const draft = !model || onlineLuckin ? parseLuckinDraft(input, rules.parsed, onlineBrandHint) : undefined;
+  if (model) {
+    const luckinBrand = rules.parsed.brandsById.get("ruixing");
+    const uniqueLuckinQr = uniqueMatchingBarcode(luckinBrand, qrPayloads);
+    const localVisibleBrand = contentBrand(rules.parsed, evidenceText, false);
+    const resolvedLuckin =
+      (localVisibleBrand ? localVisibleBrand.id === "ruixing" : onlineLuckin)
+        ? luckinBrand
+        : (!localVisibleBrand && !onlineBrandHint && uniqueLuckinQr ? luckinBrand : undefined);
+    const onlineCode = resolvedLuckin
+      ? cleanValidatedOnlineCode(stripOnlineMealGreeting(rules.parsed, modelText(model, "pickupCode", 256)), rules.parsed)
+      : "";
+    if (resolvedLuckin && onlineCode && uniqueLuckinQr && !hasCancellationStatus(blocks, rules.parsed)) {
+      const localFields = draft ?? extractLocalOrderFields(input, rules.parsed);
+      const onlineProduct = stripOnlineImageFilenameLines(
+        rules.parsed,
+        stripOnlineMealGreeting(rules.parsed, modelText(model, "productName")),
+      );
+      const onlineMerchant = stripOnlineImageFilenameLines(
+        rules.parsed,
+        stripOnlineMealGreeting(rules.parsed, modelText(model, "merchantName")),
+      );
+      const onlineSpec = stripOnlineImageFilenameLines(
+        rules.parsed,
+        stripOnlineMealGreeting(rules.parsed, modelText(model, "productSpec")),
+      );
+      const cleanedOnlineMerchant = onlineMerchant ? cleanMerchant(onlineMerchant, rules.parsed) : "";
+      const payload: MealPayload = {
+        brandId: resolvedLuckin.id,
+        brandName: resolvedLuckin.name,
+        code: onlineCode,
+        merchantName: chineseParentheses(cleanedOnlineMerchant || localFields.merchantName),
+        productName: productTitle(onlineProduct || localFields.productName),
+        createdAt: capturedAt,
+        expiresAt: capturedAt + rules.parsed.ttlSeconds * 1000,
+        ...(localFields.status ? { status: localFields.status } : {}),
+        qrPayload: uniqueLuckinQr,
+        ...mealOrderMetadata(rules.raw, blocks, modelText(model, "waitTime", 128) || localFields.waitTime),
+        ...onlineMetadata(model),
+      };
+      return {
+        meals: [mealObservation(payload, rules.raw, payload.productName ?? "", [evidenceText, onlineSpec].filter(Boolean).join("\n"))],
+      };
+    }
+  }
   return { meals: [], ...(draft ? { draft: observation(draft, true) } : {}) };
 }

@@ -243,6 +243,7 @@ async function run() {
       ]);
       watchState = watch;
       let domestic = !summary.skipReason && summary.state ? summary.state : null;
+      let ranCloudSync = false;
       try {
         const remainingForCloud = budget - (Date.now() - refreshStartedAtMs);
         if (
@@ -250,6 +251,7 @@ async function run() {
           typeof synchronizeParcelCloudRecords === "function" &&
           (typeof mealCredentialScope !== "function" || Boolean(mealCredentialScope()))
         ) {
+          ranCloudSync = true;
           await synchronizeParcelCloudRecords(Math.min(3_000, Math.max(800, remainingForCloud - 400)));
           const remainingForEnrich = budget - (Date.now() - refreshStartedAtMs);
           if (remainingForEnrich > 1_000 && typeof enrichPendingCloudShipments === "function") {
@@ -264,15 +266,31 @@ async function run() {
             if (cloudEnriched && (!domestic || cloudEnriched.revision > domestic.revision)) {
               domestic = cloudEnriched;
             }
-          } else if (typeof loadState === "function") {
-            const latestAfterCloud = loadState();
-            if (latestAfterCloud && (!domestic || latestAfterCloud.revision > domestic.revision)) {
-              domestic = latestAfterCloud;
-            }
           }
         }
       } catch {
         /* Best-effort cloud parcel sync and pending cloud-parcel track supplement never block widget presentation. */
+      }
+      if (typeof loadState === "function") {
+        const shouldReloadAfterCloud =
+          ranCloudSync ||
+          !domestic ||
+          (typeof peekStateRevision === "function"
+            ? (() => {
+                const rev = peekStateRevision();
+                return rev === 0 || rev > domestic.revision;
+              })()
+            : false);
+        if (shouldReloadAfterCloud) {
+          try {
+            const latestAfterCloud = loadState();
+            if (latestAfterCloud && (!domestic || latestAfterCloud.revision > domestic.revision)) {
+              domestic = latestAfterCloud;
+            }
+          } catch {
+            /* Keep earlier domestic snapshot if trailing disk read fails. */
+          }
+        }
       }
       refreshed.state = watch && (!domestic || watch.revision > domestic.revision) ? watch : domestic;
       if (typeof retireCompletedParcelActivities === "function" && refreshed.state) {

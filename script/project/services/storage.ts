@@ -31,7 +31,7 @@ import type {
   WidgetSnapshot,
 } from "../models";
 import { nextParcelHandoffDeadline, parcelHandoffDeadline } from "./parcel-handoff-expiry";
-import { activePickupCards, applyRecognizedPickup, nextPickupArtwork, parcelActivityContent, parcelCardKey, type ParcelActivityContent } from "./parcel-pickup";
+import { activePickupCards, applyRecognizedPickup, matchesWaybillLessCainiaoDuplicate, nextPickupArtwork, normalizedPickupLocations, parcelActivityContent, parcelCardKey, type ParcelActivityContent } from "./parcel-pickup";
 import { attachCloudPickup, linkedHandoffIdentity, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
 import { isSmsPickup, matchesSmsPickup, rememberSmsLocation, trackedSmsPickup } from "./sms-pickup-identity";
 import type { PickupArtworkChoice } from "../models";
@@ -3057,6 +3057,47 @@ export function saveRecognizedParcelCode(record: PickupCodeRecord, now = Date.no
   return insertRecognizedParcelCode(record, now).state;
 }
 
+function reactivateCompletedParcelCode(
+  existing: PickupCodeRecord,
+  incoming: PickupCodeRecord,
+  now: number,
+): PickupCodeRecord | undefined {
+  const previousTerminalAt = existing.completedAtMs || (existing.kind === "handoff" ? existing.expiredAtMs ?? 0 : 0);
+  if (!(previousTerminalAt > 0) || incoming.capturedAtMs <= previousTerminalAt) return undefined;
+  if (existing.kind === "handoff") {
+    const deadline = parcelHandoffDeadline(incoming);
+    if (deadline !== undefined && deadline <= now) return undefined;
+    const { completedAtMs: _c, expiredAtMs: _e, ...rest } = existing;
+    const nextHandoff = incoming.kind === "handoff" ? incoming : rest;
+    return {
+      ...rest,
+      ...nextHandoff,
+      id: existing.id,
+      platform: incoming.platform ?? existing.platform,
+      ...(incoming.carrierCode || existing.carrierCode ? { carrierCode: incoming.carrierCode ?? existing.carrierCode } : {}),
+      capturedAtMs: incoming.capturedAtMs,
+      editedAtMs: Math.max(now, incoming.capturedAtMs),
+    };
+  }
+  const { completedAtMs: _c, ...rest } = existing;
+  const enriched = isSmsPickup(rest) && isSmsPickup(incoming) ? rememberSmsLocation(rest, incoming) : rest;
+  return {
+    ...enriched,
+    code: incoming.code,
+    ...(incoming.waybill ? { waybill: normalizeWaybill(incoming.waybill) || incoming.waybill } : {}),
+    platform: incoming.platform ?? enriched.platform,
+    ...(incoming.carrierCode || enriched.carrierCode ? { carrierCode: incoming.carrierCode ?? enriched.carrierCode } : {}),
+    ...(incoming.kind === "pickup" && (incoming.locationName || enriched.locationName)
+      ? { locationName: incoming.locationName || enriched.locationName }
+      : {}),
+    ...(incoming.kind === "pickup" && (incoming.address || enriched.address)
+      ? { address: incoming.address || enriched.address }
+      : {}),
+    capturedAtMs: incoming.capturedAtMs,
+    editedAtMs: Math.max(now, incoming.capturedAtMs),
+  };
+}
+
 export function insertRecognizedParcelCode(record: PickupCodeRecord, now: number): { state: AppState; added: boolean; record?: PickupCodeRecord } {
   return withSharedFileTransaction(() => {
     const previous = loadState(now);
@@ -3076,27 +3117,65 @@ export function insertRecognizedParcelCode(record: PickupCodeRecord, now: number
       }
     }
     const existing = saved.find((item) => item.id === record.id);
-    if (existing) return { state: previous, added: false, record: existing };
+    if (existing) {
+      const reactivated = reactivateCompletedParcelCode(existing, record, now);
+      if (reactivated) {
+        const records = saved.map((item) => item.id === existing.id ? reactivated : item);
+        const { state } = saveStateAndPrune(previous, now, {}, previous, records);
+        return { state, added: true, record: state.pickupCodeRecords?.find((item) => item.id === existing.id) };
+      }
+      if (!existing.completedAtMs && !(existing.kind === "handoff" && existing.expiredAtMs)) {
+        const updated = {
+          ...existing,
+          platform: existing.platform ?? record.platform,
+          ...(record.carrierCode || existing.carrierCode ? { carrierCode: record.carrierCode ?? existing.carrierCode } : {}),
+        } as PickupCodeRecord;
+        if (updated.platform !== existing.platform || updated.carrierCode !== existing.carrierCode) {
+          const records = saved.map((item) => item.id === existing.id ? updated : item);
+          return { state: saveStateAndPrune(previous, now, {}, previous, records).state, added: false, record: updated };
+        }
+      }
+      return { state: previous, added: false, record: existing };
+    }
     if (record.waybill) {
+      const normalizedWaybill = normalizeWaybill(record.waybill);
       const key = platformPickupCodeKey(record.code);
       const handoffKey = record.kind === "handoff" ? linkedHandoffIdentity(record) : undefined;
       const prior = record.kind === "handoff"
-        ? handoffKey && saved.find(item => item.kind === "handoff" && linkedHandoffIdentity(item) === handoffKey)
-        : key && saved.find(item => item.kind === "pickup" && item.waybill === record.waybill &&
-          platformPickupCodeKey(item.code) === key && (!item.platform || !record.platform || item.platform === record.platform) &&
-          !item.completedAtMs);
+        ? handoffKey && saved.find(item => item.kind === "handoff" && !item.completedAtMs && !item.expiredAtMs &&
+          linkedHandoffIdentity(item) === handoffKey)
+        : key && normalizedWaybill
+          ? saved.find(item => item.kind === "pickup" && normalizeWaybill(item.waybill ?? "") === normalizedWaybill &&
+            platformPickupCodeKey(item.code) === key && !item.completedAtMs)
+          : undefined;
       if (prior) {
         const updated = { ...prior, platform: prior.platform ?? record.platform, carrierCode: record.carrierCode ?? prior.carrierCode } as PickupCodeRecord;
         if (updated.platform === prior.platform && updated.carrierCode === prior.carrierCode) return { state: previous, added: false, record: prior };
         const records = saved.map(item => item.id === prior.id ? updated : item);
         return { state: saveStateAndPrune(previous, now, {}, previous, records).state, added: false, record: updated };
       }
-      if (record.kind === "pickup") {
-        const owners = visibleShipments(previous, now).filter(row => displayWaybill(row) === record.waybill);
+      const completedPrior = record.kind === "handoff"
+        ? handoffKey && saved.find(item => item.kind === "handoff" && Boolean(item.completedAtMs || item.expiredAtMs) &&
+          linkedHandoffIdentity(item) === handoffKey)
+        : key && normalizedWaybill
+          ? saved.find(item => item.kind === "pickup" && Boolean(item.completedAtMs) &&
+            normalizeWaybill(item.waybill ?? "") === normalizedWaybill && platformPickupCodeKey(item.code) === key)
+          : undefined;
+      if (completedPrior) {
+        const reactivated = reactivateCompletedParcelCode(completedPrior, record, now);
+        if (reactivated) {
+          const records = saved.map(item => item.id === completedPrior.id ? reactivated : item);
+          const { state } = saveStateAndPrune(previous, now, {}, previous, records);
+          return { state, added: true, record: state.pickupCodeRecords?.find(item => item.id === completedPrior.id) };
+        }
+        return { state: previous, added: false, record: completedPrior };
+      }
+      if (record.kind === "pickup" && normalizedWaybill) {
+        const owners = visibleShipments(previous, now).filter(row => displayWaybill(row) === normalizedWaybill);
         const owner = owners.length === 1 ? owners[0] : undefined;
         if (owner && !owner.identity.sender && (owner.waybillReuseAtMs ?? 0) <= record.capturedAtMs) {
           const same = Boolean(key && owner.pickup && key === platformPickupCodeKey(owner.pickup.code) && parcelActivityContent(owner));
-          const candidate = same ? owner : applyRecognizedPickup(owner, { waybill: record.waybill, capturedAtMs: record.capturedAtMs,
+          const candidate = same ? owner : applyRecognizedPickup(owner, { waybill: normalizedWaybill, capturedAtMs: record.capturedAtMs,
             pickup: { code: record.code, locationName: record.locationName, platform: record.platform, carrierCode: record.carrierCode } });
           if ((same || candidate !== owner) && candidate.pickup && parcelActivityContent(candidate)) {
             const pickup = { ...candidate.pickup, platform: candidate.pickup.platform ?? record.platform,
@@ -3127,6 +3206,44 @@ export function deleteIndependentParcelCode(id: string, now = Date.now()): AppSt
   });
 }
 
+function completePickupDuplicateGroup(
+  records: readonly PickupCodeRecord[],
+  now: number,
+  source: Readonly<{
+    excludeId?: string;
+    waybill?: string;
+    waybillGeneration?: number;
+    code: string;
+    isCainiao: boolean;
+    locationName?: string;
+    address?: string;
+  }>,
+): { records: PickupCodeRecord[]; changed: boolean } {
+  const normalizedWaybill = normalizeWaybill(source.waybill || "");
+  const codeKey = platformPickupCodeKey(source.code) || cleanString(source.code);
+  if (!codeKey) return { records: [...records], changed: false };
+  const generation = source.waybillGeneration ?? 0;
+  const sourceLocations = source.isCainiao
+    ? normalizedPickupLocations(source.locationName, source.address)
+    : new Set<string>();
+  let changed = false;
+  const next = records.map((item) => {
+    if (item.id === source.excludeId || item.kind !== "pickup" || item.completedAtMs) return item;
+    const itemCodeKey = platformPickupCodeKey(item.code) || cleanString(item.code);
+    if (itemCodeKey !== codeKey) return item;
+    const itemWaybill = normalizeWaybill(item.waybill || "");
+    const sameWaybillCode = Boolean(
+      normalizedWaybill && itemWaybill === normalizedWaybill && item.capturedAtMs >= generation,
+    );
+    const sameCainiaoWaybillLess = source.isCainiao &&
+      matchesWaybillLessCainiaoDuplicate(sourceLocations, true, item);
+    if (!sameWaybillCode && !sameCainiaoWaybillLess) return item;
+    changed = true;
+    return { ...item, completedAtMs: now };
+  });
+  return { records: next, changed };
+}
+
 export function completeIndependentParcelCode(id: string, now = Date.now()): AppState {
   return withSharedFileTransaction(() => {
     const previous = loadState(now);
@@ -3134,9 +3251,20 @@ export function completeIndependentParcelCode(id: string, now = Date.now()): App
     const target = saved.find((item) => item.id === id);
     if (!target || target.completedAtMs || target.kind === "handoff" && target.expiredAtMs) return previous;
     const deadline = parcelHandoffDeadline(target);
-    const completed = deadline !== undefined && deadline <= now
+    const expired = deadline !== undefined && deadline <= now;
+    const completed = expired
       ? { ...target, expiredAtMs: deadline } : { ...target, completedAtMs: now };
-    const records = saved.map((item) => item.id === id ? completed : item);
+    let records = saved.map((item) => item.id === id ? completed : item);
+    if (!expired && target.kind === "pickup") {
+      records = completePickupDuplicateGroup(records, now, {
+        excludeId: id,
+        waybill: target.waybill,
+        code: target.code,
+        isCainiao: target.platform === "cainiao",
+        locationName: target.locationName,
+        address: target.address,
+      }).records;
+    }
     return saveStateAndPrune(previous, now, {}, previous, records).state;
   });
 }
@@ -3378,6 +3506,15 @@ export function savePlatformParcelData(input: {
           takenStations.add(id);
           if (!record.completedAtMs) {
             records.set(id, { ...record, completedAtMs });
+            const dup = completePickupDuplicateGroup([...records.values()], completedAtMs, {
+              excludeId: id,
+              waybill: record.waybill,
+              code: record.code,
+              isCainiao: true,
+              locationName: record.locationName,
+              address: record.address,
+            });
+            if (dup.changed) for (const item of dup.records) records.set(item.id, item);
             pickupChanged = true;
           }
         }
@@ -3391,6 +3528,18 @@ export function savePlatformParcelData(input: {
           updated.set(target.identity.id, {
             ...target, pickup: { ...pickup, completedAtMs }, updatedAtMs: Math.max(now, target.updatedAtMs + 1),
           });
+          const dup = completePickupDuplicateGroup([...records.values()], completedAtMs, {
+            waybill: pickup.waybill,
+            waybillGeneration: target.waybillReuseAtMs ?? 0,
+            code: pickup.code,
+            isCainiao: true,
+            locationName: pickup.locationName,
+            address: pickup.address,
+          });
+          if (dup.changed) {
+            for (const item of dup.records) records.set(item.id, item);
+            pickupChanged = true;
+          }
         }
       }
     }
@@ -3498,6 +3647,15 @@ export function savePlatformParcelData(input: {
         const saved = records.get(old.id);
         if (saved?.kind === "pickup" && !saved.completedAtMs && saved.capturedAtMs === old.capturedAtMs) {
           records.set(old.id, { ...saved, completedAtMs: now });
+          const dup = completePickupDuplicateGroup([...records.values()], now, {
+            excludeId: old.id,
+            waybill: saved.waybill,
+            code: saved.code,
+            isCainiao: true,
+            locationName: saved.locationName,
+            address: saved.address,
+          });
+          if (dup.changed) for (const item of dup.records) records.set(item.id, item);
           pickupChanged = true;
         }
       }
@@ -5033,6 +5191,16 @@ export function forceCompleteShipment(
           actedAtMs: now,
         }, now)
       : state.cloudPddTombstones;
+    const duplicateCompletion = current.pickup && !current.pickup.completedAtMs && state.pickupCodeRecords?.length
+      ? completePickupDuplicateGroup(state.pickupCodeRecords, now, {
+          waybill: current.pickup.waybill || canonical,
+          waybillGeneration: current.waybillReuseAtMs ?? 0,
+          code: current.pickup.code,
+          isCainiao: current.pickup.platform === "cainiao" || Boolean(current.pickup.cainiaoArrival),
+          locationName: current.pickup.locationName,
+          address: current.pickup.address,
+        })
+      : undefined;
     return saveState(
       {
         ...state,
@@ -5049,7 +5217,7 @@ export function forceCompleteShipment(
         ),
       },
       now,
-      {},
+      duplicateCompletion?.changed ? { pickupCodeRecords: duplicateCompletion.records } : {},
       state,
     );
   });

@@ -504,18 +504,29 @@ export function retireCompletedParcelActivities(state: AppState): Promise<void> 
     const registry = parcelActivityRegistry();
     if (!registry.receipts.length) return;
     await withActivityOwnership(async isCurrent => {
+      if (stateLoadFailure()) return;
+      const diskRevision = peekStateRevision();
+      const effective = diskRevision === 0 || diskRevision > state.revision ? committedState() : state;
       const now = Date.now();
       const activeKeys = new Set(
-        [...activePickupCards(visibleShipments(state), state.pickupCodeRecords, state.pickupArtworkChoices), ...activeMealCards()]
+        [...activePickupCards(visibleShipments(effective), effective.pickupCodeRecords, effective.pickupArtworkChoices), ...activeMealCards()]
           .filter(card => card.target && (card.kind !== "meal" || (card.expiresAtMs ?? Infinity) > now))
           .map(parcelCardKey),
       );
       for (const receipt of parcelActivityRegistry().receipts) {
-        if (!receipt.target) continue;
+        const target = receipt.target;
+        if (!target) continue;
         const key = parcelCardKey(receipt);
         if (key && !activeKeys.has(key)) {
-          try { await closeActivity(receipt, isCurrent); }
-          catch { writeDiagnostic("activity.parcel.expiry.failed", {}, "warning"); }
+          try {
+            const stillActive = "mealId" in target
+              ? mealForActivityTarget(target)
+              : parcelForTarget(committedState(), target);
+            if (stillActive) continue;
+            await closeActivity(receipt, isCurrent);
+          } catch {
+            writeDiagnostic("activity.parcel.expiry.failed", {}, "warning");
+          }
         }
       }
     });

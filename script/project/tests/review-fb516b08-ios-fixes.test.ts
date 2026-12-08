@@ -1396,19 +1396,30 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
     assert.equal(toPixelsCalls, 0, "A2: non-redemption page never runs synchronous jsQR when native QR finds nothing");
     assert.equal(ruixingThrowNoLocal.savedObservations.length, 0, "A2: no unauthorized code-free Luckin QR record when local parsing produced nothing");
 
+    const ruixingCodeFreeWithQr = await runShortcutOnline({
+      onlineFields: { brand: "瑞幸咖啡", pickupCode: "", merchantName: "万丰海岸城店", productName: "生椰拿铁" },
+      visionResult: "empty",
+      qrCodeValue: "a1234567AA0=",
+    });
+    assert.equal(ruixingCodeFreeWithQr.savedObservations.length, 0, "A2: code-free Luckin with QR never emits a card without a valid pickupCode");
+
     const ruixingThrowWithQrOnly = await runShortcutOnline({
       onlineFields: { brand: "瑞幸咖啡", pickupCode: "949", merchantName: "万丰海岸城店", productName: "生椰拿铁" },
       visionResult: "throw",
       qrCodeValue: "a1234567AA0=",
     });
-    assert.equal(ruixingThrowWithQrOnly.savedObservations.length, 0, "A2: Ruixing when Vision throws does not bypass local pickup parser");
+    assert.equal(ruixingThrowWithQrOnly.savedObservations.length, 1, "R43: online Luckin pickupCode + 1 valid Luckin QR emits complete card");
+    assert.equal(ruixingThrowWithQrOnly.savedObservations[0]?.payload.code, "949");
+    assert.equal(ruixingThrowWithQrOnly.savedObservations[0]?.payload.qrPayload, "a1234567AA0=");
 
     const ruixingEmptyWithQr = await runShortcutOnline({
       onlineFields: { brand: "瑞幸咖啡", pickupCode: "949", merchantName: "万丰海岸城店", productName: "生椰拿铁" },
       visionResult: "empty",
       qrCodeValue: "a1234567AA0=",
     });
-    assert.equal(ruixingEmptyWithQr.savedObservations.length, 0, "A2: Ruixing when Vision returns 0 lines does not bypass local pickup parser");
+    assert.equal(ruixingEmptyWithQr.savedObservations.length, 1, "R43: online Luckin pickupCode + 1 valid Luckin QR emits complete card when OCR has no code");
+    assert.equal(ruixingEmptyWithQr.savedObservations[0]?.payload.code, "949");
+    assert.equal(ruixingEmptyWithQr.savedObservations[0]?.payload.qrPayload, "a1234567AA0=");
 
     const ruixingValidLocalAndQr = await runShortcutOnline({
       onlineFields: { brand: "瑞幸咖啡", pickupCode: "949", merchantName: "万丰海岸城店", productName: "生椰拿铁" },
