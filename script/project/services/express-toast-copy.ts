@@ -95,7 +95,53 @@ export const EXPRESS_TOAST_COPY = Object.freeze({
   handoffCompleted: "已寄件",
   handoffExpired: "寄件码已失效",
   pickupRecordActionFailed: "操作失败，请稍后重试",
+
+  // 平台账号同步与独立收件码保存文案（6.1 #9，Pipi 与 Deliveries iOS 统一）。
+  savedPickupCode: "已保存取件码",
+  platformSyncDone: "同步完成",
+  platformSyncPartialPrefix: "部分同步完成",
+  platformSyncFailed: "同步失败，请稍后重试",
+  platformSyncNoAccounts: "没有可同步的平台账号",
+  pddSyncEmpty: "拼多多暂无可同步快递",
+  pddOrdersUnread: "未读到拼多多订单，请稍后重试",
+  pddLoginExpired: "拼多多登录已失效，请重新登录",
+  cainiaoRecipientSynced: "菜鸟取件信息已同步",
+  cainiaoRecipientPartial: "菜鸟部分收件信息未同步，请稍后重试",
+  cainiaoSenderSynced: "菜鸟寄件信息已同步",
+  cainiaoSenderPartial: "部分寄件预约暂不可用",
+  cainiaoSenderUnavailable: "寄件预约查询暂不可用",
+  cainiaoLoginExpired: "登录已失效，请重新登录",
+  jdSyncDone: "京东同步完成",
+  jdSyncPartial: "京东部分物流信息未同步，请稍后重试",
+  jdLoginExpired: "京东登录已失效，请重新登录",
+  jdVerifyRequired: "京东需要验证，请在网页登录后重试",
+  jdReadLimited: "京东暂时限制读取，请稍后重试",
+  jdOrderReadFailed: "京东订单读取失败，请稍后重试",
+  jdSyncFailed: "京东同步失败，请稍后重试",
+  fengchaoSynced: "丰巢待取件已同步",
+  fengchaoReverifyRequired: "丰巢登录已失效，请重新验证",
+  fengchaoLoginExpired: "丰巢登录已失效，请重新登录",
 });
+
+export function platformSyncAddedToast(count: number): string {
+  return `已新增 ${count} 件快递`;
+}
+
+export function platformSyncIncompleteAddedToast(count: number): string {
+  return `同步未完成，已新增 ${count} 件快递`;
+}
+
+export function platformSyncReloginRequiredToast(names: string): string {
+  return `${names}需重新登录`;
+}
+
+export function platformSyncIncompleteToast(names: string): string {
+  return `${names}同步未完成，请稍后重试`;
+}
+
+export function platformSyncUnsuccessfulToast(names: string): string {
+  return `${names}同步失败，请稍后重试`;
+}
 
 /**
  * Pickup-tab and identity-code copy (G-LOW-04, 2026-11-20 review). These actions exist on iOS and Pipi only (Lite has

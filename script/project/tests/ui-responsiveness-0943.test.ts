@@ -102,7 +102,39 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
       async addUserScript(options: { source: string }) { pddCaptureScript = options.source; return "ok"; }
       async loadURL(url: string) { pddPage = new URL(url); return true; }
       async evaluateJavaScript(script: string) {
-        const doc = { readyState: "complete", body: { innerText: "" } };
+        const tabParent = {};
+        const receiptButton = { parentElement: tabParent, click() {} };
+        const receiptSpan = {
+          innerText: "待收货(1)",
+          className: "nav-label nav-selected",
+          parentElement: receiptButton,
+          getClientRects: () => [{}],
+        };
+        const allButton = { parentElement: tabParent, click() {} };
+        const allSpan = {
+          innerText: "全部",
+          className: "nav-label",
+          parentElement: allButton,
+          getClientRects: () => [{}],
+        };
+        const emptySpan = {
+          tagName: "SPAN",
+          innerText: "没找到订单？试试",
+          getClientRects: () => [{}],
+          nextElementSibling: {
+            innerText: "查看全部",
+            matches: (sel: string) => sel === "span.go-all-order",
+          },
+        };
+        const doc = {
+          readyState: "complete",
+          body: { innerText: "", scrollHeight: 800 },
+          querySelectorAll(selector: string) {
+            if (selector === "div.fixed-nav-item-orders > span") return [allSpan, receiptSpan];
+            if (selector.includes("loading-text > span:first-child")) return [emptySpan];
+            return [];
+          },
+        };
         const ctx = {
           window: pddWin,
           document: doc,
@@ -110,6 +142,7 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
           URL,
           URLSearchParams,
           XMLHttpRequest: pddWin.XMLHttpRequest,
+          getComputedStyle: () => ({ visibility: "visible", display: "block" }),
         };
         if (pddCaptureScript) {
           const capture = pddCaptureScript;
@@ -129,6 +162,60 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
     const pddRecords = await fetchPddOrders(pddSession);
     assert.equal(pddRecords.length, 1);
     assert.equal(pddRecords[0]?.title, "最后一件拼多多商品");
+
+    // 6.2 #3 & #5: When /orders.html renders no tab elements (`querySelectorAll: () => []`), pagination advances
+    // and settles instead of waiting 30s on an unconfirmed receipt tab.
+    let tablessClock = Date.now();
+    Object.assign(globalThis, {
+      WebViewController: class {
+        cookies: Cookie[] = [];
+        async setCookie(value: Cookie) { this.cookies.push(value); return true; }
+        async getAllCookies() { return this.cookies; }
+        async addUserScript(options: { source: string }) { pddCaptureScript = options.source; return "ok"; }
+        async loadURL(url: string) { pddPage = new URL(url); return true; }
+        async evaluateJavaScript(script: string) {
+          tablessClock += 2_600;
+          const doc = {
+            readyState: "complete",
+            body: { innerText: "", scrollHeight: 800 },
+            querySelectorAll: () => [],
+          };
+          const ctx = tablessCtx ??= (() => {
+            const created = {
+              window: pddWin,
+              document: doc,
+              location: pddPage,
+              URL,
+              URLSearchParams,
+              XMLHttpRequest: pddWin.XMLHttpRequest,
+              Date: { now: () => tablessClock },
+            };
+            if (pddCaptureScript) {
+              const capture = pddCaptureScript;
+              pddCaptureScript = "";
+              runInNewContext(capture, created);
+            }
+            return created;
+          })();
+          ctx.document = doc;
+          if (!tablessFetched) {
+            tablessFetched = true;
+            await pddWin.fetch("https://mobile.yangkeduo.com/proxy/api/api/aristotle/order_list_v4");
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          const raw = runInNewContext(`(() => {${script}})()`, ctx);
+          return raw === undefined ? undefined : JSON.parse(JSON.stringify(raw));
+        }
+        dispose() {}
+      },
+    });
+    let tablessCtx: Record<string, unknown> | undefined;
+    let tablessFetched = false;
+    const startedAt = Date.now();
+    const tablessRecords = await fetchPddOrders(pddSession);
+    assert.equal(tablessRecords.length, 1);
+    assert.equal(tablessRecords[0]?.title, "最后一件拼多多商品");
+    assert.ok(Date.now() - startedAt < 5_000, "tabless PDD orders page must settle without stalling 30s");
   } finally {
     clearPlatformLogin("pinduoduo", pddSession.generation);
     globalThis.WebViewController = originalWebView;

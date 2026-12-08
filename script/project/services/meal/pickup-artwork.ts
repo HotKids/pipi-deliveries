@@ -55,7 +55,7 @@ export function resolvePickupVisualStyle(
     ? clean(brand.category)
     : (input.category ?? classifyMealCategory(runtime, styleText))
   const temperature = input.drinkTemperature ?? resolveTemperature(runtime, input.productName, input.evidenceText)
-  const fallbackTemperature = defaultTemperature(runtime)
+  const fallbackTemperature = unknownCupTemperature(runtime, category, styleText)
   const artwork = resolveArtwork(runtime, unknown, brand, category, styleText, temperature)
   const temperaturePair = temperature === "unknown"
     ? validatedTemperaturePair(artwork,
@@ -186,7 +186,9 @@ function resolveArtwork(
       }
     }
     if (bestRule) return ruleArtwork(bestRule)
-    const resolvedTemp = temperature === "unknown" ? defaultTemperature(runtime) : temperature
+    const resolvedTemp = temperature === "unknown"
+      ? unknownCupTemperature(runtime, category, styleText)
+      : temperature
     return resolvedTemp === "cold"
       ? {
           backgroundAsset: commonCold,
@@ -202,7 +204,9 @@ function resolveArtwork(
   const aods = optionalObject(unknown.aodByCategory)
   const cupDefault = optionalObject(cups[category])
   const aodDefault = optionalObject(aods[category])
-  const temperatureKey = (temperature === "unknown" ? defaultTemperature(runtime) : temperature) === "cold"
+  const temperatureKey = (temperature === "unknown"
+    ? unknownCupTemperature(runtime, category, styleText)
+    : temperature) === "cold"
     ? "cold"
     : "hot"
   return {
@@ -298,6 +302,24 @@ export function recognizeMealTemperature(
 function defaultTemperature(runtime: JsonObject): MealTemperature {
   const raw = clean(optionalObject(runtime.hotColdKeywords).defaultTemperature).toLowerCase()
   return raw === "hot" ? "hot" : "cold"
+}
+
+export function unknownCupTemperature(
+  rawRuntime: unknown,
+  category: string,
+  styleText: string,
+): MealTemperature {
+  const runtime = objectAt(rawRuntime, "pickup runtime")
+  const hotCold = optionalObject(runtime.hotColdKeywords)
+  const unknownRule = optionalObject(hotCold.unknownByDrinkType)
+  const categories = strings(unknownRule.categories)
+  if (!categories.includes(clean(category))) return defaultTemperature(runtime)
+  const text = clean(styleText)
+  if (text) {
+    if (containsAny(text, strings(unknownRule.coldFirst))) return "cold"
+    if (containsAny(text, strings(unknownRule.hot))) return "hot"
+  }
+  return defaultTemperature(runtime)
 }
 
 function resolveTemperature(

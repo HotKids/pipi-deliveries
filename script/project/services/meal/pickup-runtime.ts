@@ -251,8 +251,14 @@ const DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK = {
   ]
 } as const
 
+const CACHED_MERCHANT_PACK_SHA256S: ReadonlySet<string> = new Set([
+  "b752f211577db507042db3ac86c52d5075eeedc35800b6c99a54337bcd248a83",
+  "02e0f6e39ea4836be4d97ab65d63310a973090bf4fcb0a5cd51528837b0933bd",
+  "2384961411be21fb734151454fedea25cd4e1333f2760f515a15ac57f25e09c3"
+])
+
 const CACHED_MERCHANT_FIELDS = {
-  "edgeSuffixRegex": "\\s*(?:[>›»》〉→©ⓒ®☎📞🧭●○◎◉⊙□■▣]+|[（(]\\s*No[.．]\\s*(?:[A-Za-z]\\d+|\\d*)\\s*[）)]|[（(]\\s*(?:\\.{2,}|…+)?|\\.{3,}|…+)\\s*$",
+  "edgeSuffixRegex": "\\s*(?:[>›»》〉→©ⓒ®☎📞🧭●○◎◉⊙□■▣]+|[（(]\\s*No(?:[.．]\\s*(?:[A-Za-z]\\d*|\\d*)\\s*[）)]?|\\s*(?:\\.{2,}|…+)?)|[（(]\\s*(?:\\.{2,}|…+)?|\\.{3,}|…+)\\s*$",
   "addressRegex": ".*(?:省.*市|市.*区|区.*(?:街道|镇|乡)|(?:街道|镇|乡).*(?:路|街|道)|(?:路|街|道).*\\d+号|[A-Za-z0-9-]{1,16}号?(?:铺位|商铺)|\\d+号门(?!店)|(?:负?\\d+|[BFL]\\d+)(?:楼|层)(?![^\\d（）()]*店[）)]*$)).*"
 } as const
 // END GENERATED CACHED MEAL RULE PROJECTIONS
@@ -572,8 +578,7 @@ function localPolicy(source: JsonObject, verifiedPackSha256?: string): PickupLoc
   let merchant = objectField(source, "merchant")
   let productSource = objectField(source, "product")
   // Offline Shortcuts can still hold these published packs until the daily catalog refresh.
-  if (verifiedPackSha256 === "b752f211577db507042db3ac86c52d5075eeedc35800b6c99a54337bcd248a83" ||
-      verifiedPackSha256 === "02e0f6e39ea4836be4d97ab65d63310a973090bf4fcb0a5cd51528837b0933bd") {
+  if (verifiedPackSha256 && CACHED_MERCHANT_PACK_SHA256S.has(verifiedPackSha256)) {
     merchant = { ...merchant, edgeSuffixRegex: CACHED_MERCHANT_FIELDS.edgeSuffixRegex }
     productSource = { ...productSource, addressRegex: CACHED_MERCHANT_FIELDS.addressRegex }
   }

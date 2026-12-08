@@ -3,6 +3,7 @@ import { formatCjkSpacing } from "./cjk-spacing";
 import { canonicalCarrierName, courierIconName } from "./carrier-presentation";
 import { resolveParcelCodeCarrier } from "./carrier-query";
 import { parcelArtworkCarrierUnmatched } from "./carrier-gate";
+import { platformPickupCodeKey } from "./fengchao-account";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { normalizeWaybill, shipmentPresentationStatus, waybillSuffix } from "./status";
 import { cleanString } from "./value-guards";
@@ -248,23 +249,83 @@ export function independentPickupContent(record: PickupCodeRecord): ParcelActivi
   };
 }
 
+function normalizedPickupLocations(locationName?: string, address?: string): Set<string> {
+  const name = cleanString(locationName).replace(/\s+/g, " ").trim();
+  const addr = cleanString(address).replace(/\s+/g, " ").trim();
+  const combined = [name, addr].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  return new Set([name, addr, combined].filter(Boolean));
+}
+
+function isCloudWaybillLessCainiaoPickup(record: PickupCodeRecord): boolean {
+  return record.kind === "pickup" &&
+    record.platform === "cainiao" &&
+    !normalizeWaybill(record.waybill || "") &&
+    !record.cainiaoStation &&
+    !record.id.startsWith("cn-station:") &&
+    !record.id.startsWith("cn-multistation:");
+}
+
 export function activePickupCards(
   shipments: readonly Shipment[],
   independent: readonly PickupCodeRecord[] = [],
   choices?: PickupArtworkChoices,
 ): ParcelActivityContent[] {
-  const cards = shipments.map(parcelActivityContent).filter((card): card is ParcelActivityContent => card !== null);
+  const cards: ParcelActivityContent[] = [];
   const covered = new Map<string, number>();
-  for (const card of cards) {
+  const localCainiaoByCode = new Map<string, { locations: Set<string>; hasCainiao: boolean }>();
+  const noteLocalCainiao = (code: string, locationName?: string, address?: string, isCainiao = false) => {
+    const codeKey = platformPickupCodeKey(code) || cleanString(code);
+    if (!codeKey) return;
+    const entry = localCainiaoByCode.get(codeKey) ?? { locations: new Set<string>(), hasCainiao: false };
+    for (const loc of normalizedPickupLocations(locationName, address)) entry.locations.add(loc);
+    if (isCainiao) entry.hasCainiao = true;
+    localCainiaoByCode.set(codeKey, entry);
+  };
+  for (const shipment of shipments) {
+    const card = parcelActivityContent(shipment);
+    if (!card) continue;
+    cards.push(card);
     if (card.target && "waybill" in card.target) {
-      const key = JSON.stringify([card.target.waybill, card.code]);
+      const codeKey = platformPickupCodeKey(card.code) || cleanString(card.code);
+      const key = JSON.stringify([normalizeWaybill(card.target.waybill), codeKey]);
       covered.set(key, Math.max(covered.get(key) ?? 0, card.target.waybillGeneration));
+    }
+    if (shipment.pickup) {
+      noteLocalCainiao(
+        shipment.pickup.code,
+        shipment.pickup.locationName,
+        shipment.pickup.address,
+        shipment.pickup.platform === "cainiao" || Boolean(shipment.pickup.cainiaoArrival),
+      );
     }
   }
   for (const record of independent) {
+    if (record.kind === "pickup" && !record.completedAtMs && record.platform === "cainiao" && !isCloudWaybillLessCainiaoPickup(record)) {
+      noteLocalCainiao(record.code, record.locationName, record.address, true);
+    }
+  }
+  const seenWaybillCodes = new Set<string>();
+  for (const record of independent) {
     if (record.kind === "pickup" && record.waybill) {
-      const generation = covered.get(JSON.stringify([record.waybill, record.code]));
+      const normalizedWaybill = normalizeWaybill(record.waybill);
+      const codeKey = platformPickupCodeKey(record.code) || cleanString(record.code);
+      const key = JSON.stringify([normalizedWaybill, codeKey]);
+      const generation = covered.get(key);
       if (generation !== undefined && record.capturedAtMs >= generation) continue;
+      if (!record.completedAtMs) {
+        if (seenWaybillCodes.has(key)) continue;
+        seenWaybillCodes.add(key);
+      }
+    } else if (!record.completedAtMs && isCloudWaybillLessCainiaoPickup(record)) {
+      const codeKey = platformPickupCodeKey(record.code) || cleanString(record.code);
+      const localMatch = codeKey ? localCainiaoByCode.get(codeKey) : undefined;
+      if (localMatch) {
+        const cloudLoc = [cleanString(record.locationName), cleanString(record.address)]
+          .filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+        if (cloudLoc ? ([...localMatch.locations].some(loc => loc === cloudLoc || cloudLoc.startsWith(loc + " "))) : localMatch.hasCainiao) {
+          continue;
+        }
+      }
     }
     const card = independentPickupContent(record);
     if (card) cards.push(card);

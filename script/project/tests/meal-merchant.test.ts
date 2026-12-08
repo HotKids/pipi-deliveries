@@ -28,7 +28,18 @@ function detail(merchant: string) {
 }
 const modal = [row("瑞幸咖啡", 40), row("取餐码 842", 180), row("待取餐", 235)];
 
-for (const merchant of [store, store + " (No.31415)", store + "（No.Z7401）"]) {
+for (const merchant of [
+  store,
+  store + " (No.31415)",
+  store + " (NO.90001)",
+  store + " (No.A123)",
+  store + "（No.Z7401）",
+  store + " (NO.90001",
+  store + "（No.A123",
+  store + " (NO.",
+  store + " (NO",
+  store + " (",
+]) {
   test(`completed scan retains the branch on the same page: ${merchant}`, () => {
     const { meals } = recognizeMealText([...detail(merchant), row("取餐码 842", 190)],
       width, height, capture, [qr], rules);

@@ -12,6 +12,8 @@ import { independentPickupContent, PLATFORM_ACCOUNT_NAMES } from "../services/pa
 import { parcelCardArtwork } from "../services/parcel-card-appearance";
 import { SCREEN_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_VERSION, SMS_SHORTCUT_INSTALL_URL, SMS_SHORTCUT_VERSION } from "../services/shortcut-capture";
 import { saveSmsPickupFromIntent } from "../services/parcel-shortcut";
+import { linkedPickupIdentity } from "../services/parcel-cloud-pickup";
+import { parcelDetailRecordId } from "../services/parcel-cloud-sync";
 import type { ParcelActivityCompletion } from "../services/parcel-activity-action";
 
 function executable(name: string): string {
@@ -590,6 +592,7 @@ function screenshotRuntime(mode: "new" | "known" | "partial" | "phone" | "empty"
     beginDiagnosticOperation: () => () => {},
     diagnosticErrorDetails: () => ({}),
     Path, isParcelWaybill, normalizeRecognizedPickupCode, listHeadline, normalizeWaybill,
+    linkedPickupIdentity, parcelDetailRecordId,
     EXPRESS_TOAST_COPY, MANUAL_QUERY_BUDGET_MS: 30_000,
     backgroundHostBootstrap() {},
     independentPickupContent, parcelCardArtwork,

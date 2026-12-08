@@ -24,7 +24,7 @@ import { pendingManualPreviewShipment } from "./manual-preview";
 import { MEAL_UUID } from "./meal/records";
 import { mealCredentialScope } from "./meal/rules";
 import { parcelHandoffDeadline } from "./parcel-handoff-expiry";
-import { linkedHandoffIdentity, parcelCodeCarrier, parcelPickupDigest, pickupCloudPayload, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
+import { linkedHandoffIdentity, linkedPickupIdentity, parcelCodeCarrier, parcelPickupDigest, pickupCloudPayload, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
 import { productTitle } from "./platform-parcel-data";
 import {
   applyCloudPddParcels,
@@ -2213,6 +2213,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       capturedAt: number,
       waybill?: string,
       handoffKey?: string,
+      pickupKey?: string,
     ): number => {
       const exactIdIndex = pickupRecords.findIndex(
         (item) =>
@@ -2224,6 +2225,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       if (exactIdIndex >= 0) return exactIdIndex;
       if (handoffKey) return pickupRecords.findIndex(item => item.kind === "handoff" &&
         linkedHandoffIdentity(item) === handoffKey && !isLocalCodeBoundToOtherCloudRecord(item, envelopeRecordId));
+      if (pickupKey) return pickupRecords.findIndex(item => item.kind === "pickup" && !item.completedAtMs &&
+        linkedPickupIdentity(item) === pickupKey && !isLocalCodeBoundToOtherCloudRecord(item, envelopeRecordId));
       if (waybill) return -1;
       const normalizedCode = normalizeParcelCodeForMatch(rawCode);
       if (!normalizedCode) return -1;
@@ -2275,6 +2278,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
         if (!waybill && !platform) continue;
         if (waybill && previousSync?.localDigest) pickupSyncBaselines.set(envelope.recordId, previousSync.localDigest);
         const location = cleanString(payload.location);
+        const pickupKey = waybill ? linkedPickupIdentity({ waybill, code }) : undefined;
         const matchIndex = findStandaloneCodeMatchIndex(
           "pickup",
           envelope.recordId,
@@ -2283,6 +2287,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           code,
           capturedAt,
           waybill || undefined,
+          undefined,
+          pickupKey,
         );
         const linked = linkedPickups.get(envelope.recordId);
         const existingItem = matchIndex >= 0 ? (pickupRecords[matchIndex] as StandaloneParcelPickup) :
@@ -2854,7 +2860,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
     const remoteNoteByWaybill = new Map<string, ParcelCloudEnvelope>();
     const wireIdByLocalCodeId = new Map<string, string>();
     for (const [recordId, entry] of Object.entries(nextSynced)) {
-      if (entry.type === "parcel_handoff" && entry.localKey.startsWith("code:")) {
+      if ((entry.type === "parcel_handoff" || entry.type === "parcel_pickup") && entry.localKey.startsWith("code:")) {
         wireIdByLocalCodeId.set(entry.localKey.slice("code:".length), recordId);
       }
     }
@@ -3235,8 +3241,10 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       const capturedAt = Math.min(now, Math.trunc(record.capturedAtMs));
       const priorId = MEAL_UUID.test(record.id) ? record.id : parcelDetailRecordId(`parcel-${record.kind}:`, record.id);
       const handoffKey = record.kind === "handoff" ? linkedHandoffIdentity(record) : undefined;
+      const pickupKey = record.kind === "pickup" ? linkedPickupIdentity(record) : undefined;
       const recordId = wireIdByLocalCodeId.get(record.id) ??
-        (handoffKey && !cloudState.remote[priorId] ? parcelDetailRecordId("parcel-handoff-link:", handoffKey) : priorId);
+        (handoffKey && !cloudState.remote[priorId] ? parcelDetailRecordId("parcel-handoff-link:", handoffKey) :
+          pickupKey && !cloudState.remote[priorId] ? parcelDetailRecordId("parcel-pickup-link:", pickupKey) : priorId);
       const existingRemote = cloudState.remote[recordId];
       nextSynced[recordId] = nextSynced[recordId] ?? {
         revision: existingRemote?.revision ?? 0,

@@ -24,6 +24,20 @@ public final class ColorMath {
         return argb(255, red, green, blue);
     }
 
+    /** Source-over on a known opaque sRGB surface, mixing coverage in linear light. */
+    public static int compositeLinear(int foreground, int background) {
+        double coverage = alpha(foreground) / 255.0;
+        return argb(255,
+                linearMix(red(foreground), red(background), coverage),
+                linearMix(green(foreground), green(background), coverage),
+                linearMix(blue(foreground), blue(background), coverage));
+    }
+
+    private static int linearMix(int foreground, int background, double coverage) {
+        return linearToSrgbByte(coverage * linear(foreground / 255.0)
+                + (1.0 - coverage) * linear(background / 255.0));
+    }
+
     public static double contrastRatio(int foreground, int background) {
         int rendered = composite(foreground, background);
         double renderedLuminance = relativeLuminance(rendered);

@@ -152,11 +152,36 @@ export function redemptionPage(runtime: PickupRuntime, text: string): PickupBran
   return brand?.redemption && text.includes(brand.redemption.pageStatus) ? brand : undefined
 }
 
+function overlapsVerticallyMoreThanHalf(left: PickupOcrBlock, right: PickupOcrBlock): boolean {
+  const minHeight = Math.min(left.bottom - left.top, right.bottom - right.top)
+  if (minHeight <= 0) return left.top === right.top && left.bottom === right.bottom
+  const overlap = Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top)
+  return overlap * 2 > minHeight
+}
+
+function mergeStatusRows(blocks: readonly PickupOcrBlock[]): string[] {
+  const sorted = [...blocks].sort((a, b) => a.top - b.top || a.left - b.left)
+  const rows: PickupOcrBlock[][] = []
+  for (const block of sorted) {
+    if (!block.text.trim()) continue
+    const matched = rows.find(row => row.some(existing => overlapsVerticallyMoreThanHalf(existing, block)))
+    if (matched) matched.push(block)
+    else rows.push([block])
+  }
+  return rows.map(row => [...row]
+    .sort((a, b) => a.left - b.left || a.top - b.top)
+    .map(item => item.text.trim())
+    .filter(Boolean)
+    .join(" "))
+    .filter(Boolean)
+}
+
 function activeStatus(blocks: readonly PickupOcrBlock[], runtime: PickupRuntime): string {
   const words = [...runtime.progressStatusWords, ...runtime.postV2.stepWords].filter(word =>
     word && !runtime.completionStatus.finds(word) && !runtime.terminalStatusWords.some(terminal => word.includes(terminal)))
-  return blocks.filter(row => !isStepRow(runtime, row.text))
-    .map(row => words.find(word => row.text.includes(word))).find(Boolean) ?? ""
+  const pick = (lines: readonly string[]) => lines.filter(line => !isStepRow(runtime, line))
+    .map(line => words.find(word => line.includes(word))).find(Boolean) ?? ""
+  return pick(mergeStatusRows(blocks)) || pick(blocks.map(row => row.text.trim()).filter(Boolean))
 }
 
 export function parseLuckinDraft(

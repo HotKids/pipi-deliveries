@@ -320,12 +320,14 @@ test("A first-seen pickup keeps its station and carrier sticker after reload, an
   const { recognizeParcelCodes } = await import("../services/parcel-code-ocr");
   const { parcelTextRows } = await import("../services/parcel-waybill-ocr");
   const { parcelCardArtwork } = await import("../services/parcel-card-appearance");
+  const { linkedPickupIdentity } = await import("../services/parcel-cloud-pickup");
   let scope = resetEnv();
   await seedCloudSessionAndRemote([]);
   const waybill = "5280000000007", id = randomUUID();
   const { lookup } = recognizeParcelCodes(parcelTextRows("菜鸟驿站\n顺丰速运承运\n运单号 " + waybill + "\n取件码 6-24-03"), clock);
   assert.deepEqual([lookup?.pickup?.platform, lookup?.pickup?.carrierCode], ["cainiao", "SF"]);
   insertRecognizedParcelCode({ ...lookup!.pickup!, id, kind: "pickup", capturedAtMs: clock, waybill }, clock);
+  const wireId = parcelDetailRecordId("parcel-pickup-link:", linkedPickupIdentity({ waybill, code: "6-24-03" })!);
   const verify = () => {
     assert.equal(loadState().shipments.length, 0);
     const [record] = loadState().pickupCodeRecords!;
@@ -334,15 +336,15 @@ test("A first-seen pickup keeps its station and carrier sticker after reload, an
   };
   verify();
   reconcileParcelCloudRecordsWithLocal(scope, ++clock);
-  const payload = readParcelCloudState(scope).edits[id].payload!;
+  const payload = readParcelCloudState(scope).edits[wireId].payload!;
   assert.deepEqual([payload.brandId, payload.carrierCode], ["cainiao", "SF"]);
   scope = resetEnv(clock);
-  const remote = { recordId: id, type: "parcel_pickup" as const, revision: 1, changedAt: clock, editedAt: clock,
+  const remote = { recordId: wireId, type: "parcel_pickup" as const, revision: 1, changedAt: clock, editedAt: clock,
     lifecycle: "active" as const, historyAt: 0, deleted: false, payload };
   await seedCloudSessionAndRemote([remote]);
   verify();
   const { carrierCode, ...old } = payload;
-  writeCloudFixture(scope, { ...readParcelCloudState(scope), remote: { [id]: {
+  writeCloudFixture(scope, { ...readParcelCloudState(scope), remote: { [wireId]: {
     ...remote, revision: 2, editedAt: ++clock, payload: { ...old, note: "Updated elsewhere" },
   } } });
   reconcileParcelCloudRecordsWithLocal(scope, ++clock);
@@ -1664,4 +1666,123 @@ test("I-4: suppressed notification diagnostic counters are recorded only after b
     1,
     "succeeded counter increments to 1 after suppressed ACK batch commits",
   );
+});
+
+test("6.1 #5 & R21 (Q4) & R18 c: deterministic parcel-pickup-link IDs, waybill-less Cainiao cloud dedup, and shortcut code-only vs attach rules", async () => {
+  const { linkedPickupIdentity } = await import("../services/parcel-cloud-pickup");
+  const { submitScreenShortcut } = await import("../services/parcel-shortcut");
+
+  // 1) 6.1 #5: Two devices recognizing the same waybill + pickup code converge on the exact same parcel-pickup-link UUIDv5
+  const scope = resetEnv();
+  const waybill = "YT9900000000777";
+  const keyA = linkedPickupIdentity({ waybill: " yt9900000000777 ", code: "12 - 3456" })!;
+  const keyB = linkedPickupIdentity({ waybill: "YT9900000000777", code: "１２－３４５６" })!;
+  assert.equal(keyA, "15:YT99000000007776:123456");
+  assert.equal(keyA, keyB);
+  const expectedWireId = parcelDetailRecordId("parcel-pickup-link:", keyA);
+  insertRecognizedParcelCode({ id: randomUUID(), kind: "pickup", waybill, code: "12-3456", capturedAtMs: clock }, clock);
+  const peerRemote = {
+    recordId: expectedWireId,
+    type: "parcel_pickup" as const,
+    revision: 1,
+    changedAt: ++clock,
+    editedAt: clock,
+    lifecycle: "active" as const,
+    historyAt: 0,
+    deleted: false,
+    payload: { waybill, code: "12 - 3456", capturedAt: clock - 3_000, location: "示例驿站" },
+  };
+  await seedCloudSessionAndRemote([peerRemote]);
+  assert.equal(loadState(clock).pickupCodeRecords?.length, 1, "peer upload merges with local recognized pickup instead of duplicating");
+  assert.equal(pickupCards().length, 1);
+
+  // 2) R21 (Owner Q4): Waybill-less Cainiao cloud pickup card is deduplicated against active local same-code + same-station card
+  resetEnv(++clock);
+  const stationOwner = waitingPickup("ZT8800000000555", {
+    pickup: {
+      platform: "cainiao",
+      waybill: "ZT8800000000555",
+      waybillGeneration: 0,
+      capturedAtMs: clock - 1_000,
+      code: "8-2-0901",
+      locationName: "阳光菜鸟驿站",
+      address: "示例街 88 号",
+    },
+  });
+  const orphanCloudCainiao = {
+    id: randomUUID(),
+    kind: "pickup" as const,
+    platform: "cainiao" as const,
+    code: "8-2-0901",
+    capturedAtMs: clock,
+    locationName: "阳光菜鸟驿站 示例街 88 号",
+  };
+  const differentStationCloudCainiao = {
+    ...orphanCloudCainiao,
+    id: randomUUID(),
+    locationName: "另一家菜鸟驿站",
+  };
+  const cardsWithOwner = activePickupCards([stationOwner], [orphanCloudCainiao, differentStationCloudCainiao]);
+  assert.equal(cardsWithOwner.length, 2, "same-code + same-station cloud orphan is suppressed while a different station stays visible");
+  const localStationCard = {
+    id: "cn-station:synthetic",
+    kind: "pickup" as const,
+    platform: "cainiao" as const,
+    code: "8-2-0901",
+    capturedAtMs: clock,
+    locationName: "阳光菜鸟驿站",
+  };
+  const cardsWithLocalStation = activePickupCards([], [localStationCard, orphanCloudCainiao]);
+  assert.equal(cardsWithLocalStation.length, 1, "same-code + same-station cloud orphan is suppressed against local cn-station card");
+
+  // 3) R18 c: submitScreenShortcut with unlisted waybill + code stores only a code card (no shipment row, no network query);
+  //    when waybill IS already in shipments, attaches pickup code to that row without creating a standalone record.
+  resetEnv(++clock);
+  let networkQueries = 0;
+  const originalFetch = globalThis.fetch;
+  const originalNotification = (globalThis as { Notification?: unknown }).Notification;
+  (globalThis as { Notification?: unknown }).Notification = {
+    schedule: async () => true,
+  };
+  globalThis.fetch = (async () => {
+    networkQueries++;
+    throw new Error("R18 c must not trigger a tracking network query when saving a pickup code");
+  }) as typeof fetch;
+  try {
+    const unlistedWaybill = "SF0000000099123";
+    await submitScreenShortcut(
+      {
+        waybill: unlistedWaybill,
+        capturedAtMs: ++clock,
+        pickup: { code: "3-08-2211", locationName: "示例驿站", platform: "cainiao", carrierCode: "SF" },
+      },
+      async () => true,
+    );
+    assert.equal(networkQueries, 0);
+    assert.equal(loadState(clock).shipments.length, 0, "unlisted waybill + code does not create a tracking row");
+    assert.equal(loadState(clock).pickupCodeRecords?.length, 1, "unlisted waybill + code stores one standalone code card");
+    assert.equal(
+      loadState(clock).pickupCodeRecords?.[0]?.id,
+      parcelDetailRecordId("parcel-pickup-link:", linkedPickupIdentity({ waybill: unlistedWaybill, code: "3-08-2211" })!),
+    );
+
+    resetEnv(++clock);
+    const listedWaybill = "SF0000000099124";
+    saveState({ ...emptyState(), shipments: [waitingPickup(listedWaybill)] }, clock);
+    await submitScreenShortcut(
+      {
+        waybill: listedWaybill,
+        capturedAtMs: ++clock,
+        pickup: { code: "5-09-3312", locationName: "示例二号驿站", platform: "cainiao", carrierCode: "SF" },
+      },
+      async () => true,
+    );
+    assert.equal(networkQueries, 0);
+    assert.equal(loadState(clock).shipments.length, 1);
+    assert.equal(loadState(clock).shipments[0]?.pickup?.code, "5-09-3312", "listed waybill attaches pickup code to existing row");
+    assert.equal(loadState(clock).pickupCodeRecords?.length ?? 0, 0, "listed waybill does not create an extra standalone code card");
+  } finally {
+    globalThis.fetch = originalFetch;
+    (globalThis as { Notification?: unknown }).Notification = originalNotification;
+  }
 });

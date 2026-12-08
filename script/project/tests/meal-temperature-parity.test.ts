@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { recognizeMealTemperature, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
+import { alternateMealArtwork, recognizeMealTemperature, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
+import type { MealCategory } from "../services/meal/pickup-parser";
 
 type ParityCase = Readonly<{
   id: number;
@@ -83,4 +84,38 @@ test("I8-4 / P9-2 / I9-6 / §6.6: all 27 meal temperature parity cases match byt
   assert.equal(bothColdAndHotStyle.drinkTemperature, undefined);
   assert.equal(bothColdAndHotStyle.artworkAsset, "aod_static_tea_common_cold.webp");
   assert.deepEqual(bothColdAndHotStyle, emptySpecUnknownStyle);
+});
+
+test("R30: all 25 shared meal-unknown-cup cases match expected initial cup, drinkTemperature omission, and toggle capability", () => {
+  const unknownCupFixture = JSON.parse(
+    readFileSync(new URL("./fixtures/meal-unknown-cup.v1.json", import.meta.url), "utf8"),
+  ) as {
+    schemaVersion: number;
+    cases: ReadonlyArray<{
+      id: string;
+      brand: string;
+      brandId: string;
+      category: MealCategory;
+      product: string;
+      spec: string;
+      expectedRecognizedTemperature: "" | "hot" | "cold";
+      expectedCupTemperature: "hot" | "cold";
+      expectedAodAsset: string;
+      canToggle: boolean;
+    }>;
+  };
+  assert.equal(unknownCupFixture.schemaVersion, 1);
+  assert.equal(unknownCupFixture.cases.length, 25);
+
+  for (const entry of unknownCupFixture.cases) {
+    const style = resolvePickupVisualStyle(rawRules, {
+      brandId: entry.brandId,
+      productName: entry.product,
+      evidenceText: entry.spec,
+    });
+    assert.equal(style.category, entry.category, `${entry.id}: category`);
+    assert.equal(style.drinkTemperature ?? "", entry.expectedRecognizedTemperature, `${entry.id}: drinkTemperature`);
+    assert.equal(style.artworkAsset, entry.expectedAodAsset, `${entry.id}: artworkAsset`);
+    assert.equal(Boolean(alternateMealArtwork(style)), entry.canToggle, `${entry.id}: canToggle`);
+  }
 });

@@ -15,7 +15,9 @@ import {
   type CainiaoStationArrival, type CainiaoStationSnapshot, type PlatformParcel,
 } from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening, supportsCabinetOpening } from "./fengchao-account";
-import { fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, isJdOrderEstimateCoolingDown, missingJdDeliveryEstimate } from "./platform-web-parcels";
+import {
+  fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, isJdOrderEstimateCoolingDown, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
+} from "./platform-web-parcels";
 import {
   capturedJdOrder, deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel, hasPddParcelSource, mayDiscoverJdOrder,
 } from "./platform-parcel-merge";
@@ -32,7 +34,14 @@ import { commitManualShipmentPreview, continueManualShipmentPreview, queryManual
 import { activePickupCards, type ParcelActivityContent } from "./parcel-pickup";
 import { beginDiagnosticOperation, diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { formatCjkSpacing } from "./cjk-spacing";
-import { EXPRESS_TOAST_COPY } from "./express-toast-copy";
+import {
+  EXPRESS_TOAST_COPY,
+  platformSyncAddedToast,
+  platformSyncIncompleteAddedToast,
+  platformSyncIncompleteToast,
+  platformSyncReloginRequiredToast,
+  platformSyncUnsuccessfulToast,
+} from "./express-toast-copy";
 
 const DISCOVERY_INTERVAL = 4 * 3_600_000;
 const PDD_CABINET_LOOKUP_LIMIT = 10;
@@ -75,7 +84,14 @@ function writeObservedRows(platform: ExpressPlatform, generation: string, keys: 
     }
   }
 }
-type PlatformSyncResult = { added: number; partial: boolean; changed: boolean; pddOrderCount?: number };
+type PlatformSyncResult = {
+  added: number;
+  partial: boolean;
+  changed: boolean;
+  pddOrderCount?: number;
+  failedStage?: string;
+  cainiaoSenderOnly?: boolean;
+};
 /** Diagnostics only (D116): the stage a round is in, and the first stage that failed in a partial round. */
 type PlatformSyncProgressNote = { stage: string; failedStage?: string; failure?: unknown };
 // A joined caller still learns when a Cainiao round has moved on to its sender appointments.
@@ -101,7 +117,22 @@ type ReadScope = {
 /** `stage: "sender"` reports a running Cainiao round that committed its recipients and now reads sender appointments. */
 export type PlatformSyncProgress = (platform: ExpressPlatform, running: boolean, stage?: "sender") => void;
 type PlatformRefreshIssue = { platform: ExpressPlatform; reason: "expired" | "partial" | "failed" };
-type PlatformRefreshResult = { succeeded: number; failed: number; added: number; issues: PlatformRefreshIssue[]; pddOrdersEmpty?: boolean };
+type PlatformRefreshResult = {
+  succeeded: number;
+  failed: number;
+  added: number;
+  issues: PlatformRefreshIssue[];
+  pddOrdersEmpty?: boolean;
+  only?: ExpressPlatform;
+};
+type PlatformRefreshMeta = {
+  only?: ExpressPlatform;
+  failedStage?: string;
+  wireReason?: string;
+  cainiaoSenderOnly?: boolean;
+};
+const refreshResultMeta = new WeakMap<PlatformRefreshResult, PlatformRefreshMeta>();
+const failedErrorStage = new WeakMap<object, string>();
 
 function jdOrderIdFor(shipment: Shipment, allShipments: readonly Shipment[], generation: string): string {
   if (shipment.identity.sourceProvider?.toLowerCase() === "jingdong") {
@@ -327,9 +358,17 @@ function scopeFor(
       sourceKeysByShipment.set(shipment, shipmentKeys);
       if (platform === "jingdong") {
         const order = jdOrderIdFor(shipment, allShipments, session.generation);
-        const coolingDown =
+        const waybill = normalizeWaybill(displayWaybill(shipment));
+        const orderCoolingDown =
           mode !== "manual" &&
+          Boolean(order) &&
           isJdOrderEstimateCoolingDown(order, session.generation, now);
+        const discoveryCoolingDown =
+          mode !== "manual" &&
+          !order &&
+          Boolean(waybill) &&
+          isJdWaybillDiscoveryCoolingDown(waybill, session.generation, now);
+        const coolingDown = orderCoolingDown || discoveryCoolingDown;
         if (coolingDown) coolingDownJdShipments.add(shipment);
         if (!coolingDown && (deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now) ||
           !order && mayDiscoverJdOrder(shipment, now))) {
@@ -721,7 +760,7 @@ async function syncPlatform(
     }
     const partial = data.uncompletedShipments.size > 0;
     if (partial) note.failedStage = "jd_sync_detail";
-    return { added: 0, partial, changed };
+    return { added: 0, partial, changed, ...(partial ? { failedStage: "jd_sync_detail" } : {}) };
   } else {
     let added = 0;
     let pddOrderCount: number | undefined;
@@ -770,11 +809,17 @@ async function syncPlatform(
         waiting.map((shipment) => "pickup:" + shipmentLifecycleKey(shipment)),
       );
     });
-    if (!succeeded) throw new PlatformWireError("unavailable");
-    return { added, partial: failed, changed, pddOrderCount };
+    if (!succeeded) throw (note.failure instanceof PlatformWireError ? note.failure : new PlatformWireError("unavailable"));
+    return { added, partial: failed, changed, pddOrderCount, ...(note.failedStage ? { failedStage: note.failedStage } : {}) };
   }
-  if (!succeeded) throw new PlatformWireError("unavailable");
-  return { added: 0, partial: failed, changed };
+  if (!succeeded) throw (note.failure instanceof PlatformWireError ? note.failure : new PlatformWireError("unavailable"));
+  return {
+    added: 0,
+    partial: failed,
+    changed,
+    ...(note.failedStage ? { failedStage: note.failedStage } : {}),
+    ...(platform === "cainiao" && !scope.recipients ? { cainiaoSenderOnly: true } : {}),
+  };
 }
 
 export async function refreshPlatformParcels(
@@ -782,6 +827,7 @@ export async function refreshPlatformParcels(
   onProgress?: PlatformSyncProgress,
 ): Promise<PlatformRefreshResult> {
   const summary: PlatformRefreshResult = { succeeded: 0, failed: 0, added: 0, issues: [] };
+  if (only) refreshResultMeta.set(summary, { only });
   if (!projectionSceneActive()) return summary;
   const sessions = (only ? [only] : PLATFORM_SOURCES).flatMap((platform) => {
     const session = platformSession(platform);
@@ -862,12 +908,14 @@ export async function refreshPlatformParcels(
       } else finish.discard();
       return result;
     }, error => {
+      const failedStage = note.failedStage || note.stage;
+      if (error && typeof error === "object") failedErrorStage.set(error, failedStage);
       if (error instanceof PlatformWireError && error.reason === "changed") {
         if (userInitiated) finish("cancelled");
         else finish.discard();
       } else {
         finish(error instanceof PlatformWireError ? error.reason : "failed", {
-          stage: note.failedStage || note.stage, ...diagnosticErrorDetails(note.failure ?? error),
+          stage: failedStage, ...diagnosticErrorDetails(note.failure ?? error),
         }, "warning");
       }
       throw error;
@@ -892,37 +940,104 @@ export async function refreshPlatformParcels(
       onProgress?.(platform, false);
     });
   }));
+  const meta: PlatformRefreshMeta = refreshResultMeta.get(summary) ?? {};
   for (const [index, result] of results.entries()) {
     const { platform } = tasks[index];
     if (result.status === "fulfilled") {
       summary.succeeded++;
       summary.added += result.value.added;
       if (result.value.pddOrderCount === 0 && !result.value.partial) summary.pddOrdersEmpty = true;
-      if (result.value.partial) summary.issues.push({ platform, reason: "partial" });
+      if (result.value.cainiaoSenderOnly) meta.cainiaoSenderOnly = true;
+      if (result.value.partial) {
+        if (result.value.failedStage) meta.failedStage = result.value.failedStage;
+        summary.issues.push({ platform, reason: "partial" });
+      }
     } else {
-      const expired = result.reason instanceof PlatformWireError && result.reason.reason === "expired";
+      const wireReason = result.reason instanceof PlatformWireError ? result.reason.reason : undefined;
+      const expired = wireReason === "expired";
+      const failedStage = result.reason && typeof result.reason === "object" ? failedErrorStage.get(result.reason) : undefined;
+      if (failedStage) meta.failedStage = failedStage;
+      if (wireReason) meta.wireReason = wireReason;
       summary.issues.push({ platform, reason: expired ? "expired" : "failed" });
     }
   }
   summary.failed = summary.issues.length;
+  if (only || meta.failedStage || meta.wireReason || meta.cainiaoSenderOnly) {
+    refreshResultMeta.set(summary, meta);
+  }
   return summary;
 }
 
+function singlePlatformRefreshMessage(
+  only: ExpressPlatform,
+  result: PlatformRefreshResult,
+  meta?: PlatformRefreshMeta,
+): string {
+  const issue = result.issues[0];
+  if (issue) {
+    if (only === "pinduoduo") {
+      if (result.added > 0) return platformSyncIncompleteAddedToast(result.added);
+      if (issue.reason === "expired") return EXPRESS_TOAST_COPY.pddLoginExpired;
+      if (meta?.failedStage === "pdd_orders" || issue.reason === "partial") return EXPRESS_TOAST_COPY.pddOrdersUnread;
+      return EXPRESS_TOAST_COPY.platformSyncFailed;
+    }
+    if (only === "cainiao") {
+      if (issue.reason === "expired") return EXPRESS_TOAST_COPY.cainiaoLoginExpired;
+      if (issue.reason === "partial") {
+        return meta?.failedStage === "cainiao_sender"
+          ? EXPRESS_TOAST_COPY.cainiaoSenderPartial
+          : EXPRESS_TOAST_COPY.cainiaoRecipientPartial;
+      }
+      return meta?.failedStage === "cainiao_sender"
+        ? EXPRESS_TOAST_COPY.cainiaoSenderUnavailable
+        : EXPRESS_TOAST_COPY.platformSyncFailed;
+    }
+    if (only === "jingdong") {
+      if (issue.reason === "expired") return EXPRESS_TOAST_COPY.jdLoginExpired;
+      if (issue.reason === "partial") return EXPRESS_TOAST_COPY.jdSyncPartial;
+      if (meta?.wireReason === "verification") return EXPRESS_TOAST_COPY.jdVerifyRequired;
+      if (meta?.wireReason === "limited") return EXPRESS_TOAST_COPY.jdReadLimited;
+      if (meta?.wireReason === "no_order_data") return EXPRESS_TOAST_COPY.jdOrderReadFailed;
+      return EXPRESS_TOAST_COPY.jdSyncFailed;
+    }
+    if (issue.reason === "expired") return EXPRESS_TOAST_COPY.fengchaoLoginExpired;
+    return EXPRESS_TOAST_COPY.platformSyncFailed;
+  }
+  if (!result.succeeded) return EXPRESS_TOAST_COPY.platformSyncNoAccounts;
+  if (only === "pinduoduo") {
+    if (result.pddOrdersEmpty) return EXPRESS_TOAST_COPY.pddSyncEmpty;
+    return result.added ? platformSyncAddedToast(result.added) : EXPRESS_TOAST_COPY.platformSyncDone;
+  }
+  if (only === "cainiao") {
+    return meta?.cainiaoSenderOnly ? EXPRESS_TOAST_COPY.cainiaoSenderSynced : EXPRESS_TOAST_COPY.cainiaoRecipientSynced;
+  }
+  if (only === "jingdong") return EXPRESS_TOAST_COPY.jdSyncDone;
+  return EXPRESS_TOAST_COPY.fengchaoSynced;
+}
+
 export function platformRefreshMessage(result: PlatformRefreshResult): string {
+  const meta = refreshResultMeta.get(result);
+  const only = meta?.only ?? result.only;
+  if (only) return singlePlatformRefreshMessage(only, result, meta);
   if (result.issues.length) {
     const affected = (reason: PlatformRefreshResult["issues"][number]["reason"]) => result.issues
       .filter(issue => issue.reason === reason).map(issue => PLATFORM_NAMES[issue.platform]).join("、");
     const expired = affected("expired");
     const partial = affected("partial");
     const failed = affected("failed");
-    const prefix = result.added ? `已新增 ${result.added} 件快递` : result.succeeded ? "部分同步完成" : "";
-    return [prefix, expired && `${expired}需重新登录`, partial && `${partial}同步未完成，请稍后重试`,
-      failed && `${failed}同步失败，请稍后重试`].filter(Boolean).join(" · ");
+    const prefix = result.added ? platformSyncAddedToast(result.added)
+      : result.succeeded ? EXPRESS_TOAST_COPY.platformSyncPartialPrefix : "";
+    return [
+      prefix,
+      expired && platformSyncReloginRequiredToast(expired),
+      partial && platformSyncIncompleteToast(partial),
+      failed && platformSyncUnsuccessfulToast(failed),
+    ].filter(Boolean).join(" · ");
   }
-  if (!result.succeeded) return "没有可同步的平台账号";
-  if (result.added) return `已新增 ${result.added} 件快递`;
-  if (result.succeeded === 1 && result.pddOrdersEmpty) return "拼多多暂无可同步快递";
-  return "同步完成";
+  if (!result.succeeded) return EXPRESS_TOAST_COPY.platformSyncNoAccounts;
+  if (result.added) return platformSyncAddedToast(result.added);
+  if (result.succeeded === 1 && result.pddOrdersEmpty) return EXPRESS_TOAST_COPY.pddSyncEmpty;
+  return EXPRESS_TOAST_COPY.platformSyncDone;
 }
 
 function cabinetForCard(session: PlatformSession | null, card: ParcelActivityContent) {

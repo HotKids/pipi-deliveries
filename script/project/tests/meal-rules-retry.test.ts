@@ -160,6 +160,7 @@ console.log("meal rule retry after a failed first fetch checks passed");
 const releasedPacks = [
   { revision: 10, blob: "08d34f15c38af90efc465faabdee56883d87fd11", digest: "b752f211577db507042db3ac86c52d5075eeedc35800b6c99a54337bcd248a83" },
   { revision: 11, blob: "21d7c2b0883637df9495e91e39a7bc3d966bdb3a", digest: "02e0f6e39ea4836be4d97ab65d63310a973090bf4fcb0a5cd51528837b0933bd" },
+  { revision: 12, blob: "9cf5c35c7ab5b11839e1d9ffbb4b1fc7436bc5fb", digest: "2384961411be21fb734151454fedea25cd4e1333f2760f515a15ac57f25e09c3" },
 ];
 for (const { revision, blob, digest } of releasedPacks) {
   const filename = process.env[`PIPI_TEST_MEAL_RULES_REV${revision}`];
@@ -193,6 +194,11 @@ for (const { revision, blob, digest } of releasedPacks) {
     const normal = recognizeMealText([...fullPage, row("取餐码 842", 0.79)], 1000, 1040,
       clock, ["a1234567AA0="], cached).meals[0];
     assert.equal(normal?.payload.merchantName, draft.payload.merchantName);
+    const truncated = [...detail];
+    truncated[3] = row("云帆示例广场2楼平台店 (NO.Z7401", 0.7);
+    const truncatedMeal = recognizeMealText([...truncated, row("取餐码 842", 0.79)], 1000, 1040,
+      clock, ["a1234567AA0="], cached).meals[0];
+    assert.equal(truncatedMeal?.payload.merchantName, "云帆示例广场2楼平台店");
   });
 }
 

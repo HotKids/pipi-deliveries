@@ -76,8 +76,17 @@ finishPull();
 await next;
 assert.match(homeSource, /<NavigationStack\b[^>]*toolbarBackgroundVisibility=\{\{ visibility: "hidden", bars: \["navigationBar"\] \}\}[^>]*>\s*<VStack spacing=\{0\}[^]*?<RootTabList\s+key="shipments"\s+title="快递"\s+subtitle=\{`\$\{groups\.pickup\.length\} 件待取 · \$\{groups\.all\.length\} 个包裹`\}\s+onClose=\{\(\) => dismiss\(\)\}[^]*?topAccessory=\{visibleFilters\.length > 1 \? \(\s*<ShipmentFilterBar/,
   "the subtitle and segmented filter scroll with the title in the common list");
-assert.match(homeSource, /\{accessKeyNotice \? \(\s*<Section[^>]*>\s*\{accessKeyNotice\}\s*<\/Section>/,
-  "the access-key notice retains its list row");
+const deliveryNoticeRowSource = await readFile(resolve(projectDir, "components/DeliveryNoticeRow.tsx"), "utf8");
+assert.match(
+  homeSource,
+  /const accessKeyNotice = shownAccessKeyNotice \? \(\s*<DeliveryNoticeRow message=\{ACCESS_KEY_NOTICE_COPY\[shownAccessKeyNotice\]\}[\s\S]*?\{accessKeyNotice\}/,
+  "the access-key notice renders through DeliveryNoticeRow in the list",
+);
+assert.match(
+  deliveryNoticeRowSource,
+  /<Section listSectionMargins=\{0\} listSectionSpacing=\{16\} listSectionSeparator="hidden">/,
+  "DeliveryNoticeRow retains the list section margins, spacing and hidden separator",
+);
 assert.doesNotMatch(homeSource, /safeAreaInset=|alignment: "topLeading",|headerCollapsed|rootPageScroll/,
   "the native list owns the scroll without a collapse observer");
 assert.match(homeSource, /<TabFloatingActionButton title="查询" symbol="magnifyingglass" action=\{\(\) => searchPresented\.setValue\(true\)\} \/>/);

@@ -460,7 +460,7 @@ assert.equal(clampCapsuleBackgroundHex("#FF0000"), "#FF0000"); // 霸王茶姬
 assert.equal(clampCapsuleBackgroundHex("#FF6400"), "#FF6400"); // 打车
 
 const runtimeBrands = (raw as { brands: Array<{ id: string; palette?: { buttonBg?: string } | null }> }).brands;
-assert.equal(runtimeBrands.length, 38);
+assert.equal(runtimeBrands.length, 40);
 for (const brand of runtimeBrands) {
   const style = resolvePickupVisualStyle(raw, { brandId: brand.id, productName: "饮品", evidenceText: "" });
   assert.equal(style.buttonForegroundColor, "#FFFFFF", `expected white button ink for ${brand.id}`);
@@ -551,7 +551,14 @@ const brandParityFixture = JSON.parse(
 ) as {
   schemaVersion: number;
   savedCardCases: readonly {
-    id: string; brandId: string; brandName: string; product: string; expectedCategory: string;
+    id: string;
+    brandId: string;
+    brandName: string;
+    product: string;
+    savedAodAsset?: string;
+    savedBackgroundAsset?: string;
+    expectedCategory: string;
+    expectedAodAsset?: string;
   }[];
   cases: readonly {
     id: string;
@@ -575,8 +582,8 @@ const brandParityFixture = JSON.parse(
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 91);
-assert.equal(brandParityFixture.savedCardCases.length, 9);
+assert.equal(brandParityFixture.cases.length, 107);
+assert.equal(brandParityFixture.savedCardCases.length, 11);
 const savedArtworkCards = brandParityFixture.savedCardCases.map((entry, index) => ({
   recordId: id(100 + index), type: "meal_pickup" as const, revision: 1, changedAt: now,
   editedAt: now, deleted: false as const, lifecycle: "active" as const, historyAt: 0,
@@ -590,12 +597,30 @@ const importedArtwork = applyMealPage(empty, empty, {
 for (const [index, entry] of brandParityFixture.savedCardCases.entries()) {
   const record = savedArtworkCards[index];
   // The current wire codec needs a brand ID; also render the blank values left by older local saves.
-  const state = entry.brandId ? importedArtwork : {
+  const baseState = entry.brandId ? importedArtwork : {
     ...importedArtwork,
     remote: { ...importedArtwork.remote, [record.recordId]: { ...record, payload: { ...record.payload, brandId: "" } } },
   };
+  const state = entry.savedAodAsset ? {
+    ...baseState,
+    style: {
+      ...baseState.style,
+      [record.recordId]: {
+        ...resolvePickupVisualStyle(raw, {
+          brandId: record.payload.brandId,
+          brandName: record.payload.brandName,
+          productName: record.payload.productName ?? "",
+          evidenceText: "",
+        }),
+        artworkAsset: entry.savedAodAsset,
+      },
+    },
+  } : baseState;
   const card = cards.mealCard(scope, record.recordId, state, now)!;
   assert.equal(card.mealStyle?.category, entry.expectedCategory, entry.id);
+  if (entry.expectedAodAsset !== undefined) {
+    assert.equal(card.mealStyle?.artworkAsset, entry.expectedAodAsset, entry.id);
+  }
   if (entry.id === "generic_coffee_selects_coffee_art") {
     assert.match(card.mealStyle!.artworkAsset, /^aod_static_coffee_/);
     const hotRecord = { ...record, payload: { ...record.payload, drinkTemperature: "hot" as const } };
@@ -1156,6 +1181,88 @@ assert.equal(emptyBrandFallsBackToSupplemental.payload.brandId, "xingbake");
   const equalLenTie = { brand: "", brandContext: "霸王茶姬", pickupCode: "A2099", productName: "茉莉奶白" };
   assert.equal(mealFromModel(equalLenTie, now, rules)?.payload.brandId, "bawangchaji");
   assert.equal(mealFromModel(equalLenTie, now, reorderedRules)?.payload.brandId, "molinaibai");
+}
+
+// R30 #5: Existing locally saved card with pre-Rev-13 cold-cup style is NOT recalculated on upgrade.
+{
+  const legacyMilkTeaScope = "f".repeat(64);
+  const rawHotCold = (raw as { hotColdKeywords: Record<string, unknown> }).hotColdKeywords;
+  const { unknownByDrinkType: _rev13Only, ...rev12HotCold } = rawHotCold;
+  const rev12Raw = { ...(raw as Record<string, unknown>), hotColdKeywords: rev12HotCold };
+  const legacyMilkStyle = resolvePickupVisualStyle(rev12Raw, {
+    brandId: "guming",
+    productName: "招牌奶茶",
+    evidenceText: "",
+  });
+  const legacyCommonColdStyle = resolvePickupVisualStyle(rev12Raw, {
+    brandId: "guming",
+    productName: "茉莉乳茶",
+    evidenceText: "",
+  });
+  assert.equal(legacyMilkStyle.artworkAsset, "aod_static_tea_milk.webp");
+  assert.equal(legacyCommonColdStyle.artworkAsset, "aod_static_tea_common_cold.webp");
+  const [legacyMilkId, legacyCommonId] = putMealObservations(legacyMilkTeaScope, [
+    {
+      payload: {
+        brandId: "guming",
+        brandName: "古茗",
+        productName: "招牌奶茶",
+        code: "A520",
+        createdAt: now,
+        expiresAt: now + 60_000,
+      },
+      artwork: legacyMilkStyle,
+    },
+    {
+      payload: {
+        brandId: "guming",
+        brandName: "古茗",
+        productName: "茉莉乳茶",
+        code: "A521",
+        createdAt: now,
+        expiresAt: now + 60_000,
+      },
+      artwork: legacyCommonColdStyle,
+    },
+  ], true);
+  const legacyMilkCard = cards.mealCard(legacyMilkTeaScope, legacyMilkId, readMeals(legacyMilkTeaScope), now)!;
+  assert.equal(legacyMilkCard.mealStyle?.artworkAsset, "aod_static_tea_milk.webp", "R30 #5: local saved milk-tea cold cup is preserved");
+  assert.equal(legacyMilkCard.artworkSwitchable, true);
+  const legacyCommonCard = cards.mealCard(legacyMilkTeaScope, legacyCommonId, readMeals(legacyMilkTeaScope), now)!;
+  assert.equal(legacyCommonCard.mealStyle?.artworkAsset, "aod_static_tea_common_cold.webp", "R30 #5: local saved common cold cup is preserved");
+  assert.equal(legacyCommonCard.artworkSwitchable, true);
+}
+
+// R37: Order metadata recognizes "共 N 份" itemCount and lowest-priority "总价" totalAmount (excluding "商品总价").
+{
+  const parseMeta = (summaryRows: readonly [string, number][]) =>
+    recognizeMealText(
+      candidates([
+        ["订单详情", 40],
+        ["取餐码 0526", 120],
+        ["团购双杯", 220, 180, 620],
+        ...summaryRows,
+      ]),
+      width,
+      height,
+      now,
+      [],
+      rules,
+    ).meals[0]?.payload;
+
+  const fenAndZongjia = parseMeta([["共 1 份 总价 ¥36", 320]]);
+  assert.equal(fenAndZongjia?.itemCount, 1);
+  assert.equal(fenAndZongjia?.totalAmount, "36");
+
+  const shangpinZongjiaWithShifu = parseMeta([["商品总价 ¥40", 300], ["实付 ¥36", 350]]);
+  assert.equal(shangpinZongjiaWithShifu?.totalAmount, "36", "实付 wins over 商品总价");
+
+  const shangpinZongjiaOnly = parseMeta([["商品总价 ¥40", 320]]);
+  assert.equal(shangpinZongjiaOnly?.totalAmount, undefined, "商品总价 alone is never treated as order total");
+
+  const jianAndHeji = parseMeta([["共 2 件 合计 ¥30", 320]]);
+  assert.equal(jianAndHeji?.itemCount, 2);
+  assert.equal(jianAndHeji?.totalAmount, "30");
 }
 
 console.log("Meal pickup, QR, local outbox and cloud recovery tests passed");

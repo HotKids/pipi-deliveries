@@ -2589,6 +2589,81 @@
       "hosts": [],
       "requireQrCode": false,
       "scoringOverrides": {}
+    },
+    {
+      "id": "qilindakoucha",
+      "name": "麒麟大口茶",
+      "category": "tea",
+      "keywords": [
+        "麒麟大口茶",
+        "DAKOTEA",
+        "Dakotea"
+      ],
+      "hostPackages": [
+        "com.tencent.mm"
+      ],
+      "classPatterns": [],
+      "miniLabels": [
+        "麒麟大口茶在线点单"
+      ],
+      "qrPattern": "",
+      "assets": {
+        "appLogo": "assets/pickupcode/applogo/qilindakoucha.png",
+        "sticker": "assets/pickupcode/stickers/qilindakoucha.png",
+        "stickerScale": 1.2,
+        "baseBg": "",
+        "aod": ""
+      },
+      "palette": {
+        "buttonBg": "#112A8E",
+        "codeColor": "#FCCB26",
+        "cardBg": "#1F112A8E",
+        "notificationColor": "#112A8E",
+        "notificationFallbackColor": "#387AFF",
+        "notificationIcon": "emoji_food_beverage"
+      },
+      "paletteRef": "unknownBrandDefaults",
+      "hosts": [],
+      "requireQrCode": false,
+      "scoringOverrides": {}
+    },
+    {
+      "id": "kawangka",
+      "name": "卡旺卡",
+      "category": "tea",
+      "keywords": [
+        "卡旺卡",
+        "come wonka",
+        "Come Wonka",
+        "COME WONKA"
+      ],
+      "hostPackages": [
+        "com.tencent.mm"
+      ],
+      "classPatterns": [],
+      "miniLabels": [
+        "卡旺卡熟客会"
+      ],
+      "qrPattern": "",
+      "assets": {
+        "appLogo": "assets/pickupcode/applogo/kawangka.png",
+        "sticker": "assets/pickupcode/stickers/kawangka.png",
+        "stickerScale": 1.2,
+        "baseBg": "",
+        "aod": ""
+      },
+      "palette": {
+        "buttonBg": "#5E3A5C",
+        "codeColor": "#9E769C",
+        "cardBg": "#1F5E3A5C",
+        "notificationColor": "#5E3A5C",
+        "notificationFallbackColor": "#2D2D30",
+        "notificationIcon": "emoji_food_beverage"
+      },
+      "paletteRef": "unknownBrandDefaults",
+      "hosts": [],
+      "requireQrCode": false,
+      "scoringOverrides": {}
     }
   ],
   "appRules": [
@@ -3314,13 +3389,14 @@
       "(?:预计取餐时间|预计取餐)\\s*[：:]?\\s*((?:[01]?[0-9]|2[0-3]):[0-5][0-9])(?![0-9])"
     ],
     "itemCountPatterns": [
-      "共\\s*([0-9]+)\\s*件(?:商品)?"
+      "共\\s*([0-9]+)\\s*(?:件|份)(?:商品)?"
     ],
     "totalAmountPatterns": [
       "(?:实付款|实付)\\s*[：:]?\\s*[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.A-Za-z]|[,，][0-9])(?:\\s*元)?",
-      "(?:合计|总计)\\s*[：:]?\\s*[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.A-Za-z]|[,，][0-9])(?:\\s*元)?"
+      "(?:合计|总计)\\s*[：:]?\\s*[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.A-Za-z]|[,，][0-9])(?:\\s*元)?",
+      "(?<!商品)总价\\s*[：:]?\\s*[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.A-Za-z]|[,，][0-9])(?:\\s*元)?"
     ],
-    "onlinePrompt": "Copy optional waitTime, itemCount, and totalAmount only from explicitly visible evidence for this same order. waitTime is the stated estimated pickup time; never use order/payment/system clocks, never calculate a clock from a duration. Preserve legacy literal waitTime values. itemCount is an explicit total number of ordered items, not a pickup code, queue position, points, or a product specification. totalAmount is the explicitly labelled RMB paid total (prefer 实付/实付款, then 合计/总计), never a unit price, original price, coupon, delivery fee, or a computed sum. Keep its visible decimal places; zero is a valid price. Missing or contradictory values are null. Never combine separate orders. Return waitTime and totalAmount as JSON strings and itemCount as a JSON integer.",
+    "onlinePrompt": "Copy optional waitTime, itemCount, and totalAmount only from explicitly visible evidence for this same order. waitTime is the stated estimated pickup time; never use order/payment/system clocks, never calculate a clock from a duration. Preserve legacy literal waitTime values. itemCount is an explicit total number of ordered items, not a pickup code, queue position, points, or a product specification. totalAmount is the explicitly labelled RMB paid total (prefer 实付/实付款, then 合计/总计, then 总价 (never 商品总价)), never a unit price, original price, coupon, delivery fee, or a computed sum. Keep its visible decimal places; zero is a valid price. Missing or contradictory values are null. Never combine separate orders. Return waitTime and totalAmount as JSON strings and itemCount as a JSON integer.",
     "nonOrderTotalLinePatterns": [
       "^\\s*(?:单价|配送费|运费|原价|优惠(?:券|金额)?|积分)"
     ]
@@ -3472,7 +3548,7 @@
       "merchant": {
         "edgePrefixRegex": "^(?:\\s*[@＠©ⓒ®·●○◯〇◎◉⊙日口囗回田□■▣]|\\s*(?:自取|外带|堂食|自提|到店自提|到店自取|外送|配送)(?=\\s))+\\s*",
         "ocrLetterPrefixRegex": "^[A-Za-z0-9](?=[\\u3400-\\u9fff]{2,}(?:市|区|县|镇|乡|街道|路|街|商场|广场|天地|城|中心)[\\u3400-\\u9fff]{0,20}(?:门店|餐厅|餐馆|档口|取餐点|店)[）)>›》〉]*$)",
-        "edgeSuffixRegex": "\\s*(?:[>›»》〉→©ⓒ®☎📞🧭●○◎◉⊙□■▣]+|[（(]\\s*No[.．]\\s*(?:[A-Za-z]\\d+|\\d*)\\s*[）)]|[（(]\\s*(?:\\.{2,}|…+)?|\\.{3,}|…+)\\s*$",
+        "edgeSuffixRegex": "\\s*(?:[>›»》〉→©ⓒ®☎📞🧭●○◎◉⊙□■▣]+|[（(]\\s*No(?:[.．]\\s*(?:[A-Za-z]\\d*|\\d*)\\s*[）)]?|\\s*(?:\\.{2,}|…+)?)|[（(]\\s*(?:\\.{2,}|…+)?|\\.{3,}|…+)\\s*$",
         "embeddedStoreRegex": "[（(]([^（）()]{2,28}(?:(?:门店|餐厅|餐馆|档口|取餐点|店)|\\S{2,12}(?:汇|城|天地|中心)))[）)]",
         "storeSuffixRegex": "(?:(?:门店|餐厅|餐馆|档口|取餐点|店|铺)|\\S{2,12}(?:汇|城|天地|中心))[）)>›》〉]*$",
         "noiseRegex": "^取餐门店$|选择门店|切换门店|查看门店|门店地址|门店自取|收藏|导航",
@@ -3966,7 +4042,7 @@
     }
   },
   "hotColdKeywords": {
-    "_algorithm": "① 先从规格文本中剥离商品名（含全半角括号、®™变体及剥掉末尾括号规格后缀后的商品名主干）与 ingredient_strip 配料/品类词（含冰/冻字但不表温度）② 再将 cold/hot 关键字按长度降序在剩余规格文本中匹配并消费已命中片段（使「常温」命中冷饮后不再误触子串「温」）③ 冷热同时命中或均未命中 → 判未知（数据不记冷热，不回退看商品名；卡片与通知按 defaultTemperature 默认画冷杯）",
+    "_algorithm": "① 先从规格文本中剥离商品名（含全半角括号、®™变体及剥掉末尾括号规格后缀后的商品名主干）与 ingredient_strip 配料/品类词（含冰/冻字但不表温度）② 再将 cold/hot 关键字按长度降序在剩余规格文本中匹配并消费已命中片段（使「常温」命中冷饮后不再误触子串「温」）③ 冷热同时命中或均未命中 → 判未知（数据不记冷热，不回退看商品名；卡片与通知按 defaultTemperature 默认画冷杯，茶饮另按 unknownByDrinkType 先判水果词冷杯、奶茶词热杯）",
     "ingredient_strip": [
       "冻梨",
       "凍梨",
@@ -4020,9 +4096,53 @@
       "热饮",
       "加热"
     ],
-    "_default": "cold（用户 2026-11-02「之前定的是默认冷杯」、2026-11-29「冷杯，写进报告」：没判出冷热时卡片与通知默认画冷杯）",
+    "_default": "cold（用户 2026-11-02「之前定的是默认冷杯」、2026-11-29「冷杯，写进报告」：没判出冷热时卡片与通知默认画冷杯；茶饮另按 unknownByDrinkType）",
     "_note": "⚠️⚠️ 两次踩坑记录：①「美式」是咖啡品类不是温度 ②「冻梨」是配料名(东北冻梨)，那个「冻」不表温度。→ 教训：**只认独立温度修饰词，先剥配料词**。实拍「大冻梨美式」显示冷杯，但从商品名本身推不出冷——真实冷信号应来自订单页的规格行（如「少冰/加冰」）或独立温度字段，OCR 到才算。 ｜实拍补：温度常在**规格行**（『大杯热/原萃浓缩/…』），故加『杯热/杯冰』等带杯型的组合词，优先级高于裸『热/冰』。",
-    "defaultTemperature": "cold"
+    "defaultTemperature": "cold",
+    "unknownByDrinkType": {
+      "_source": "用户 2026-12-07 对话定（R30）：「无法区分冷热的情况下 果茶一般是冷杯 奶茶一般是热杯 像茶颜悦色 霸王茶姬 这种冷饮也是用热杯的需要区分一下」「五点采纳」",
+      "_rule": "仅对 categories 中的茶饮（含无品牌按商品名归入茶饮的卡）在未判出明确冷热且无品牌自带固定杯时生效：先看商品名（无商品名时看规格），命中 coldFirst 水果词优先画冷杯（有彩色杯则用对应彩色杯），否则命中 hot 奶茶词画普通热杯，均未命中退回 defaultTemperature；不写入 drinkTemperature，仍可切换冷热，已有本机旧卡不重算。",
+      "categories": [
+        "tea"
+      ],
+      "coldFirst": [
+        "杨枝甘露",
+        "芒果",
+        "鲜橙",
+        "芒芒",
+        "草莓",
+        "西瓜",
+        "杨梅",
+        "莓莓",
+        "蔓越莓",
+        "青提",
+        "猕猴桃",
+        "牛油果",
+        "青柠",
+        "青芒",
+        "青苹果",
+        "玉菇",
+        "柠檬",
+        "百香果",
+        "百香",
+        "凤梨",
+        "菠萝",
+        "蜜桃",
+        "桃桃",
+        "鲜桃",
+        "芭乐",
+        "葡萄",
+        "蓝莓",
+        "黑加仑",
+        "火龙果"
+      ],
+      "hot": [
+        "奶茶",
+        "乳茶",
+        "奶绿",
+        "烤奶"
+      ]
+    }
   },
   "styleConfig": {
     "tea": {

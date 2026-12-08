@@ -943,6 +943,189 @@
       "expectedCategory": "catering",
       "expectedProductName": "汉堡",
       "expectedMerchantName": ""
+    },
+    {
+      "id": "trim_model_fields_bom_and_c0_control_edges",
+      "modelBrand": "",
+      "code": "SYN-G11",
+      "product": "\ufeff\u0001冰美式\u0001\ufeff",
+      "context": "",
+      "merchant": "\ufeff\u0001示例门店\u0001\ufeff",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee",
+      "expectedProductName": "冰美式",
+      "expectedMerchantName": "示例门店"
+    },
+    {
+      "id": "mini_label_kawangka",
+      "code": "A3101",
+      "product": "招牌奶茶",
+      "context": "卡旺卡熟客会\n订单详情\n取餐码\n制作中",
+      "expectedBrandId": "kawangka",
+      "expectedBrandName": "卡旺卡",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "mini_label_qilindakoucha",
+      "code": "A3102",
+      "product": "大口柠檬茶",
+      "context": "麒麟大口茶在线点单\n订单详情\n取餐码\n制作中",
+      "expectedBrandId": "qilindakoucha",
+      "expectedBrandName": "麒麟大口茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "model_brand_kawangka_english",
+      "modelBrand": "come wonka",
+      "code": "A3103",
+      "product": "招牌奶茶",
+      "context": "订单详情\n取餐码",
+      "expectedBrandId": "kawangka",
+      "expectedBrandName": "卡旺卡",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "model_brand_qilindakoucha_english",
+      "modelBrand": "DAKOTEA",
+      "code": "A3104",
+      "product": "大口柠檬茶",
+      "context": "订单详情\n取餐码",
+      "expectedBrandId": "qilindakoucha",
+      "expectedBrandName": "麒麟大口茶",
+      "expectedCategory": "tea"
+    },
+    {
+      "id": "order_page_kawangka_brand_in_address",
+      "modelBrand": "",
+      "code": "8264",
+      "product": "现切凤梨（去冰）",
+      "merchant": "示例一号店",
+      "context": "订单详情\n取单号\nhi~示例 女士 茶饮已制作完成\n示例区示例路8号示例商场一楼一号门卡旺卡>",
+      "expectedBrandId": "kawangka",
+      "expectedBrandName": "卡旺卡",
+      "expectedCategory": "tea",
+      "expectedMerchantName": "示例一号店"
+    },
+    {
+      "id": "order_page_qilindakoucha_brand_in_merchant",
+      "modelBrand": "",
+      "code": "0526",
+      "product": "团购双杯",
+      "merchant": "麒麟大口茶（示例二号店）",
+      "context": "美团\n订单详情\n取餐号\n已下单\n制作中\n待取餐\n小程序点一下，收藏直达大众点评",
+      "expectedBrandId": "qilindakoucha",
+      "expectedBrandName": "麒麟大口茶",
+      "expectedCategory": "tea",
+      "expectedMerchantName": "麒麟大口茶（示例二号店）"
+    },
+    {
+      "id": "r25_store_number_complete_numeric",
+      "modelBrand": "瑞幸咖啡",
+      "code": "842",
+      "product": "薄荷美式",
+      "merchant": "云帆示例广场11号门店 (NO.90001)",
+      "context": "订单详情\n取餐码\n精心制作中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee",
+      "expectedMerchantName": "云帆示例广场11号门店"
+    },
+    {
+      "id": "r25_store_number_complete_alphanumeric",
+      "modelBrand": "瑞幸咖啡",
+      "code": "842",
+      "product": "薄荷美式",
+      "merchant": "云帆示例广场11号门店 (No.A123)",
+      "context": "订单详情\n取餐码\n精心制作中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee",
+      "expectedMerchantName": "云帆示例广场11号门店"
+    },
+    {
+      "id": "r25_store_number_unclosed_digits",
+      "modelBrand": "瑞幸咖啡",
+      "code": "842",
+      "product": "薄荷美式",
+      "merchant": "云帆示例广场11号门店 (NO.90001",
+      "context": "订单详情\n取餐码\n精心制作中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee",
+      "expectedMerchantName": "云帆示例广场11号门店"
+    },
+    {
+      "id": "r25_store_number_unclosed_fullwidth",
+      "modelBrand": "瑞幸咖啡",
+      "code": "842",
+      "product": "薄荷美式",
+      "merchant": "云帆示例广场11号门店（No.A123",
+      "context": "订单详情\n取餐码\n精心制作中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee",
+      "expectedMerchantName": "云帆示例广场11号门店"
+    },
+    {
+      "id": "r25_store_number_unclosed_dot",
+      "modelBrand": "瑞幸咖啡",
+      "code": "842",
+      "product": "薄荷美式",
+      "merchant": "云帆示例广场11号门店 (NO.",
+      "context": "订单详情\n取餐码\n精心制作中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee",
+      "expectedMerchantName": "云帆示例广场11号门店"
+    },
+    {
+      "id": "r25_store_number_unclosed_no",
+      "modelBrand": "瑞幸咖啡",
+      "code": "842",
+      "product": "薄荷美式",
+      "merchant": "云帆示例广场11号门店 (NO",
+      "context": "订单详情\n取餐码\n精心制作中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee",
+      "expectedMerchantName": "云帆示例广场11号门店"
+    },
+    {
+      "id": "r25_store_number_unclosed_open_paren",
+      "modelBrand": "瑞幸咖啡",
+      "code": "842",
+      "product": "薄荷美式",
+      "merchant": "云帆示例广场11号门店 (",
+      "context": "订单详情\n取餐码\n精心制作中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee",
+      "expectedMerchantName": "云帆示例广场11号门店"
+    },
+    {
+      "id": "r25_store_number_absent",
+      "modelBrand": "瑞幸咖啡",
+      "code": "842",
+      "product": "薄荷美式",
+      "merchant": "云帆示例广场11号门店",
+      "context": "订单详情\n取餐码\n精心制作中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee",
+      "expectedMerchantName": "云帆示例广场11号门店"
+    },
+    {
+      "id": "r25_parenthesized_branch_name_preserved",
+      "modelBrand": "瑞幸咖啡",
+      "code": "842",
+      "product": "薄荷美式",
+      "merchant": "瑞幸咖啡(示例广场店)",
+      "context": "订单详情\n取餐码\n精心制作中",
+      "expectedBrandId": "ruixing",
+      "expectedBrandName": "瑞幸咖啡",
+      "expectedCategory": "coffee",
+      "expectedMerchantName": "瑞幸咖啡（示例广场店）"
     }
   ],
   "savedCardCases": [
@@ -1008,6 +1191,24 @@
       "brandName": "\u001c咖啡",
       "product": "白桃乌龙",
       "expectedCategory": "coffee"
+    },
+    {
+      "id": "cloud_guming_milk_tea_restores_hot_cup",
+      "brandId": "guming",
+      "brandName": "古茗",
+      "product": "招牌奶茶",
+      "expectedCategory": "tea",
+      "expectedAodAsset": "aod_static_tea_common_hot.webp"
+    },
+    {
+      "id": "cloud_guming_milk_tea_preserves_saved_cold_cup",
+      "brandId": "guming",
+      "brandName": "古茗",
+      "product": "招牌奶茶",
+      "savedAodAsset": "aod_static_tea_common_cold.webp",
+      "savedBackgroundAsset": "base_bg_tea_style_common_cold.webp",
+      "expectedCategory": "tea",
+      "expectedAodAsset": "aod_static_tea_common_cold.webp"
     }
   ]
 }

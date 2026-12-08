@@ -39,7 +39,7 @@ import {
   withShipmentNote,
 } from "../services/status";
 import { emptyState, forceCompleteShipment, loadState, removeShipmentWithCleanup, saveState } from "../services/storage";
-import { enrichPendingCloudShipments, refreshAllShipments, refreshAllShipmentsForPull, refreshShipmentById } from "../services/sync";
+import { enrichPendingCloudShipments, planCainiaoFollowupIds, refreshAllShipments, refreshAllShipmentsForPull, refreshShipmentById } from "../services/sync";
 import { refreshHomeAccountShipment } from "../services/sync/cainiao-v5-supplement";
 import { canPlanUnobservedCainiaoDetail, createSyncRuntimeState } from "../services/sync/shared";
 import { formatListTime } from "../services/time-presentation";
@@ -556,6 +556,43 @@ test("§3.1: omitted Xiaomi Cainiao supplement runs on manual pull for bound non
   assert.equal(canPlanUnobservedCainiaoDetail(ordinaryGapWithSignedSource, clock), false,
     "the omitted-list plan keeps signed rows out before scheduling their detail");
   assert.equal(canPlanUnobservedCainiaoDetail(omittedActive, clock), true);
+  // 6.2 #14: Directly test the outer planner (`planCainiaoFollowupIds` in `services/sync.ts`) on both explicitHomePull
+  // and listUnavailable branches so inner `cainiao-v5-supplement.ts` freeze checks cannot mask a missing planner check.
+  const plannerCandidates = [omittedActive, gapWithSignedSource, ordinaryGapWithSignedSource];
+  const plannedOnPull = planCainiaoFollowupIds({
+    shipments: plannerCandidates,
+    bindings: loadState(clock).bindings,
+    source: "interface5",
+    accountSucceeded: 1,
+    accountFailed: 0,
+    observedOwnerKeys: new Set(),
+    explicitHomePull: true,
+    now: clock,
+  });
+  assert.deepEqual(
+    [...plannedOnPull],
+    [omittedActive.identity.id],
+    "outer planner excludes triple-signed frozen rows from cainiaoFollowupIds on explicit Home pull",
+  );
+  const missingHeadlineOmitted: Shipment = {
+    ...omittedActive,
+    timeline: { ...omittedActive.timeline, latestDetail: GENERIC_SUMMARY, tracks: [] },
+  };
+  const plannedOnListUnavailable = planCainiaoFollowupIds({
+    shipments: [missingHeadlineOmitted, gapWithSignedSource, ordinaryGapWithSignedSource],
+    bindings: loadState(clock).bindings,
+    source: "interface5",
+    accountSucceeded: 0,
+    accountFailed: 1,
+    observedOwnerKeys: new Set(),
+    explicitHomePull: false,
+    now: clock,
+  });
+  assert.deepEqual(
+    [...plannedOnListUnavailable],
+    [missingHeadlineOmitted.identity.id],
+    "outer planner excludes triple-signed frozen rows from cainiaoFollowupIds when account list is unavailable",
+  );
   let detailStarted = false;
   const frozenDetail = await refreshHomeAccountShipment(
     createSyncRuntimeState(), { ...loadState(clock), shipments: [gapWithSignedSource] },

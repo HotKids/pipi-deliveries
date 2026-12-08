@@ -329,6 +329,7 @@ function failureText(item: DiagnosticEntry): string | null {
     pdd_capture_limit: "达到订单读取上限",
     pdd_order_navigation: "订单网页加载失败",
     pdd_capture_unavailable: "未取得订单网页读取结果",
+    pdd_receipt_tab_unconfirmed: "未能确认切换到待收货",
     cancelled: "操作取消",
     attestation_rejected: "设备证明被拒绝",
     carrier_mismatch: "承运商不一致",

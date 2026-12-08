@@ -12,6 +12,8 @@ import { detectManualCarrier } from "./manual-query";
 import { shipmentNotificationPresentation } from "./notification-events";
 import { scheduleShipmentNotification } from "./notifications";
 import { normalizeRecognizedPickupCode, pickupPlatformFromText, type ParcelLookup } from "./parcel-code-ocr";
+import { linkedPickupIdentity } from "./parcel-cloud-pickup";
+import { parcelDetailRecordId } from "./parcel-cloud-sync";
 import { independentPickupContent, parcelActivityContent, type ParcelActivityTarget } from "./parcel-pickup";
 import { parcelCardArtwork } from "./parcel-card-appearance";
 import { isParcelWaybill } from "./parcel-waybill-ocr";
@@ -294,8 +296,10 @@ async function notifyScreenShipment(
 
 export async function submitScreenShortcut(lookup: ParcelLookup, presentPickup: PresentPickup): Promise<string> {
   if (lookup.pickup) {
+    const linkedKey = linkedPickupIdentity({ waybill: lookup.waybill, code: lookup.pickup.code });
     const { state, record } = insertRecognizedParcelCode({
-      id: UUID.string(), kind: "pickup", waybill: lookup.waybill, capturedAtMs: lookup.capturedAtMs, ...lookup.pickup,
+      id: linkedKey ? parcelDetailRecordId("parcel-pickup-link:", linkedKey) : UUID.string(),
+      kind: "pickup", waybill: lookup.waybill, capturedAtMs: lookup.capturedAtMs, ...lookup.pickup,
     }, Date.now());
     const owner = visibleShipments(state).find(row => row.pickup?.waybill === lookup.waybill &&
       row.pickup.code === lookup.pickup!.code && parcelActivityContent(row));

@@ -127,6 +127,32 @@ final class ExpressToastCopy {
     /** 存储类：本地状态每个副本都无法迁移时的提示，不当成空列表（2026-09-06，iOS 先用）。 */
     static final String STATE_LOAD_FAILED = "本地快递数据读取失败，请稍后重试";
 
+    /** 平台账号同步与独立收件码保存文案镜像（6.1 #9，与 Pipi / Deliveries iOS 保持单表同步）。 */
+    static final String SAVED_PICKUP_CODE = "已保存取件码";
+    static final String PLATFORM_SYNC_DONE = "同步完成";
+    static final String PLATFORM_SYNC_PARTIAL_PREFIX = "部分同步完成";
+    static final String PLATFORM_SYNC_FAILED = "同步失败，请稍后重试";
+    static final String PLATFORM_SYNC_NO_ACCOUNTS = "没有可同步的平台账号";
+    static final String PDD_SYNC_EMPTY = "拼多多暂无可同步快递";
+    static final String PDD_ORDERS_UNREAD = "未读到拼多多订单，请稍后重试";
+    static final String PDD_LOGIN_EXPIRED = "拼多多登录已失效，请重新登录";
+    static final String CAINIAO_RECIPIENT_SYNCED = "菜鸟取件信息已同步";
+    static final String CAINIAO_RECIPIENT_PARTIAL = "菜鸟部分收件信息未同步，请稍后重试";
+    static final String CAINIAO_SENDER_SYNCED = "菜鸟寄件信息已同步";
+    static final String CAINIAO_SENDER_PARTIAL = "部分寄件预约暂不可用";
+    static final String CAINIAO_SENDER_UNAVAILABLE = "寄件预约查询暂不可用";
+    static final String CAINIAO_LOGIN_EXPIRED = "登录已失效，请重新登录";
+    static final String JD_SYNC_DONE = "京东同步完成";
+    static final String JD_SYNC_PARTIAL = "京东部分物流信息未同步，请稍后重试";
+    static final String JD_LOGIN_EXPIRED = "京东登录已失效，请重新登录";
+    static final String JD_VERIFY_REQUIRED = "京东需要验证，请在网页登录后重试";
+    static final String JD_READ_LIMITED = "京东暂时限制读取，请稍后重试";
+    static final String JD_ORDER_READ_FAILED = "京东订单读取失败，请稍后重试";
+    static final String JD_SYNC_FAILED = "京东同步失败，请稍后重试";
+    static final String FENGCHAO_SYNCED = "丰巢待取件已同步";
+    static final String FENGCHAO_REVERIFY_REQUIRED = "丰巢登录已失效，请重新验证";
+    static final String FENGCHAO_LOGIN_EXPIRED = "丰巢登录已失效，请重新登录";
+
     /** 列表下拉的四种结果（与 iOS refreshSummaryToast 同一套判据）。 */
     static String refreshSummary(int attempted, int succeeded, int failed, boolean accountListUpdated) {
         return refreshSummary(attempted, succeeded, failed, accountListUpdated, false);

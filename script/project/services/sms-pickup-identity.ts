@@ -29,7 +29,7 @@ function placeParts(pickup: PickupPlace) {
   for (const field of [pickup.locationName, pickup.address]) {
     if (typeof field !== "string" || !field) continue;
     const text = field.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]+/gu, "");
-    const cabinet = text.replace(/柜([a-z]+\d+)$/, "柜$1柜");
+    const cabinet = text.replace(/柜([a-z]+\d+)$/, (_match, unit: string) => "柜" + unit + "柜");
     const site = cabinet.replace(/([a-z]*\d+)(?:号)?(智能快递柜|智能柜|快递柜|柜机|柜|格口|格|分店|门店|店|单元|幢|栋|楼|室|号)/g,
       (_match, number: string, label: string) => {
         const unit = label.includes("柜") ? "柜" : label.includes("店") ? "店" :

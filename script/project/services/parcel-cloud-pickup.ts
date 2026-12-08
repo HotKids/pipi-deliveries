@@ -1,5 +1,6 @@
 import type { ParcelHandoffRecord, PickupPlatform, Shipment, StandaloneParcelPickup } from "../models";
 import { normalizeCarrierCode } from "./carrier-query";
+import { platformPickupCodeKey } from "./fengchao-account";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { normalizeWaybill, shipmentPresentationStatus } from "./status";
 import { cleanString, cloudRecordTime } from "./value-guards";
@@ -28,6 +29,15 @@ export function linkedHandoffIdentity(
   // Android and iOS prefix each field with its UTF-16 length; capture time and display labels can differ.
   return [waybill, code, String(start), String(end), !start && !end ? record.windowText ?? "" : ""]
     .map(value => `${value.length}:${value}`).join("");
+}
+
+export function linkedPickupIdentity(
+  record: Pick<StandaloneParcelPickup, "waybill" | "code">,
+): string | undefined {
+  const waybill = normalizeWaybill(record.waybill ?? "");
+  const codeKey = platformPickupCodeKey(record.code);
+  if (!waybill || !codeKey) return undefined;
+  return `${waybill.length}:${waybill}${codeKey.length}:${codeKey}`;
 }
 
 export function savedCloudPickup(row: Shipment): StandaloneParcelPickup | undefined {

@@ -3264,9 +3264,13 @@ export function savePlatformParcelData(input: {
     const visit = (parcel: PlatformParcel) => parcel.source === "cainiao" && parcel.name && parcel.code && parcel.stationArrivedAtMs
       ? cainiaoStationParcelKey({ ...parcel, waybill: "" }) : "";
     const visitRows = new Map<string, PlatformParcel[]>();
+    const untimedStationPlaces = new Set<string>();
     for (const parcel of parcels) {
       const key = visit(parcel);
       if (key) visitRows.set(key, [...visitRows.get(key) || [], parcel]);
+      else if (parcel.source === "cainiao" && !parcel.taken && !parcel.waybill && parcel.code && !parcel.stationArrivedAtMs) {
+        untimedStationPlaces.add(JSON.stringify([parcel.name || parcel.address || "", parcel.code]));
+      }
     }
     const sameVisit = (parcel: PlatformParcel, record: PickupCodeRecord) => record.kind === "pickup" && record.platform === "cainiao"
       && record.cainiaoStation?.owner === input.owner && !!visit(parcel) && record.code === parcel.code
@@ -3293,6 +3297,11 @@ export function savePlatformParcelData(input: {
       if (bill) return "cn-multistation:" + privateHash(JSON.stringify([input.owner, parcel.waybill, parcel.code]));
       const place = parcel.name || parcel.address || "";
       const legacy = "cn-station:" + privateHash(JSON.stringify([input.owner, place, parcel.code]));
+      const isAdoptablePreUpgradeLegacy = (candidate: PickupCodeRecord | undefined, candidatePlace: string) =>
+        candidate?.kind === "pickup" && candidate.platform === "cainiao" &&
+        !candidate.cainiaoStation && !candidate.stationArrivedAtMs &&
+        !untimedStationPlaces.has(JSON.stringify([candidatePlace, parcel.code])) &&
+        (!candidate.completedAtMs || Boolean(parcel.taken) || candidate.completedAtMs >= (parcel.stationArrivedAtMs ?? 0));
       if (!visit(parcel)) {
         const prior = records.get(legacy);
         if (!station && !(prior?.kind === "pickup" && prior.cainiaoStation && !prior.cainiaoStation.recipientOnly)) return legacy;
@@ -3300,6 +3309,14 @@ export function savePlatformParcelData(input: {
           !prior.cainiaoStation.waybillKey && !prior.cainiaoStation.recipientOnly) return legacy;
       }
       if (uniqueVisit(parcel) && !matches.length) {
+        if (isAdoptablePreUpgradeLegacy(records.get(legacy), place)) return legacy;
+        if (place) {
+          const emptyPlaceLegacy = "cn-station:" + privateHash(JSON.stringify([input.owner, "", parcel.code]));
+          if (isAdoptablePreUpgradeLegacy(records.get(emptyPlaceLegacy), "") &&
+              parcels.filter(item => !item.taken && item.code === parcel.code).length <= 2) {
+            return emptyPlaceLegacy;
+          }
+        }
         return "cn-station:" + privateHash(JSON.stringify([input.owner, place, parcel.code, parcel.stationArrivedAtMs]));
       }
       const peers = visitRows.get(visit(parcel))?.filter(row => ("viaPhone" in row) === station && !row.waybill) ?? [];

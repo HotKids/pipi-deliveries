@@ -138,6 +138,52 @@ export function subscribeFullRefreshOutcome(
 const interactiveAccountCheckpointListeners = new Map<BindingSource, Set<(summary: RefreshSummary) => void>>();
 const interactiveAccountCheckpointLatest = new Map<BindingSource, RefreshSummary>();
 
+export function planCainiaoFollowupIds(input: {
+  shipments: readonly Shipment[];
+  bindings: AppState["bindings"];
+  source: BindingSource;
+  accountSucceeded: number;
+  accountFailed: number;
+  observedOwnerKeys: ReadonlySet<string>;
+  explicitHomePull: boolean;
+  now?: number;
+}): Set<string> {
+  const followupIds = new Set<string>();
+  const listUnavailable = input.accountSucceeded === 0 && input.accountFailed > 0;
+  const boundPhones = new Set(
+    input.bindings
+      .filter((binding) => binding.source === input.source)
+      .map((binding) => String(binding.phone || "").replace(/\D/g, ""))
+      .filter(Boolean),
+  );
+  const gapNow = input.now ?? Date.now();
+  for (const shipment of input.shipments) {
+    if (!isHomeAccountQuerySource(shipment) || !isCainiaoAutomaticShipment(shipment)) continue;
+    const ownerKey = `${shipment.identity.id}\u0000${automaticBindingIdentityOf(shipment)}`;
+    const observedInList = input.observedOwnerKeys.has(ownerKey);
+    const shipmentPhone = String(shipment.identity.phone || "").replace(/\D/g, "");
+    const phoneStillBound = !shipmentPhone || boundPhones.has(shipmentPhone);
+    const missingRealHeadline = !hasRealShipmentHeadline(shipment);
+    const needsSupplement = cainiaoHasTrajectoryGap(shipment, gapNow) || missingRealHeadline;
+    const presentedSemantic = shipmentPresentationStatus(shipment).semantic;
+    const cancelledParcel =
+      shipment.timeline.semantic === "CANCELLED" ||
+      presentedSemantic === "CANCELLED";
+    // Supplement observed rows whenever saved list status and real tracks still have an unaligned gap or lack a real headline;
+    // omitted Xiaomi parcels are supplemented strictly on explicit manual pull for bound non-cancelled rows unless frozen (§3.1).
+    if ((input.accountSucceeded > 0 && observedInList && needsSupplement) ||
+        (input.explicitHomePull && input.accountSucceeded > 0 && !observedInList &&
+          !cancelledParcel && phoneStillBound &&
+          canPlanUnobservedCainiaoDetail(shipment, gapNow) &&
+          needsSupplement) ||
+        (listUnavailable && phoneStillBound &&
+          canPlanUnobservedCainiaoDetail(shipment, gapNow) && missingRealHeadline)) {
+      followupIds.add(shipment.identity.id);
+    }
+  }
+  return followupIds;
+}
+
 async function runFullRefresh(
   source: BindingSource,
   deadlineAtMs: number | undefined,
@@ -345,39 +391,16 @@ async function runFullRefresh(
       );
     }
     if (!accountListOnly) {
-      const explicitHomePull = forceManualRefresh && !backgroundHostSafe;
-      const listUnavailable = account.succeeded === 0 && account.failed > 0;
-      const boundPhones = new Set(
-        currentState.bindings
-          .filter((binding) => binding.source === source)
-          .map((binding) => String(binding.phone || "").replace(/\D/g, ""))
-          .filter(Boolean),
-      );
-      const gapNow = Date.now();
-      for (const shipment of currentState.shipments) {
-        if (!isHomeAccountQuerySource(shipment) || !isCainiaoAutomaticShipment(shipment)) continue;
-        const ownerKey = `${shipment.identity.id}\u0000${automaticBindingIdentityOf(shipment)}`;
-        const observedInList = account.observedOwnerKeys.has(ownerKey);
-        const shipmentPhone = String(shipment.identity.phone || "").replace(/\D/g, "");
-        const phoneStillBound = !shipmentPhone || boundPhones.has(shipmentPhone);
-        const missingRealHeadline = !hasRealShipmentHeadline(shipment);
-        const needsSupplement = cainiaoHasTrajectoryGap(shipment, gapNow) || missingRealHeadline;
-        const presentedSemantic = shipmentPresentationStatus(shipment).semantic;
-        const cancelledParcel =
-          shipment.timeline.semantic === "CANCELLED" ||
-          presentedSemantic === "CANCELLED";
-        // Supplement observed rows whenever saved list status and real tracks still have an unaligned gap or lack a real headline;
-        // omitted Xiaomi parcels are supplemented strictly on explicit manual pull for bound non-cancelled rows unless frozen (§3.1).
-        if ((account.succeeded > 0 && observedInList && needsSupplement) ||
-            (explicitHomePull && account.succeeded > 0 && !observedInList &&
-              !cancelledParcel && phoneStillBound &&
-              canPlanUnobservedCainiaoDetail(shipment, gapNow) &&
-              needsSupplement) ||
-            (listUnavailable && phoneStillBound &&
-              canPlanUnobservedCainiaoDetail(shipment, gapNow) && missingRealHeadline)) {
-          cainiaoFollowupIds.add(shipment.identity.id);
-        }
-      }
+      const planned = planCainiaoFollowupIds({
+        shipments: currentState.shipments,
+        bindings: currentState.bindings,
+        source,
+        accountSucceeded: account.succeeded,
+        accountFailed: account.failed,
+        observedOwnerKeys: account.observedOwnerKeys,
+        explicitHomePull: forceManualRefresh && !backgroundHostSafe,
+      });
+      for (const id of planned) cainiaoFollowupIds.add(id);
     }
 
     // E1 (owner 2026-11-10): the account phase is stored (checkpointed and published above). A list pull

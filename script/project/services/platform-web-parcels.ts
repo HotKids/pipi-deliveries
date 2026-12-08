@@ -19,7 +19,7 @@ import { acquireProjectionViewport, projectionSceneActive, releaseProjectionView
 import { displayWaybill } from "./shipment-policy";
 import { normalizeWaybill, shipmentPresentationStatus } from "./status";
 import { runParcelWebRead } from "./sync";
-import { asPlainObject, cleanScalarText } from "./value-guards";
+import { asPlainObject, cleanScalarText, isPlainObject } from "./value-guards";
 import { attachedProjectedOrders } from "./waybill-ownership";
 import { isPddOrderFailureCode, jdDiagnosticPage, writeDiagnostic, type DiagnosticDetails, type PddOrderFailureCode } from "./logger";
 
@@ -639,12 +639,20 @@ const capturePddOrders = (accountId: string) => `(() => {
     }
     return false;
   }
+  const availableTabNode = node => Boolean(node) && !node.hidden && !node.disabled &&
+    node.getAttribute?.('aria-disabled') !== 'true' &&
+    !node.closest?.('[hidden],[inert],[aria-hidden="true"]') &&
+    (!node.getClientRects || node.getClientRects().length > 0) &&
+    (typeof getComputedStyle !== 'function' || (
+      getComputedStyle(node).visibility !== 'hidden' && getComputedStyle(node).display !== 'none'
+    ));
   function receiptTab() {
-    const labels = Array.from(document.querySelectorAll('div.fixed-nav-item-orders > span'));
+    const labels = Array.from(document.querySelectorAll('div.fixed-nav-item-orders > span'))
+      .filter(label => availableTabNode(label) && (!label.parentElement || availableTabNode(label.parentElement)));
     if (!labels.length) return;
-    const receipt = labels.find(label => (label.innerText || '').trim() === receiptLabel);
+    const receipt = labels.find(label => /^待收货(?:\\s*[（(]?[0-9]+[+]?[）)]?)?$/.test((label.innerText || label.textContent || '').trim()));
     if (!receipt) return { active: false };
-    const siblings = labels.filter(label => label.parentElement.parentElement === receipt.parentElement.parentElement);
+    const siblings = labels.filter(label => label.parentElement?.parentElement === receipt.parentElement?.parentElement);
     const classes = siblings.map(label => (label.className || '').split(/\\s+/).filter(Boolean));
     // The selected title has one extra class. Its generated name changes between site builds.
     const selected = siblings.filter((_, index) => siblings.length > 1 && classes[index].some(name =>
@@ -717,6 +725,8 @@ const capturePddOrders = (accountId: string) => `(() => {
     if (receipt) {
       sawOrderControl = true;
       waitingForReceipt = !receipt.active;
+    } else if (mounted) {
+      waitingForReceipt = false;
     }
     if (waitingForReceipt) {
       // The previous list and its empty panel can remain visible while the tab click is ignored.
@@ -734,7 +744,7 @@ const capturePddOrders = (accountId: string) => `(() => {
     }
     const emptyPanel = mounted && showsEmptyOrderList();
     const loadedEmptyPanel = emptyPanel && document.readyState === 'complete';
-    if (receipt?.active && !emptyPanel && rounds < 10 && idle < 3 && now >= nextAdvance) {
+    if ((!receipt || receipt.active) && mounted && !emptyPanel && rounds < 10 && idle < 3 && now >= nextAdvance) {
       if (rounds) idle = responseCount === previousCount ? idle + 1 : 0;
       if (idle < 3) {
         previousCount = responseCount;
@@ -817,14 +827,94 @@ function assertCurrent(platform: WebPlatform, session: PlatformSession, signal?:
 }
 
 const JD_ESTIMATE_ORDER_COOLDOWN_MS = 10 * 60_000;
+const JD_WAYBILL_DISCOVERY_COOLDOWN_MS = 60 * 60_000;
+const JD_DISCOVERY_STORAGE_KEY = "pipi.deliveries.jd.discovery.v1";
 const JD_ESTIMATE_READS_PER_ROUND_CAP = 4;
 const JD_MANUAL_DISCOVERY_LIMIT = 16;
 const JD_FORECAST_SETTLE_MAX_POLLS = 3;
 const JD_FORECAST_SETTLE_MAX_MS = 1_200;
 const jdOrderEstimateAttempts = new Map<string, { generation: string; atMs: number }>();
 
+type JdCheckedOrderEntry = { waybill: string; atMs: number };
+type JdPersistedDiscoveryState = {
+  generation: string;
+  waybillCooldowns: Record<string, number>;
+  checkedOrders: Record<string, JdCheckedOrderEntry>;
+};
+let jdDiscoveryMemoryState: JdPersistedDiscoveryState | undefined;
+
+function readJdDiscoveryState(generation: string): JdPersistedDiscoveryState {
+  if (!generation) return { generation: "", waybillCooldowns: {}, checkedOrders: {} };
+  if (typeof Storage !== "undefined" && typeof Storage.get === "function") {
+    try {
+      const raw = Storage.get<string>(JD_DISCOVERY_STORAGE_KEY, { shared: true });
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<JdPersistedDiscoveryState>;
+        if (parsed?.generation === generation && isPlainObject(parsed.waybillCooldowns) && isPlainObject(parsed.checkedOrders)) {
+          const waybillCooldowns: Record<string, number> = {};
+          for (const [wb, at] of Object.entries(parsed.waybillCooldowns)) {
+            if (typeof at === "number" && Number.isFinite(at)) waybillCooldowns[wb] = at;
+          }
+          const checkedOrders: Record<string, JdCheckedOrderEntry> = {};
+          for (const [oid, entry] of Object.entries(parsed.checkedOrders)) {
+            if (isPlainObject(entry) && typeof entry.waybill === "string" && typeof entry.atMs === "number" && Number.isFinite(entry.atMs)) {
+              checkedOrders[oid] = { waybill: entry.waybill, atMs: entry.atMs };
+            }
+          }
+          return { generation, waybillCooldowns, checkedOrders };
+        }
+      }
+    } catch {
+      // Fall back to empty state if shared Storage read fails.
+    }
+    return { generation, waybillCooldowns: {}, checkedOrders: {} };
+  }
+  return jdDiscoveryMemoryState?.generation === generation
+    ? {
+        generation,
+        waybillCooldowns: { ...jdDiscoveryMemoryState.waybillCooldowns },
+        checkedOrders: { ...jdDiscoveryMemoryState.checkedOrders },
+      }
+    : { generation, waybillCooldowns: {}, checkedOrders: {} };
+}
+
+function writeJdDiscoveryState(state: JdPersistedDiscoveryState): void {
+  const orderEntries = Object.entries(state.checkedOrders)
+    .sort((a, b) => b[1].atMs - a[1].atMs)
+    .slice(0, 256);
+  const waybillEntries = Object.entries(state.waybillCooldowns)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 256);
+  const bounded: JdPersistedDiscoveryState = {
+    generation: state.generation,
+    waybillCooldowns: Object.fromEntries(waybillEntries),
+    checkedOrders: Object.fromEntries(orderEntries),
+  };
+  jdDiscoveryMemoryState = bounded;
+  if (typeof Storage !== "undefined" && typeof Storage.set === "function") {
+    try {
+      Storage.set(JD_DISCOVERY_STORAGE_KEY, JSON.stringify(bounded), { shared: true });
+    } catch {
+      // Keep in-memory state if shared Storage write fails.
+    }
+  }
+}
+
 export function resetJdEstimateCooldownsForTests(): void {
   jdOrderEstimateAttempts.clear();
+  jdDiscoveryMemoryState = undefined;
+  if (typeof Storage !== "undefined" && typeof Storage.remove === "function") {
+    try { Storage.remove(JD_DISCOVERY_STORAGE_KEY, { shared: true }); } catch { /* ignore */ }
+  } else if (typeof Storage !== "undefined" && typeof Storage.set === "function") {
+    try { Storage.set(JD_DISCOVERY_STORAGE_KEY, "", { shared: true }); } catch { /* ignore */ }
+  }
+}
+
+export function isJdWaybillDiscoveryCoolingDown(waybill: string, generation: string, now = Date.now()): boolean {
+  const normalized = normalizeWaybill(waybill);
+  if (!normalized || !generation) return false;
+  const atMs = readJdDiscoveryState(generation).waybillCooldowns[normalized];
+  return typeof atMs === "number" && now - atMs < JD_WAYBILL_DISCOVERY_COOLDOWN_MS;
 }
 
 export function isJdOrderEstimateCoolingDown(orderId: string, generation: string, now = Date.now()): boolean {
@@ -1166,6 +1256,12 @@ export async function fetchJdParcels(
       const listEstimate = normalizeParcelDeliveryEstimate(row.forecast, now);
       return /^\d{8,32}$/.test(order) ? [{ row, order, associated: jdOrders.get(order), title: productTitle(row.title), listEstimate }] : [];
     });
+    const discoveryState = readJdDiscoveryState(session.generation);
+    let discoveryStateDirty = false;
+    const isConfirmedMismatchedOrder = (orderId: string, expectedWaybill: string) => Boolean(
+      expectedWaybill && discoveryState.checkedOrders[orderId]?.waybill &&
+      discoveryState.checkedOrders[orderId]!.waybill !== expectedWaybill,
+    );
     const discoveryLimit = options?.bypassEstimateCooldown ? JD_MANUAL_DISCOVERY_LIMIT : JD_ESTIMATE_READS_PER_ROUND_CAP;
     const associatedRows = new Set(jdOrders.values());
     const discoveryTargets = new Map<string, Shipment>();
@@ -1173,10 +1269,20 @@ export async function fetchJdParcels(
     for (const shipment of shipments) {
       if (associatedRows.has(shipment) || !mayDiscoverJdOrder(shipment, now)) continue;
       const waybill = normalizeWaybill(displayWaybill(shipment));
+      if (!waybill) continue;
       if (discoveryTargets.has(waybill)) ambiguous.add(waybill);
       discoveryTargets.set(waybill, shipment);
     }
     for (const waybill of ambiguous) discoveryTargets.delete(waybill);
+    if (!options?.bypassEstimateCooldown) {
+      for (const waybill of [...discoveryTargets.keys()]) {
+        const atMs = discoveryState.waybillCooldowns[waybill];
+        if (typeof atMs === "number" && now - atMs < JD_WAYBILL_DISCOVERY_COOLDOWN_MS) {
+          discoveryTargets.delete(waybill);
+        }
+      }
+    }
+    const initialDiscoveryWaybills = [...discoveryTargets.keys()];
     const orderFields = orders.flatMap(({ order, associated, title, listEstimate }) => associated ? [{
         source: "jingdong", waybill: "", orderIds: [order], title, estimate: listEstimate,
     } as const] : []);
@@ -1194,6 +1300,7 @@ export async function fetchJdParcels(
     const unlisted = [...jdOrders].filter(([order, shipment]) => {
       const waybill = normalizeWaybill(displayWaybill(shipment));
       return !listed.has(order) && /^\d{8,32}$/.test(order) && waybill &&
+        !isConfirmedMismatchedOrder(order, waybill) &&
         (waiting.has(waybill) || missingEstimate.has(waybill) || !displayedPlatformFields(shipment, now).title);
     });
     const detailOrders = [...unlisted.slice(0, discoveryLimit).map(([order, associated]) => ({
@@ -1204,27 +1311,34 @@ export async function fetchJdParcels(
     const demands = detailOrders.map(({ row, order, associated, title }) => {
       const activeState = row.awaitingDelivery === true || /待收货|待取件|等待收货|配送中|派送中|运输中/.test(cleanScalarText(row.state));
       const associatedWaybill = associated ? normalizeWaybill(displayWaybill(associated)) : "";
-      const needsTitle = Boolean(associated && !title);
-      const needsWaitingCode = Boolean(associatedWaybill ? waiting.has(associatedWaybill) : waiting.size > 0 && activeState);
+      const confirmedMismatch = isConfirmedMismatchedOrder(order, associatedWaybill);
+      const needsTitle = Boolean(associated && !title && !confirmedMismatch);
+      const needsWaitingCode = Boolean(associatedWaybill ? waiting.has(associatedWaybill) && !confirmedMismatch : waiting.size > 0 && activeState);
       const wantsEstimate = Boolean(
         associated
-          ? associatedWaybill && missingEstimate.has(associatedWaybill)
+          ? associatedWaybill && missingEstimate.has(associatedWaybill) && !confirmedMismatch
           : missingEstimate.size > 0 && activeState,
       );
       if (associated && (needsTitle || needsWaitingCode || wantsEstimate)) {
         pendingDetailOrders.add(order);
       }
-      return { row, order, associated, title, associatedWaybill, needsTitle, activeState,
+      return { row, order, associated, title, associatedWaybill, confirmedMismatch, needsTitle, activeState,
         priority: activeState || waiting.has(associatedWaybill) };
     });
     demands.sort((first, second) => Number(second.priority) - Number(first.priority));
     const parcels: PlatformParcel[] = [];
     let estimateDetailReads = 0;
     let discoveryReads = 0;
-    for (const { row, order, associated, title, associatedWaybill, needsTitle, activeState } of demands) {
-      if (Date.now() >= deadline) break;
-      const needsWaitingCode = associatedWaybill ? waiting.has(associatedWaybill) : activeState && waiting.size > 0;
-      const wantsEstimate = associated ? missingEstimate.has(associatedWaybill) : activeState && missingEstimate.size > 0;
+    let discoveryInterrupted = false;
+    let uninspectedDiscoveryRemains = false;
+    let discoveryReadFailed = false;
+    for (const { row, order, associated, title, associatedWaybill, confirmedMismatch, needsTitle, activeState } of demands) {
+      if (Date.now() >= deadline) {
+        discoveryInterrupted = true;
+        break;
+      }
+      const needsWaitingCode = associatedWaybill ? waiting.has(associatedWaybill) && !confirmedMismatch : activeState && waiting.size > 0;
+      const wantsEstimate = associated ? missingEstimate.has(associatedWaybill) && !confirmedMismatch : activeState && missingEstimate.size > 0;
       const estimateCooledDown =
         Boolean(options?.bypassEstimateCooldown) ||
         !isJdOrderEstimateCoolingDown(order, session.generation, Date.now());
@@ -1233,7 +1347,20 @@ export async function fetchJdParcels(
         wantsEstimate &&
         estimateDetailReads < JD_ESTIMATE_READS_PER_ROUND_CAP &&
         estimateCooledDown;
-      const discover = !associated && discoveryTargets.size > 0 && discoveryReads < discoveryLimit && estimateCooledDown;
+      const checkedOrder = discoveryState.checkedOrders[order];
+      const knownOtherWaybill = Boolean(!associated && checkedOrder?.waybill && !discoveryTargets.has(checkedOrder.waybill));
+      const persistedEmptyCooldown = Boolean(
+        !options?.bypassEstimateCooldown && checkedOrder && !checkedOrder.waybill &&
+        Date.now() - checkedOrder.atMs < JD_ESTIMATE_ORDER_COOLDOWN_MS,
+      );
+      const canAttemptDiscovery = !associated && discoveryTargets.size > 0 && !knownOtherWaybill;
+      if (canAttemptDiscovery && (!estimateCooledDown || persistedEmptyCooldown || discoveryReads >= discoveryLimit)) {
+        if (!effectiveNeedsTitle && !needsWaitingCode && !needsEstimate) {
+          uninspectedDiscoveryRemains = true;
+          continue;
+        }
+      }
+      const discover = canAttemptDiscovery && discoveryReads < discoveryLimit && estimateCooledDown && !persistedEmptyCooldown;
       if (!effectiveNeedsTitle && !needsWaitingCode && !needsEstimate && !discover) continue;
       if (discover) discoveryReads++;
       const estimateOnly = needsEstimate && !effectiveNeedsTitle && !needsWaitingCode;
@@ -1245,6 +1372,7 @@ export async function fetchJdParcels(
       }
       const url = jdParcelURL(order, row.skuId, row.shopId);
       reportStage("jd_sync_detail");
+      let readFailed = false;
       const match = await readJdParcelPage(
         session,
         web,
@@ -1254,9 +1382,20 @@ export async function fetchJdParcels(
         Boolean(wantsEstimate || discover && [...discoveryTargets.values()].some((target) => deliveryEstimateApplies(target))),
       ).catch((error) => {
         if (error instanceof PlatformWireError && error.reason !== "unavailable") throw error;
+        readFailed = true;
         return {} as Record<string, unknown>;
       });
+      if (readFailed) {
+        if (discover) discoveryReadFailed = true;
+        continue;
+      }
       const waybill = normalizeWaybill(cleanScalarText(match.waybill));
+      discoveryState.checkedOrders[order] = { waybill, atMs: Date.now() };
+      discoveryStateDirty = true;
+      if (associatedWaybill && waybill && waybill !== associatedWaybill) {
+        completedDetailOrders.add(order);
+        continue;
+      }
       if (!waybill || (associatedWaybill && waybill !== associatedWaybill)) continue;
       completedDetailOrders.add(order);
       const discovered = discover ? discoveryTargets.get(waybill) : undefined;
@@ -1274,11 +1413,23 @@ export async function fetchJdParcels(
           ...(parcelEstimate ? { estimate: parcelEstimate } : {}),
           ...(discovered ? { jdOrder: { id: order, generation: session.generation } } : {}),
         });
-        if (discovered) discoveryTargets.delete(waybill);
+        if (discovered) {
+          discoveryTargets.delete(waybill);
+          discoveryState.waybillCooldowns[waybill] = Date.now();
+          discoveryStateDirty = true;
+        }
         if (code) waiting.delete(waybill);
         if (parcelEstimate) missingEstimate.delete(waybill);
       }
     }
+    if (initialDiscoveryWaybills.length && !discoveryInterrupted && !uninspectedDiscoveryRemains && !discoveryReadFailed) {
+      const settledAt = Date.now();
+      for (const wb of initialDiscoveryWaybills) {
+        discoveryState.waybillCooldowns[wb] = settledAt;
+        discoveryStateDirty = true;
+      }
+    }
+    if (discoveryStateDirty) writeJdDiscoveryState(discoveryState);
     const uncompletedShipments = new Set<Shipment>(unlisted.slice(discoveryLimit).map(([, shipment]) => shipment));
     for (const order of pendingDetailOrders) {
       if (!completedDetailOrders.has(order)) {

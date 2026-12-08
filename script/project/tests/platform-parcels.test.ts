@@ -23,7 +23,13 @@ import { cainiaoImageCacheKey, productImageCachePath } from "../services/product
 import { activePickupCards, nextPickupArtwork, parcelActivityContent, shipmentForPickupTarget, withPickupArtwork } from "../services/parcel-pickup";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
 import { clearDiagnostics, readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
-import { fetchJdParcels, fetchPddOrders } from "../services/platform-web-parcels";
+import {
+  fetchJdParcels,
+  fetchPddOrders,
+  isJdOrderEstimateCoolingDown,
+  isJdWaybillDiscoveryCoolingDown,
+  resetJdEstimateCooldownsForTests,
+} from "../services/platform-web-parcels";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
 
 const {
@@ -1536,12 +1542,18 @@ test("JD keeps react order errors separate from logout and backfills a known ord
       timeline: { ...base.timeline, semantic: "TRANSIT", latestDetail: "运输中" },
     }] }, NOW);
     orderList = { status: 0, listQurTime: { newUserAllOrderList: 1 }, data: { orderList: { newUserAllOrderList: [] } } };
+    // 6.2 #6: A confirmed different waybill on an associated order is marked checked (no partial failure, no wrong title).
     const mismatched = await refreshPlatformParcels(() => {}, "manual", "jingdong");
-    assert.deepEqual(mismatched.issues, [{ platform: "jingdong", reason: "partial" }]);
+    assert.deepEqual(mismatched.issues, []);
     assert.equal(loadState().shipments[0].platformFields?.title, undefined);
+    // An unreadable/empty detail waybill still reports partial and backfills once the matching waybill becomes readable.
+    resetJdEstimateCooldownsForTests();
+    detailWaybill = "";
+    const unreadable = await refreshPlatformParcels(() => {}, "manual", "jingdong");
+    assert.deepEqual(unreadable.issues, [{ platform: "jingdong", reason: "partial" }]);
     detailWaybill = waybill;
     assert.deepEqual((await refreshPlatformParcels(() => {}, "manual", "jingdong")).issues, []);
-    assert.deepEqual(detailReads, [order, order]);
+    assert.deepEqual(detailReads, [order, order, order]);
     assert.equal(loadState().shipments[0].platformFields?.title?.text, "示例京东商品");
 
     const linked = loadState().shipments[0];
@@ -1556,7 +1568,7 @@ test("JD keeps react order errors separate from logout and backfills a known ord
     } } };
     assert.deepEqual((await refreshPlatformParcels(() => {}, "manual", "jingdong")).issues, []);
     assert.equal(loadState().shipments[0].platformFields?.title?.text, "示例待收货商品");
-    assert.deepEqual(detailReads, [order, order]);
+    assert.deepEqual(detailReads, [order, order, order]);
 
     orderList = { status: 3, isLogin: false };
     assert.deepEqual((await refreshPlatformParcels(() => {}, "manual", "jingdong")).issues,
@@ -1597,7 +1609,7 @@ test("PDD waiting pickup sync survives an unavailable order-capture host", async
     assert.equal(result.succeeded, 1);
     assert.equal(result.failed, 1);
     assert.deepEqual(progress, ["pinduoduo:true", "pinduoduo:false"]);
-    assert.equal(platformRefreshMessage(result), "部分同步完成 · 拼多多同步未完成，请稍后重试");
+    assert.equal(platformRefreshMessage(result), "未读到拼多多订单，请稍后重试");
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.WebViewController = originalController;
@@ -2392,4 +2404,285 @@ test("Fengchao challenge uses a real PKCS#1 v1.5 encoded block with random nonze
     assert.ok(delimiter >= 10);
     assert.equal(block.subarray(delimiter + 1).toString(), plain);
   } finally { Object.assign(globalThis, { Crypto: previousCrypto, Data: previousData }); }
+});
+
+test("6.2 #1: pre-upgrade untimed Cainiao station card is adopted in place with arrival time and completed when taken", () => {
+  memory.clear();
+  const owner = "synthetic-preupgrade-owner";
+  const place = "示例旧版菜鸟驿站";
+  const code = "6-1-8899";
+  const arrival = NOW - 45_000;
+  // Seed a pre-upgrade (09cf4eb2) untimed Cainiao card: deterministic cn-station:(owner, place, code) ID,
+  // no `cainiaoStation` metadata, and no `stationArrivedAtMs`.
+  const preUpgradeState = savePlatformParcelData({
+    observed: saveState(emptyState(), NOW - 60_000),
+    owner,
+    parcels: [{ source: "cainiao", waybill: "", unnumbered: true, code, name: place, address: "示例路 9 号" }],
+    current: () => true,
+  }, NOW - 60_000).state;
+  assert.equal(preUpgradeState.pickupCodeRecords?.length, 1);
+  const legacyCard = preUpgradeState.pickupCodeRecords![0]!;
+  assert.equal(legacyCard.kind === "pickup" && legacyCard.cainiaoStation, undefined);
+  assert.equal(legacyCard.kind === "pickup" && legacyCard.stationArrivedAtMs, undefined);
+
+  // Post-upgrade sync reports arrival time -> adopts `legacyCard.id` in place instead of creating a 2nd card.
+  const upgraded = savePlatformParcelData({
+    observed: preUpgradeState,
+    owner,
+    parcels: [{
+      source: "cainiao",
+      waybill: "",
+      unnumbered: true,
+      code,
+      name: place,
+      address: "示例路 9 号",
+      stationArrivedAtMs: arrival,
+    }],
+    current: () => true,
+  }, NOW).state;
+  assert.equal(upgraded.pickupCodeRecords?.length, 1);
+  assert.equal(upgraded.pickupCodeRecords?.[0]?.id, legacyCard.id);
+  assert.equal(upgraded.pickupCodeRecords?.[0]?.kind === "pickup" && upgraded.pickupCodeRecords[0].stationArrivedAtMs, arrival);
+  assert.equal(activePickupCards([], upgraded.pickupCodeRecords).length, 1);
+
+  // Taken round completes that adopted legacy card -> 0 active cards remain.
+  const taken = savePlatformParcelData({
+    observed: upgraded,
+    owner,
+    parcels: [{
+      source: "cainiao",
+      waybill: "",
+      unnumbered: true,
+      code,
+      name: place,
+      address: "示例路 9 号",
+      stationArrivedAtMs: arrival,
+      taken: true,
+      takenAtMs: NOW + 5_000,
+    }],
+    current: () => true,
+  }, NOW + 5_000).state;
+  assert.equal(taken.pickupCodeRecords?.length, 1);
+  assert.equal(taken.pickupCodeRecords?.[0]?.id, legacyCard.id);
+  assert.equal(taken.pickupCodeRecords?.[0]?.completedAtMs, NOW + 5_000);
+  assert.equal(activePickupCards([], taken.pickupCodeRecords).length, 0);
+});
+
+test("6.1 #9 (Q3): single-platform manual sync uses Pipi specific toasts while multi-platform sync keeps combined summary", () => {
+  assert.equal(
+    platformRefreshMessage({ only: "cainiao", succeeded: 1, failed: 0, added: 0, issues: [] }),
+    "菜鸟取件信息已同步",
+  );
+  assert.equal(
+    platformRefreshMessage({
+      only: "cainiao",
+      succeeded: 1,
+      failed: 1,
+      added: 0,
+      issues: [{ platform: "cainiao", reason: "partial" }],
+    }),
+    "菜鸟部分收件信息未同步，请稍后重试",
+  );
+  assert.equal(
+    platformRefreshMessage({ only: "jingdong", succeeded: 1, failed: 0, added: 0, issues: [] }),
+    "京东同步完成",
+  );
+  assert.equal(
+    platformRefreshMessage({
+      only: "jingdong",
+      succeeded: 1,
+      failed: 1,
+      added: 0,
+      issues: [{ platform: "jingdong", reason: "partial" }],
+    }),
+    "京东部分物流信息未同步，请稍后重试",
+  );
+  assert.equal(
+    platformRefreshMessage({ only: "fengchao", succeeded: 1, failed: 0, added: 0, issues: [] }),
+    "丰巢待取件已同步",
+  );
+  assert.equal(
+    platformRefreshMessage({
+      only: "pinduoduo",
+      succeeded: 1,
+      failed: 1,
+      added: 2,
+      issues: [{ platform: "pinduoduo", reason: "partial" }],
+    }),
+    "同步未完成，已新增 2 件快递",
+  );
+  // Multi-platform combined sync (`only` omitted) preserves combined summary clauses.
+  assert.equal(
+    platformRefreshMessage({
+      succeeded: 1,
+      failed: 2,
+      added: 0,
+      issues: [
+        { platform: "jingdong", reason: "expired" },
+        { platform: "pinduoduo", reason: "partial" },
+      ],
+    }),
+    "部分同步完成 · 京东需重新登录 · 拼多多同步未完成，请稍后重试",
+  );
+});
+
+test("6.2 #2, #6 & #8: JD discovery persists 60m waybill cooldown, skips duplicate waybill rows, obeys 10m order cooldown, and marks mismatched split orders checked", async (t) => {
+  memory.clear();
+  resetJdEstimateCooldownsForTests();
+  let clock = NOW;
+  t.mock.method(Date, "now", () => clock);
+
+  const jdCookie = {
+    name: "pt_key",
+    value: "synthetic-jd-cooldown-key",
+    domain: ".jd.com",
+    path: "/",
+    isSecure: true,
+    isHTTPOnly: true,
+    isSessionOnly: false,
+  };
+  savePlatformLogin("jingdong", "", { kind: "web", cookies: [jdCookie] }, "synthetic-jd-user", "示例京东用户");
+  const session = platformSession("jingdong")!;
+  // Mark periodic discovery recently synced so `mode = "pull"` only opens JD if `jdNeedsFields` is true!
+  notePlatformSync("jingdong", session.generation, clock);
+
+  const makeJdShipment = (id: string, wb: string, orderId?: string): Shipment => ({
+    ...shipment(),
+    identity: {
+      ...shipment().identity,
+      id,
+      sourceProvider: "jingdong",
+      sourceOwner: "jd",
+      sourceId: wb,
+      manuallyAdded: false,
+      ...(orderId ? { orderId } : {}),
+    },
+    timeline: {
+      ...shipment().timeline,
+      waybill: wb,
+      courierCode: "JD",
+      companyName: "京东快递",
+      semantic: "TRANSIT",
+      latestDetail: "快件运输中",
+      tracks: [{ time: "2026-09-08 12:00", detail: "快件运输中" }],
+    },
+  });
+
+  const detailReads: string[] = [];
+  let orderListLoads = 0;
+  let ordersOnPage: Array<{ orderId: string; title: string; state: string }> = [];
+  let detailWaybillByOrder: Record<string, string> = {};
+
+  const originalWebView = globalThis.WebViewController;
+  Object.assign(globalThis, {
+    WebViewController: class {
+      currentUrl = "";
+      async setCookie() { return true; }
+      async getAllCookies() { return [jdCookie]; }
+      async addUserScript() { return "ok"; }
+      async loadURL(url: string) {
+        this.currentUrl = url;
+        if (url.includes("orderlist_jdm")) orderListLoads++;
+        if (url.includes("deal_wuliu")) detailReads.push(new URL(url).searchParams.get("dealId") ?? "");
+        return true;
+      }
+      async evaluateJavaScript(script: string) {
+        if (script.includes("__pipiDeliveriesPreviousJDPage = true")) return true;
+        if (this.currentUrl.includes("orderlist_jdm")) {
+          return { state: "complete", orders: ordersOnPage };
+        }
+        if (this.currentUrl.includes("deal_wuliu")) {
+          const oid = new URL(this.currentUrl).searchParams.get("dealId") ?? "";
+          return {
+            state: "ok",
+            waybill: detailWaybillByOrder[oid] ?? "",
+            title: "测试京东商品",
+            forecast: "",
+          };
+        }
+        return {};
+      }
+      dispose() {}
+    },
+  });
+  registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
+
+  try {
+    // (a) 6.2 #8: Duplicate waybill across two rows skips discovery altogether so order is never misassigned.
+    ordersOnPage = [{ orderId: "990000000101", title: "候选订单一", state: "运输中" }];
+    detailWaybillByOrder = { "990000000101": "JD0000000099101" };
+    const dupA = makeJdShipment("jd-dup-a", "JD0000000099101");
+    const dupB = makeJdShipment("jd-dup-b", "JD0000000099101");
+    const dupRes = await fetchJdParcels(session, [dupA, dupB], () => {});
+    assert.deepEqual(detailReads, [], "duplicate waybill across rows must not run order discovery");
+    assert.equal(dupRes.parcels.length, 0);
+
+    // (b) 6.2 #2: Unmatched waybill bought on another JD account settles a persisted 60m waybill cooldown after
+    //     checking all candidate cards; a 2nd pull (even after clearing in-memory cooldowns to simulate restart)
+    //     does NOT open the JD order list WebView at all!
+    detailReads.length = 0;
+    orderListLoads = 0;
+    const otherAccountRow = makeJdShipment("jd-other-acct", "JD0000000099202");
+    saveState({ ...emptyState(), shipments: [otherAccountRow] }, clock);
+    ordersOnPage = [{ orderId: "990000000202", title: "本账号其他订单", state: "运输中" }];
+    detailWaybillByOrder = { "990000000202": "JD0000000099888" };
+
+    const pull1 = await refreshPlatformParcels(() => {}, "pull", "jingdong");
+    assert.equal(pull1.succeeded, 1);
+    assert.equal(orderListLoads, 1);
+    assert.deepEqual(detailReads, ["990000000202"]);
+    assert.equal(isJdWaybillDiscoveryCoolingDown("JD0000000099202", session.generation, clock + 1_000), true);
+
+    // Simulate script restart by clearing only in-memory order map while keeping shared Storage (`memory`)!
+    const savedDiscoveryJson = memory.get("pipi.deliveries.jd.discovery.v1");
+    assert.ok(savedDiscoveryJson, "waybill cooldown and checked orders are persisted in shared Storage");
+    resetJdEstimateCooldownsForTests();
+    memory.set("pipi.deliveries.jd.discovery.v1", savedDiscoveryJson);
+
+    clock += 5 * 60_000;
+    detailReads.length = 0;
+    orderListLoads = 0;
+    const pull2 = await refreshPlatformParcels(() => {}, "pull", "jingdong");
+    assert.equal(pull2.succeeded, 0, "persisted 60m waybill discovery cooldown skips opening JD order list on pull");
+    assert.equal(orderListLoads, 0);
+    assert.deepEqual(detailReads, []);
+
+    // (c) 6.2 #8: 10-minute per-order cooldown prevents re-reading an order whose detail had empty waybill within 10m.
+    resetJdEstimateCooldownsForTests();
+    clock += 65 * 60_000;
+    ordersOnPage = [{ orderId: "990000000303", title: "无单号订单", state: "运输中" }];
+    detailWaybillByOrder = { "990000000303": "" };
+    detailReads.length = 0;
+    await fetchJdParcels(session, [otherAccountRow], () => {});
+    assert.deepEqual(detailReads, ["990000000303"]);
+    assert.equal(isJdOrderEstimateCoolingDown("990000000303", session.generation, clock + 60_000), true);
+    detailReads.length = 0;
+    clock += 2 * 60_000;
+    await fetchJdParcels(session, [otherAccountRow], () => {});
+    assert.deepEqual(detailReads, [], "10-minute per-order cooldown blocks re-reading the same order within 10m");
+
+    // (d) 6.2 #6: Associated split-shipment order whose detail confirms a different waybill is marked checked
+    //     and does NOT report perpetual partial failure (`京东部分物流信息未同步`).
+    resetJdEstimateCooldownsForTests();
+    clock += 15 * 60_000;
+    const splitRow = makeJdShipment("jd-split", "JD0000000099404", "990000000404");
+    saveState({ ...emptyState(), shipments: [splitRow] }, clock);
+    ordersOnPage = [{ orderId: "990000000404", title: "", state: "运输中" }];
+    detailWaybillByOrder = { "990000000404": "JD0000000099405" };
+    detailReads.length = 0;
+    const manualSplit1 = await refreshPlatformParcels(() => {}, "manual", "jingdong");
+    assert.equal(manualSplit1.failed, 0, "confirmed mismatched associated order must not report partial failure");
+    assert.equal(platformRefreshMessage(manualSplit1), "京东同步完成");
+    assert.deepEqual(detailReads, ["990000000404"]);
+
+    detailReads.length = 0;
+    const manualSplit2 = await refreshPlatformParcels(() => {}, "manual", "jingdong");
+    assert.equal(manualSplit2.failed, 0);
+    assert.deepEqual(detailReads, [], "confirmed mismatched associated order is remembered and not re-opened on manual retry");
+  } finally {
+    resetJdEstimateCooldownsForTests();
+    clearPlatformLogin("jingdong", session.generation);
+    globalThis.WebViewController = originalWebView;
+    registerProjectionViewportHost(null);
+  }
 });

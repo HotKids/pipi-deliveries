@@ -56,7 +56,7 @@ When the owner selects a version for that publication, pass the same three-compo
 
 This version step does not create a GitHub Release or change the gateway track, protocol or client build. The GitHub main download serves the latest mirrored archive; automatic installation on a user's device remains controlled by the Scripting host and its configuration.
 
-The formal release-counting baseline is `0.6.2 / build 34`. Increment `SCRIPT_CLIENT_BUILD` once per formal iOS release. Beta packages retain the last formal build.
+The formal release-counting baseline is `0.6.2 / build 34`. Increment `SCRIPT_CLIENT_BUILD` only when gateway or client compatibility requires it. Beta packages retain the last formal build.
 
 `SCRIPT_BUILD_TRACK`, `GATEWAY_ORIGIN` and `SCRIPTING_GATEWAY_PROTOCOL_VERSION` are explicit package declarations. Android's beta builder and Worker promotion do not select them for Scripting. The v2 implementation constant in `scripting-auth.ts` is not the package's protocol selector.
 
