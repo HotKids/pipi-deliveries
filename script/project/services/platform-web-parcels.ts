@@ -850,9 +850,7 @@ function readJdDiscoveryState(generation: string): JdPersistedDiscoveryState {
     try {
       const raw = Storage.get<string>(JD_DISCOVERY_STORAGE_KEY, { shared: true });
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<JdPersistedDiscoveryState> & {
-          mismatchedOrders?: unknown;
-        };
+        const parsed = JSON.parse(raw) as Partial<JdPersistedDiscoveryState>;
         if (parsed?.generation === generation) {
           const waybillCooldowns: Record<string, number> = {};
           if (isPlainObject(parsed.waybillCooldowns)) {
@@ -860,36 +858,14 @@ function readJdDiscoveryState(generation: string): JdPersistedDiscoveryState {
               if (typeof at === "number" && Number.isFinite(at)) waybillCooldowns[wb] = at;
             }
           }
+          // Every writer since this key was introduced (563dfc92) stores `{ waybill, atMs }` per order; an entry in
+          // any other shape is unreadable and the order is simply read again.
           const checkedOrders: Record<string, JdCheckedOrderEntry> = {};
           if (isPlainObject(parsed.checkedOrders)) {
             for (const [oid, entry] of Object.entries(parsed.checkedOrders)) {
-              if (isPlainObject(entry) && typeof entry.waybill === "string") {
-                const atMs = typeof entry.atMs === "number" && Number.isFinite(entry.atMs) ? entry.atMs : 0;
-                checkedOrders[oid] = { waybill: entry.waybill, atMs };
-              } else if (typeof entry === "string") {
-                checkedOrders[oid] = { waybill: entry, atMs: 0 };
-              }
-            }
-          } else if (Array.isArray(parsed.checkedOrders)) {
-            for (const item of parsed.checkedOrders) {
-              if (typeof item === "string" && item) checkedOrders[item] = { waybill: "", atMs: 0 };
-            }
-          }
-          if (isPlainObject(parsed.mismatchedOrders)) {
-            for (const [oid, entry] of Object.entries(parsed.mismatchedOrders)) {
-              if (oid in checkedOrders) continue;
-              if (typeof entry === "number" && Number.isFinite(entry)) {
-                checkedOrders[oid] = { waybill: "__mismatch__", atMs: entry };
-              } else if (isPlainObject(entry)) {
-                const wb = typeof entry.waybill === "string" ? entry.waybill : "__mismatch__";
-                const atMs = typeof entry.atMs === "number" && Number.isFinite(entry.atMs) ? entry.atMs : 0;
-                checkedOrders[oid] = { waybill: wb, atMs };
-              }
-            }
-          } else if (Array.isArray(parsed.mismatchedOrders)) {
-            for (const item of parsed.mismatchedOrders) {
-              if (typeof item === "string" && item && !(item in checkedOrders)) {
-                checkedOrders[item] = { waybill: "__mismatch__", atMs: 0 };
+              if (isPlainObject(entry) && typeof entry.waybill === "string" &&
+                  typeof entry.atMs === "number" && Number.isFinite(entry.atMs)) {
+                checkedOrders[oid] = { waybill: entry.waybill, atMs: entry.atMs };
               }
             }
           }

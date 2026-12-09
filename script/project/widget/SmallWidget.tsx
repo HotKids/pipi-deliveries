@@ -22,6 +22,7 @@ import {
   EMPTY_WIDGET_ACCENT,
   emptyWidgetBackground,
   mediumWidgetBackground,
+  widgetStatusWordTagStyle,
 } from "./palette";
 import { statusTextTint } from "../services/status";
 
@@ -89,9 +90,11 @@ export function SmallWidget(props: {
                     maxWidth: "infinity",
                   }}
                 >
-                  {/* The card is titled by its status, so an outgoing parcel's small gray 寄 tag follows the
-                      status word, its text at the carrier line's size (owner 2026-11-20); the status may
-                      shrink a little more so the tag always fits. */}
+                  {/* The card is titled by its status, so an outgoing parcel's 寄 tag follows the status
+                      word, its text one point under the carrier line (owner 2026-11-20); the status may
+                      shrink a little more so the tag always fits. The word has no capsule, so the tag keeps
+                      its own rounded box in the word's tint (owner 2026-12-08: 「寄的圆角始终保留 即使状态词没外框」
+                      「颜色也跟随」). */}
                   <HStack alignment="center" spacing={4} frame={{ maxWidth: "infinity", alignment: "leading" }}>
                     <Text
                       font={layout.statusFont}
@@ -114,7 +117,11 @@ export function SmallWidget(props: {
                       {row.statusLabel}
                     </Text>
                     {row.sender === true ? (
-                      <WidgetSenderTag font={layout.companyFont - 1} verticalPadding={1} />
+                      <WidgetSenderTag
+                        font={layout.companyFont - 1}
+                        verticalPadding={1}
+                        colors={widgetStatusWordTagStyle(row.semantic, row.statusLabel)}
+                      />
                     ) : null}
                   </HStack>
                   <Text

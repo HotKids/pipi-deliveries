@@ -38,11 +38,13 @@ assert.equal(MEAL_ARTWORK_FRAME_ENDS["aod_static_coffee_common_cold.png"]?.lengt
 assert.equal(MEAL_ARTWORK_FRAME_ENDS["aod_static_coffee_common_cold.png"]?.at(-1), 1749);
 assert.equal(PICKUP_STICKER_ENTRANCE.mealDelay, 367);
 assert.equal(PICKUP_STICKER_ENTRANCE.parcelDelay, 1250);
-// The compact Dynamic Island mirrors Pipi's meal capsule, PickupNotificationRenderer.capsule,
-// with the examples of PickupNotificationRendererTest and PickupNotificationPresentationTest.
-assert.equal(mealCompactCode({ brandId: "xingbake", code: "96.笑一个吧" }), "96", "Starbucks shows only the leading number");
-assert.equal(mealCompactCode({ brandId: "xingbake", code: "27.心间有彩虹" }), "27");
+// The compact Dynamic Island text of a meal, the counterpart of Pipi's meal capsule (PickupNotificationRenderer.capsule).
+// R46 (owner 2026-12-08, "星巴克补一条 ios 灵动岛完整显示取餐码"): on iOS the Starbucks code is shown in full, replacing
+// the leading-number rule of 2026-11-21 for the iOS Dynamic Island only.
+assert.equal(mealCompactCode({ brandId: "xingbake", code: "96.笑一个吧" }), "96.笑一个吧", "Starbucks shows the full code");
+assert.equal(mealCompactCode({ brandId: "xingbake", code: " 27.心间有彩虹 " }), "27.心间有彩虹", "the full code is trimmed");
 assert.equal(mealCompactCode({ brandId: "xingbake", code: " 笑一个吧 " }), "笑一个吧", "a code without a leading number stays whole");
+assert.equal(mealCompactCode({ brandId: "xingbake", code: "" }), "待取餐");
 assert.equal(mealCompactCode({ brandId: "other", code: "27.心间有彩虹" }), "27.心间有彩虹",
   "other brands keep the whole phrase");
 assert.equal(mealCompactCode({ brandId: "jpgcoffee", code: " A-12-34567 " }), "A-12-34567",
@@ -58,16 +60,21 @@ assert.equal(mealCompactCode({ brandId: "ruixing", code: "" }), "待取餐",
   "a QR-only Luckin card shows 待取餐 (owner, 2026-11-21: \"pipi 也显示待取餐\")");
 assert.equal(mealCompactCode({ brandId: "ruixing", code: "  " }), "待取餐");
 assert.equal(mealCompactCode({ brandId: "ruixing" }), "待取餐");
-const starbucksActivity = { kind: "meal", title: "太妃榛果拿铁", location: "深圳沙井海岸城店", code: "96.笑一个吧",
-  mealBrandId: "xingbake", mealCompactCode: "96" } as const satisfies ParcelActivityContent;
-assert.equal(parcelActivityCompactText(starbucksActivity), "96");
+const starbucksActivity = { kind: "meal", title: "太妃榛果拿铁", location: "示例海岸城店", code: "96.笑一个吧",
+  mealBrandId: "xingbake", mealCompactCode: "96.笑一个吧" } as const satisfies ParcelActivityContent;
+assert.equal(parcelActivityCompactText(starbucksActivity), "96.笑一个吧");
+assert.equal(parcelActivityCompactText({ ...starbucksActivity, mealCompactCode: "96" }), "96.笑一个吧",
+  "an activity published before 2026-12-08 saved digits only; its next render shows the full Starbucks code");
+assert.equal(parcelActivityCompactText({ ...starbucksActivity, code: " 96.笑一个吧 ", mealCompactCode: " 96 " }), "96.笑一个吧");
 const { mealCompactCode: _savedCompactCode, ...earlierStarbucksActivity } = starbucksActivity;
-assert.equal(parcelActivityCompactText(earlierStarbucksActivity), "96",
+assert.equal(parcelActivityCompactText(earlierStarbucksActivity), "96.笑一个吧",
   "an activity published before the field applies the same rule to its code");
 assert.equal(parcelActivityCompactText({ ...brandedMeal, code: "S5756-0001-ABC" }), "S5756-0001-ABC",
   "a long meal code is left to the system instead of becoming 待取餐");
-assert.equal(parcelActivityCompactText({ ...starbucksActivity, mealCompactCode: "" }), "96",
+assert.equal(parcelActivityCompactText({ ...starbucksActivity, mealCompactCode: "" }), "96.笑一个吧",
   "an empty saved value applies the rule to the code");
+assert.equal(parcelActivityCompactText({ ...brandedMeal, code: "S5756", mealCompactCode: "S57" }), "S57",
+  "other brands keep their saved capsule text");
 assert.equal(parcelActivityCompactText({ kind: "meal", title: "生椰拿铁", location: "", code: "待取餐",
   mealBrandId: "ruixing" }), "待取餐", "an earlier QR-only Luckin activity keeps 待取餐");
 assert.equal(parcelActivityCompactText(PARCEL_ACTIVITY_PREVIEW), "1-2-3456");
@@ -545,6 +552,7 @@ const service = ["parcel-activity-action", "parcel-live-activity"].map((name) =>
 const events: string[] = [];
 let lockScreenBoxCopied = false;
 let mealBrandCopied = false;
+const pendingArtwork = new Map<string, string>();
 let current: Shipment = { ...parcel, pickup };
 let records: PickupCodeRecord[] = [];
 let parcelRevision = 0;
@@ -643,7 +651,14 @@ const activityGlobals = {
     existsSync: (path: string) => path.endsWith(PARCEL_LOCK_SCREEN_BOX) ? lockScreenBoxCopied
       : path.endsWith("/brand-jpgcoffee.png") ? mealBrandCopied : true,
     isFileSync: () => true,
-    copyFileSync: (source: string, destination: string) => {
+    // Staged files already match the bundle; a missing one is copied to a temporary name and renamed into place.
+    statSync: () => ({ size: 1 }),
+    readAsDataSync: () => ({ toBase64String: () => "synthetic" }),
+    removeSync: () => {},
+    copyFileSync: (source: string, pending: string) => { pendingArtwork.set(pending, source); },
+    renameSync: (pending: string, destination: string) => {
+      const source = pendingArtwork.get(pending);
+      pendingArtwork.delete(pending);
       if (destination === "/synthetic-shared/art/brand-jpgcoffee.png") {
         assert.equal(source, "/synthetic/assets/meal-pickup/brand-jpgcoffee.png");
         mealBrandCopied = true;
@@ -1162,8 +1177,10 @@ assert.match(activityEntrySource, /const badgeSize = 27;/,
   "the compact and minimal Dynamic Island badges use the 27pt concentric diameter");
 assert.match(activityEntrySource, /compactLeading=\{<HStack widgetURL=\{url\}>\{glyph\}<\/HStack>\}/,
   "compactLeading opens the deep link without placing widgetURL on the outer LiveActivityUI");
-assert.match(activityEntrySource, /compactTrailing=\{\(\s*<Text font=\{15\} fontWeight="semibold" foregroundStyle=\{compactCodeColor\}\s+lineLimit=\{1\} allowsTightening=\{!meal\} minScaleFactor=\{meal \? 0\.75 : 0\.4\} widgetURL=\{url\}>\s*\{compactCode\}\s*<\/Text>/,
+assert.match(activityEntrySource, /compactTrailing=\{\(\s*<Text font=\{15\} fontWeight="semibold" foregroundStyle=\{compactCodeColor\}\s+lineLimit=\{1\} allowsTightening=\{!meal \|\| fullCodeMeal\} minScaleFactor=\{meal && !fullCodeMeal \? 0\.75 : 0\.4\}\s+widgetURL=\{url\}>\s*\{compactCode\}\s*<\/Text>/,
   "the compact island shows the shared capsule text at standard-width 15pt semibold and carries widgetURL");
+assert.match(activityEntrySource, /const fullCodeMeal = meal && data\.mealBrandId === "xingbake";/,
+  "R46: the full Starbucks code tightens and scales to 0.4 like a parcel code; other meal brands keep 0.75");
 assert.match(activityEntrySource, /minimal=\{<HStack widgetURL=\{url\}>\{glyph\}<\/HStack>\}/,
   "minimal opens the deep link directly");
 assert.doesNotMatch(activityEntrySource, /<LiveActivityUI[^>]*\bwidgetURL=/,

@@ -13,6 +13,7 @@ public final class ExpressQueryCancellation implements AutoCloseable {
     private ExpressQueryCancellation parent;
     private Runnable parentCancellation;
     private final Set<Runnable> activeCancellations = new LinkedHashSet<>();
+    private Runnable dispatchListener;
 
     public ExpressQueryCancellation(long timeoutMillis) {
         if (timeoutMillis <= 0L) throw new IllegalArgumentException("timeout must be positive");
@@ -59,6 +60,28 @@ public final class ExpressQueryCancellation implements AutoCloseable {
             commit.run();
             return true;
         }
+    }
+
+    /**
+     * 4039 review (2026-12-08), dispatched (only refreshes actually sent count toward the owner's 3-refresh fallback,
+     * owner 2026-12-08, 4039, `3 次真正发出去的强刷`): {@code listener} learns that a request of this query (or of one of its
+     * stages) actually left: a client calls {@link #dispatched()} right before it sends, after its own early returns.
+     */
+    public ExpressQueryCancellation onDispatch(Runnable listener) {
+        synchronized (lock) {
+            dispatchListener = listener;
+        }
+        return this;
+    }
+
+    /** A request of this query is being sent now; tells this query's listener and every enclosing one. */
+    public void dispatched() {
+        Runnable listener;
+        synchronized (lock) {
+            listener = dispatchListener;
+        }
+        if (listener != null) listener.run();
+        if (parent != null) parent.dispatched();
     }
 
     public boolean isCancelled() {

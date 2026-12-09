@@ -415,6 +415,30 @@ assert.deepEqual(
   { semantic: "COMPLETED", text: statusLabel("COMPLETED") },
   "structured fallback must not regress the selected package's existing terminal state",
 );
+// Owner 2026-12-09 (「我们只能从 status 跟 statusdesc 获取状态」, then 「A」, 尾号 5716): a 已签收 kept on a manual row
+// yields to the selected structured status at the same time or later, and holds against an older one.
+const keptSigning: TimelinePackage = {
+  ...pack("COMPLETED", [track("2026-08-26 17:08:00", "快件已签收", "")]),
+  provider: "kdniao",
+};
+const structuredOutForDelivery = (timeText: string): TimelinePackage => ({
+  ...pack("DELIVERY", [track(timeText, "快件派送中", "5")]),
+  provider: "kdniao",
+});
+for (const [timeText, expected] of [
+  ["2026-08-26 17:08:00", "DELIVERY"],
+  ["2026-08-26 17:20:00", "DELIVERY"],
+  ["2026-08-26 17:00:00", "COMPLETED"],
+] as const) {
+  const row: Shipment = { ...manualDetailOwner, timeline: keptSigning,
+    manualTimelines: [structuredOutForDelivery(timeText)] };
+  const selected = selectShipmentTimeline(row);
+  assert.equal(selected.semantic, expected, `a kept 已签收 against a structured 派送中 at ${timeText}`);
+  assert.deepEqual(shipmentPresentationStatus({ ...row, timeline: selected }),
+    { semantic: expected, text: statusLabel(expected) }, `Home after the commit, 派送中 at ${timeText}`);
+  assert.deepEqual(shipmentDetailPresentationStatus(row, selectShipmentDetailTimeline(row)),
+    { semantic: expected, text: statusLabel(expected) }, `detail header, 派送中 at ${timeText}`);
+}
 const automaticDetailOwner: Shipment = {
   ...manualDetailOwner,
   identity: {

@@ -13,7 +13,7 @@ import { bindingsForSource, commitTargetShipmentRefresh, loadState, stateRetenti
 import { normalizeWaybill, normalizedProjectedWaybill, containsTimelinePickupTrack, timedTracks, timelineLatestTrackAt } from "../status";
 import { acquireRenewingDurableRefreshLease, durableRefreshLeaseRemainingMs } from "../refresh-runtime-state";
 import { requestWidgetReload } from "../widgets";
-import { alignmentOwnerCurrent } from "../status-alignment-state";
+import { alignmentOwnerCurrent, signedFreezeBlocksAlignment } from "../status-alignment-state";
 import { assertWithinDeadline, deadlineAfter, deadlineExpired, OperationTimeoutError, waitForRefresh } from "../deadline";
 import { ACCOUNT_DETAIL_BUDGET_MS, ACCOUNT_H5_BUDGET_MS, ACCOUNT_ORDER_PROJECTION_BUDGET_MS, accountOrderReadyForProjection, accountOrderPageConfirmedEmpty, accountChildDeadline, shouldRetryAccountOrderProjection, shouldRetryAccountOrderProjectionUnprompted, accountOrderProjectionRetryReason, accountOrderProjectionRiskRemainingMs } from "../account-sync-policy";
 import type { ExpressToastKey } from "../express-toast-copy";
@@ -280,7 +280,12 @@ async function runShipmentRefreshFlow(
   // 承运商识别不在冻结之列（协调方规格「身份不是刷新」）：普通行照旧先识别承运商。用户 2026-10-03「硬冻结也照常识别承运商」
   // （优化 4）：右滑签收硬冻结的行与三态冻结的行一样先识别承运商（只认身份，不刷轨迹、不发通知），再在下面停下。
   // 还没投影出运单号的京东订单从不冻结（用户 2026-10-02 未投影出真实运单号前不冻结，取到运单号后再判定，signedTripleReached）。
-  const signedFrozen = signedRefreshFrozen(original, Date.now());
+  // 4039 review (2026-12-08), for the owner's R2 hold (2026-12-08, `四端一起改`): a held signing card makes this row
+  // due for the alignment's forced refresh even past the freeze, under the same three-attempt allowance; every other
+  // trigger keeps the freeze.
+  const signedFrozen = aligning
+    ? signedFreezeBlocksAlignment(base, original, Date.now())
+    : signedRefreshFrozen(original, Date.now());
   const skipSignedFrozen = (shipment: Shipment, state: AppState): ShipmentRefreshResult => {
     writeDiagnostic("detail.refresh.skipped", {
       flowId,

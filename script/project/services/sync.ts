@@ -222,10 +222,12 @@ async function runFullRefresh(
   phases.preparationMs = Date.now() - preparationStartedAt;
   phases.pendingNotifications = initial.pendingNotifications?.length || 0;
   const orderMerges = new Map<string, string[]>();
+  const absorbedRows = new Map<string, string>();
   const notificationContext = {
     previousById: new Map(initial.shipments.map((shipment) => [shipment.identity.id, shipment])),
     batchId: flowId,
     orderMerges,
+    absorbedRows,
   };
   let currentState = initial;
   let attempted = 0;
@@ -319,6 +321,7 @@ async function runFullRefresh(
           options.onBackgroundMetric?.({ accountHttpMs });
         },
       },
+      absorbedRows,
     );
     attempted += account.attempted;
     succeeded += account.succeeded;
@@ -450,6 +453,8 @@ async function runFullRefresh(
       false,
       unionPageGate,
       recognitionBudget,
+      false,
+      absorbedRows,
     );
       attempted += projection.attempted;
       succeeded += projection.succeeded;
@@ -537,8 +542,11 @@ async function runFullRefresh(
       // Keep the existing finalization reserve for durable ACKs and lease release.
       const notificationDeadlineAtMs = deadlineAtMs == null
         ? undefined : deadlineAtMs - FULL_REFRESH_FINALIZATION_RESERVE_MS;
+      // 4039 (owner 2026-12-08, `后台按 3 轮兜底`): a widget or App Intent round counts once for each held signing,
+      // without asking any source.
       const finalized = await replayPendingShipmentNotifications(lease.isCurrent, {
         deadlineAtMs: notificationDeadlineAtMs, flowId,
+        ...(backgroundHostSafe ? { backgroundRoundStartedAtMs: fullRefreshStartedAt } : {}),
       });
       // The return above already captured the summary; include the drain's durable ACKs.
       if (summary && finalized) summary.state = finalized;

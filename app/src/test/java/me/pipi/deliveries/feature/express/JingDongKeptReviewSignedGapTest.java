@@ -122,7 +122,9 @@ public final class JingDongKeptReviewSignedGapTest {
                 ClassParameter.from(ExpressItem.class, owner),
                 ClassParameter.from(ExpressQueryCancellation.class, new ExpressQueryCancellation(1000L)),
                 ClassParameter.from(boolean.class, true),
-                ClassParameter.from(boolean.class, true));
+                ClassParameter.from(boolean.class, true),
+                ClassParameter.from(java.util.concurrent.atomic.AtomicBoolean.class,
+                        new java.util.concurrent.atomic.AtomicBoolean()));
     }
 
     /** 已签收（结构化，就是评价的时间）、已投影、带可信京粉页路由的订单行；v5_query 里评价留作第一条签收。 */

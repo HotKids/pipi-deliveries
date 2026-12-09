@@ -7,6 +7,8 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.content.Context;
 
 import java.text.SimpleDateFormat;
@@ -24,6 +26,7 @@ import me.pipi.deliveries.model.ExpressQueryResult;
 import me.pipi.deliveries.model.ManualQuerySuccess;
 import me.pipi.deliveries.model.StatusSemantic;
 import me.pipi.deliveries.model.WorkerStatusProjection;
+import me.pipi.deliveries.network.StubGateway;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -33,6 +36,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.SQLiteMode;
 import org.robolectric.shadows.ShadowLog;
@@ -50,6 +54,7 @@ public final class ExpressStatusAlignmentTest {
     private static final String PHONE = "13800000088";
     private static final String SF = "SF1000000000088";
     private static final String ZTO = "ZT1000000000088";
+    private static final String ZTO2 = "ZT1000000000089";
     private static final String CAINIAO = "YT1000000000088";
     private static final long MINUTE = 60_000L;
     private static final long FIVE = ExpressRepository.STATUS_ALIGNMENT_MILLIS;
@@ -66,6 +71,9 @@ public final class ExpressStatusAlignmentTest {
         for (String prefs : new String[]{"deliveries_repository_migrations", ExpressStatusAlignment.PREFS}) {
             context.getSharedPreferences(prefs, 0).edit().clear().commit();
         }
+        // Signing cards of an interface the check does not walk are released at once: most rows here are interface 5.
+        context.getSharedPreferences("express_account_source", 0).edit()
+                .putString("active_interface", "v5").commit();
         repository = ExpressRepository.get(context);
         repository.bindPhoneLocally(PHONE, "interface5");
         repository.bindPhoneLocally(PHONE, "interface6");
@@ -585,6 +593,419 @@ public final class ExpressStatusAlignmentTest {
         assertTrue(logs().contains("alignmentReason=status_ahead"));
     }
 
+    /**
+     * Owner 2026-12-08 (4039, R1, `状态变了、状态时间没动时，按状态时间未知处理，算作对不上，触发强刷，每组最多 3 次`): a non-SF signing that keeps the
+     * delivering status time, with the untyped delivering node still the headline, was aligned and three-state frozen.
+     * It is now out of step and forced under its own set, at the ordinary interval, until a node newer than the
+     * headline before the signing arrives.
+     */
+    @Test public void aStatusChangeThatKeepsItsClockIsForcedUntilANewerNodeArrives() throws Exception {
+        repository.saveInterface5(new ExpressQueryResult(ZTO, "ZTO", "中通快递", StatusSemantic.DELIVERY,
+                base + 100L * MINUTE, at(100), "快件派送中",
+                tracks(new String[][]{{at(100), "快件派送中"}, {at(0), "快件已揽收"}}),
+                "", PHONE, "interface5", "", "", "ZhongTong")
+                .withWorkerStatus(structured(StatusSemantic.DELIVERY, base + 100L * MINUTE)), PHONE);
+        ExpressItem owner = repository.findByWaybill(ZTO, "interface5");
+        assertNotNull(owner);
+        assertEquals("delivering and aligned: nothing to force", 0, check());
+        repository.saveInterface5(new ExpressQueryResult(ZTO, "ZTO", "中通快递", StatusSemantic.COMPLETED,
+                base + 100L * MINUTE, at(100), "快件派送中",
+                tracks(new String[][]{{at(100), "快件派送中"}, {at(0), "快件已揽收"}}),
+                "", PHONE, "interface5", "", "", "ZhongTong")
+                .withWorkerStatus(structured(StatusSemantic.COMPLETED, base + 100L * MINUTE)), PHONE);
+        assertTrue("the unknown clock does not lift the freeze for ordinary refreshes", repository.signedFrozen(owner));
+
+        assertEquals(1, check());
+        assertEquals(1, sources.accountDetails);
+        assertEquals(1, sources.pickers);
+        assertTrue(logs().contains("alignmentReason=status_clock_unchanged"));
+        JSONObject record = new JSONObject(repository.ledgerValue(owner.rowId,
+                ExpressRepository.LEDGER_STATUS_ALIGNMENT));
+        assertEquals("0:COMPLETED|" + (base + 100L * MINUTE) + "|" + (base + 100L * MINUTE), record.getString("times"));
+        assertEquals("the ordinary interval applies", 0, check());
+
+        assertTrue(repository.saveInterface5Query(new ExpressQueryResult(ZTO, "ZTO", "中通快递",
+                StatusSemantic.COMPLETED, base + 100L * MINUTE, at(104), "快件已签收",
+                tracks(new String[][]{{at(104), "快件已签收"}, {at(100), "快件派送中"}, {at(0), "快件已揽收"}}),
+                "", PHONE, TimelineSlot.V5_QUERY, "", "", "ZhongTong")
+                .withWorkerStatus(structured(StatusSemantic.COMPLETED, base + 100L * MINUTE)),
+                repository.find(owner.rowId), repository.bindingGeneration(PHONE, "interface5")));
+        assertFalse(probe(owner).statusClockUnknown);
+        assertEquals("a newer node: aligned again", 0, check());
+        assertEquals(1, sources.accountDetails);
+    }
+
+    /**
+     * 4039 review (2026-12-08), amendment to the owner's R2 hold (owner 2026-12-08, 4039,
+     * `所有来源的签收卡都先挂起，等轨迹里出现比签收前头条更新的节点再发`): signed two minutes after an untyped 派送中 headline, the row is aligned and
+     * signed-frozen, yet its waiting card makes it due under the ordinary ledger and interval. Ordinary per-row work
+     * stays frozen.
+     */
+    @Test public void aWaitingSigningCardForcesAnAlignedFrozenRow() throws Exception {
+        repository.saveInterface5(new ExpressQueryResult(ZTO, "ZTO", "中通快递", StatusSemantic.DELIVERY,
+                base + 100L * MINUTE, at(100), "快件派送中",
+                tracks(new String[][]{{at(100), "快件派送中"}, {at(0), "快件已揽收"}}),
+                "", PHONE, "interface5", "", "", "ZhongTong")
+                .withWorkerStatus(structured(StatusSemantic.DELIVERY, base + 100L * MINUTE)), PHONE);
+        ExpressItem owner = repository.findByWaybill(ZTO, "interface5");
+        assertNotNull(owner);
+        repository.saveInterface5(new ExpressQueryResult(ZTO, "ZTO", "中通快递", StatusSemantic.COMPLETED,
+                base + 102L * MINUTE, at(100), "快件派送中",
+                tracks(new String[][]{{at(100), "快件派送中"}, {at(0), "快件已揽收"}}),
+                "", PHONE, "interface5", "", "", "ZhongTong")
+                .withWorkerStatus(structured(StatusSemantic.COMPLETED, base + 102L * MINUTE)), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        ExpressRepository.StatusAlignmentProbe probe = probe(owner);
+        assertFalse(ExpressStatusAlignment.misaligned(probe));
+        assertTrue(repository.signedFrozen(owner));
+        assertTrue(repository.signingAwaitsNode(owner));
+
+        assertEquals(1, check());
+        assertEquals(1, sources.accountDetails);
+        assertTrue(logs().contains("alignmentReason=signing_awaits_node"));
+        assertEquals("the ordinary interval applies", 0, check());
+        assertTrue("the forced refresh does not thaw ordinary work", repository.signedFrozen(owner));
+    }
+
+    /**
+     * 4039 review (2026-12-08) fix (blocking): a forced answer that moves the evidence (the v5 detail slot appears with
+     * the signing's status) without a node newer than the headline before the signing completes the set, which used to
+     * release the card after one refresh. A waiting card ignores that completion: it stays held after refreshes 1 and 2
+     * and goes out with the current headline after the third.
+     */
+    @Test public void evidenceWithoutTheNodeKeepsTheCardUntilItsThirdRefresh() throws Exception {
+        repository.saveInterface5(zto(StatusSemantic.DELIVERY, 100L, new String[][]{
+                {at(100), "快件派送中"}, {at(0), "快件已揽收"}}), PHONE);
+        ExpressItem owner = repository.findByWaybill(ZTO, "interface5");
+        assertNotNull(owner);
+        settleNotifications();
+        repository.saveInterface5(zto(StatusSemantic.COMPLETED, 102L, new String[][]{
+                {at(100), "快件派送中"}, {at(0), "快件已揽收"}}), PHONE);
+        for (int answer = 0; answer < 3; answer++) {
+            sources.details.add(ztoQuery(102L, new String[][]{{at(100), "快件派送中"}, {at(0), "快件已揽收"}}));
+        }
+        repository.awaitPendingPublications(5_000L);
+        assertEquals(0, posted().size());
+
+        assertEquals(1, check());
+        repository.awaitPendingPublications(5_000L);
+        assertTrue("the answer completed the set without the node", new JSONObject(repository.ledgerValue(
+                owner.rowId, ExpressRepository.LEDGER_STATUS_ALIGNMENT)).getBoolean("done"));
+        assertEquals("held after the first refresh", 0, posted().size());
+        assertTrue(repository.signingAwaitsNode(owner));
+        elapseInterval(owner);
+        assertEquals("the completed set is still due for the waiting card", 1, check());
+        repository.awaitPendingPublications(5_000L);
+        assertEquals("held after the second refresh", 0, posted().size());
+        elapseInterval(owner);
+        assertEquals(1, check());
+        repository.awaitPendingPublications(5_000L);
+        List<Notification> posted = posted();
+        assertEquals("the third finished refresh releases it", 1, posted.size());
+        assertEquals("快件派送中", text(posted.get(0)));
+        assertEquals(3, sources.accountDetails);
+    }
+
+    /**
+     * 4039 review (2026-12-08) fix: the headline moves with each refresh but stays at or below the baseline (the
+     * previous 派送中 status time, later than its headline), so every refresh lands in a new set and no set reaches three
+     * attempts. The card's own refresh count releases it after the third.
+     */
+    @Test public void aHeadlineMovingBelowTheBaselineReleasesOnTheCardsOwnThirdRefresh() throws Exception {
+        repository.saveInterface5(zto(StatusSemantic.DELIVERY, 110L, new String[][]{
+                {at(100), "快件派送中"}, {at(0), "快件已揽收"}}), PHONE);
+        ExpressItem owner = repository.findByWaybill(ZTO, "interface5");
+        assertNotNull(owner);
+        settleNotifications();
+        repository.saveInterface5(zto(StatusSemantic.COMPLETED, 112L, new String[][]{
+                {at(100), "快件派送中"}, {at(0), "快件已揽收"}}), PHONE);
+        sources.details.add(ztoQuery(112L, new String[][]{
+                {at(104), "快件已到达【合成网点】"}, {at(100), "快件派送中"}, {at(0), "快件已揽收"}}));
+        sources.details.add(ztoQuery(112L, new String[][]{{at(106), "快件派送途中"},
+                {at(104), "快件已到达【合成网点】"}, {at(100), "快件派送中"}, {at(0), "快件已揽收"}}));
+        sources.details.add(ztoQuery(112L, new String[][]{{at(108), "派件员正在派送"}, {at(106), "快件派送途中"},
+                {at(104), "快件已到达【合成网点】"}, {at(100), "快件派送中"}, {at(0), "快件已揽收"}}));
+        repository.awaitPendingPublications(5_000L);
+        assertEquals(0, posted().size());
+
+        java.util.Set<String> sets = new java.util.HashSet<>();
+        for (int refresh = 0; refresh < 3; refresh++) {
+            assertEquals(0, posted().size());
+            sets.add(ExpressRepository.alignmentTimes(probe(owner)));
+            assertEquals(1, check());
+            repository.awaitPendingPublications(5_000L);
+            assertEquals("each refresh is the first of its set", 1, new JSONObject(repository.ledgerValue(
+                    owner.rowId, ExpressRepository.LEDGER_STATUS_ALIGNMENT)).getInt("attempts"));
+        }
+        assertEquals("three sets", 3, sets.size());
+        List<Notification> posted = posted();
+        assertEquals(1, posted.size());
+        assertEquals("派件员正在派送", text(posted.get(0)));
+    }
+
+    /**
+     * 4039 review (2026-12-08) fix: due rounds that dispatch nothing (the Picker lease is held, so the source is never
+     * asked) count toward a waiting signing card in {@code check()}; a round stopped or interrupted after its refresh
+     * does not.
+     */
+    @Test public void dueRoundsThatAskNothingCountTowardTheCardButStoppedOrInterruptedOnesDoNot() throws Exception {
+        repository.saveInterface5(new ExpressQueryResult(SF, "SF", "顺丰速运", StatusSemantic.TRANSIT,
+                base + 20L * MINUTE, at(20), "快件到达营业点",
+                tracks(new String[][]{{at(20), "快件到达营业点"}, {at(0), "顺丰速运 已收取快件"}}),
+                "", PHONE, "interface5", "", "", "ShunFeng")
+                .withWorkerStatus(structured(StatusSemantic.TRANSIT, base + 20L * MINUTE)), PHONE);
+        ExpressItem owner = repository.findByWaybill(SF, "interface5");
+        assertNotNull(owner);
+        repository.saveOwnerManualQueryBatch(owner, repository.captureManualQueryOwner(owner),
+                List.of(new ManualQuerySuccess(TimelineSlot.V6_QUERY,
+                        picker(StatusSemantic.TRANSIT, 20L, new String[][]{
+                                {at(20), "快件到达营业点"}, {at(0), "顺丰速运 已收取快件"}}),
+                        base + 21L * MINUTE, false)), PHONE, "interface5");
+        settleNotifications();
+        repository.saveInterface5(shunFengFeed(110L), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        owner = repository.find(owner.rowId);
+        assertTrue(repository.signingAwaitsNode(owner));
+        assertEquals(0, posted().size());
+        ExpressRepository.ManualTimelinePollClaim lease =
+                repository.claimStatusAlignmentManualTimelinePoll(owner, System.currentTimeMillis());
+        assertNotNull(lease);
+        try {
+            assertEquals(0, check());
+            rewindUnsent(owner);
+            assertEquals(0, check());
+            assertEquals(2, unsent(owner));
+            rewindUnsent(owner);
+            int[] reads = {0};
+            assertEquals(0, ExpressStatusAlignment.check(context, repository, "interface5",
+                    () -> reads[0]++ > 0, sources));
+            assertEquals("a round stopped after its refresh is not counted", 2, unsent(owner));
+            rewindUnsent(owner);
+            int[] calls = {0};
+            assertEquals(0, ExpressStatusAlignment.check(context, repository, "interface5", () -> {
+                if (calls[0]++ > 0) Thread.currentThread().interrupt();
+                return false;
+            }, sources));
+            assertTrue(Thread.interrupted());
+            assertEquals("an interrupted round is not counted", 2, unsent(owner));
+            repository.awaitPendingPublications(5_000L);
+            assertEquals(0, posted().size());
+            rewindUnsent(owner);
+            assertEquals(0, check());
+            repository.awaitPendingPublications(5_000L);
+            List<Notification> posted = posted();
+            assertEquals("the third round without a request releases it", 1, posted.size());
+            assertEquals("express_completed", posted.get(0).getChannelId());
+            assertEquals("the source was never asked", 0, sources.pickers);
+        } finally {
+            repository.releaseManualTimelinePoll(lease);
+        }
+    }
+
+    /**
+     * 4039 review (2026-12-08), second round, every client: an unsent round is counted at most once per row per
+     * ordinary alignment interval. Three list commits within one interval, each followed by a due check that asks
+     * nothing (the Picker lease is held), count one round.
+     */
+    @Test public void unsentRoundsWithinOneIntervalCountOnce() throws Exception {
+        repository.saveInterface5(new ExpressQueryResult(SF, "SF", "顺丰速运", StatusSemantic.TRANSIT,
+                base + 20L * MINUTE, at(20), "快件到达营业点",
+                tracks(new String[][]{{at(20), "快件到达营业点"}, {at(0), "顺丰速运 已收取快件"}}),
+                "", PHONE, "interface5", "", "", "ShunFeng")
+                .withWorkerStatus(structured(StatusSemantic.TRANSIT, base + 20L * MINUTE)), PHONE);
+        ExpressItem owner = repository.findByWaybill(SF, "interface5");
+        assertNotNull(owner);
+        settleNotifications();
+        repository.saveInterface5(shunFengFeed(110L), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        owner = repository.find(owner.rowId);
+        assertTrue(repository.signingAwaitsNode(owner));
+        ExpressRepository.ManualTimelinePollClaim lease =
+                repository.claimStatusAlignmentManualTimelinePoll(owner, System.currentTimeMillis());
+        assertNotNull(lease);
+        try {
+            for (int commit = 0; commit < 3; commit++) {
+                repository.saveInterface5(shunFengFeed(110L), PHONE);
+                repository.awaitPendingPublications(5_000L);
+                assertEquals(0, check());
+            }
+            repository.awaitPendingPublications(5_000L);
+            assertEquals("one interval, one round", 1, unsent(owner));
+            assertEquals(0, posted().size());
+            assertTrue(repository.signingAwaitsNode(repository.find(owner.rowId)));
+            assertEquals(0, sources.pickers);
+        } finally {
+            repository.releaseManualTimelinePoll(lease);
+        }
+    }
+
+    /**
+     * 4039 review (2026-12-08), count-after-hold, at the check, for the owner's 3-refresh fallback (owner 2026-12-08,
+     * 4039, `3 次真正发出去的强刷`): the 派送中 row is out of step and forced, and the list sync that signs it lands while that
+     * request is in flight. The hold did not exist when that refresh started, so it does not count: the card still
+     * waits after two refreshes of its own and goes out with the current headline after the third.
+     */
+    @Test public void theRefreshInFlightWhenTheSigningLandsDoesNotCountTowardItsHold() throws Exception {
+        String[][] nodes = {{at(100), "快件派送中"}, {at(0), "快件已揽收"}};
+        repository.saveInterface5(zto(StatusSemantic.DELIVERY, 110L, nodes), PHONE);
+        ExpressItem owner = repository.findByWaybill(ZTO, "interface5");
+        assertNotNull(owner);
+        settleNotifications();
+        sources.duringAccountDetail = () -> {
+            repository.saveInterface5(zto(StatusSemantic.COMPLETED, 110L, nodes), PHONE);
+            return null;
+        };
+        assertEquals("the 派送中 row is forced", 1, check());
+        sources.duringAccountDetail = null;
+        repository.awaitPendingPublications(5_000L);
+        owner = repository.find(owner.rowId);
+        assertEquals(StatusSemantic.COMPLETED, owner.semantic);
+        assertEquals("the run that delivered the signing does not count", 0, new JSONObject(repository.ledgerValue(
+                owner.rowId, ExpressRepository.LEDGER_SIGNING_NOTIFICATION)).getInt("refreshes"));
+        assertEquals(0, posted().size());
+        assertTrue(repository.signingAwaitsNode(owner));
+
+        for (int refresh = 0; refresh < 3; refresh++) {
+            assertEquals("held before its own refresh " + (refresh + 1), 0, posted().size());
+            elapseInterval(owner);
+            assertEquals(1, check());
+            repository.awaitPendingPublications(5_000L);
+        }
+        List<Notification> posted = posted();
+        assertEquals(1, posted.size());
+        assertEquals("express_completed", posted.get(0).getChannelId());
+        assertEquals("快件派送中", text(posted.get(0)));
+        assertEquals(4, sources.accountDetails);
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 3 (R1 compares the raw change): the 4039 shape on a CaiNiao-source interface 5
+     * row. Its aligned baseline keeps the presented status at 派送中 while the structured status turns 已签收 at the same
+     * time; the check compares the unheld status, sees the unknown clock and forces the row.
+     */
+    @Test public void aCainiaoSameClockSigningUnderItsAlignedBaselineIsForced() throws Exception {
+        String[][] nodes = {{at(100), "快件派送中"}, {at(0), "快件已揽收"}};
+        repository.saveInterface5(cainiao(StatusSemantic.DELIVERY, nodes), PHONE);
+        ExpressItem owner = repository.findByWaybill(CAINIAO, "interface5");
+        assertNotNull(owner);
+        assertEquals("delivering and aligned: nothing to force", 0, check());
+        repository.saveInterface5(cainiao(StatusSemantic.COMPLETED, nodes), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        assertEquals("the presented status is held", StatusSemantic.DELIVERY, repository.find(owner.rowId).semantic);
+
+        assertEquals(1, check());
+        assertEquals(1, sources.accountDetails);
+        assertTrue(logs().contains("alignmentReason=status_clock_unchanged"));
+    }
+
+    private ExpressQueryResult cainiao(StatusSemantic semantic, String[][] nodes) throws Exception {
+        return new ExpressQueryResult(CAINIAO, "YTO", "圆通速递", semantic, base + 100L * MINUTE, nodes[0][0],
+                nodes[0][1], tracks(nodes), "", PHONE, "interface5", "", "", "CaiNiao")
+                .withWorkerStatus(structured(semantic, base + 100L * MINUTE));
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 3: "dispatched" means a request actually left. A claimed attempt whose sources
+     * return before sending is not a forced refresh of the waiting card; it is a round that dispatched nothing.
+     */
+    @Test public void aClaimedAttemptThatSendsNothingIsNotAForcedRefreshOfTheCard() throws Exception {
+        String[][] nodes = {{at(100), "快件派送中"}, {at(0), "快件已揽收"}};
+        repository.saveInterface5(zto(StatusSemantic.DELIVERY, 100L, nodes), PHONE);
+        ExpressItem owner = repository.findByWaybill(ZTO, "interface5");
+        assertNotNull(owner);
+        settleNotifications();
+        repository.saveInterface5(zto(StatusSemantic.COMPLETED, 102L, nodes), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        owner = repository.find(owner.rowId);
+        assertTrue(repository.signingAwaitsNode(owner));
+        sources.sends = false;
+
+        assertEquals("the attempt is claimed", 1, check());
+        repository.awaitPendingPublications(5_000L);
+        JSONObject hold = new JSONObject(repository.ledgerValue(owner.rowId,
+                ExpressRepository.LEDGER_SIGNING_NOTIFICATION));
+        assertEquals("nothing left, so it is not a forced refresh", 0, hold.getInt("refreshes"));
+        assertEquals("it is a round that dispatched nothing", 1, hold.getInt("unsent"));
+        assertEquals(0, posted().size());
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 3, sweep robustness: one row whose attempt fails (here the database refuses to
+     * settle its record) is logged and skipped; the sweep still forces the other rows. Since round 5 an unreadable
+     * record no longer fails a row: it reads as absent
+     * ({@link #anUnreadableMarkerNeitherBreaksTheListNorReleasesTheHeldCard}).
+     */
+    @Test public void oneUnreadableRecordDoesNotAbortTheSweep() throws Exception {
+        String[][] nodes = {{at(100), "快件派送中"}, {at(0), "快件已揽收"}};
+        repository.saveInterface5(zto(StatusSemantic.DELIVERY, 100L, nodes), PHONE);
+        ExpressItem bad = repository.findByWaybill(ZTO, "interface5");
+        assertNotNull(bad);
+        repository.saveInterface5(zto(StatusSemantic.COMPLETED, 100L, nodes), PHONE);
+        repository.saveInterface5(new ExpressQueryResult(ZTO2, "ZTO", "中通快递", StatusSemantic.DELIVERY,
+                base + 100L * MINUTE, at(100), "快件派送中", tracks(nodes), "", PHONE, "interface5", "", "",
+                "ZhongTong").withWorkerStatus(structured(StatusSemantic.DELIVERY, base + 100L * MINUTE)), PHONE);
+        ExpressItem good = repository.findByWaybill(ZTO2, "interface5");
+        assertNotNull(good);
+        repository.saveInterface5(new ExpressQueryResult(ZTO2, "ZTO", "中通快递", StatusSemantic.COMPLETED,
+                base + 100L * MINUTE, at(100), "快件派送中", tracks(nodes), "", PHONE, "interface5", "", "",
+                "ZhongTong").withWorkerStatus(structured(StatusSemantic.COMPLETED, base + 100L * MINUTE)), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        assertTrue(probe(bad).statusClockUnknown);
+        assertTrue(probe(good).statusClockUnknown);
+        // The database refuses to settle the bad row's attempt: its claim is stored, its finished record is not.
+        android.database.sqlite.SQLiteDatabase db = ((me.pipi.deliveries.data.ExpressDatabase)
+                org.robolectric.util.ReflectionHelpers.getField(repository, "helper")).getWritableDatabase();
+        db.execSQL("CREATE TRIGGER synthetic_refuse_settle BEFORE INSERT ON "
+                + me.pipi.deliveries.data.ExpressDatabase.ROW_LEDGER_TABLE + " WHEN NEW.owner_row_id = " + bad.rowId
+                + " AND NEW.entry = '" + ExpressRepository.LEDGER_STATUS_ALIGNMENT
+                + "' AND NEW.value LIKE '%\"finished\":true%' BEGIN SELECT RAISE(ABORT, 'synthetic'); END");
+
+        assertEquals("the other row is still forced", 1, check());
+        boolean logged = false;
+        for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("ExpressStatusAlignment")) {
+            logged |= item.msg.startsWith("Status alignment row skipped");
+        }
+        assertTrue("the bad row is logged", logged);
+    }
+
+    /**
+     * 4039 review (2026-12-08), coordinator rule, every client: the unknown clock does not lift the signed freeze. A
+     * signed row whose clock stayed is frozen for sync like any other, and only {@code check()} forces it, at most
+     * three times for its status-keyed set.
+     */
+    @Test public void aSignedRowWithAnUnknownClockStaysFrozenAndIsForcedAtMostThreeTimes() throws Exception {
+        repository.saveInterface5(zto(StatusSemantic.DELIVERY, 100L, new String[][]{
+                {at(100), "快件派送中"}, {at(0), "快件已揽收"}}), PHONE);
+        ExpressItem owner = repository.findByWaybill(ZTO, "interface5");
+        assertNotNull(owner);
+        settleNotifications();
+        repository.saveInterface5(zto(StatusSemantic.COMPLETED, 100L, new String[][]{
+                {at(100), "快件派送中"}, {at(0), "快件已揽收"}}), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        owner = repository.find(owner.rowId);
+        // Its signing card has already gone out (three rounds without a request), so only the clock rule forces it.
+        for (int round = 0; round < 3; round++) {
+            repository.recordSigningRefreshUnsent(owner);
+            rewindUnsent(owner);
+        }
+        repository.awaitPendingPublications(5_000L);
+        assertEquals(1, posted().size());
+        assertFalse(repository.signingAwaitsNode(owner));
+        assertTrue(probe(owner).statusClockUnknown);
+        assertTrue(repository.signedFrozen(owner));
+        assertTrue("sync skips it", repository.signedFrozenRows("interface5").contains(owner.rowId));
+
+        for (int round = 0; round < 3; round++) {
+            assertEquals(1, check());
+            assertTrue(logs().contains("alignmentReason=status_clock_unchanged"));
+            elapseInterval(owner);
+        }
+        assertEquals("the set is spent: frozen again for the check too", 0, check());
+        assertEquals(3, sources.accountDetails);
+        assertTrue(repository.signedFrozenRows("interface5").contains(owner.rowId));
+        assertTrue(probe(owner).statusClockUnknown);
+    }
+
     /** A stopped round forces nothing and records nothing. */
     @Test public void aStoppedRoundForcesNothing() throws Exception {
         signedShunFengWithOlderPicker();
@@ -593,8 +1014,308 @@ public final class ExpressStatusAlignmentTest {
         assertEquals(1, check());
     }
 
+    /**
+     * 4039 review (2026-12-08), round 4 (HIGH): a same-clock SF signing under the R1 marker. The row shows its Picker
+     * 快件到达营业点@20; the feed goes 派送中@110 → 已签收@110 with the clock kept, so the real check claims and finishes the
+     * status-keyed set. The list then takes the coarse 快件已签收, as it does without the marker after the first attempt,
+     * and the card quotes it.
+     */
+    @Test public void theUnchangedClockMarkerDoesNotChangeTheListHeadline() throws Exception {
+        ExpressItem owner = sfDeliveringWithOlderPicker();
+        settleNotifications();
+        repository.saveInterface5(sfFeed(StatusSemantic.COMPLETED, 110L, 110L, "快件已签收"), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        assertTrue("the marker is set", probe(owner).statusClockUnknown);
+        assertEquals("快件到达营业点", listed(owner).latestDetail);
+        sources.picker = olderPicker();
+        assertEquals(1, check());
+        repository.awaitPendingPublications(5_000L);
+        assertEquals("the finished attempt shows the coarse signed node", "快件已签收", listed(owner).latestDetail);
+        for (int round = 0; round < 2 && posted().isEmpty(); round++) {
+            elapseInterval(owner);
+            assertEquals(1, check());
+            repository.awaitPendingPublications(5_000L);
+        }
+        List<Notification> posted = posted();
+        assertEquals(1, posted.size());
+        assertEquals("the card quotes the list headline", "快件已签收", text(posted.get(0)));
+        assertEquals("快件已签收", listed(owner).latestDetail);
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 4: the single-record ledger. The delivering row's plain set (110|20|20) finished,
+     * so the list shows the coarse node; the same-clock signing keeps showing it. The check's status-keyed claim
+     * replaces that record; while its Picker is in flight the list still shows 快件已签收, never the transit headline again.
+     */
+    @Test public void aStatusKeyedClaimKeepsTheHeadlineItsFinishedPlainSetShows() throws Exception {
+        ExpressItem owner = sfDeliveringWithOlderPicker();
+        sources.picker = olderPicker();
+        assertEquals("the delivering row's plain set is forced", 1, check());
+        repository.awaitPendingPublications(5_000L);
+        assertEquals("快件派送中", listed(owner).latestDetail);
+        settleNotifications();
+        repository.saveInterface5(sfFeed(StatusSemantic.COMPLETED, 110L, 110L, "快件已签收"), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        assertTrue(probe(owner).statusClockUnknown);
+        assertEquals("the finished plain set shows the coarse signed node", "快件已签收", listed(owner).latestDetail);
+        List<String> inFlight = new ArrayList<>();
+        sources.duringPicker = () -> {
+            inFlight.add(listed(owner).latestDetail);
+            return null;
+        };
+        assertEquals("the status-keyed set is claimed", 1, check());
+        assertEquals("the claim does not take the headline back", List.of("快件已签收"), inFlight);
+        repository.awaitPendingPublications(5_000L);
+        assertEquals("快件已签收", listed(owner).latestDetail);
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 4: the SF signing gate reads the list's finished test. A same-clock signing whose
+     * coarse node (已签收@112) is later than B (the 派送中@110 the list showed) is quoted once an attempt of its set has
+     * finished; here the plain set's, finished before the signing, exactly as the list shows it.
+     */
+    @Test public void aFinishedPlainSetReleasesASameClockSfSigningAsTheListShowsIt() throws Exception {
+        ExpressItem owner = sfDeliveringWithOlderPicker();
+        sources.picker = olderPicker();
+        assertEquals(1, check());
+        repository.awaitPendingPublications(5_000L);
+        settleNotifications();
+        repository.saveInterface5(sfFeed(StatusSemantic.COMPLETED, 110L, 112L, "快件已签收"), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        assertTrue(probe(owner).statusClockUnknown);
+        assertEquals("快件已签收", listed(owner).latestDetail);
+        repository.replayPendingNotifications();
+        List<Notification> posted = posted();
+        assertEquals(1, posted.size());
+        assertEquals("快件已签收", text(posted.get(0)));
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 4: HEAD's SF gate for a card without a hold reads the list's finished test too.
+     * The signing's card waits on its hold; with the hold gone (a card from before the hold) it goes out with the
+     * coarse node the list shows.
+     */
+    @Test public void anSfCardWithoutAHoldIsReadyWhenTheListShowsTheCoarseNode() throws Exception {
+        ExpressItem owner = sfDeliveringWithOlderPicker();
+        sources.picker = olderPicker();
+        assertEquals(1, check());
+        repository.awaitPendingPublications(5_000L);
+        settleNotifications();
+        repository.saveInterface5(sfFeed(StatusSemantic.COMPLETED, 110L, 110L, "快件已签收"), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        assertTrue(probe(owner).statusClockUnknown);
+        assertEquals(0, posted().size());
+        ((ExpressDatabase) ReflectionHelpers.getField(repository, "helper")).getWritableDatabase().delete(
+                ExpressDatabase.ROW_LEDGER_TABLE, "owner_row_id=? AND entry=?",
+                new String[]{Long.toString(owner.rowId), ExpressRepository.LEDGER_SIGNING_NOTIFICATION});
+        repository.replayPendingNotifications();
+        List<Notification> posted = posted();
+        assertEquals(1, posted.size());
+        assertEquals(listed(owner).latestDetail, text(posted.get(0)));
+        assertEquals("快件已签收", text(posted.get(0)));
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 4: the network sources wire each request's budget to the attempt. A source tells
+     * the attempt right before its request leaves, and never when its client returns before sending. The clients run on
+     * a stub gateway.
+     */
+    @Test public void theNetworkSourcesTellTheAttemptRightBeforeTheirRequestLeaves() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean dispatched = new java.util.concurrent.atomic.AtomicBoolean();
+        List<Boolean> dispatchedAtPost = new ArrayList<>();
+        StubGateway.Answer answer = (path, payload) -> {
+            dispatchedAtPost.add(dispatched.get());
+            return "{\"code\":0}";
+        };
+        ExpressStatusAlignment.Sources network = ExpressStatusAlignment.network(
+                () -> StubGateway.discovery(answer), () -> StubGateway.subscription(answer));
+        repository.saveInterface5(zto(StatusSemantic.TRANSIT, 100L, new String[][]{
+                {at(100), "快件运输中"}, {at(0), "快件已揽收"}}), PHONE);
+        ExpressItem owner = repository.findByWaybill(ZTO, "interface5");
+        assertNotNull(owner);
+        assertNull(network.accountDetail(context, owner, () -> dispatched.set(true)));
+        assertEquals("the account detail told the attempt before its post", List.of(true), dispatchedAtPost);
+
+        dispatched.set(false);
+        dispatchedAtPost.clear();
+        try {
+            network.picker(context, SF, () -> dispatched.set(true));
+        } catch (Exception noTrack) {
+            // The stub's answer holds no track; only the order of the hook and the post is under test.
+        }
+        assertEquals("the Picker told the attempt before its post", List.of(true), dispatchedAtPost);
+
+        dispatched.set(false);
+        dispatchedAtPost.clear();
+        ExpressItem notInterface5 = new ExpressItem(owner.rowId, PHONE, ZTO2, "ZTO", "中通快递",
+                StatusSemantic.TRANSIT, "运输中", "快件运输中", at(100), "[]", "", "INTERFACE6", "", 1L, 1L,
+                "INTERFACE6", "");
+        assertNull(network.accountDetail(context, notInterface5, () -> dispatched.set(true)));
+        try {
+            network.picker(context, "SF1", () -> dispatched.set(true));
+            org.junit.Assert.fail("a number too short is refused before any request");
+        } catch (IllegalArgumentException refused) {
+            // Expected: the client returns before sending.
+        }
+        assertTrue("nothing was sent", dispatchedAtPost.isEmpty());
+        assertFalse("so the attempt was never told", dispatched.get());
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 5: consecutive same-clock changes share one plain set. The SF row (Picker
+     * 快件到达营业点@20) goes 运输中@110 → 派送中@110 → 已签收@110 with its clock kept. The delivering change's status-keyed attempt
+     * (0:DELIVERY|20|20) finished before the signing; after the signing the list shows the coarse 快件已签收 at once, as
+     * HEAD's one plain set (110|20|20) does, and keeps it while the signing's own status-keyed claim is in flight.
+     */
+    @Test public void consecutiveSameClockChangesShareTheirFinishedPlainSet() throws Exception {
+        repository.saveInterface5(sfFeed(StatusSemantic.TRANSIT, 110L, 110L, "快件运输中"), PHONE);
+        ExpressItem owner = repository.findByWaybill(SF, "interface5");
+        assertNotNull(owner);
+        repository.saveOwnerManualQueryBatch(owner, repository.captureManualQueryOwner(owner),
+                List.of(new ManualQuerySuccess(TimelineSlot.V6_QUERY, olderPicker(), base + 21L * MINUTE, false)),
+                PHONE, "interface5");
+        settleNotifications();
+        repository.saveInterface5(sfFeed(StatusSemantic.DELIVERY, 110L, 110L, "快件派送中"), PHONE);
+        settleNotifications();
+        assertTrue("the delivering change kept its clock", probe(owner).statusClockUnknown);
+        sources.picker = olderPicker();
+        assertEquals(1, check());
+        repository.awaitPendingPublications(5_000L);
+        assertEquals("快件派送中", listed(owner).latestDetail);
+        settleNotifications();
+        repository.saveInterface5(sfFeed(StatusSemantic.COMPLETED, 110L, 110L, "快件已签收"), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        assertTrue("the signing kept the clock too", probe(owner).statusClockUnknown);
+        assertEquals("the finished plain set shows the coarse signed node", "快件已签收", listed(owner).latestDetail);
+        List<String> inFlight = new ArrayList<>();
+        sources.duringPicker = () -> {
+            inFlight.add(listed(owner).latestDetail);
+            return null;
+        };
+        assertEquals("the signing's status-keyed set is claimed", 1, check());
+        assertEquals("the claim keeps the finished plain set", List.of("快件已签收"), inFlight);
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 5: an R1 marker that cannot be read as text (a BLOB) reads as absent. The list
+     * still lists the row and the held SF signing card is not released by it, never quoting the transit node. An
+     * unreadable alignment record on the list's path reads as absent too, and the check's next claim replaces it.
+     */
+    @Test public void anUnreadableMarkerNeitherBreaksTheListNorReleasesTheHeldCard() throws Exception {
+        ExpressItem owner = sfDeliveringWithOlderPicker();
+        settleNotifications();
+        repository.saveInterface5(sfFeed(StatusSemantic.COMPLETED, 110L, 110L, "快件已签收"), PHONE);
+        repository.awaitPendingPublications(5_000L);
+        assertTrue(probe(owner).statusClockUnknown);
+        assertEquals(0, posted().size());
+        ledgerBlob(owner, ExpressRepository.LEDGER_STATUS_CLOCK_UNCHANGED);
+        assertEquals("the list still shows the row", "快件到达营业点", listed(owner).latestDetail);
+        assertFalse("the marker reads as absent", probe(owner).statusClockUnknown);
+        repository.replayPendingNotifications();
+        assertEquals("the held card is not released", 0, posted().size());
+
+        ledgerBlob(owner, ExpressRepository.LEDGER_STATUS_ALIGNMENT);
+        assertEquals("快件到达营业点", listed(owner).latestDetail);
+        sources.picker = olderPicker();
+        assertEquals("the claim replaces the unreadable record", 1, check());
+        repository.awaitPendingPublications(5_000L);
+        assertEquals("the finished attempt shows the coarse signed node", "快件已签收", listed(owner).latestDetail);
+        assertEquals("the hold still waits", 0, posted().size());
+    }
+
+    /** Stores a value that cannot be read as text (a BLOB) as the row's {@code entry}. */
+    private void ledgerBlob(ExpressItem owner, String entry) {
+        ((ExpressDatabase) ReflectionHelpers.getField(repository, "helper")).getWritableDatabase().execSQL(
+                "INSERT OR REPLACE INTO " + ExpressDatabase.ROW_LEDGER_TABLE
+                        + "(owner_row_id,entry,value,updated_at) VALUES (?,?,X'00FF7B',0)",
+                new Object[]{owner.rowId, entry});
+    }
+
+    /** An SF row delivering at 110 (feed 派送中@110, coarse) whose Picker holds the older 快件到达营业点@20. */
+    private ExpressItem sfDeliveringWithOlderPicker() throws Exception {
+        repository.saveInterface5(sfFeed(StatusSemantic.DELIVERY, 110L, 110L, "快件派送中"), PHONE);
+        ExpressItem owner = repository.findByWaybill(SF, "interface5");
+        assertNotNull(owner);
+        repository.saveOwnerManualQueryBatch(owner, repository.captureManualQueryOwner(owner),
+                List.of(new ManualQuerySuccess(TimelineSlot.V6_QUERY, olderPicker(), base + 21L * MINUTE, false)),
+                PHONE, "interface5");
+        repository.awaitPendingPublications(5_000L);
+        return repository.find(owner.rowId);
+    }
+
+    private ExpressQueryResult olderPicker() throws Exception {
+        return picker(StatusSemantic.TRANSIT, 20L, new String[][]{
+                {at(20), "快件到达营业点"}, {at(0), "顺丰速运 已收取快件"}});
+    }
+
+    /** The SF account feed: {@code semantic} at {@code statusAtMinutes}, its coarse node {@code detail} at {@code nodeAt}. */
+    private ExpressQueryResult sfFeed(StatusSemantic semantic, long statusAtMinutes, long nodeAtMinutes, String detail)
+            throws Exception {
+        return new ExpressQueryResult(SF, "SF", "顺丰速运", semantic, base + statusAtMinutes * MINUTE,
+                at(nodeAtMinutes), detail,
+                tracks(new String[][]{{at(nodeAtMinutes), detail}, {at(0), "顺丰速运 已收取快件"}}),
+                "", PHONE, "interface5", "", "", "ShunFeng")
+                .withWorkerStatus(structured(semantic, base + statusAtMinutes * MINUTE));
+    }
+
+    private ExpressItem listed(ExpressItem owner) {
+        for (ExpressItem row : repository.listVisible("interface5")) {
+            if (row.rowId == owner.rowId) return row;
+        }
+        throw new AssertionError("the row is not listed");
+    }
+
     private int check() {
         return check("interface5");
+    }
+
+    private ExpressQueryResult zto(StatusSemantic semantic, long statusAtMinutes, String[][] nodes) throws Exception {
+        return new ExpressQueryResult(ZTO, "ZTO", "中通快递", semantic, base + statusAtMinutes * MINUTE,
+                nodes[0][0], nodes[0][1], tracks(nodes), "", PHONE, "interface5", "", "", "ZhongTong")
+                .withWorkerStatus(structured(semantic, base + statusAtMinutes * MINUTE));
+    }
+
+    /** The forced account detail's answer for the signed ZTO row: signed at the given time, with the given nodes. */
+    private ExpressQueryResult ztoQuery(long statusAtMinutes, String[][] nodes) throws Exception {
+        return new ExpressQueryResult(ZTO, "ZTO", "中通快递", StatusSemantic.COMPLETED,
+                base + statusAtMinutes * MINUTE, nodes[0][0], nodes[0][1], tracks(nodes), "", PHONE,
+                TimelineSlot.V5_QUERY, "", "", "ZhongTong")
+                .withWorkerStatus(structured(StatusSemantic.COMPLETED, base + statusAtMinutes * MINUTE));
+    }
+
+    /** Moves the row's alignment record past the ordinary interval. */
+    private void elapseInterval(ExpressItem owner) throws Exception {
+        JSONObject record = new JSONObject(repository.ledgerValue(owner.rowId,
+                ExpressRepository.LEDGER_STATUS_ALIGNMENT));
+        record.put("lastAt", System.currentTimeMillis() - 16L * MINUTE);
+        assertTrue(repository.claimLedger(owner.rowId, ExpressRepository.LEDGER_STATUS_ALIGNMENT, record.toString()));
+    }
+
+    /** Moves the signing card's last unsent round past the ordinary interval. */
+    private void rewindUnsent(ExpressItem owner) throws Exception {
+        String value = repository.ledgerValue(owner.rowId, ExpressRepository.LEDGER_SIGNING_NOTIFICATION);
+        if (value.isEmpty()) return;
+        JSONObject hold = new JSONObject(value);
+        hold.put("unsentAt", System.currentTimeMillis() - 16L * MINUTE);
+        assertTrue(repository.claimLedger(owner.rowId, ExpressRepository.LEDGER_SIGNING_NOTIFICATION, hold.toString()));
+    }
+
+    private int unsent(ExpressItem owner) throws Exception {
+        return new JSONObject(repository.ledgerValue(owner.rowId,
+                ExpressRepository.LEDGER_SIGNING_NOTIFICATION)).getInt("unsent");
+    }
+
+    private void settleNotifications() {
+        repository.awaitPendingPublications(5_000L);
+        context.getSystemService(NotificationManager.class).cancelAll();
+    }
+
+    private List<Notification> posted() {
+        return Shadows.shadowOf(context.getSystemService(NotificationManager.class)).getAllNotifications();
+    }
+
+    private static String text(Notification notification) {
+        return notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString().replace("​", "");
     }
 
     private int check(String binding) {
@@ -664,14 +1385,36 @@ public final class ExpressStatusAlignmentTest {
         int accountDetails;
         int pickers;
         ExpressQueryResult picker;
+        /** The account detail's answers, one per request; null once they run out. */
+        final java.util.ArrayDeque<ExpressQueryResult> details = new java.util.ArrayDeque<>();
+        /** Runs while the account detail request is in flight (a list sync that lands meanwhile); null for none. */
+        java.util.concurrent.Callable<Void> duringAccountDetail;
+        /** Runs while the Picker request is in flight; null for none. */
+        java.util.concurrent.Callable<Void> duringPicker;
+        /** False: each source returns before its request leaves (an early return inside the client). */
+        boolean sends = true;
 
-        @Override public ExpressQueryResult accountDetail(Context context, ExpressItem row) {
-            accountDetails++;
-            return null;
+        @Override public ExpressQueryResult accountDetail(Context context, ExpressItem row, Runnable dispatched)
+                throws Exception {
+            if (sends) dispatched.run();
+            return accountDetail(context, row);
         }
 
-        @Override public ExpressQueryResult picker(Context context, String waybill) {
+        @Override public ExpressQueryResult picker(Context context, String waybill, Runnable dispatched)
+                throws Exception {
+            if (sends) dispatched.run();
+            return picker(context, waybill);
+        }
+
+        @Override public ExpressQueryResult accountDetail(Context context, ExpressItem row) throws Exception {
+            accountDetails++;
+            if (duringAccountDetail != null) duringAccountDetail.call();
+            return details.poll();
+        }
+
+        @Override public ExpressQueryResult picker(Context context, String waybill) throws Exception {
             pickers++;
+            if (duringPicker != null) duringPicker.call();
             return picker;
         }
     }

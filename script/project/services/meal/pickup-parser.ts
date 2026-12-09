@@ -240,10 +240,17 @@ function activeStatus(blocks: readonly PickupOcrBlock[], runtime: PickupRuntime)
   return pick(mergeStatusRows(blocks)) || pick(blocks.map(row => row.text.trim()).filter(Boolean))
 }
 
+/**
+ * A Luckin order page without a code, kept as a draft for the code page. Like Pipi's
+ * `PickupParser.parseLuckinOrderDraft`, the screen's own merchant and product come first and an online Luckin
+ * reading fills in whichever of them the screen lacks; without any product there is no draft.
+ */
 export function parseLuckinDraft(
   input: PickupParseInput,
   runtime: PickupRuntime,
   brandHint?: PickupBrandRule,
+  onlineMerchant = "",
+  onlineProduct = "",
 ): PickupCredential | undefined {
   const blocks = input.blocks.map(row => ({ ...row, text: normalizePickupText(row.text) }))
     .sort((a, b) => a.top - b.top || a.left - b.left)
@@ -254,11 +261,13 @@ export function parseLuckinDraft(
   if (brand?.id !== "ruixing" || !hasPageEvidence(runtime, text, brand) || !status) return undefined
   const merchant = bestMerchant(blocks, runtime)
   const merchantRow = merchant?.index ?? -1
+  const onlineMerchantField = stripOnlineMealGreeting(runtime, onlineMerchant)
+  const merchantName = merchant?.value || (onlineMerchantField ? cleanMerchant(onlineMerchantField, runtime) : "")
   const productName = chooseProduct(baselineProductName(blocks, runtime), blocks, [],
-    claimedRows([], merchantRow), merchantRow, runtime)
+    claimedRows([], merchantRow), merchantRow, runtime) || stripOnlineMealGreeting(runtime, onlineProduct)
   if (!productName) return undefined
   return {
-    brandId: brand.id, brandName: brand.name, code: "", merchantName: merchant?.value ?? "", productName, status,
+    brandId: brand.id, brandName: brand.name, code: "", merchantName, productName, status,
     waitTime: firstExtract(blocks, runtime.base.waitTime) || firstExtract(blocks, runtime.postV2.waitTime),
     recognizedAtMs: input.recognizedAtMs, expiresAtMs: input.recognizedAtMs + runtime.ttlSeconds * 1000, qrPayload: "",
   }

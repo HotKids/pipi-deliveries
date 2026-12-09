@@ -650,8 +650,9 @@ public final class ExpressRepository {
                             ? buildSingleRowAlignmentProbe(db, presented, headline, donors)
                             : null)
                     : statusAlignmentProbeReadOnly(db, presented);
-            if (probe != null
-                    && alignmentAttemptFinishedReadOnly(db, presented.rowId, alignmentTimes(probe))) {
+            // 4039 review (2026-12-08), round 4: an attempt of the set has finished under its plain or its R1
+            // status-keyed times; the SF signing gates read the same test ({@link #alignmentAttemptFinished}).
+            if (probe != null && alignmentAttemptFinished(db, presented.rowId, probe)) {
                 newest = coarse;
                 newestDisplay = coarse.detail;
             }
@@ -835,10 +836,27 @@ public final class ExpressRepository {
         public final boolean headlineCoarse;
         public final boolean detailCoarse;
         public final boolean statusTimeFallback;
+        /**
+         * Owner 2026-12-08 (4039, R1, option `四端一起改`): the structured status changed while its status time stayed where
+         * it was ({@link #LEDGER_STATUS_CLOCK_UNCHANGED}), and no node newer than that change's baseline B has arrived.
+         * The status time then counts as unknown for alignment: the row is out of step. 4039 review (2026-12-08): its
+         * alignment set reads S as 0 keyed by the status, and it does not lift the signed freeze: only the alignment
+         * check passes it, while that set has attempts left. {@link #statusAt} keeps the time the row shows; nothing is
+         * fabricated.
+         */
+        public final boolean statusClockUnknown;
 
         StatusAlignmentProbe(ExpressItem row, long statusAt, long headlineAt, long detailAt,
                 boolean detailFromWebCapture, StatusSemantic headlineSemantic, StatusSemantic detailSemantic,
                 boolean headlineCoarse, boolean detailCoarse, boolean statusTimeFallback) {
+            this(row, statusAt, headlineAt, detailAt, detailFromWebCapture, headlineSemantic, detailSemantic,
+                    headlineCoarse, detailCoarse, statusTimeFallback, false);
+        }
+
+        StatusAlignmentProbe(ExpressItem row, long statusAt, long headlineAt, long detailAt,
+                boolean detailFromWebCapture, StatusSemantic headlineSemantic, StatusSemantic detailSemantic,
+                boolean headlineCoarse, boolean detailCoarse, boolean statusTimeFallback,
+                boolean statusClockUnknown) {
             this.row = row;
             this.statusAt = statusAt;
             this.headlineAt = headlineAt;
@@ -849,6 +867,7 @@ public final class ExpressRepository {
             this.headlineCoarse = headlineCoarse;
             this.detailCoarse = detailCoarse;
             this.statusTimeFallback = statusTimeFallback;
+            this.statusClockUnknown = statusClockUnknown;
         }
 
         /**
@@ -891,10 +910,16 @@ public final class ExpressRepository {
                     || row.semantic == StatusSemantic.CANCELLED) continue;
             // 「列表展示的结构化状态时间」: only a list status some structured package gives takes part.
             if (view.raw == null) continue;
-            List<ExpressQueryResult> donors = statusDonors(db, view.raw, row, view.sidecars);
-            if (donors.isEmpty()) continue;
-            StatusAlignmentProbe probe = buildSingleRowAlignmentProbe(db, row, view.headline, donors);
-            if (probe != null) probes.add(probe);
+            // 4039 review (2026-12-08), sweep robustness: one row whose records cannot be read is logged and skipped.
+            try {
+                List<ExpressQueryResult> donors = statusDonors(db, view.raw, row, view.sidecars);
+                if (donors.isEmpty()) continue;
+                StatusAlignmentProbe probe = buildSingleRowAlignmentProbe(db, row, view.headline, donors);
+                if (probe != null) probes.add(probe);
+            } catch (RuntimeException failure) {
+                android.util.Log.w("ExpressRepository", "Status alignment probe skipped: "
+                        + failure.getClass().getSimpleName());
+            }
         }
         return probes;
     }
@@ -915,13 +940,310 @@ public final class ExpressRepository {
             for (ExpressTimeline.Track node : ExpressTimeline.parse(shown.tracksJson, "", "", shown.timelineProvider)) {
                 if (node.epochMillis > 0L) { detailNode = node; break; }
             }
-            return new StatusAlignmentProbe(row, alignmentStatusAt(row, donors),
-                    Math.max(0L, ExpressSourcePolicy.parseEventTime(row.latestTime)),
-                    detailNode == null ? 0L : detailNode.epochMillis,
+            long headlineAt = Math.max(0L, ExpressSourcePolicy.parseEventTime(row.latestTime));
+            long detailAt = detailNode == null ? 0L : detailNode.epochMillis;
+            return new StatusAlignmentProbe(row, alignmentStatusAt(row, donors), headlineAt, detailAt,
                     decision.candidate != null && TimelineSlot.isWebCapture(decision.candidate.provider),
                     headline.semantic, detailNode == null ? StatusSemantic.UNKNOWN : detailNode.semantic,
-                    headline.coarse, isShunFeng(row) && decision.candidate == null, row.statusEventTime <= 0L);
+                    headline.coarse, isShunFeng(row) && decision.candidate == null, row.statusEventTime <= 0L,
+                    statusClockUnchanged(db, row, current, Math.max(headlineAt, detailAt)));
         });
+    }
+
+    /**
+     * Owner 2026-12-08 (4039, R1, `状态变了、状态时间没动时，按状态时间未知处理，算作对不上，触发强刷，每组最多 3 次`): the row's last status change kept its
+     * status time ({@link #LEDGER_STATUS_CLOCK_UNCHANGED}) and nothing newer than the baseline B of that change has
+     * arrived. The record goes stale by itself once the status or its time moves, the headline or detail shows a later
+     * node, or any stored, owner-attributed timeline of {@code raw} holds a node newer than B by the signing hold's own
+     * test ({@link #newerThanHeadline}). An unreadable record reads as absent (logged), also one that cannot be read as
+     * text at all (4039 review (2026-12-08), round 5: a BLOB never breaks the list).
+     */
+    private boolean statusClockUnchanged(SQLiteDatabase db, ExpressItem row, ExpressItem raw, long newestShownAt) {
+        if (row == null || row.rowId <= 0L) return false;
+        try {
+            String value = ledgerValueReadOnly(db, row.rowId, LEDGER_STATUS_CLOCK_UNCHANGED);
+            if (value.isEmpty()) return false;
+            JSONObject record = new JSONObject(value);
+            return row.semantic.name().equals(record.optString("status"))
+                    && row.statusEventTime == record.optLong("statusAt", Long.MIN_VALUE)
+                    && newestShownAt <= record.optLong("headlineAt")
+                    && newerThanHeadline(db, raw, record.optLong("headlineAt"),
+                            record.optString("headlineDetail")) == null;
+        } catch (org.json.JSONException | RuntimeException malformed) {
+            android.util.Log.w("ExpressRepository", "Status clock marker unreadable");
+            return false;
+        }
+    }
+
+    /** A node of one of a row's stored timelines, with the text a notification shows for it and its timeline. */
+    private static final class StoredNode {
+        final ExpressTimeline.Track node;
+        final String display;
+        final String timeline;
+
+        StoredNode(ExpressTimeline.Track node, String display, String timeline) {
+            this.node = node;
+            this.display = display;
+            this.timeline = timeline;
+        }
+    }
+
+    /**
+     * 4039 review (2026-12-08), the timelines the owner's R2 hold waits on: the stored, owner-attributed timelines of
+     * {@code raw}, in the order the signing hold reads them — its manual packages (Picker and the others, past the
+     * foreign-package and source gates), the v5 detail only when this row and binding generation own it (as
+     * {@link #detailQuery}, {@link #ownedAccountQuery} and {@link #ownedCainiaoRealPackages} read it), an attached
+     * carrier record of the same account and generation ({@link #attachedCarrierStatus}), and the feed itself. Keyed as
+     * {@link #alignmentPackages} keys them.
+     */
+    private Map<String, ExpressQueryResult> ownedStoredTimelines(SQLiteDatabase db, ExpressItem raw) {
+        Map<String, ExpressQueryResult> packets = new LinkedHashMap<>();
+        if (raw == null) return packets;
+        VisibleProjectionSidecars sidecars = rowProjectionSidecars(db, raw);
+        String key = ExpressSourcePolicy.normalizeWaybill(raw.waybill);
+        OwnerAttribution queryOwner = sidecars.interface5Owners.get(key);
+        boolean queryOwned = queryOwner != null && queryOwner.equals(queryOwnerAttribution(db, raw, sidecars));
+        for (Map.Entry<String, ExpressQueryResult> entry : alignmentPackages(db, raw, sidecars).entrySet()) {
+            if (entry.getValue() == null || "query".equals(entry.getKey()) && !queryOwned) continue;
+            packets.put(entry.getKey(), entry.getValue());
+        }
+        return packets;
+    }
+
+    /**
+     * The stored timelines a write is about to change, read before it writes any of them: the baseline of a status change
+     * it commits is read from these ({@link #stageNotification}). {@code rowWritten}: the row itself was already written,
+     * so its feed is left out (the presentation before the change stands for it).
+     */
+    private Map<String, ExpressQueryResult> storedTimelinesBefore(SQLiteDatabase db, ExpressItem raw, boolean rowWritten) {
+        Map<String, ExpressQueryResult> packets = ownedStoredTimelines(db, raw);
+        if (rowWritten) packets.remove("feed");
+        return packets;
+    }
+
+    /** Whether {@code node} counts as a node: timed, not in the future, with text, no provider error, no JD review. */
+    private static boolean storedNodeValid(ExpressItem raw, ExpressTimeline.Track node, long now) {
+        return node.epochMillis > 0L && node.epochMillis <= now && !clean(node.detail).isEmpty()
+                && !ExpressStatusNormalizer.isProviderErrorDetail(node.detail)
+                && !(raw != null && raw.isJingDongSource() && JingDongOrderCompletionPolicy.matches(
+                        node.detail, raw.isAccountOrder() ? raw.waybill : ""));
+    }
+
+    private static StoredNode storedNode(ExpressQueryResult packet, ExpressTimeline.Track node, String timeline) {
+        return new StoredNode(node, TimelineSlot.JT_H5.equals(TimelineSlot.normalize(packet.timelineProvider))
+                ? node.displayDetail : node.detail, timeline);
+    }
+
+    /** BASE: the newest valid node of {@code packets}; a tie keeps the first found. Null when there is none. */
+    private static StoredNode newestStoredNode(ExpressItem raw, Map<String, ExpressQueryResult> packets) {
+        long now = System.currentTimeMillis();
+        StoredNode chosen = null;
+        for (Map.Entry<String, ExpressQueryResult> entry : packets.entrySet()) {
+            ExpressQueryResult packet = entry.getValue();
+            if (packet == null) continue;
+            for (ExpressTimeline.Track node : ExpressTimeline.parse(packet.tracksJson, "", "", packet.timelineProvider)) {
+                if (!storedNodeValid(raw, node, now)) continue;
+                if (chosen == null || node.epochMillis > chosen.node.epochMillis) {
+                    chosen = storedNode(packet, node, entry.getKey());
+                }
+            }
+        }
+        return chosen;
+    }
+
+    /**
+     * 4039 review (2026-12-08), R2 a): the newest valid node any stored, owner-attributed timeline of {@code raw} types
+     * as signed by its own structured status, whatever its time. SF's account feed is skipped: its coarse nodes are
+     * what the SF same-state rule already sets apart ({@link #sfSigningAwaitsNode}). Null when no timeline has one.
+     */
+    private StoredNode signedStoredNode(SQLiteDatabase db, ExpressItem raw) {
+        if (raw == null) return null;
+        long now = System.currentTimeMillis();
+        boolean sf = isShunFeng(raw);
+        StoredNode chosen = null;
+        for (Map.Entry<String, ExpressQueryResult> entry : ownedStoredTimelines(db, raw).entrySet()) {
+            if (sf && "feed".equals(entry.getKey())) continue;
+            ExpressQueryResult packet = entry.getValue();
+            for (ExpressTimeline.Track node : ExpressTimeline.parse(packet.tracksJson, "", "", packet.timelineProvider)) {
+                if (node.semantic != StatusSemantic.COMPLETED || !storedNodeValid(raw, node, now)) continue;
+                if (chosen == null || node.epochMillis > chosen.node.epochMillis) {
+                    chosen = storedNode(packet, node, entry.getKey());
+                }
+            }
+        }
+        return chosen;
+    }
+
+    /**
+     * Owner 2026-12-08 (4039, rule N; 「采纳」 at 22:40, option `同一时间、排在旧头条前面的也算`; the unchanged-clock marker ends by the
+     * same test): the node of {@code raw}'s stored, owner-attributed timelines ({@link #ownedStoredTimelines}) that is
+     * newer than the baseline B of a change: later than {@code baselineAt}, or at that time and ahead of the B node
+     * ({@code baselineDetail} at {@code baselineAt}) in a timeline that holds that node, read newest first with
+     * same-time nodes in the source's own order. Without the B node in a timeline, or without its text, only a later
+     * time counts there. 4039 review (2026-12-08): a node typed as signed comes first, then the newest; a tie keeps the
+     * first found (in the order above, each timeline from its top); null when there is none. Provider errors, JD
+     * reviews and future nodes are not nodes. Shared by the signing hold and the unchanged-clock marker.
+     *
+     * <p>4039 review (2026-12-08), round 3: SF's coarse feed nodes are never newer than B (they are what the SF
+     * same-state rule sets apart, as in a)), and a timeline stored oldest first is read in its source's true
+     * newest-first order ({@link ExpressTimeline#parseSourceNewestFirst}).
+     */
+    private StoredNode newerThanHeadline(SQLiteDatabase db, ExpressItem raw, long baselineAt, String baselineDetail) {
+        if (raw == null || baselineAt <= 0L) return null;
+        String oldDetail = clean(baselineDetail);
+        long now = System.currentTimeMillis();
+        boolean sf = isShunFeng(raw);
+        StoredNode chosen = null;
+        for (Map.Entry<String, ExpressQueryResult> entry : ownedStoredTimelines(db, raw).entrySet()) {
+            if (sf && "feed".equals(entry.getKey())) continue;
+            ExpressQueryResult packet = entry.getValue();
+            List<ExpressTimeline.Track> nodes = ExpressTimeline.parseSourceNewestFirst(packet.tracksJson,
+                    packet.timelineProvider);
+            int old = -1;
+            for (int index = 0; !oldDetail.isEmpty() && index < nodes.size(); index++) {
+                if (nodes.get(index).epochMillis == baselineAt && oldDetail.equals(clean(nodes.get(index).detail))) {
+                    old = index;
+                    break;
+                }
+            }
+            for (int index = 0; index < nodes.size(); index++) {
+                ExpressTimeline.Track node = nodes.get(index);
+                boolean newer = node.epochMillis > baselineAt || node.epochMillis == baselineAt && index < old;
+                if (!newer || !storedNodeValid(raw, node, now)) continue;
+                boolean signed = node.semantic == StatusSemantic.COMPLETED;
+                boolean chosenSigned = chosen != null && chosen.node.semantic == StatusSemantic.COMPLETED;
+                if (chosen == null || signed && !chosenSigned
+                        || signed == chosenSigned && node.epochMillis > chosen.node.epochMillis) {
+                    chosen = storedNode(packet, node, entry.getKey());
+                }
+            }
+        }
+        return chosen;
+    }
+
+    /**
+     * 4039 review (2026-12-08), BASE: a change's baseline B, the text of the node that defines it and that node's
+     * timeline.
+     */
+    private static final class ChangeBaseline {
+        final long at;
+        final String detail;
+        final String timeline;
+
+        ChangeBaseline(long at, String detail, String timeline) {
+            this.at = at;
+            this.detail = detail;
+            this.timeline = timeline;
+        }
+    }
+
+    /**
+     * BASE (4039 review (2026-12-08)): B is the latest of the displayed headline before the change, the status time
+     * before it (one not after now), and the newest valid node of the row's stored, owner-attributed timelines before
+     * it ({@code storedBefore}: a node the row already held is not news). The text and timeline stored are those of the
+     * node that defines B, the displayed headline first on a tie; a B set by the status time with no node at that time
+     * has no text, so only a later node is newer then (rule N).
+     */
+    private static ChangeBaseline changeBaseline(ExpressItem previous, StoredNode storedBefore, long now) {
+        if (previous == null) return new ChangeBaseline(0L, "", "");
+        long headlineAt = Math.max(0L, ExpressSourcePolicy.parseEventTime(previous.latestTime));
+        long statusAt = previous.statusEventTime > 0L && previous.statusEventTime <= now
+                ? previous.statusEventTime : 0L;
+        long storedAt = storedBefore == null ? 0L : storedBefore.node.epochMillis;
+        long at = Math.max(headlineAt, Math.max(statusAt, storedAt));
+        if (at <= 0L) return new ChangeBaseline(0L, "", "");
+        if (headlineAt == at && !clean(previous.latestDetail).isEmpty()) {
+            return new ChangeBaseline(at, clean(previous.latestDetail), "headline");
+        }
+        if (storedAt == at) return new ChangeBaseline(at, clean(storedBefore.node.detail), storedBefore.timeline);
+        return new ChangeBaseline(at, "", "");
+    }
+
+    /**
+     * The baseline of {@code previous → shown}. {@code storedBefore} is the write's own read of the row's stored
+     * timelines from before it wrote any ({@link #storedTimelinesBefore}); null when the write touched none, and they are
+     * read now. Either way the presentation before the change ({@code previous}) stands for the feed as it was, never
+     * the row as just written.
+     */
+    private ChangeBaseline changeBaseline(SQLiteDatabase db, ExpressItem previous, ExpressItem shown,
+            Map<String, ExpressQueryResult> storedBefore) {
+        ExpressItem raw = findManualOwner(db, shown.rowId);
+        Map<String, ExpressQueryResult> packets = new LinkedHashMap<>();
+        if (storedBefore != null) {
+            packets.putAll(storedBefore);
+        } else {
+            packets.putAll(ownedStoredTimelines(db, raw));
+            packets.remove("feed");
+        }
+        packets.put("previous", sourcePackage(previous));
+        return changeBaseline(previous, newestStoredNode(raw == null ? shown : raw, packets),
+                System.currentTimeMillis());
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 3 (R1 compares the raw change) and iOS review A (B and B0 come from the row as
+     * persisted just before the write): the row as persisted — its projection before any presentation hold (the Cainiao
+     * aligned baseline). This is what the alignment probe compares, so R1 and the baselines read it on both sides of a
+     * write. Null when the row is gone.
+     */
+    private ExpressItem persistedRow(SQLiteDatabase db, long rowId) {
+        ExpressItem raw = rowId <= 0L ? null : findManualOwner(db, rowId);
+        return raw == null ? null : projectTimelineAuthorities(raw);
+    }
+
+    /**
+     * The row as persisted, read before a write, for a row whose presentation a hold can keep apart from it (a Cainiao
+     * interface 5 row); null for every other row, whose presentation before the write already is the row as persisted.
+     */
+    private ExpressItem persistedBeforeHold(SQLiteDatabase db, ExpressItem raw) {
+        return raw != null && isCainiaoV5Automatic(raw) ? persistedRow(db, raw.rowId) : null;
+    }
+
+    /**
+     * R1 for a write that stages no notification (its presentation did not change, e.g. a Cainiao row whose aligned
+     * baseline still holds the old status): the raw status and clock before ({@code persistedBefore}) and after it.
+     */
+    private void stageStatusClockOnly(SQLiteDatabase db, ExpressItem persistedBefore, long rowId,
+            Map<String, ExpressQueryResult> storedBefore) {
+        if (persistedBefore == null || persistedBefore.rowId != rowId) return;
+        ExpressItem after = persistedRow(db, rowId);
+        if (after == null) return;
+        stageStatusClockChange(db, persistedBefore, after,
+                () -> changeBaseline(db, persistedBefore, after, storedBefore));
+    }
+
+    /**
+     * Records or clears the 12-08 unchanged-clock marker for a committed change, inside its transaction. Only a change
+     * between two known statuses counts, and only when the status time really stayed: the same positive time on both
+     * sides (0 → 0 and T → 0 keep the missing-clock rules). The marker is not written when the change itself already
+     * shows a node later than its baseline. {@code baseline} is read only when the marker applies.
+     */
+    private static void stageStatusClockChange(SQLiteDatabase db, ExpressItem previous, ExpressItem shown,
+            Supplier<ChangeBaseline> baseline) {
+        if (previous == null || shown == null || shown.rowId <= 0L
+                || previous.semantic == shown.semantic) return;
+        String[] key = {Long.toString(shown.rowId), LEDGER_STATUS_CLOCK_UNCHANGED};
+        boolean known = previous.semantic != StatusSemantic.UNKNOWN && shown.semantic != StatusSemantic.UNKNOWN
+                && shown.semantic != StatusSemantic.CANCELLED;
+        boolean clockKept = shown.statusEventTime > 0L && shown.statusEventTime == previous.statusEventTime;
+        ChangeBaseline base = known && clockKept ? baseline.get() : null;
+        if (base == null || base.at <= 0L
+                || Math.max(0L, ExpressSourcePolicy.parseEventTime(shown.latestTime)) > base.at) {
+            db.delete(ExpressDatabase.ROW_LEDGER_TABLE, "owner_row_id=? AND entry=?", key);
+            return;
+        }
+        try {
+            putLedger(db, shown.rowId, LEDGER_STATUS_CLOCK_UNCHANGED, new JSONObject()
+                    .put("status", shown.semantic.name()).put("statusAt", shown.statusEventTime)
+                    .put("headlineAt", base.at).put("headlineDetail", base.detail)
+                    .put("headlineTimeline", base.timeline).toString());
+        } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    /** The marker for {@code previous → shown} with a baseline from the two presentations alone (tests). */
+    private static void stageStatusClockChange(SQLiteDatabase db, ExpressItem previous, ExpressItem shown) {
+        stageStatusClockChange(db, previous, shown,
+                () -> changeBaseline(previous, null, System.currentTimeMillis()));
     }
 
     /**
@@ -1032,8 +1354,14 @@ public final class ExpressRepository {
 
     private StatusAlignmentProbe statusAlignmentProbeReadOnly(SQLiteDatabase db, ExpressItem owner) {
         if (owner == null || owner.rowId <= 0L) return null;
-        String bindingSource = ExpressSourcePolicy.bindingSourceForOwner(
-                owner.stateOwner.isEmpty() ? owner.source : owner.stateOwner);
+        return statusAlignmentProbeReadOnly(db, owner, ExpressSourcePolicy.bindingSourceForOwner(
+                owner.stateOwner.isEmpty() ? owner.source : owner.stateOwner));
+    }
+
+    /** The probe of {@code owner} as the list of {@code bindingSource} shows it; null when that list does not. */
+    private StatusAlignmentProbe statusAlignmentProbeReadOnly(SQLiteDatabase db, ExpressItem owner,
+            String bindingSource) {
+        if (owner == null || owner.rowId <= 0L) return null;
         for (StatusAlignmentProbe probe : withoutTemporaryReviews(
                 () -> statusAlignmentProbesInternal(db, bindingSource, owner.rowId))) {
             if (sameOwnerIdentity(probe.row, owner)) return probe;
@@ -1057,6 +1385,29 @@ public final class ExpressRepository {
      * 一次」的键，值是那一组时间。
      */
     public static final String LEDGER_STATUS_ALIGNMENT = "status_alignment";
+    /**
+     * Owner 2026-12-08 (4039, R1): the row's last status change kept its status time. JSON: the new status, its time,
+     * and the change's baseline B (BASE, 4039 review (2026-12-08)) with the text and timeline of the node that defines
+     * it ({@link #changeBaseline}, {@link #statusClockUnchanged}).
+     */
+    public static final String LEDGER_STATUS_CLOCK_UNCHANGED = "status_clock_unchanged";
+    /**
+     * Owner 2026-12-08 (4039, R2 hold, `所有来源的签收卡都先挂起，等轨迹里出现比签收前头条更新的节点再发`): the pending signing notification of the
+     * row. JSON, as the 4039 review (2026-12-08) specified it: the hold's own id, its outbox token, the baseline B of
+     * the signing with the text and timeline of the node that defines it, the baseline B0 of R2 a′
+     * ({@code headlineAt0}, {@code headlineDetail0}: the displayed headline and status time before the signing, without
+     * stored nodes; absent on a hold stored before a′), the forced alignment refreshes started after the hold that
+     * actually dispatched and finished ({@code refreshes}), the spaced due rounds that dispatched nothing
+     * ({@code unsent}, {@code unsentAt}), and, once decided, the released card's headline ({@code release}) until it is
+     * posted.
+     */
+    public static final String LEDGER_SIGNING_NOTIFICATION = "signing_notification";
+    /**
+     * 4039 review (2026-12-08), identity change: the status time of the signing the row's own signing card was posted
+     * for (written once the post succeeded). A card moved to this row by an identity change is retired when the row
+     * already posted for its current status ({@link #releaseSigningHoldOnIdentityChange}).
+     */
+    public static final String LEDGER_SIGNING_POSTED = "signing_posted";
     /** Retained last aligned (status + headline) snapshot for Cainiao interface 5 rows across list/detail gaps. */
     public static final String LEDGER_CAINIAO_ALIGNED_BASELINE = "cainiao_aligned_baseline";
     /** Persisted first-time lagging headline decision ("lagging_accepted" or "suppressed") for Cainiao interface 5 rows. */
@@ -1084,6 +1435,15 @@ public final class ExpressRepository {
         }
     }
 
+    /** The value at the cursor as text; null when it cannot be read as text (a BLOB), so a claim replaces it. */
+    private static String ledgerText(Cursor cursor) {
+        try {
+            return clean(cursor.getString(0));
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+    }
+
     /**
      * Records {@code value} under {@code entry} for the row; false when exactly this value is already recorded (it was
      * claimed before) or the row no longer exists. The entry is replaced when the value differs, and goes only with
@@ -1101,7 +1461,7 @@ public final class ExpressRepository {
             try (Cursor cursor = db.query(ExpressDatabase.ROW_LEDGER_TABLE, new String[]{"value"},
                     "owner_row_id=? AND entry=?", new String[]{Long.toString(rowId), key},
                     null, null, null)) {
-                if (cursor.moveToFirst() && recorded.equals(clean(cursor.getString(0)))) return false;
+                if (cursor.moveToFirst() && recorded.equals(ledgerText(cursor))) return false;
             }
             putLedger(db, rowId, key, recorded);
             db.setTransactionSuccessful();
@@ -1111,12 +1471,42 @@ public final class ExpressRepository {
         }
     }
 
+    /**
+     * The (S, H, D) set of the ledger. An unknown status clock (owner 2026-12-08, 4039, R1) is S = 0 keyed by the
+     * status (4039 review (2026-12-08); {@code 0:COMPLETED|H|D}), so a signing never inherits the attempts of an
+     * earlier same-clock change.
+     */
     public static String alignmentTimes(StatusAlignmentProbe probe) {
+        return (probe.statusClockUnknown ? "0:" + probe.row.semantic.name() : Long.toString(probe.statusAt)) + "|"
+                + probe.headlineAt + "|" + probe.comparedDetailAt();
+    }
+
+    /**
+     * The set of {@code probe} without the R1 marker. An attempt finished under it, or under {@link #alignmentTimes},
+     * is finished for the list, widget and card headline (4039 review (2026-12-08), rounds 3 and 4: the marker never
+     * changes what is shown; {@link #alignmentAttemptFinished}).
+     */
+    public static String plainAlignmentTimes(StatusAlignmentProbe probe) {
         return probe.statusAt + "|" + probe.headlineAt + "|" + probe.comparedDetailAt();
     }
 
     private JSONObject alignmentRecord(long rowId) {
-        return parseAlignmentRecord(ledgerValue(rowId, LEDGER_STATUS_ALIGNMENT));
+        SQLiteDatabase db = database();
+        migrateLegacyStatusAlignment(db);
+        return parseAlignmentRecord(alignmentRecordValue(db, rowId));
+    }
+
+    /**
+     * The row's alignment record as stored; "" (no record) when it cannot be read as text (logged). 4039 review
+     * (2026-12-08), round 5: an unreadable record never breaks the list or the sweep; the next claim replaces it.
+     */
+    private static String alignmentRecordValue(SQLiteDatabase db, long rowId) {
+        try {
+            return ledgerValueReadOnly(db, rowId, LEDGER_STATUS_ALIGNMENT);
+        } catch (RuntimeException unreadable) {
+            android.util.Log.w("ExpressRepository", "Status alignment record unreadable");
+            return "";
+        }
     }
 
     private static JSONObject parseAlignmentRecord(String value) {
@@ -1146,25 +1536,135 @@ public final class ExpressRepository {
         if (row == null || findRaw(row.rowId) == null) return false;
         JSONObject record = alignmentRecord(row.rowId);
         boolean same = times.equals(record.optString("times"));
-        StatusAlignmentProbe current = statusAlignmentProbe(row);
-        StatusSemantic status = current == null ? row.semantic : current.row.semantic;
-        StatusSemantic headline = current == null ? StatusSemantic.UNKNOWN : current.headlineSemantic;
+        // 4039 review (2026-12-08), round 11 (L1): a claim of a set that is none of the row's current sets is stale
+        // (its times were read before the row changed). It is refused, so it never resets the progress the record
+        // keeps for the current sets; the next check claims with fresh times.
+        StatusAlignmentProbe current = claimedProbe(database(), row, times);
+        if (current == null) return false;
+        StatusSemantic status = current.row.semantic;
+        StatusSemantic headline = current.headlineSemantic;
         // Completion needs its state snapshot; missing or corrected enums retain only the consumed budget.
         boolean completedStateApplies = record.has("status") && record.has("headlineStatus")
                 && (status == StatusSemantic.UNKNOWN || status.name().equals(record.optString("status")))
                 && (headline == StatusSemantic.UNKNOWN || headline.name().equals(record.optString("headlineStatus")));
-        int attempts = same ? record.optInt("attempts") : 0;
-        long last = same ? record.optLong("lastAt") : 0L;
-        long interval = row.manuallyAdded ? MANUAL_TIMELINE_POLL_INTERVAL_MS : 15L * 60_000L;
-        if (same && (record.optBoolean("done") && completedStateApplies
-                || attempts >= 3 || last > 0L && now - last < interval)) return false;
+        // 4039 review (2026-12-08), R1 per-status budget (third-round amendment): a set claimed earlier under the same
+        // plain times keeps its attempts and its last attempt when it comes back after another set of those times.
+        String plain = plainAlignmentTimes(current);
+        JSONObject progress = same ? record : earlierAlignmentProgress(record, times, plain);
+        int attempts = progress == null ? 0 : progress.optInt("attempts");
+        long last = progress == null ? 0L : progress.optLong("lastAt");
+        long interval = alignmentInterval(row);
+        // 4039 review (2026-12-08), done groups: new evidence without the node a waiting signing card needs does not
+        // complete the set for that card; only three attempts, or the card's own counts, end its forcing.
+        if (same && record.optBoolean("done") && completedStateApplies && !signingAwaitsNode(row)
+                || attempts >= 3 || last > 0L && now - last < interval) return false;
         if (!commit) return true;
         try {
+            // The signing hold this attempt starts under (4039 review (2026-12-08), count-after-hold): only a refresh
+            // started after a hold was created counts toward it.
             JSONObject next = new JSONObject().put("times", times).put("attempts", attempts + 1)
                     .put("lastAt", now).put("finished", same && record.optBoolean("finished")).put("done", false)
-                    .put("status", status.name()).put("headlineStatus", headline.name());
+                    .put("status", status.name()).put("headlineStatus", headline.name())
+                    .put("signingHold", signingHoldId(database(), row.rowId));
+            // 4039 review (2026-12-08), rounds 4 and 5: a claim of the probe's set stores its plain set, and never
+            // erases what a finished attempt of that plain set shows ({@link #alignmentAttemptFinished}). Round 11
+            // (L1): the detail entry's web-lag set groups its progress with the probe's sets ({@code group}) without
+            // standing for the plain set's finished attempt.
+            next.put("group", plain);
+            if (times.equals(alignmentTimes(current)) || times.equals(plainAlignmentTimes(current))) {
+                next.put("plain", plain);
+            }
+            JSONObject earlier = alignmentProgressOfPlain(record, plain, times);
+            if (earlier.length() > 0) next.put("sets", earlier);
+            String plainFinished = carriedPlainFinished(record, current, times);
+            if (!plainFinished.isEmpty()) next.put("plainFinished", plainFinished);
             return claimLedger(row.rowId, LEDGER_STATUS_ALIGNMENT, next.toString());
         } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+    }
+
+    /** The ordinary interval between two alignment attempts of {@code row}. */
+    private static long alignmentInterval(ExpressItem row) {
+        return row.manuallyAdded ? MANUAL_TIMELINE_POLL_INTERVAL_MS : 15L * 60_000L;
+    }
+
+    /**
+     * Whether the set {@code times} of {@code row} has spent its three attempts (a row no longer stored has too), also
+     * when another set of the same plain times was claimed since (4039 review (2026-12-08), R1 per-status budget).
+     * Neither the ordinary interval nor completion by newer evidence is spent: a waiting signing card ignores
+     * completion (4039 review (2026-12-08), done groups), and an R1 row
+     * ({@link StatusAlignmentProbe#statusClockUnknown}) passes the signed freeze in the alignment check only while its
+     * set is not spent.
+     */
+    public synchronized boolean statusAlignmentSpent(ExpressItem row, String times) {
+        if (row == null || findRaw(row.rowId) == null) return true;
+        JSONObject record = alignmentRecord(row.rowId);
+        if (times.equals(record.optString("times"))) return record.optInt("attempts") >= 3;
+        JSONObject sets = record.optJSONObject("sets");
+        if (sets == null || !sets.has(times)) return false;
+        StatusAlignmentProbe current = claimedProbe(database(), row, times);
+        JSONObject progress = current == null ? null
+                : earlierAlignmentProgress(record, times, plainAlignmentTimes(current));
+        return progress != null && progress.optInt("attempts") >= 3;
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 11 (L1): the probe of {@code row} of which {@code times} is a set, as the list of
+     * its own interface shows it, else as the other interface's list does (a manual row is listed under both, and the
+     * check claims as the selected list shows it); null when {@code times} is a set of neither (a stale claim). A set is
+     * the probe's {@link #alignmentTimes}, its {@link #plainAlignmentTimes}, or the detail entry's web-lag set (the
+     * status, headline and web-capture detail times).
+     */
+    private StatusAlignmentProbe claimedProbe(SQLiteDatabase db, ExpressItem row, String times) {
+        if (row == null || row.rowId <= 0L) return null;
+        String own = ExpressSourcePolicy.bindingSourceForOwner(row.stateOwner.isEmpty() ? row.source : row.stateOwner);
+        for (String binding : new String[]{own, "interface5".equals(own) ? "interface6" : "interface5"}) {
+            StatusAlignmentProbe probe = statusAlignmentProbeReadOnly(db, row, binding);
+            if (probe != null && (times.equals(alignmentTimes(probe)) || times.equals(plainAlignmentTimes(probe))
+                    || times.equals(probe.statusAt + "|" + probe.headlineAt + "|" + probe.detailAt))) return probe;
+        }
+        return null;
+    }
+
+    /**
+     * 4039 review (2026-12-08), R1 per-status budget (third-round amendment: a status that comes back at the same clock
+     * never regains its attempts): the attempts and last attempt {@code times} spent earlier under {@code plain}, kept
+     * while the record's sets share those plain times; null when there are none, or the plain times changed (a reset).
+     */
+    private static JSONObject earlierAlignmentProgress(JSONObject record, String times, String plain) {
+        if (plain.isEmpty() || !plain.equals(alignmentGroup(record))) return null;
+        JSONObject sets = record.optJSONObject("sets");
+        return sets == null ? null : sets.optJSONObject(times);
+    }
+
+    /**
+     * The progress of every set of {@code plain} but {@code claimed}, for the record a claim of {@code claimed} writes:
+     * the sets the record already kept, and the set the record held until now, when the record was of the same plain
+     * times. Empty when the plain times changed.
+     */
+    private static JSONObject alignmentProgressOfPlain(JSONObject record, String plain, String claimed) {
+        JSONObject kept = new JSONObject();
+        if (!plain.equals(alignmentGroup(record))) return kept;
+        try {
+            JSONObject sets = record.optJSONObject("sets");
+            if (sets != null) {
+                for (java.util.Iterator<String> keys = sets.keys(); keys.hasNext(); ) {
+                    String key = keys.next();
+                    JSONObject progress = sets.optJSONObject(key);
+                    if (progress != null && !key.equals(claimed)) kept.put(key, progress);
+                }
+            }
+            String held = record.optString("times");
+            if (!held.isEmpty() && !held.equals(claimed)) {
+                kept.put(held, new JSONObject().put("attempts", record.optInt("attempts"))
+                        .put("lastAt", record.optLong("lastAt")));
+            }
+        } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
+        return kept;
+    }
+
+    /** The plain times the record's sets share ({@code group}; {@code plain} on a record written before it). */
+    private static String alignmentGroup(JSONObject record) {
+        return record.has("group") ? record.optString("group") : record.optString("plain");
     }
 
     public synchronized boolean alignmentAttemptFinished(long rowId, String times) {
@@ -1172,11 +1672,34 @@ public final class ExpressRepository {
         return times.equals(record.optString("times")) && record.optBoolean("finished");
     }
 
-    private static boolean alignmentAttemptFinishedReadOnly(
-            SQLiteDatabase db, long rowId, String times) {
-        JSONObject record = parseAlignmentRecord(
-                ledgerValueReadOnly(db, rowId, LEDGER_STATUS_ALIGNMENT));
-        return times.equals(record.optString("times")) && record.optBoolean("finished");
+    /**
+     * 4039 review (2026-12-08), rounds 4 and 5: whether an alignment attempt of {@code probe}'s plain set
+     * ({@link #plainAlignmentTimes}) has finished, read alike by the list's SF coarse headline
+     * ({@link #alignHeadlineToStatus}), the SF signing gates and the claim. A finished record counts when its times are
+     * that plain set (HEAD's records) or the plain set its claim stored ({@code plain}, whatever R1 status-keyed times
+     * it claimed under: consecutive same-clock changes share one plain set), or when a later claim kept it as
+     * {@code plainFinished} in the single-record ledger ({@link #statusAlignmentClaim}). So the marker never changes
+     * what a finished attempt shows.
+     */
+    private static boolean alignmentAttemptFinished(SQLiteDatabase db, long rowId, StatusAlignmentProbe probe) {
+        return probe != null && alignmentAttemptFinished(
+                parseAlignmentRecord(alignmentRecordValue(db, rowId)), probe);
+    }
+
+    private static boolean alignmentAttemptFinished(JSONObject record, StatusAlignmentProbe probe) {
+        String plain = plainAlignmentTimes(probe);
+        if (record.optBoolean("finished")
+                && (plain.equals(record.optString("times")) || plain.equals(record.optString("plain")))) return true;
+        return plain.equals(record.optString("plainFinished"));
+    }
+
+    /**
+     * The finished plain set a claim of {@code current}'s set keeps from the record it replaces; empty when the claim is
+     * of another set or no attempt of that plain set has finished.
+     */
+    private static String carriedPlainFinished(JSONObject record, StatusAlignmentProbe current, String times) {
+        if (current == null || !times.equals(alignmentTimes(current))) return "";
+        return alignmentAttemptFinished(record, current) ? plainAlignmentTimes(current) : "";
     }
 
     /** Each relevant slot is compared independently; a lagging slot can advance below the global newest time. */
@@ -1193,10 +1716,38 @@ public final class ExpressRepository {
         return evidence;
     }
 
+    /**
+     * An attempt whose request was dispatched: the alignment check claims its attempt only right before it sends the
+     * request, and finishes only attempts it claimed.
+     */
     public synchronized void finishStatusAlignment(ExpressItem row, String times, Map<String, Long> before) {
+        finishStatusAlignment(row, times, before, true);
+    }
+
+    /**
+     * Settles an attempt. Owner 2026-12-08 (4039, 3-refresh fallback, `3 次真正发出去的强刷`): it counts toward the row's
+     * signing hold only when its request was actually {@code dispatched} (4039 review (2026-12-08), dispatched), and
+     * (4039 review (2026-12-08), count-after-hold) it started while that hold already existed (the hold id its claim
+     * recorded, {@link #statusAlignmentClaim}); the refresh that delivered the signing never counts. A counted refresh
+     * replays the row even when the set's record itself does not change.
+     */
+    public synchronized void finishStatusAlignment(ExpressItem row, String times, Map<String, Long> before,
+            boolean dispatched) {
         if (row == null || findRaw(row.rowId) == null) return;
+        JSONObject started = alignmentRecord(row.rowId);
+        String startedUnder = times.equals(started.optString("times")) ? started.optString("signingHold") : "";
+        boolean signing = dispatched && countSigningRefresh(row.rowId, startedUnder);
+        boolean replayed = finishStatusAlignmentRecord(row, times, before);
+        if (signing && !replayed
+                && !me.pipi.deliveries.background.ExpressStatusAlignment.notificationAlignmentInProgress(row.rowId)) {
+            publicationWorker.execute(() -> replayStatusAlignmentNotification(row));
+        }
+    }
+
+    /** Settles the set's record; true when that already scheduled the row's notification replay. */
+    private boolean finishStatusAlignmentRecord(ExpressItem row, String times, Map<String, Long> before) {
         JSONObject record = alignmentRecord(row.rowId);
-        if (!times.equals(record.optString("times"))) return;
+        if (!times.equals(record.optString("times"))) return false;
         boolean advanced = false;
         for (Map.Entry<String, Long> current : statusAlignmentEvidence(row).entrySet()) {
             if (current.getValue() > before.getOrDefault(current.getKey(), 0L)) advanced = true;
@@ -1209,14 +1760,16 @@ public final class ExpressRepository {
             String encoded = record.toString();
             boolean committed = claimLedger(row.rowId, LEDGER_STATUS_ALIGNMENT, encoded);
             // An exact durable duplicate can reconcile a previously failed secondary gate, but publishes no new event.
-            if (!committed && !encoded.equals(ledgerValue(row.rowId, LEDGER_STATUS_ALIGNMENT))) return;
+            if (!committed && !encoded.equals(ledgerValue(row.rowId, LEDGER_STATUS_ALIGNMENT))) return false;
             if (advanced) recordWebLagEntryQuery(row, times);
             if (committed) {
-                if (!me.pipi.deliveries.background.ExpressStatusAlignment.notificationAlignmentInProgress(row.rowId)) {
-                    publicationWorker.execute(() -> replayStatusAlignmentNotification(row));
-                }
+                boolean replay = !me.pipi.deliveries.background.ExpressStatusAlignment
+                        .notificationAlignmentInProgress(row.rowId);
+                if (replay) publicationWorker.execute(() -> replayStatusAlignmentNotification(row));
                 emitInvalidation();
+                return replay;
             }
+            return false;
         } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
     }
 
@@ -2881,6 +3434,12 @@ public final class ExpressRepository {
                 } else {
                     previous = projectManualTimeline(raw);
                 }
+                // 4039 review (2026-12-08), BASE: the stored timelines before this write changes any of them.
+                Map<String, ExpressQueryResult> storedBefore = raw == null ? null
+                        : storedTimelinesBefore(db, raw, false);
+                // R1 and the baselines read the row as persisted before this write (4039 review (2026-12-08), round 3,
+                // iOS review A).
+                ExpressItem persistedBefore = persistedBeforeHold(db, raw);
                 if (raw == null) {
                     ManualQueryWrite first = null;
                     for (ManualQueryWrite write : writes) {
@@ -2978,7 +3537,7 @@ public final class ExpressRepository {
                 }
                 refreshCainiaoBaselineIfAligned(db, findManualOwner(db, ownerRowId));
                 current = find(ownerRowId);
-                current = stageNotification(db, previous, current);
+                current = stageNotification(db, previous, current, null, storedBefore, persistedBefore);
                 if (pollClaim != null && !manualTimelinePollClaimMatches(db, pollClaim)) return null;
                 if (cancellation == null) db.setTransactionSuccessful();
                 else if (!cancellation.commitIfActive(db::setTransactionSuccessful)) return null;
@@ -3505,6 +4064,8 @@ public final class ExpressRepository {
             }
             previous = projectManualTimeline(raw);
             SQLiteDatabase db = database();
+            // 4039 review (2026-12-08), BASE: the stored timelines before this write changes any of them.
+            Map<String, ExpressQueryResult> storedBefore = storedTimelinesBefore(db, raw, false);
             db.beginTransaction();
             try {
                 ExpressItem locked = findManualOwner(db, raw.rowId);
@@ -3549,7 +4110,7 @@ public final class ExpressRepository {
                     }
                 }
                 current = projectManualTimeline(findManualOwner(expectedOwner.rowId));
-                current = stageNotification(db, previous, current);
+                current = stageNotification(db, previous, current, null, storedBefore);
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
@@ -4216,9 +4777,14 @@ public final class ExpressRepository {
                 String normalized = ExpressSourcePolicy.normalizeWaybill(result.waybill);
                 ExpressItem previousPresented = null;
                 ExpressItem cainiaoBefore = null;
+                // 4039 review (2026-12-08), BASE: the stored timelines before this write changes any of them.
+                Map<String, ExpressQueryResult> storedBefore = null;
+                ExpressItem persistedBefore = null;
                 if (isCainiaoV5Automatic(current)) {
                     snapshotCainiaoBaselineIfAligned(db, current);
                     cainiaoBefore = displayedItemReadOnly(db, current);
+                    storedBefore = storedTimelinesBefore(db, current, false);
+                    persistedBefore = persistedBeforeHold(db, current);
                 }
                 // AGENTS §9「谁需要自己取运单号」（用户 2026-09-26）：只有京东订单用京粉页取号。其它来源的订单行
                 // （接口 5 菜鸟来源等）不投影，走下面的普通保存，页面轨迹存进这一行自己的槽（用户 2026-09-27：
@@ -4226,6 +4792,7 @@ public final class ExpressRepository {
                 if (current.isAccountOrder() && current.isJingDongSource()
                         && current.projectedWaybill.isEmpty()) {
                     previousPresented = projectTimelineAuthorities(findRaw(db, current.rowId));
+                    if (storedBefore == null) storedBefore = storedTimelinesBefore(db, current, false);
                     if (normalized.equals(ExpressSourcePolicy.normalizeWaybill(current.waybill))
                             || !saveOrderProjection(current, "interface5", result.waybill,
                                     clean(projectionCarrier), false)) return false;
@@ -4273,11 +4840,16 @@ public final class ExpressRepository {
                     refreshCainiaoBaselineIfAligned(db, refreshedRaw);
                     ExpressItem cainiaoAfter = displayedItemReadOnly(db, refreshedRaw);
                     if (cainiaoAfter != null && cainiaoBefore.semantic != cainiaoAfter.semantic) {
-                        stageNotification(db, cainiaoBefore, cainiaoAfter);
+                        stageNotification(db, cainiaoBefore, cainiaoAfter, null, storedBefore, persistedBefore);
+                    } else {
+                        // The presentation is held, the raw status may not be (4039 review (2026-12-08), round 3, R1).
+                        stageStatusClockOnly(db, persistedBefore, current.rowId, storedBefore);
                     }
                 }
                 // 跨端对齐裁决 #32（用户 2026-09-26）：京粉页投影落地那一轮与其它投影一样按通知规则推送；只改详情的页面包照旧不推。
-                if (previousPresented != null) stageNotification(db, previousPresented, find(current.rowId));
+                if (previousPresented != null) {
+                    stageNotification(db, previousPresented, find(current.rowId), null, storedBefore);
+                }
                 if (cancellation == null) db.setTransactionSuccessful();
                 else if (!cancellation.commitIfActive(db::setTransactionSuccessful)) return false;
             } finally { db.endTransaction(); }
@@ -4432,6 +5004,9 @@ public final class ExpressRepository {
             try {
                 ExpressQueryResult query = ownedAccountQuery(db, expectedOwner, expectedOwner.waybill);
                 ExpressItem previousPresented = projectTimelineAuthorities(findRaw(db, expectedOwner.rowId));
+                // 4039 review (2026-12-08), BASE: the stored timelines before this write changes any of them.
+                Map<String, ExpressQueryResult> storedBefore =
+                        storedTimelinesBefore(db, findManualOwner(db, expectedOwner.rowId), false);
                 if (query == null || !saveOrderProjection(expectedOwner, "interface5",
                         displayWaybill, carrier, false, null)) return false;
                 OwnerAttribution attribution = currentOwnerAttribution(
@@ -4440,7 +5015,7 @@ public final class ExpressRepository {
                 saveTimeline(ExpressDatabase.ACCOUNT_V5_TIMELINE_TABLE,
                         cleanJdQuery(query.withWaybill(displayWaybill)), attribution);
                 // 跨端对齐裁决 #32: the landing round notifies as the query save now does.
-                stageNotification(db, previousPresented, find(expectedOwner.rowId));
+                stageNotification(db, previousPresented, find(expectedOwner.rowId), null, storedBefore);
                 if (cancellation == null) db.setTransactionSuccessful();
                 else if (!cancellation.commitIfActive(db::setTransactionSuccessful)) return false;
                 saved = true;
@@ -4851,6 +5426,12 @@ public final class ExpressRepository {
                 } else {
                     previous = projectManualTimeline(raw);
                 }
+                // 4039 review (2026-12-08), BASE: the stored timelines before this write changes any of them.
+                Map<String, ExpressQueryResult> storedBefore = raw == null ? null
+                        : storedTimelinesBefore(db, raw, false);
+                // R1 and the baselines read the row as persisted before this write (4039 review (2026-12-08), round 3,
+                // iOS review A).
+                ExpressItem persistedBefore = persistedBeforeHold(db, raw);
                 if (raw == null) {
                     long rowId = db.insertOrThrow(
                             ExpressDatabase.EXPRESS_TABLE, null,
@@ -4904,7 +5485,7 @@ public final class ExpressRepository {
                 db.delete(ExpressDatabase.KUAIDI100_PENDING_TABLE,
                         "normalized_waybill=?", new String[]{normalized});
                 current = findByWaybill(result.waybill, selectedBindingSource);
-                current = stageNotification(db, previous, current);
+                current = stageNotification(db, previous, current, null, storedBefore, persistedBefore);
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
@@ -5070,6 +5651,7 @@ public final class ExpressRepository {
         try {
             ExpressItem current = findManualOwner(db, expectedOwner.rowId);
             ExpressItem previousPresented = null;
+            Map<String, ExpressQueryResult> storedBefore = null;
             if (!sameOwnerIdentity(current, expectedOwner)
                     || !ExpressSourcePolicy.normalizeWaybill(current.projectedWaybill).equals(
                     ExpressSourcePolicy.normalizeWaybill(expectedOwner.projectedWaybill))
@@ -5088,6 +5670,8 @@ public final class ExpressRepository {
                                 result.tracksJson, current.waybill);
                 if (identity != null && textProjectionCarrier != null) {
                     previousPresented = projectTimelineAuthorities(findRaw(db, current.rowId));
+                    // 4039 review (2026-12-08), BASE: the stored timelines before this write changes any of them.
+                    storedBefore = storedTimelinesBefore(db, current, false);
                     if (!saveOrderProjection(current, "interface5", identity.waybill,
                             textProjectionCarrier, false)) return false;
                 }
@@ -5097,6 +5681,7 @@ public final class ExpressRepository {
             ExpressQueryResult cleanedQuery = cleanJdQuery(result);
             boolean cainiaoV5 = isCainiaoV5Automatic(current);
             ExpressItem cainiaoBefore = null;
+            ExpressItem cainiaoPersistedBefore = null;
             boolean cainiaoAlreadyAligned = false;
             boolean cainiaoHadRealHeadline = false;
             StatusSemantic cainiaoTargetStatus = StatusSemantic.UNKNOWN;
@@ -5105,6 +5690,8 @@ public final class ExpressRepository {
                 snapshotCainiaoBaselineIfAligned(db, current);
                 VisibleProjectionSidecars beforeSidecars = rowProjectionSidecars(db, current);
                 cainiaoBefore = displayedItemReadOnly(db, current, beforeSidecars);
+                if (storedBefore == null) storedBefore = storedTimelinesBefore(db, current, false);
+                cainiaoPersistedBefore = persistedBeforeHold(db, current);
                 cainiaoHadRealHeadline = cainiaoBefore != null
                         && !ExpressStatusNormalizer.isHeadlinePlaceholder(
                                 ExpressTimeline.displayHeadline(cainiaoBefore),
@@ -5205,7 +5792,10 @@ public final class ExpressRepository {
                 }
                 if (cainiaoBefore != null && cainiaoAfter != null
                         && cainiaoBefore.semantic != cainiaoAfter.semantic) {
-                    stageNotification(db, cainiaoBefore, cainiaoAfter);
+                    stageNotification(db, cainiaoBefore, cainiaoAfter, null, storedBefore, cainiaoPersistedBefore);
+                } else {
+                    // The presentation is held, the raw status may not be (4039 review (2026-12-08), round 3, R1).
+                    stageStatusClockOnly(db, cainiaoPersistedBefore, current.rowId, storedBefore);
                 }
             }
             anchorSignedRetention(db, projectTimelineAuthorities(findRaw(db, current.rowId)),
@@ -5213,7 +5803,9 @@ public final class ExpressRepository {
             rememberOrderWaybill(db, findRaw(db, current.rowId));
             // 跨端对齐裁决 #32（用户 2026-09-26）：v5_query 文案取号投影落地那一轮与其它投影一样按通知规则推送（已下单 → 已揽收等）；
             // 查询本身落库照旧不推。承运商门与挂靠规则照旧在 stageNotification / 重放里。
-            if (previousPresented != null) stageNotification(db, previousPresented, find(current.rowId));
+            if (previousPresented != null) {
+                stageNotification(db, previousPresented, find(current.rowId), null, storedBefore);
+            }
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
@@ -5269,6 +5861,9 @@ public final class ExpressRepository {
         String provider = AutomaticOwnershipPolicy.providerForPackageOwner(packageOwner);
         if (provider.isEmpty()) return;
         ExpressItem previousPresented = null;
+        // R1 and the baselines read the row as persisted before this write (4039 review (2026-12-08), round 3, iOS
+        // review A).
+        ExpressItem persistedBefore = null;
         ExpressItem currentPresented = null;
         // Only the round in which a projected order lands on an existing waybill row sets it.
         ExpressItem mergedPresented = null;
@@ -5336,6 +5931,9 @@ public final class ExpressRepository {
                 // waybill, that visible order row lists its status; read the row before the slot moves.
                 ExpressItem lenderOwnerBefore = qualified
                         ? lendingOrderRow(db, normalized, packageOwner, result.waybill) : null;
+                // 4039 review (2026-12-08), BASE: the order row's stored timelines before its carrier record moves.
+                Map<String, ExpressQueryResult> lenderStoredBefore = lenderOwnerBefore == null ? null
+                        : storedTimelinesBefore(db, findManualOwner(db, lenderOwnerBefore.rowId), false);
                 if (qualified) {
                     upsertAutomaticObservation(
                             db, normalized, provider, packageOwner,
@@ -5366,6 +5964,7 @@ public final class ExpressRepository {
                         // record's own row (§5.5 whole package); the previous owner row is not written.
                         previousPresented = previousAutomaticPresentation(
                                 db, ownerRow != null ? ownerRow : own);
+                        persistedBefore = persistedBeforeHold(db, ownerRow != null ? ownerRow : own);
                         long rowId = materializeAutomaticPackage(
                                 db, own, result, phone, packageOwner,
                                 Math.max(1L, observedAt), false);
@@ -5381,12 +5980,15 @@ public final class ExpressRepository {
                                 AutomaticOwnershipPolicy.isJingDongSource(result.sourceProvider)
                                         && result.semantic == StatusSemantic.COMPLETED,
                                 recordKey);
+                        // 4039 review (2026-12-08), identity change: the previous owner row, if it is still there.
+                        releaseSigningHoldOnIdentityChange(db, ownerRow, rowId);
                         currentPresented = currentAutomaticPresentation(db, findRaw(db, rowId));
                         changed = true;
                     } else if (own != null && own.rowId != ownership.ownerRowId) {
                         // T3: the attached record keeps writing its own row (retention, detail page);
                         // the row stays hidden from the list, widgets and notifications.
                         previousPresented = previousAutomaticPresentation(db, own);
+                        persistedBefore = persistedBeforeHold(db, own);
                         boolean frozen = AutomaticOwnershipPolicy.isJingDongSource(
                                 own.sourceProvider)
                                 && own.sourceSemantic == StatusSemantic.COMPLETED;
@@ -5409,6 +6011,7 @@ public final class ExpressRepository {
                         // T1: the order's own row, never a same-number waybill or manual row.
                         ExpressItem provisional = findRecordRow(db, recordKey, packageOwner);
                         previousPresented = previousAutomaticPresentation(db, provisional);
+                        persistedBefore = persistedBeforeHold(db, provisional);
                         long rowId = materializeAutomaticPackage(
                                 db, provisional, result, phone, packageOwner,
                                 Math.max(1L, observedAt), provisional != null);
@@ -5436,6 +6039,11 @@ public final class ExpressRepository {
                             || result.workerStatus != null && "ORDER".equals(result.workerStatus.scope))) return;
                     if (ownership == null || ownership.ownerProvider.isEmpty()) {
                         previousPresented = previousAutomaticPresentation(db, target);
+                        persistedBefore = persistedBeforeHold(db, target);
+                        // 4039 review (2026-12-08), identity change: the record takes a same-number manual row (§5.2),
+                        // rebinds a row whose binding was invalidated, or takes a row another phone wrote.
+                        boolean identityChange = target != null && (target.manuallyAdded || ownership != null
+                                || !normalizePhoneDigits(target.phone).equals(normalizePhoneDigits(effectivePhone)));
                         long rowId = materializeAutomaticPackage(
                                 db, target, result, phone, packageOwner,
                                 Math.max(1L, observedAt), false);
@@ -5449,6 +6057,10 @@ public final class ExpressRepository {
                                 AutomaticOwnershipPolicy.isJingDongSource(result.sourceProvider)
                                         && result.semantic == StatusSemantic.COMPLETED,
                                 recordKey);
+                        if (identityChange) releaseSigningHoldOnIdentityChange(db, target, rowId);
+                        // 4039 review (2026-12-08), identity change: the other rows listed under the number (a manual
+                        // row the order's projection already lists) are attached to this row from now on.
+                        releaseListedSigningHolds(db, normalized, rowId);
                         currentPresented = currentAutomaticPresentation(db, findRaw(db, rowId));
                         changed = true;
                     } else if (sameOwner) {
@@ -5459,6 +6071,7 @@ public final class ExpressRepository {
                                 : target.rowId;
                         if (target == null) acceptedRowId = rowId;
                         previousPresented = previousAutomaticPresentation(db, target);
+                        persistedBefore = persistedBeforeHold(db, target);
                         boolean frozen = ownership.displayFrozen
                                 || target != null
                                 && AutomaticOwnershipPolicy.isJingDongSource(
@@ -5500,6 +6113,7 @@ public final class ExpressRepository {
                     } else if (ownership.missCount > 0
                             && observedAt >= ownership.cooldownUntil) {
                         previousPresented = previousAutomaticPresentation(db, target);
+                        persistedBefore = persistedBeforeHold(db, target);
                         long rowId = materializeAutomaticPackage(
                                 db, target, result, phone, packageOwner,
                                 Math.max(1L, observedAt), false);
@@ -5514,17 +6128,26 @@ public final class ExpressRepository {
                                 AutomaticOwnershipPolicy.isJingDongSource(result.sourceProvider)
                                         && result.semantic == StatusSemantic.COMPLETED,
                                 recordKey);
+                        // 4039 review (2026-12-08), identity change: the misfired owner row passes to this binding.
+                        releaseSigningHoldOnIdentityChange(db, target, rowId);
                         currentPresented = currentAutomaticPresentation(db, findRaw(db, rowId));
                         changed = true;
                     }
                 }
+                Map<String, ExpressQueryResult> storedBefore = null;
                 if (acceptedRowId > 0L) {
+                    // 4039 review (2026-12-08), BASE: a JD row's v5 detail takes the list increment below; the baseline
+                    // reads it as it was (the row itself is already written, so its feed is left out).
+                    ExpressItem accepted = findManualOwner(db, acceptedRowId);
+                    if (accepted != null && accepted.isJingDongSource()) {
+                        storedBefore = storedTimelinesBefore(db, accepted, true);
+                    }
                     extendJingDongQueryWithListIncrement(db, acceptedRowId,
                             acceptedBefore == null ? result.waybill : acceptedBefore.waybill, result.waybill);
                     if (qualified) ExpressAutomaticDeletionFence.release(db, deletionKey);
                 }
                 if (changed) currentPresented = stageNotification(
-                        db, previousPresented, currentPresented, mergedPresented);
+                        db, previousPresented, currentPresented, mergedPresented, storedBefore, persistedBefore);
                 if (lenderOwnerBefore != null) {
                     // The visible order row notifies under the existing rules when what it lists
                     // changed; an unchanged adoption on a later round stages nothing.
@@ -5532,7 +6155,7 @@ public final class ExpressRepository {
                             findManualOwner(db, lenderOwnerBefore.rowId));
                     if (lenderOwnerAfter != null
                             && !samePresentation(lenderOwnerBefore, lenderOwnerAfter)) {
-                        stageNotification(db, lenderOwnerBefore, lenderOwnerAfter);
+                        stageNotification(db, lenderOwnerBefore, lenderOwnerAfter, null, lenderStoredBefore);
                         changed = true;
                     }
                 }
@@ -7358,6 +7981,9 @@ public final class ExpressRepository {
                                     next.phone, next.bindingGeneration, rowId,
                                     now, next.observedAt, 0, "", state.cooldownUntil,
                                     frozen, next.recordKey);
+                            // 4039 review (2026-12-08), identity change: the same row under another binding, or
+                            // another record's row.
+                            releaseSigningHoldOnIdentityChange(db, owner, rowId);
                             presentedRowId = rowId;
                         }
                         changes.add(new ExpressItem[]{previous,
@@ -7647,9 +8273,48 @@ public final class ExpressRepository {
      */
     private ExpressItem stageNotification(SQLiteDatabase db, ExpressItem previous, ExpressItem current,
             ExpressItem merged) {
+        return stageNotification(db, previous, current, merged, null);
+    }
+
+    /**
+     * {@code storedBefore}: the row's stored timelines as this write read them before it wrote any of them
+     * ({@link #storedTimelinesBefore}); null when it wrote none, so that they still read as before the change. A status
+     * change reads its baseline B from them (4039 review (2026-12-08), BASE: a node the row already held is not news).
+     */
+    private ExpressItem stageNotification(SQLiteDatabase db, ExpressItem previous, ExpressItem current,
+            ExpressItem merged, Map<String, ExpressQueryResult> storedBefore) {
+        return stageNotification(db, previous, current, merged, storedBefore, null);
+    }
+
+    /**
+     * {@code persistedBefore}: the row as persisted just before this write ({@link #persistedBeforeHold}), given where
+     * the presentation {@code previous} may be held apart from it; null when {@code previous} is the row as persisted.
+     * R1 and the signing hold's baselines B and B0 read the persisted row on both sides (4039 review (2026-12-08),
+     * round 3 and the iOS review); whether and what to notify still follows the presentations.
+     */
+    private ExpressItem stageNotification(SQLiteDatabase db, ExpressItem previous, ExpressItem current,
+            ExpressItem merged, Map<String, ExpressQueryResult> storedBefore, ExpressItem persistedBefore) {
         if (!db.inTransaction()) throw new IllegalStateException("Notification requires transaction");
         rememberOrderWaybill(db, current);
         current = anchorSignedRetention(db, current, System.currentTimeMillis());
+        ExpressItem shownAfter = merged == null ? current : merged;
+        ExpressItem rawBefore = previous;
+        ExpressItem rawAfter = shownAfter;
+        if (persistedBefore != null && shownAfter != null && persistedBefore.rowId == shownAfter.rowId) {
+            ExpressItem persistedAfter = persistedRow(db, shownAfter.rowId);
+            if (persistedAfter != null) {
+                rawBefore = persistedBefore;
+                rawAfter = persistedAfter;
+            }
+        }
+        ExpressItem baselineBefore = rawBefore;
+        ExpressItem baselineAfter = rawAfter;
+        ChangeBaseline[] baseline = new ChangeBaseline[1];
+        Supplier<ChangeBaseline> changeBaseline = () -> {
+            if (baseline[0] == null) baseline[0] = changeBaseline(db, baselineBefore, baselineAfter, storedBefore);
+            return baseline[0];
+        };
+        stageStatusClockChange(db, rawBefore, rawAfter, changeBaseline);
         if (changeBatch.get().depth > 0 && previous == null && current != null) {
             changeBatch.get().firstSeenRows.add(current.rowId);
         }
@@ -7672,13 +8337,277 @@ public final class ExpressRepository {
             ExpressLog.notificationDeferred(current, "carrier_pending");
         }
         ContentValues values = new ContentValues();
+        String token = UUID.randomUUID().toString();
         values.put("owner_row_id", current.rowId);
-        values.put("event_token", UUID.randomUUID().toString());
+        values.put("event_token", token);
         if (db.insertWithOnConflict(ExpressDatabase.NOTIFICATION_OUTBOX_TABLE, null,
                 values, SQLiteDatabase.CONFLICT_REPLACE) < 0L) {
             throw new IllegalStateException("Notification persistence failed");
         }
+        stageSigningNotification(db, previous, shownAfter, token, changeBaseline, rawBefore);
         return current;
+    }
+
+    /**
+     * Owner 2026-12-08 (4039, R2 hold): a status change into signing holds its notification
+     * ({@link #LEDGER_SIGNING_NOTIFICATION}) until a node newer than the change's baseline B shows
+     * ({@link #changeBaseline}). 4039 review (2026-12-08): the hold has its own id, which a forced refresh records when
+     * it starts ({@link #statusAlignmentClaim}): only a refresh started while this hold existed counts toward it, never
+     * the one that delivered the signing. A newer event of the same signing carries the hold, its id and its counts to
+     * its new token (a release decided for the older event is not carried); any other status drops it. Without a
+     * baseline there is no hold.
+     *
+     * <p>4039 review (2026-12-08), iOS review: the counts belong to one signing episode, keyed by the status and status
+     * time the hold was created for. A newer event of the same episode carries them; a signing at another status time
+     * while an older hold is pending starts a new episode with a new hold id and no counts, never inheriting used ones.
+     * B and B0 come from the row as persisted just before this write ({@code persistedBefore}).
+     */
+    private static void stageSigningNotification(SQLiteDatabase db, ExpressItem previous, ExpressItem shown,
+            String token, Supplier<ChangeBaseline> baseline, ExpressItem persistedBefore) {
+        String[] key = {Long.toString(shown.rowId), LEDGER_SIGNING_NOTIFICATION};
+        try {
+            if (shown.semantic != StatusSemantic.COMPLETED) {
+                db.delete(ExpressDatabase.ROW_LEDGER_TABLE, "owner_row_id=? AND entry=?", key);
+                return;
+            }
+            if (previous.semantic == StatusSemantic.COMPLETED) {
+                String value = signingHoldValue(db, shown.rowId);
+                if (value == null) {
+                    db.delete(ExpressDatabase.ROW_LEDGER_TABLE, "owner_row_id=? AND entry=?", key);
+                    return;
+                }
+                if (value.isEmpty()) return;
+                JSONObject hold = new JSONObject(value);
+                if (!hold.has("statusAt") || hold.optLong("statusAt") == shown.statusEventTime) {
+                    hold.put("token", token);
+                    hold.remove("release");
+                    putLedger(db, shown.rowId, LEDGER_SIGNING_NOTIFICATION, hold.toString());
+                    return;
+                }
+                // Another signing episode: a new hold below.
+            }
+            ChangeBaseline base = baseline.get();
+            if (base.at <= 0L) {
+                db.delete(ExpressDatabase.ROW_LEDGER_TABLE, "owner_row_id=? AND entry=?", key);
+                return;
+            }
+            JSONObject hold = new JSONObject()
+                    .put("id", UUID.randomUUID().toString()).put("token", token)
+                    .put("createdAt", System.currentTimeMillis())
+                    .put("status", shown.semantic.name()).put("statusAt", shown.statusEventTime)
+                    .put("headlineAt", base.at).put("headlineDetail", base.detail)
+                    .put("headlineTimeline", base.timeline).put("refreshes", 0).put("unsent", 0);
+            // R2 a′: B0, the displayed headline and status time before the signing, without stored nodes.
+            ChangeBaseline displayedBase = changeBaseline(persistedBefore == null ? previous : persistedBefore,
+                    null, System.currentTimeMillis());
+            if (displayedBase.at > 0L) {
+                hold.put("headlineAt0", displayedBase.at).put("headlineDetail0", displayedBase.detail);
+            }
+            putLedger(db, shown.rowId, LEDGER_SIGNING_NOTIFICATION, hold.toString());
+        } catch (org.json.JSONException malformed) {
+            android.util.Log.w("ExpressRepository", "Signing hold unreadable; dropped");
+            db.delete(ExpressDatabase.ROW_LEDGER_TABLE, "owner_row_id=? AND entry=?", key);
+        }
+    }
+
+    /**
+     * 4039 review (2026-12-08), identity change (Bot-review amendment, every client): a signing card whose hold was
+     * open before the row's identity or binding changed (a takeover, a rebind, a new generation) is never deleted
+     * unsent while the row that shows the parcel is signed and shown. {@code from} is the row that holds the card, read
+     * before the write; {@code toRowId} is the row that shows the parcel after the write and its ownership change.
+     * Called before the write stages its own notification, so a signing that arrives with the change itself still gets
+     * its own hold.
+     *
+     * <p>The same row (owner 2026-12-09, 「按建议」: keep waiting, as on Bot): its hold stays with its progress and
+     * keeps waiting under its own rule and fallback. Another row (owner 2026-12-09, `也接着等`): the held row is
+     * attached from now on and would never post, so its event goes, and its hold moves to the row that took over with
+     * its id, counts and baselines, under a new event of that row: it keeps waiting there under that row's rules and
+     * fallback (a decided release that was not posted yet moves as decided and is posted there at once, with that
+     * row's headline). When that row already has an event
+     * pending, that one is the card: one card in all.
+     *
+     * <p>4039 review (2026-12-08), identity change: the card is retired instead, on purpose, when that row is not signed
+     * or not shown (as iOS review D retires a held card whose row is no longer signed, and as Pipi does; that row gets a
+     * signing card and a hold of its own when it signs), and when it already posted its own signing card for its
+     * current status ({@link #LEDGER_SIGNING_POSTED}: the same notification id would show the alert again). A retire
+     * removes the event and the hold and logs one diagnostic line. An SF row's hold keeps SF's rule.
+     */
+    private void releaseSigningHoldOnIdentityChange(SQLiteDatabase db, ExpressItem from, long toRowId) {
+        if (from == null || from.rowId <= 0L || toRowId <= 0L || isShunFeng(from)) return;
+        String token = notificationToken(db, from.rowId);
+        if (token.isEmpty() || token.startsWith(NOTIFICATION_CANCEL_PREFIX)) return;
+        JSONObject hold = signingHold(db, from.rowId, token);
+        if (hold == null || toRowId == from.rowId) return;
+        ExpressItem raw = findManualOwner(db, toRowId);
+        ExpressItem to = raw == null ? null : projectTimelineAuthorities(raw);
+        boolean signedAndShown = to != null && to.semantic == StatusSemantic.COMPLETED
+                && !ExpressVisibilityPolicy.isHiddenSigned(retentionView(db, to), System.currentTimeMillis())
+                && !hiddenNoItemOrder(db, to) && !hiddenCompletedOrderPlaceholder(db, to)
+                && !attachedToAnotherOwner(db, to);
+        db.delete(ExpressDatabase.ROW_LEDGER_TABLE, "owner_row_id=? AND entry=?",
+                new String[]{Long.toString(from.rowId), LEDGER_SIGNING_NOTIFICATION});
+        db.delete(ExpressDatabase.NOTIFICATION_OUTBOX_TABLE, "owner_row_id=? AND event_token=?",
+                new String[]{Long.toString(from.rowId), token});
+        if (!signedAndShown) {
+            ExpressLog.notificationSkipped(from, "signing_retired_takeover_not_signed");
+            return;
+        }
+        if (!notificationToken(db, toRowId).isEmpty()) return;
+        if (signingCardPosted(db, to)) {
+            ExpressLog.notificationSkipped(from, "signing_retired_already_posted");
+            return;
+        }
+        String movedToken = UUID.randomUUID().toString();
+        try {
+            // The episode is now that row's signing, so a later event of it carries the hold and its counts.
+            hold.put("token", movedToken).put("status", to.semantic.name()).put("statusAt", to.statusEventTime);
+            // A decided release (a post that failed) moves as decided: its fallback is spent, so that row posts it at
+            // once, with that row's headline (the stored card quoted the old row's).
+            if (hold.remove("release") != null) hold.put("refreshes", 3);
+        } catch (org.json.JSONException malformed) {
+            throw new IllegalStateException("Signing hold could not be moved", malformed);
+        }
+        putLedger(db, toRowId, LEDGER_SIGNING_NOTIFICATION, hold.toString());
+        ContentValues values = new ContentValues();
+        values.put("owner_row_id", toRowId);
+        values.put("event_token", movedToken);
+        if (db.insertWithOnConflict(ExpressDatabase.NOTIFICATION_OUTBOX_TABLE, null,
+                values, SQLiteDatabase.CONFLICT_REPLACE) < 0L) {
+            throw new IllegalStateException("Notification persistence failed");
+        }
+    }
+
+    /**
+     * 4039 review (2026-12-08), identity change (the reverse of the projection onto an owned waybill): ownership of
+     * {@code normalizedWaybill} was just written for, or moved to, row {@code ownerRowId}. Every other row listed under
+     * that waybill (a manual row, an order projected onto it) never held that ownership and is attached from now on, so
+     * a non-SF signing card held there, open or decided and not posted, goes to the owner exactly as
+     * {@link #releaseSigningHoldOnIdentityChange} moves the card of the row it is called for. The owner's own hold
+     * stays its own.
+     */
+    private void releaseListedSigningHolds(SQLiteDatabase db, String normalizedWaybill, long ownerRowId) {
+        if (clean(normalizedWaybill).isEmpty() || ownerRowId <= 0L) return;
+        ArrayList<Long> held = new ArrayList<>();
+        try (Cursor cursor = db.query(ExpressDatabase.ROW_LEDGER_TABLE, new String[]{"owner_row_id"},
+                "entry=? AND owner_row_id<>?", new String[]{LEDGER_SIGNING_NOTIFICATION, Long.toString(ownerRowId)},
+                null, null, "owner_row_id")) {
+            while (cursor.moveToNext()) held.add(cursor.getLong(0));
+        }
+        for (long rowId : held) {
+            ExpressItem row = findRaw(db, rowId);
+            if (row == null || !normalizedWaybill.equals(automaticIdentity(db, row.waybill,
+                    row.stateOwner.isEmpty() ? row.source : row.stateOwner))) continue;
+            releaseSigningHoldOnIdentityChange(db, row, ownerRowId);
+        }
+    }
+
+    /**
+     * 4039 review (2026-12-08), identity change: whether {@code shown} (the row as the list shows it) already posted its
+     * own signing card for its current status ({@link #LEDGER_SIGNING_POSTED} holds that status's time).
+     */
+    private static boolean signingCardPosted(SQLiteDatabase db, ExpressItem shown) {
+        return shown != null && shown.semantic == StatusSemantic.COMPLETED
+                && Long.toString(shown.statusEventTime).equals(
+                        ledgerValueReadOnly(db, shown.rowId, LEDGER_SIGNING_POSTED));
+    }
+
+    /**
+     * The waiting signing hold of {@code rowId} for the outbox event {@code token}; null when there is none. An
+     * unreadable hold reads as absent (logged): its card goes out with the current headline. 4039 review (2026-12-08),
+     * round 4: so does a value that cannot be read as text at all (a BLOB or another non-text value), whatever the read
+     * throws.
+     */
+    private static JSONObject signingHold(SQLiteDatabase db, long rowId, String token) {
+        try {
+            String value = ledgerValueReadOnly(db, rowId, LEDGER_SIGNING_NOTIFICATION);
+            if (value.isEmpty()) return null;
+            JSONObject hold = new JSONObject(value);
+            return token != null && token.equals(hold.optString("token")) ? hold : null;
+        } catch (org.json.JSONException | RuntimeException malformed) {
+            android.util.Log.w("ExpressRepository", "Signing hold unreadable");
+            return null;
+        }
+    }
+
+    /**
+     * The row's signing hold as stored; "" when there is none, null when it cannot be read or parsed (4039 review
+     * (2026-12-08), round 4: such a hold reads as absent everywhere and goes with its row's next acknowledgement).
+     */
+    private static String signingHoldValue(SQLiteDatabase db, long rowId) {
+        try {
+            String value = ledgerValueReadOnly(db, rowId, LEDGER_SIGNING_NOTIFICATION);
+            if (!value.isEmpty()) new JSONObject(value);
+            return value;
+        } catch (org.json.JSONException | RuntimeException malformed) {
+            android.util.Log.w("ExpressRepository", "Signing hold unreadable");
+            return null;
+        }
+    }
+
+    /** The id of {@code rowId}'s signing hold, whatever its event; empty when there is none or it is unreadable. */
+    private static String signingHoldId(SQLiteDatabase db, long rowId) {
+        try {
+            String value = ledgerValueReadOnly(db, rowId, LEDGER_SIGNING_NOTIFICATION);
+            if (value.isEmpty()) return "";
+            return clean(new JSONObject(value).optString("id"));
+        } catch (org.json.JSONException | RuntimeException malformed) {
+            return "";
+        }
+    }
+
+    /**
+     * Counts one finished forced refresh that dispatched a request toward the row's signing hold, only when it started
+     * while that same hold existed ({@code startedUnder}, the hold id its claim recorded): 4039 review (2026-12-08),
+     * count-after-hold: the refresh that delivered the signing does not count. False when nothing was counted.
+     */
+    private boolean countSigningRefresh(long rowId, String startedUnder) {
+        if (startedUnder == null || startedUnder.isEmpty()) return false;
+        return countSigningRefresh(rowId, "refreshes", 0L, 0L, startedUnder);
+    }
+
+    /**
+     * {@code spacing} > 0: at most one count per that interval, measured from the last one ({@code <field>At}); false
+     * when this one falls inside it. {@code holdId}: only that hold is counted (null for whichever the row has).
+     */
+    private boolean countSigningRefresh(long rowId, String field, long now, long spacing, String holdId) {
+        SQLiteDatabase db = database();
+        String value = signingHoldValue(db, rowId);
+        if (value == null || value.isEmpty()) return false;
+        try {
+            JSONObject hold = new JSONObject(value);
+            if (holdId != null && !holdId.equals(hold.optString("id"))) return false;
+            long last = hold.optLong(field + "At");
+            if (spacing > 0L && last > 0L && now - last < spacing) return false;
+            hold.put(field, hold.optInt(field) + 1);
+            if (spacing > 0L) hold.put(field + "At", now);
+            db.beginTransaction();
+            try {
+                if (!rowExists(db, rowId)
+                        || !value.equals(ledgerValueReadOnly(db, rowId, LEDGER_SIGNING_NOTIFICATION))) return false;
+                putLedger(db, rowId, LEDGER_SIGNING_NOTIFICATION, hold.toString());
+                db.setTransactionSuccessful();
+                return true;
+            } finally {
+                db.endTransaction();
+            }
+        } catch (org.json.JSONException | RuntimeException malformed) {
+            android.util.Log.w("ExpressRepository", "Signing hold unreadable");
+            return false;
+        }
+    }
+
+    /**
+     * A due alignment round for {@code row} made no request (a held lease, a skipped stage): like the Bot's signing card
+     * (2026-12-04 `A2`), three such rounds release a waiting signing notification. They are spaced like attempts: at
+     * most one per the row's ordinary alignment interval ({@code unsentAt}), however many commits trigger a check. The
+     * row is replayed so the release goes out now.
+     */
+    public void recordSigningRefreshUnsent(ExpressItem row) {
+        if (row == null || row.rowId <= 0L) return;
+        synchronized (this) {
+            countSigningRefresh(row.rowId, "unsent", System.currentTimeMillis(), alignmentInterval(row), null);
+        }
+        replayStatusAlignmentNotification(row);
     }
 
     private void publishChange() {
@@ -7760,7 +8689,9 @@ public final class ExpressRepository {
         boolean ready;
         synchronized (this) {
             ExpressItem current = row == null ? null : find(row.rowId);
-            ready = isShunFeng(current) && current.semantic == StatusSemantic.COMPLETED;
+            String hold = current == null ? "" : signingHoldValue(database(), current.rowId);
+            ready = current != null && (isShunFeng(current) && current.semantic == StatusSemantic.COMPLETED
+                    || hold == null || !hold.isEmpty());
         }
         if (ready) replayPendingNotifications(row.rowId);
     }
@@ -7781,6 +8712,8 @@ public final class ExpressRepository {
                 try {
                     ExpressItem displayed = null;
                     StatusSemantic semantic = StatusSemantic.UNKNOWN;
+                    // 4039 review (2026-12-08), identity change: the status time of the signing a card is posted for.
+                    long signingAt = Long.MIN_VALUE;
                     boolean cancel;
                     synchronized (this) {
                         SQLiteDatabase db = database();
@@ -7790,25 +8723,52 @@ public final class ExpressRepository {
                         if (!cancel) {
                             TimelineProjection projection = projectTimelineProjection(raw);
                             ExpressItem current = projection.item;
-                            if (current != null && !ExpressVisibilityPolicy.isHiddenSigned(
-                                    retentionView(db, current), System.currentTimeMillis())
+                            if (current != null && !ExpressVisibilityPolicy.isHiddenSigned(retentionView(db, current),
+                                    notificationGateAt(db, event.getKey(), event.getValue()))
                                     && !hiddenNoItemOrder(db, current) && !hiddenCompletedOrderPlaceholder(db, current)
                                     && !attachedToAnotherOwner(db, current)) {
                                 if (current.carrierPending()) continue;
-                                VisibleProjectionSidecars sidecars = rowProjectionSidecars(db, raw);
-                                displayed = holdCainiaoAlignedBaseline(db, raw, alignHeadlineToStatus(
-                                        db, raw, current, sidecars, projection.headline), sidecars);
-                                if (!notificationHeadlineReady(db, raw, current, displayed)) {
+                                displayed = notificationPresentation(db, raw, projection);
+                                if (!notificationHeadlineReady(db, raw, current, displayed, event.getValue())) {
                                     ExpressLog.notificationDeferred(current, "status_alignment");
                                     continue;
                                 }
                                 semantic = isCainiaoV5Automatic(raw) ? displayed.semantic : current.semantic;
+                                SigningDecision decision = signingNotification(db, raw, current, displayed, semantic,
+                                        event.getValue());
+                                if (decision.retire) {
+                                    // 4039 review (2026-12-08), iOS review D: a held signing card whose row is no
+                                    // longer signed is retired, never posted with its queued text.
+                                    ExpressLog.notificationSkipped(current, "signing_retired");
+                                    displayed = null;
+                                } else if (decision.card == null) {
+                                    ExpressLog.notificationDeferred(current, "signing_newer_node");
+                                    continue;
+                                } else {
+                                    displayed = decision.card;
+                                    semantic = decision.semantic;
+                                }
+                                if (displayed != null && semantic == StatusSemantic.COMPLETED) {
+                                    signingAt = current.statusEventTime;
+                                }
                             }
+                        }
+                    }
+                    if (!cancel && displayed != null) {
+                        // 4039 review (2026-12-08), iOS review F: an event re-keyed or acknowledged since its release
+                        // was committed is not posted; its successor is replayed on its own.
+                        synchronized (this) {
+                            if (!event.getValue().equals(notificationToken(database(), event.getKey()))) continue;
                         }
                     }
                     if (cancel) ExpressNotifications.cancel(context, event.getKey());
                     else if (displayed != null && !ExpressNotifications.post(context, displayed, semantic)) continue;
-                    synchronized (this) { acknowledgeNotification(event.getKey(), event.getValue()); }
+                    synchronized (this) {
+                        if (!cancel && displayed != null && signingAt != Long.MIN_VALUE) {
+                            recordSigningCardPosted(event.getKey(), signingAt);
+                        }
+                        acknowledgeNotification(event.getKey(), event.getValue());
+                    }
                     // A deletion can commit during notify(). Cancel its durable successor before
                     // unrelated widget work; an old post must never acknowledge that successor.
                     String successor;
@@ -7824,6 +8784,20 @@ public final class ExpressRepository {
         }
     }
 
+    /**
+     * 4039 review (2026-12-08), identity change: the row posted its own signing card for the signing at
+     * {@code statusAt} ({@link #LEDGER_SIGNING_POSTED}). Never blocks the acknowledgement of the posted card: a failure
+     * is logged and the marker is simply missing.
+     */
+    private void recordSigningCardPosted(long rowId, long statusAt) {
+        try {
+            SQLiteDatabase db = database();
+            if (rowExists(db, rowId)) putLedger(db, rowId, LEDGER_SIGNING_POSTED, Long.toString(statusAt));
+        } catch (RuntimeException failure) {
+            android.util.Log.w("ExpressRepository", "Signing post marker not recorded");
+        }
+    }
+
     private static String notificationToken(SQLiteDatabase db, long rowId) {
         try (Cursor cursor = db.query(ExpressDatabase.NOTIFICATION_OUTBOX_TABLE,
                 new String[]{"event_token"}, "owner_row_id=?", new String[]{Long.toString(rowId)}, null, null, null, "1")) {
@@ -7831,9 +8805,316 @@ public final class ExpressRepository {
         }
     }
 
+    /**
+     * Acknowledges event {@code token} of the row. Its signing hold goes with it. 4039 review (2026-12-08), round 4: so
+     * does a hold left by no pending event (one whose event a cancellation replaced, acknowledged here), and an
+     * unreadable one, so stale holds do not accumulate.
+     */
     private void acknowledgeNotification(long rowId, String token) {
-        database().delete(ExpressDatabase.NOTIFICATION_OUTBOX_TABLE, "owner_row_id=? AND event_token=?",
-                new String[]{Long.toString(rowId), token});
+        SQLiteDatabase db = database();
+        db.beginTransaction();
+        try {
+            db.delete(ExpressDatabase.NOTIFICATION_OUTBOX_TABLE, "owner_row_id=? AND event_token=?",
+                    new String[]{Long.toString(rowId), token});
+            String hold = signingHoldValue(db, rowId);
+            boolean stale = hold == null
+                    || !hold.isEmpty() && signingHold(db, rowId, notificationToken(db, rowId)) == null;
+            if (signingHold(db, rowId, token) != null || stale) {
+                db.delete(ExpressDatabase.ROW_LEDGER_TABLE, "owner_row_id=? AND entry=?",
+                        new String[]{Long.toString(rowId), LEDGER_SIGNING_NOTIFICATION});
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    /**
+     * Owner 2026-12-08 (4039, R2 hold and 3-refresh fallback, the `四端一起改` rules `所有来源的签收卡都先挂起，等轨迹里出现比签收前头条更新的节点再发` and
+     * `3 次真正发出去的强刷都没拉回新节点，就按当前头条发卡`): a signing notification of any source is held
+     * ({@link #LEDGER_SIGNING_NOTIFICATION}) and released, in this order: a) at once, quoting the newest such node,
+     * when any stored, owner-attributed timeline of the row holds a node its own structured status types as signed
+     * ({@link #signedStoredNode}); a′) at once, quoting it, when the displayed list headline is newer than B0, the
+     * headline and status time before the signing without stored nodes ({@link #signingHeadlineMoved}; owner
+     * 2026-09-24: the 转为已签收 card's body matches the list headline); b) when a node newer than the change's baseline B
+     * shows ({@link #signingNodeShown}); c) and d) with the current headline once three forced refreshes that
+     * dispatched a request, started after the hold and finished, once three spaced due rounds made no request, once the
+     * current set's attempts are spent, or as soon as the row cannot be force-refreshed again
+     * ({@link #signingFallbackReady}). Nothing is released while a forced alignment request of the row is in flight.
+     * The decision, with the card's headline, is stored with the event until the card is actually posted, and a replay
+     * posts that same card ({@link #recordSigningRelease}). Other notifications are not affected. Returns what to post,
+     * or null while the card waits. The owner's part is the hold itself, b), and c) after three forced refreshes that
+     * dispatched a request; the order, a), a′, the other c) and d) cases, the in-flight guard and the stored decision
+     * are 4039 review (2026-12-08).
+     */
+    private SigningDecision signingNotification(SQLiteDatabase db, ExpressItem raw, ExpressItem current,
+            ExpressItem displayed, StatusSemantic semantic, String token) {
+        JSONObject hold = signingHold(db, current.rowId, token);
+        if (hold == null) return SigningDecision.post(displayed, semantic);
+        SigningDecision decided = storedSigningRelease(hold, token, displayed, semantic);
+        if (decided != null) return decided;
+        // 4039 review (2026-12-08), iOS review D: the held card of a row that is no longer signed is retired.
+        if (semantic != StatusSemantic.COMPLETED) return SigningDecision.RETIRE;
+        if (me.pipi.deliveries.background.ExpressStatusAlignment.notificationAlignmentInProgress(current.rowId)) {
+            return SigningDecision.WAIT;
+        }
+        // 4039 review (2026-12-08), round 3, order: a′ before a — a moved list headline is quoted as the list shows it.
+        ExpressItem release = null;
+        if (signingHeadlineMoved(db, raw, current, displayed, hold)) {
+            release = displayed;
+        } else {
+            StoredNode signed = signedStoredNode(db, raw);
+            release = signed != null
+                    ? displayed.withHeadline(signed.node.detail, signed.node.time).withHeadlineDisplay(signed.display)
+                    : signingNodeShown(db, raw, current, displayed, hold);
+        }
+        if (release == null && signingFallbackReady(db, current, token)) release = displayed;
+        if (release == null) return SigningDecision.WAIT;
+        // 4039 review (2026-12-08), iOS review F: a release whose event is gone at its commit is not posted.
+        if (!recordSigningRelease(db, current.rowId, token, release, semantic)) return SigningDecision.WAIT;
+        return SigningDecision.post(release, semantic);
+    }
+
+    /** What a replay does with a signing event: post a card with its semantic, wait, or retire it unposted. */
+    private static final class SigningDecision {
+        static final SigningDecision WAIT = new SigningDecision(null, StatusSemantic.UNKNOWN, false);
+        static final SigningDecision RETIRE = new SigningDecision(null, StatusSemantic.UNKNOWN, true);
+        final ExpressItem card;
+        final StatusSemantic semantic;
+        final boolean retire;
+
+        private SigningDecision(ExpressItem card, StatusSemantic semantic, boolean retire) {
+            this.card = card;
+            this.semantic = semantic;
+            this.retire = retire;
+        }
+
+        static SigningDecision post(ExpressItem card, StatusSemantic semantic) {
+            return new SigningDecision(card, semantic, false);
+        }
+    }
+
+    /**
+     * 4039 review (2026-12-08), Bot review: the time the replay's existing signed-retention gate measures a card at. A
+     * held card is measured from when its hold was created, so a hold never delays a card past the gate into an
+     * acknowledgement without a post; every other card is measured now.
+     */
+    private static long notificationGateAt(SQLiteDatabase db, long rowId, String token) {
+        long now = System.currentTimeMillis();
+        // An unreadable hold reads as absent ({@link #signingHold}): the card's age is measured from now.
+        JSONObject hold = signingHold(db, rowId, token);
+        long createdAt = hold == null ? 0L : hold.optLong("createdAt");
+        return createdAt > 0L && createdAt < now ? createdAt : now;
+    }
+
+    /**
+     * The card a release decided for event {@code token} stored ({@link #recordSigningRelease}), with the semantic that
+     * decision posted it under (4039 review (2026-12-08), round 3, replay semantic: never one re-derived from the
+     * current row; a release stored before the semantic was kept uses {@code semantic}); null when none.
+     */
+    private static SigningDecision storedSigningRelease(JSONObject hold, String token, ExpressItem displayed,
+            StatusSemantic semantic) {
+        JSONObject release = hold.optJSONObject("release");
+        if (release == null || !token.equals(release.optString("token"))) return null;
+        ExpressItem card = displayed.withHeadline(release.optString("detail"), release.optString("time"));
+        if (release.has("display")) card = card.withHeadlineDisplay(release.optString("display"));
+        StatusSemantic decided = semantic;
+        try {
+            if (release.has("semantic")) decided = StatusSemantic.valueOf(release.optString("semantic"));
+        } catch (IllegalArgumentException unknown) {
+            android.util.Log.w("ExpressRepository", "Signing release semantic unreadable");
+        }
+        return SigningDecision.post(card, decided);
+    }
+
+    /**
+     * Stores the released card's headline with its event, so that a post that fails, or a process that ends before
+     * posting, replays the same card, under the same semantic. The hold goes with the event's acknowledgement. The
+     * episode's counts are cleared with the release (4039 review (2026-12-08), iOS review E). A write that fails leaves
+     * the decision to be taken again. False when the event is gone at the commit (re-keyed by a concurrent save, or
+     * acknowledged elsewhere): that card is not posted (iOS review F).
+     */
+    private static boolean recordSigningRelease(SQLiteDatabase db, long rowId, String token, ExpressItem card,
+            StatusSemantic semantic) {
+        db.beginTransaction();
+        try {
+            JSONObject hold = signingHold(db, rowId, token);
+            if (hold == null || hold.optJSONObject("release") != null) return false;
+            JSONObject release = new JSONObject().put("token", token).put("detail", card.latestDetail)
+                    .put("time", card.latestTime).put("semantic", semantic.name());
+            if (card.headlineDisplay() != null) release.put("display", card.headlineDisplay());
+            hold.put("release", release).put("refreshes", 0).put("unsent", 0);
+            hold.remove("unsentAt");
+            putLedger(db, rowId, LEDGER_SIGNING_NOTIFICATION, hold.toString());
+            if (!token.equals(notificationToken(db, rowId))) {
+                android.util.Log.w("ExpressRepository", "Signing release found its event gone; not posted");
+                return false;
+            }
+            db.setTransactionSuccessful();
+            return true;
+        } catch (org.json.JSONException | RuntimeException failure) {
+            android.util.Log.w("ExpressRepository", "Signing release not stored: " + failure.getClass().getSimpleName());
+            return false;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    /**
+     * R2 a′ (4039 review (2026-12-08), amendment): whether the list headline the row now displays ({@code displayed},
+     * by the existing display rules) is newer than the hold's B0 by rule N. B0 is the later of the displayed headline
+     * and the status time before the signing, without the stored nodes B adds; its node is that headline, with no text
+     * when B0 is the status time. Newer: a later time, or B0's time with the B0 node (same time and text) behind the
+     * displayed one in a stored, owner-attributed timeline that holds both, newest first in the source's own order.
+     * Covers the JD completed-row headline that turns to a union-page node the row already held: the card quotes the
+     * list headline, as the list does. A hold without B0 (stored before a′) skips it; SF rows keep their own same-state
+     * hold ({@link #sfSigningAwaitsNode}) and skip it too. A stored node the list does not display still waits for b).
+     */
+    private boolean signingHeadlineMoved(SQLiteDatabase db, ExpressItem raw, ExpressItem current, ExpressItem displayed,
+            JSONObject hold) {
+        if (!hold.has("headlineAt0") || isShunFeng(current)) return false;
+        long baseline = hold.optLong("headlineAt0");
+        long shownAt = Math.max(0L, ExpressTimeline.parseTime(displayed.latestTime));
+        if (baseline <= 0L || shownAt <= 0L || shownAt < baseline) return false;
+        if (shownAt > baseline) return true;
+        String oldDetail = clean(hold.optString("headlineDetail0"));
+        String shownDetail = clean(displayed.latestDetail);
+        if (oldDetail.isEmpty() || shownDetail.isEmpty() || oldDetail.equals(shownDetail)) return false;
+        for (ExpressQueryResult packet : ownedStoredTimelines(db, raw).values()) {
+            int shownIndex = -1;
+            int oldIndex = -1;
+            List<ExpressTimeline.Track> nodes = ExpressTimeline.parseSourceNewestFirst(packet.tracksJson,
+                    packet.timelineProvider);
+            for (int index = 0; index < nodes.size(); index++) {
+                ExpressTimeline.Track node = nodes.get(index);
+                if (node.epochMillis != baseline) continue;
+                String detail = clean(node.detail);
+                if (shownIndex < 0 && shownDetail.equals(detail)) shownIndex = index;
+                if (oldIndex < 0 && oldDetail.equals(detail)) oldIndex = index;
+            }
+            if (shownIndex >= 0 && oldIndex >= 0 && shownIndex < oldIndex) return true;
+        }
+        return false;
+    }
+
+    /**
+     * b) The card once a node newer than the baseline B shows; null while the hold still waits for it. A list headline
+     * later than B is quoted as it is. Otherwise (owner 2026-12-08, 4039, R2 hold: `等轨迹里出现比签收前头条更新的节点再发`) the card
+     * quotes the newer node any stored timeline the row owns holds ({@link #newerThanHeadline}): a forced refresh can
+     * store it where the list headline does not take it — a Picker package behind a timed v5 feed, or a same-minute
+     * node ahead of the B node. Another owner row's or binding generation's v5 detail never counts. The card only: the
+     * list keeps its own headline.
+     */
+    private ExpressItem signingNodeShown(SQLiteDatabase db, ExpressItem raw, ExpressItem current, ExpressItem displayed,
+            JSONObject hold) {
+        long baseline = hold.optLong("headlineAt");
+        long shownAt = Math.max(0L, ExpressTimeline.parseTime(displayed.latestTime));
+        // 4039 review (2026-12-08), round 3, SF coarse nodes: an SF headline that is only the coarse feed node is not a
+        // newer node; it is quoted only by SF's existing final fallback (October 15: the coarse node once an attempt
+        // has finished).
+        if (shownAt > baseline && (!isShunFeng(raw) || heldByDetailedTimeline(db, raw, displayed)
+                || !sfSigningAwaitsNode(db, raw, current, displayed))) return displayed;
+        StoredNode newer = newerThanHeadline(db, raw, baseline, hold.optString("headlineDetail"));
+        return newer == null ? null : displayed.withHeadline(newer.node.detail, newer.node.time)
+                .withHeadlineDisplay(newer.display);
+    }
+
+    /** Whether a stored timeline of {@code raw} other than SF's coarse feed holds {@code displayed}'s headline node. */
+    private boolean heldByDetailedTimeline(SQLiteDatabase db, ExpressItem raw, ExpressItem displayed) {
+        long shownAt = ExpressTimeline.parseTime(displayed.latestTime);
+        String detail = clean(displayed.latestDetail);
+        for (Map.Entry<String, ExpressQueryResult> entry : ownedStoredTimelines(db, raw).entrySet()) {
+            if ("feed".equals(entry.getKey())) continue;
+            for (ExpressTimeline.Track node : ExpressTimeline.parse(entry.getValue().tracksJson, "", "",
+                    entry.getValue().timelineProvider)) {
+                if (node.epochMillis == shownAt && detail.equals(clean(node.detail))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean signingHoldSpent(JSONObject hold) {
+        return hold.optInt("refreshes") >= 3 || hold.optInt("unsent") >= 3;
+    }
+
+    /**
+     * R2 c) and d) (4039 review (2026-12-08); its three forced refreshes with the current headline are the owner's
+     * 3-refresh fallback, owner 2026-12-08, 4039): the fallback of a held signing card still without its node, shared
+     * by every source and by SF's October 15 gate, so SF never waits longer than any other source. The card goes out
+     * with the current headline after three forced refreshes that dispatched a request, started after the hold was
+     * created and finished; after three due rounds that dispatched nothing, at most one per the row's ordinary
+     * alignment interval; once the three attempts of the row's current alignment set are spent; or at once when the
+     * alignment check cannot force the row again. The check walks only the list of the selected interface
+     * ({@link ExpressAccountSource#bindingSource}, as {@code ExpressStatusAlignment} passes it), so a row that list
+     * does not show has no probe there and is released: a row of the other interface without an automatic ownership
+     * record, an unbound, rebound or revoked binding, a row out of view, cancelled or without a structured status. So
+     * is a row with nothing this host can ask ({@code ExpressStatusAlignment.hasForcedSource}). An automatically owned
+     * row is listed, and walked, whichever interface is selected. Being aligned, signed-frozen or having its set
+     * completed by newer evidence without the node is not a reason: the waiting card itself makes the row due
+     * ({@link #signingAwaitsNode}). Lite has no manual sign-off.
+     */
+    private boolean signingFallbackReady(SQLiteDatabase db, ExpressItem current, String token) {
+        JSONObject hold = signingHold(db, current.rowId, token);
+        if (hold != null && signingHoldSpent(hold)) return true;
+        // 4039 review (2026-12-08), iOS review C: a kept, shown row whose binding is gone (unbound, rebound or revoked)
+        // cannot be force-refreshed.
+        if (bindingGone(db, current)) return true;
+        // The check walks only the selected interface's list ({@code ExpressStatusAlignment.check}).
+        StatusAlignmentProbe probe = statusAlignmentProbeReadOnly(db, current,
+                ExpressAccountSource.bindingSource(context));
+        if (probe == null || !me.pipi.deliveries.background.ExpressStatusAlignment.hasForcedSource(probe.row)) {
+            return true;
+        }
+        return statusAlignmentSpent(probe.row, alignmentTimes(probe));
+    }
+
+    /**
+     * 4039 review (2026-12-08), iOS review C: an automatic row whose account binding is no longer there — unbound, or
+     * rebound under another generation that dropped it. Lite keeps and shows such rows (their ownership is marked
+     * {@code binding_invalidated}); deleted rows are cancelled by their own outbox rule and never reach a release.
+     */
+    private boolean bindingGone(SQLiteDatabase db, ExpressItem row) {
+        if (row == null || row.manuallyAdded || clean(row.phone).isEmpty()) return false;
+        String bindingSource = ExpressSourcePolicy.bindingSourceForOwner(
+                row.stateOwner.isEmpty() ? row.source : row.stateOwner);
+        if (!"interface5".equals(bindingSource) && !"interface6".equals(bindingSource)) return false;
+        return bindingGeneration(db, row.phone, bindingSource).isEmpty();
+    }
+
+    /**
+     * Owner 2026-12-08 (4039, R2 hold and 3-refresh fallback): whether {@code row}'s pending signing notification still
+     * waits for its node — the hold's newer node, or SF's same-state node — with its refresh counts not yet spent. 4039
+     * review (2026-12-08), amendment: such a row is due for the forced alignment refresh even when its times agree or
+     * it is signed-frozen; nothing else about the freeze changes.
+     */
+    public synchronized boolean signingAwaitsNode(ExpressItem row) {
+        if (row == null || row.rowId <= 0L) return false;
+        SQLiteDatabase db = database();
+        String token = notificationToken(db, row.rowId);
+        if (token.isEmpty() || token.startsWith(NOTIFICATION_CANCEL_PREFIX)) return false;
+        JSONObject hold = signingHold(db, row.rowId, token);
+        // A card whose release is decided, or whose counts are spent, no longer waits.
+        if (hold != null && (signingHoldSpent(hold) || hold.optJSONObject("release") != null)) return false;
+        ExpressItem raw = findManualOwner(db, row.rowId);
+        if (raw == null) return false;
+        TimelineProjection projection = projectTimelineProjection(raw);
+        ExpressItem current = projection.item;
+        // 4039 review (2026-12-08), round 3, no hold: a card without a hold (no baseline, or pending from before this
+        // change) keeps HEAD's behaviour, which never forced a row for it.
+        if (current == null || hold == null) return false;
+        ExpressItem displayed = notificationPresentation(db, raw, projection);
+        StatusSemantic semantic = isCainiaoV5Automatic(raw) ? displayed.semantic : current.semantic;
+        if (semantic != StatusSemantic.COMPLETED) return false;
+        return !signingHeadlineMoved(db, raw, current, displayed, hold) && signedStoredNode(db, raw) == null
+                && signingNodeShown(db, raw, current, displayed, hold) == null
+                || sfSigningAwaitsNode(db, raw, current, displayed);
+    }
+
+    /** The list projection with its aligned headline: what a notification of {@code raw} shows. */
+    private ExpressItem notificationPresentation(SQLiteDatabase db, ExpressItem raw, TimelineProjection projection) {
+        VisibleProjectionSidecars sidecars = rowProjectionSidecars(db, raw);
+        return holdCainiaoAlignedBaseline(db, raw, alignHeadlineToStatus(
+                db, raw, projection.item, sidecars, projection.headline), sidecars);
     }
 
     private static void stageNotificationCancellation(SQLiteDatabase db, long rowId) {
@@ -7850,11 +9131,32 @@ public final class ExpressRepository {
         }
     }
 
-    /** SF notifications stay durable until their shared list headline has the same structured state. */
+    /**
+     * SF notifications stay durable until their shared list headline has the same structured state. 4039 review
+     * (2026-12-08), SF gap: without that node they follow the shared signing fallback ({@link #signingFallbackReady}),
+     * so SF never waits longer than other sources.
+     */
     private boolean notificationHeadlineReady(SQLiteDatabase db, ExpressItem raw,
-            ExpressItem current, ExpressItem displayed) {
+            ExpressItem current, ExpressItem displayed, String token) {
         if (!isShunFeng(current) || current.semantic != StatusSemantic.COMPLETED
                 || displayed.latestDetail.isEmpty()) return true;
+        JSONObject hold = signingHold(db, current.rowId, token);
+        // 4039 review (2026-12-08), round 3 (no hold, no new behaviour): a card without a hold keeps HEAD's SF gate.
+        if (hold == null) return headSfHeadlineReady(db, raw, current, displayed);
+        // A release already decided for this event is posted as decided ({@link #signingNotification}).
+        if (storedSigningRelease(hold, token, displayed, current.semantic) != null) return true;
+        if (me.pipi.deliveries.background.ExpressStatusAlignment.notificationAlignmentInProgress(current.rowId)) {
+            return false;
+        }
+        return !sfSigningAwaitsNode(db, raw, current, displayed) || signingFallbackReady(db, current, token);
+    }
+
+    /**
+     * HEAD's SF gate for a card without a signing hold: ready once the headline has a detailed same-state node, or the
+     * coarse feed one after an alignment attempt of the current set has finished (October 15). Finished is the list's
+     * own test ({@link #alignmentAttemptFinished}), which without the R1 marker is HEAD's.
+     */
+    private boolean headSfHeadlineReady(SQLiteDatabase db, ExpressItem raw, ExpressItem current, ExpressItem displayed) {
         if (me.pipi.deliveries.background.ExpressStatusAlignment.notificationAlignmentInProgress(current.rowId)) {
             return false;
         }
@@ -7876,7 +9178,38 @@ public final class ExpressRepository {
         }
         if (!coarseMatch) return false;
         StatusAlignmentProbe probe = statusAlignmentProbe(current);
-        return probe != null && alignmentAttemptFinished(current.rowId, alignmentTimes(probe));
+        // 4039 review (2026-12-08), round 4: the same finished test as the list's coarse headline.
+        return probe != null && alignmentAttemptFinished(db, current.rowId, probe);
+    }
+
+    /**
+     * Whether an SF signing's headline still lacks its same-state node: a detailed one, or the coarse feed one after an
+     * alignment attempt of the current set has finished (October 15).
+     */
+    private boolean sfSigningAwaitsNode(SQLiteDatabase db, ExpressItem raw,
+            ExpressItem current, ExpressItem displayed) {
+        if (!isShunFeng(current) || current.semantic != StatusSemantic.COMPLETED
+                || displayed.latestDetail.isEmpty()) return false;
+        VisibleProjectionSidecars sidecars = rowProjectionSidecars(db, raw);
+        long statusAt = alignmentStatusAt(displayed, statusDonors(db, raw, displayed, sidecars));
+        long headlineAt = ExpressTimeline.parseTime(displayed.latestTime);
+        boolean coarseMatch = false;
+        for (Map.Entry<String, ExpressQueryResult> packet : alignmentPackages(db, raw, sidecars).entrySet()) {
+            for (ExpressTimeline.Track node : ExpressTimeline.parse(packet.getValue().tracksJson,
+                    "", "", packet.getValue().timelineProvider)) {
+                if (node.epochMillis != headlineAt || !node.detail.equals(displayed.latestDetail)) continue;
+                boolean matches = node.semantic == displayed.semantic
+                        || node.semantic == StatusSemantic.UNKNOWN && statusAt > 0L
+                        && Math.abs(node.epochMillis - statusAt) <= STATUS_ALIGNMENT_MILLIS;
+                if (!matches) continue;
+                if (!packet.getKey().equals("feed")) return false;
+                coarseMatch = true;
+            }
+        }
+        if (!coarseMatch) return true;
+        StatusAlignmentProbe probe = statusAlignmentProbe(current);
+        // 4039 review (2026-12-08), round 4: the same finished test as the list's coarse headline.
+        return probe == null || !alignmentAttemptFinished(db, current.rowId, probe);
     }
 
     public long invalidationVersion() {
@@ -9940,6 +11273,8 @@ public final class ExpressRepository {
                         ExpressSourcePolicy.bindingSourceForOwner(lockedOwner))) return false;
                 OrderProjection existing = orderProjection(
                         db, locked.waybill, selectedBindingSource);
+                // 4039 review (2026-12-08), identity change: who owned the projected waybill before this write.
+                AutomaticOwnershipState displayOwnerBefore = automaticOwnershipState(db, normalizedDisplay);
                 boolean sameWaybill = normalizedDisplay.equals(
                         ExpressSourcePolicy.normalizeWaybill(existing.waybill));
                 CarrierRegistry.Carrier existingCarrier = sameWaybill
@@ -10019,6 +11354,9 @@ public final class ExpressRepository {
                         if (ownership == null || ownership.ownerProvider.isEmpty()
                                 || ownership.ownerRowId <= 0L
                                 || findRaw(db, ownership.ownerRowId) == null) {
+                            // 4039 review (2026-12-08), identity change: the vacated owner row, if it is still there.
+                            ExpressItem vacated = ownership == null || ownership.ownerRowId <= 0L
+                                    ? null : findRaw(db, ownership.ownerRowId);
                             putAutomaticOwnership(
                                     db, normalizedDisplay, ExpressSourcePolicy.SOURCE_INTERFACE5,
                                     locked.phone, generation, locked.rowId,
@@ -10029,11 +11367,33 @@ public final class ExpressRepository {
                                             && projectedPackage.semantic
                                             == StatusSemantic.COMPLETED,
                                     normalizedSource);
+                            // 4039 review (2026-12-08), identity change (round 11, M7): kept. For another vacated row
+                            // the listed-holds sweep below makes the same call; when the order row itself is the
+                            // vacated owner (its ownership was vacated and it now takes the waybill back: a rebind),
+                            // the sweep does not run (the owner before was this row) and skips the owner, so only this
+                            // call releases the row's own open hold.
+                            releaseSigningHoldOnIdentityChange(db, vacated, locked.rowId);
                         }
                     }
                 }
+                // 4039 review (2026-12-08), identity change: the projected waybill already has another owner row, so
+                // the order row is attached to it from now on (the rekey above dropped the order's own claim).
+                AutomaticOwnershipState projectedOwner = automaticOwnershipState(db, normalizedDisplay);
+                if (projectedOwner != null && projectedOwner.ownerRowId > 0L
+                        && projectedOwner.ownerRowId != locked.rowId) {
+                    releaseSigningHoldOnIdentityChange(db, locked, projectedOwner.ownerRowId);
+                }
+                // 4039 review (2026-12-08), identity change: the rekey or T2 above made the order row the owner of the
+                // projected waybill, so the other rows listed under it are attached to the order row from now on.
+                if (projectedOwner != null && projectedOwner.ownerRowId == locked.rowId
+                        && (displayOwnerBefore == null || displayOwnerBefore.ownerRowId != locked.rowId)) {
+                    releaseListedSigningHolds(db, normalizedDisplay, locked.rowId);
+                }
                 current = find(expectedOwner.rowId);
                 if (publish) current = stageNotification(db, previous, current);
+                // R1 on every write path (4039 review (2026-12-08), round 3): the raw status and clock, whether or not
+                // it notifies.
+                else stageStatusClockOnly(db, previous, expectedOwner.rowId, null);
                 if (cancellation == null) db.setTransactionSuccessful();
                 else if (!cancellation.commitIfActive(db::setTransactionSuccessful)) return false;
                 saved = true;

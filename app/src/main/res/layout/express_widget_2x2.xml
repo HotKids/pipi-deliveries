@@ -70,8 +70,8 @@
                     android:orientation="vertical"
                     android:paddingBottom="5dp">
 
-                    <!-- Owner 2026-11-21 ("Lite 也加寄标签"): an outgoing parcel's small gray 寄 tag
-                         follows the status word, as on Pipi's 2×2. -->
+                    <!-- Owner 2026-11-21 ("Lite 也加寄标签"): an outgoing parcel's small 寄 tag follows
+                         the status word, as on Pipi's 2×2, in the status's colours (owner 2026-12-08). -->
                     <LinearLayout
                         android:id="@+id/widget_compact_status_line"
                         android:layout_width="wrap_content"
@@ -98,7 +98,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="@dimen/express_widget_sender_tag_gap"
-                            android:background="@drawable/widget_express_sender_tag_bg"
+                            android:background="@drawable/widget_express_status_neutral_bg"
                             android:contentDescription="@string/express_sender_description"
                             android:fontFamily="sans-serif-medium"
                             android:includeFontPadding="false"
@@ -106,7 +106,6 @@
                             android:paddingHorizontal="@dimen/express_widget_sender_tag_padding_horizontal"
                             android:paddingVertical="@dimen/express_widget_sender_tag_padding_vertical"
                             android:text="@string/express_sender"
-                            android:textColor="@color/widget_sender_tag_text"
                             android:textSize="11sp"
                             android:visibility="gone" />
                     </LinearLayout>

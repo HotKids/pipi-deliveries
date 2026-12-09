@@ -127,14 +127,21 @@ export function pickupDateSections(
 }
 
 /**
- * A meal's text beside the brand mark in the compact Dynamic Island. It mirrors
- * Pipi's status-bar capsule (`PickupNotificationRenderer.capsule` in the Android
- * app): the trimmed text code, only its leading number for Starbucks, and for a
- * Chayan Yuese card without a text code the product name when it has fewer than
- * five characters, otherwise the brand. A card without a text code, such as a
- * QR-only Luckin card, shows 待取餐 (owner, 2026-11-21: "pipi 也显示待取餐").
- * Like Pipi it does not pre-truncate the phrase; the system owns the width. The
- * card, expanded island and copy keep the full code.
+ * A meal's text beside the brand mark in the compact Dynamic Island: the trimmed
+ * text code, and for a Chayan Yuese card without a text code the product name
+ * when it has fewer than five characters, otherwise the brand. A card without a
+ * text code, such as a QR-only Luckin card, shows 待取餐 (owner, 2026-11-21:
+ * "pipi 也显示待取餐"). It does not pre-truncate the phrase; the system owns the
+ * width. The card, expanded island and copy keep the full code.
+ *
+ * Starbucks: the owner first asked for the island to show only the leading
+ * number like Pipi's capsule (2026-11-21: "ios 这个星巴克没对齐 pipi 应该跟 pipi
+ * 胶囊一样在灵动岛只显示数字"). From 2026-12-08 the iOS Dynamic Island shows the
+ * full Starbucks code instead (owner: "星巴克补一条 ios 灵动岛完整显示取餐码"),
+ * so `12.示例短语` stays `12.示例短语`. Pipi's status-bar capsule
+ * (`PickupNotificationRenderer.capsule`) keeps its own rule (R47, 2026-12-08):
+ * the full code when it has at most four Han characters, otherwise the leading
+ * number.
  */
 export function mealCompactCode(
   { brandId, code, productName }: Readonly<{ brandId?: string; code?: string; productName?: string }>,
@@ -144,16 +151,16 @@ export function mealCompactCode(
     const product = (productName ?? "").trim();
     return product && Array.from(product).length < 5 ? product : "茶颜悦色";
   }
-  if (!value) return "待取餐";
-  if (brandId !== "xingbake") return value;
-  return value.match(/^\p{Nd}+/u)?.[0] ?? value;
+  return value || "待取餐";
 }
 
 /**
  * Text beside the brand mark in the compact Dynamic Island, the counterpart of
  * Pipi's status-bar capsule. A meal uses its saved capsule text; an activity
  * published before that field existed, or with it empty, applies the same rule
- * to its code.
+ * to its code. A Starbucks meal with a code ignores the saved text: activities
+ * published before 2026-12-08 saved only the leading number, and their next
+ * render shows the full code.
  * Parcel pickup and handoff codes use their full text in the Dynamic Island.
  */
 export function parcelActivityCompactText(
@@ -162,7 +169,7 @@ export function parcelActivityCompactText(
   if (data.kind === "meal") {
     const trimmedCode = data.code.trim();
     const code = trimmedCode === "待核销" ? "" : trimmedCode;
-    const savedCompact = data.mealCompactCode?.trim();
+    const savedCompact = data.mealBrandId === "xingbake" && code ? "" : data.mealCompactCode?.trim();
     const rawCompact = savedCompact || mealCompactCode({ brandId: data.mealBrandId, code, productName: data.title });
     return code ? rawCompact : formatCjkSpacing(rawCompact);
   }

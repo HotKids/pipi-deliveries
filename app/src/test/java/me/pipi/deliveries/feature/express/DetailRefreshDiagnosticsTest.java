@@ -519,7 +519,9 @@ public final class DetailRefreshDiagnosticsTest {
                 ClassParameter.from(ExpressItem.class, owner),
                 ClassParameter.from(ExpressQueryCancellation.class, new ExpressQueryCancellation(budgetMillis)),
                 ClassParameter.from(boolean.class, true),
-                ClassParameter.from(boolean.class, explicitPull));
+                ClassParameter.from(boolean.class, explicitPull),
+                ClassParameter.from(java.util.concurrent.atomic.AtomicBoolean.class,
+                        new java.util.concurrent.atomic.AtomicBoolean()));
     }
 
     /** One pull through the page's own background refresh, run on this thread. */

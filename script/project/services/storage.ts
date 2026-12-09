@@ -34,7 +34,7 @@ import { nextParcelHandoffDeadline, parcelHandoffDeadline } from "./parcel-hando
 import { activePickupCards, applyRecognizedPickup, matchesWaybillLessCainiaoDuplicate, nextPickupArtwork, normalizedPickupLocations, parcelActivityContent, parcelCardKey, type ParcelActivityContent } from "./parcel-pickup";
 import { attachCloudPickup, linkedHandoffIdentity, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
 import { isSmsPickup, matchesSmsPickup, rememberSmsLocation, trackedSmsPickup } from "./sms-pickup-identity";
-import type { PickupArtworkChoice } from "../models";
+import type { PickupArtworkChoice, RawListStatusReading } from "../models";
 import { acceptsPddParcelSource, adoptCloudPddParcelSource, applyCloudPddParcels, cloudPddParcelAppURL, deliveryEstimateApplies, displayedPlatformFields, eligiblePickup, enrichPlatformParcel, keepPlatformFields, matchPlatformParcel, samePlatformTarget, type CloudParcelPddLink, type CloudPddParcel } from "./platform-parcel-merge";
 import { cainiaoStationParcelKey, cainiaoStationWaybillKey, type CainiaoStationArrival,
   type CainiaoStationSnapshot, type PlatformParcel } from "./platform-parcel-data";
@@ -55,6 +55,7 @@ import {
   pruneShipments,
   signedRetentionAtMs,
   sortShipments,
+  parseProviderTime,
   splitJingDongH5Nodes,
   terminalEvidenceAtMs,
   timedTracks,
@@ -62,6 +63,7 @@ import {
   jingDongAnchorEvidence,
   jingDongSignedAnchorAtMs,
   withoutJingDongOrderCompletion,
+  shipmentPresentationStatus,
 } from "./status";
 import {
   mergeAutomaticSourceTimeline,
@@ -76,7 +78,11 @@ import {
   isHistoricalAccountDuplicate,
   isVerifiedKuaidi100Timeline,
   normalizeAutomaticOwnership,
+  rawListCaptureCompletionAt,
+  rawListStatus,
   selectShipmentTimeline,
+  staleStatusClockFor,
+  type RawListStatus,
   unprojectedAccountOrder,
   withDetailSelection,
 } from "./shipment-policy";
@@ -95,6 +101,8 @@ import {
 import { recordNotificationDecisions, recordRowPresentationChanges, type NotificationDecision } from "./row-diagnostics";
 import {
   attachedShipmentIds,
+  newlyAttachedOwners,
+  shownOccupantOf,
   splitMergedOrderRows,
   withWaybillOwnership,
   type MergedOrderSplitPlan,
@@ -129,7 +137,7 @@ import { notificationEnabled } from "./notification-preferences";
 import { preserveSettledShipment } from "./shipment-policy";
 import { newerWaybillReuseGeneration, shipmentReuseAnchorAtMs } from "./waybill-reuse";
 import { ShipmentLifecycleChangedError, shipmentLifecycleKey } from "./shipment-lifecycle";
-import { pruneRowLedgerForState } from "./row-ledger";
+import { carrySigningHold, clearSigningPostedUnlessSigned, pruneRowLedgerForState, signingPostedFor } from "./row-ledger";
 import { cainiaoImageCacheKey, productImageCacheFiles, pruneProductImages } from "./product-image-cache";
 
 const STATE_KEY = "pipi_deliveries_state_v1";
@@ -2773,6 +2781,12 @@ export type RefreshNotificationContext = Readonly<{
    * none there the row keeps its own. Either way only a change of the presented status notifies.
    */
   orderMerges?: ReadonlyMap<string, readonly string[]>;
+  /**
+   * 4039 review (2026-12-08): absorbed row id → the row that took it over in this round (the account
+   * list absorbing a manual or historical duplicate, a JD order projection absorbing a manual row). A held signing of
+   * the absorbed row moves to that row and is released there (withAbsorbedSigningsReleased).
+   */
+  absorbedRows?: ReadonlyMap<string, string>;
 }>;
 
 type StateSaveOptions = {
@@ -2781,6 +2795,8 @@ type StateSaveOptions = {
   acknowledgedId?: string;
   acknowledgedIds?: ReadonlySet<string>;
   deferredId?: string;
+  /** 4039: the released signing that replaces the pending event of the same id, in place. */
+  releasedEvent?: ShipmentNotificationEvent;
   enhancementUnsubscribe?: PendingEnhancementUnsubscribe;
   acknowledgedEnhancementUnsubscribeId?: string;
   forceSidecarPrune?: boolean;
@@ -3206,9 +3222,14 @@ export function deleteIndependentParcelCode(id: string, now = Date.now()): AppSt
   });
 }
 
+/**
+ * Completes the hidden duplicates of a pickup at `completedAtMs`. A duplicate captured after that time is a later
+ * parcel with the same code (for example a Cainiao "taken" event dated before this capture), so it stays active,
+ * like the main record, which is only completed when it was captured by then.
+ */
 function completePickupDuplicateGroup(
   records: readonly PickupCodeRecord[],
-  now: number,
+  completedAtMs: number,
   source: Readonly<{
     excludeId?: string;
     waybill?: string;
@@ -3229,6 +3250,7 @@ function completePickupDuplicateGroup(
   let changed = false;
   const next = records.map((item) => {
     if (item.id === source.excludeId || item.kind !== "pickup" || item.completedAtMs) return item;
+    if (item.capturedAtMs > completedAtMs) return item;
     const itemCodeKey = platformPickupCodeKey(item.code) || cleanString(item.code);
     if (itemCodeKey !== codeKey) return item;
     const itemWaybill = normalizeWaybill(item.waybill || "");
@@ -3239,7 +3261,7 @@ function completePickupDuplicateGroup(
       matchesWaybillLessCainiaoDuplicate(sourceLocations, true, item);
     if (!sameWaybillCode && !sameCainiaoWaybillLess) return item;
     changed = true;
-    return { ...item, completedAtMs: now };
+    return { ...item, completedAtMs };
   });
   return { records: next, changed };
 }
@@ -3707,6 +3729,383 @@ export function savePlatformParcelData(input: {
   });
 }
 
+/**
+ * 4039 review (2026-12-08): R1 detects the raw change, from every raw status input. The fingerprint of the stored row
+ * the raw (unheld) list status and its clock are read from. That is every field but the ones no status reading uses:
+ * the note, the pickup code, the update clock, the marker itself and the stored reading. So every package (status,
+ * clock, nodes), the stored list package, the identity, the attached carrier's status (attachedCarrierStatus), the
+ * sticky detail selection (detailSelection), the account record and status presentation, the sign-off latch and the
+ * fallback and reuse markers all count, and so does any input a later rule adds. A capture clock counts only as the
+ * one comparison the reading makes with it. Two rows with the same fingerprint read the same raw status, whatever a
+ * presentation hold (the Cainiao aligned baseline, a JD review) shows, unless a clock on the row is later than now
+ * (`clock`); a row whose fingerprint changed is read again (staleStatusClockFor), even when its shown status did not
+ * change. Keys are sorted: a stored row comes back with sorted keys and a rebuilt one may not, and an unchanged row
+ * must not be read again.
+ */
+function rawStatusFingerprint(shipment: Shipment, clock: ClockCheck): string {
+  const { note: _note, pickup: _pickup, updatedAtMs: _updated, staleStatusClock: _marker, rawListStatus: _reading,
+    ...inputs } = shipment;
+  const completedAt = rawListCaptureCompletionAt(shipment);
+  return JSON.stringify(inputs, (key, value: unknown) => {
+    if (typeof value === "number") {
+      if (value > clock.now && (key === "timeMs" || key.endsWith("AtMs"))) clock.after = true;
+      // 4039 review (2026-12-08), saveState cost: a capture clock counts only as whether it is at or after the feed's completion, the
+      // one comparison the list reading makes with it (rawListCaptureCompletionAt). A list round that refetches every
+      // row moves every capture clock; the rows whose status inputs did not change then keep their stored reading.
+      if (key === "successAtMs") return completedAt > 0 && value >= completedAt;
+    } else if (typeof value === "string") {
+      // Provider times sort as text; only a candidate is parsed, and one that cannot be read counts as later.
+      if (value > clock.nowText && (key === "timeText" || key === "latestTimeText") &&
+          !((parseProviderTime(value) ?? Number.POSITIVE_INFINITY) <= clock.now)) clock.after = true;
+    } else if (value && typeof value === "object" && !Array.isArray(value)) {
+      return Object.fromEntries(Object.keys(value).sort().map((name) => [name, (value as Record<string, unknown>)[name]]));
+    }
+    return value;
+  });
+}
+
+/**
+ * 4039 review (2026-12-08): whether a clock on a row is later than `now`. The selection a list reading
+ * comes from compares clocks with the current time (a status, node or completion from the future is set aside until it
+ * is due), so the same raw inputs can read differently later. A row with such a clock is read each time: its reading is
+ * neither stored nor reused. `after` is set while the row's fingerprint is taken (rawStatusFingerprint).
+ */
+type ClockCheck = { readonly now: number; readonly nowText: string; after: boolean };
+
+function clockCheck(now: number): ClockCheck {
+  // parseProviderTime reads provider times as China time (UTC+8).
+  return { now, nowText: new Date(now + 8 * 3_600_000).toISOString().slice(0, 19).replace("T", " "), after: false };
+}
+
+/**
+ * The row's state as persisted just before this write, the one R1 and a held signing's B and B0 are read from (4039
+ * review (2026-12-08): the same previous row for both). In a merge round it is the absorbed waybill row while that row
+ * is still stored (B never comes from the older row the merge replaced, e.g. the order row it was absorbed into); once
+ * an earlier checkpoint stored the merge, the row's own.
+ */
+function persistedPreviousRow(
+  shipment: Shipment,
+  previousById: ReadonlyMap<string, Shipment>,
+  orderMerges: ReadonlyMap<string, readonly string[]> | undefined,
+): Shipment | undefined {
+  const absorbedId = orderMerges?.get(shipment.identity.id)?.find((id) => previousById.has(id));
+  return (absorbedId && previousById.get(absorbedId)) || previousById.get(shipment.identity.id);
+}
+
+/** A 53-bit hash of a row's raw status inputs (cyrb53), for its stored list reading (4039 review (2026-12-08)). */
+function rawInputsHash(fingerprint: string): string {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let index = 0; index < fingerprint.length; index++) {
+    const code = fingerprint.charCodeAt(index);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+/** The row's stored list reading, when it was taken from exactly these raw inputs and is well formed. */
+function storedListReading(shipment: Shipment | undefined, inputs: string): RawListStatus | null | undefined {
+  const reading = shipment?.rawListStatus;
+  if (!reading || typeof reading !== "object" || reading.inputs !== inputs) return undefined;
+  if (reading.semantic === undefined) return null;
+  return typeof reading.semantic === "string" && Number.isFinite(reading.statusAtMs)
+    ? { semantic: reading.semantic, statusAtMs: reading.statusAtMs as number } : undefined;
+}
+
+function listReadingRecord(inputs: string, reading: RawListStatus | null): RawListStatusReading {
+  return reading ? { inputs, semantic: reading.semantic, statusAtMs: reading.statusAtMs } : { inputs };
+}
+
+/**
+ * 4039 R1 (owner 2026-12-08, `四端一起改`): every save sets, keeps or drops each row's unchanged-clock marker against the
+ * stored row of the same parcel (persistedPreviousRow; a reused number starts without one), on every write path (all
+ * commit here). The check reads the raw list status before and after the write (staleStatusClockFor), not the shown
+ * one: only rows whose raw status inputs changed (rawStatusFingerprint), or that carry a marker, are read again.
+ * 4039 review (2026-12-08), saveState cost: the reading is stored with the saved row (Shipment.rawListStatus, keyed by a hash of
+ * the inputs it was read from). The previous side comes from the stored row's reading while that row still has those
+ * inputs, so a changed row is selected once per save, not twice. A row saved before this, or whose stored inputs differ
+ * from its reading's, is selected as before. An unchanged row keeps the stored reading without being read.
+ */
+function withStaleStatusClocks(
+  shipments: readonly Shipment[],
+  previousById: ReadonlyMap<string, Shipment>,
+  reusedNumberRows: ReadonlySet<string>,
+  orderMerges: ReadonlyMap<string, readonly string[]> | undefined,
+): Shipment[] {
+  // The time the selection reads clocks against (it reads Date.now()).
+  const now = Date.now();
+  return shipments.map((shipment) => {
+    const persisted = reusedNumberRows.has(shipment.identity.id) ? undefined
+      : persistedPreviousRow(shipment, previousById, orderMerges);
+    const clock = clockCheck(now), persistedClock = clockCheck(now);
+    const fingerprint = rawStatusFingerprint(shipment, clock);
+    const persistedFingerprint = persisted && rawStatusFingerprint(persisted, persistedClock);
+    const inputs = rawInputsHash(fingerprint);
+    const unchanged = persistedFingerprint === fingerprint;
+    // This row's reading: the one stored with these very inputs (on this row or the stored one), else read when needed.
+    // None while a clock on the row is later than now (clockCheck).
+    let reading = clock.after ? undefined : storedListReading(shipment, inputs);
+    if (reading === undefined && unchanged && !clock.after) reading = storedListReading(persisted, inputs);
+    const readNow = (): RawListStatus | null => reading === undefined ? (reading = rawListStatus(shipment)) : reading;
+    // A row left unread keeps whatever it carried: a reading is only ever used once its inputs hash is checked.
+    const keep = (row: Shipment): Shipment => {
+      if (reading === undefined || clock.after) return row;
+      const record = listReadingRecord(inputs, reading);
+      const stored = row.rawListStatus;
+      return stored && stored.inputs === record.inputs && stored.semantic === record.semantic &&
+        stored.statusAtMs === record.statusAtMs ? row : { ...row, rawListStatus: record };
+    };
+    if (!shipment.staleStatusClock && !persisted?.staleStatusClock && (!persisted || unchanged)) return keep(shipment);
+    const marker = staleStatusClockFor(persisted, shipment, {
+      now: readNow(),
+      before: () => {
+        const stored = persisted && persistedFingerprint !== undefined && !persistedClock.after
+          ? storedListReading(persisted, unchanged ? inputs : rawInputsHash(persistedFingerprint)) : undefined;
+        return stored !== undefined ? stored : rawListStatus(persisted!);
+      },
+    });
+    if (marker === shipment.staleStatusClock) return keep(shipment);
+    if (marker) return keep({ ...shipment, staleStatusClock: marker });
+    const { staleStatusClock: _dropped, ...rest } = shipment;
+    return keep(rest);
+  });
+}
+
+/** A held signing's own fields (4039): its baselines B and B0 and when its hold was created. */
+function signingHoldFields(event: ShipmentNotificationEvent): Partial<ShipmentNotificationEvent> {
+  return {
+    signingHeadlineAtMs: event.signingHeadlineAtMs,
+    ...(event.signingHeadlineText ? { signingHeadlineText: event.signingHeadlineText } : {}),
+    ...(typeof event.signingShownAtMs === "number" ? { signingShownAtMs: event.signingShownAtMs } : {}),
+    ...(event.signingShownText ? { signingShownText: event.signingShownText } : {}),
+    ...(event.signingHeldAtMs ? { signingHeldAtMs: event.signingHeldAtMs } : {}),
+  };
+}
+
+/**
+ * 4039 count-after-hold (4039 review (2026-12-08)): a queued signing that waits for a newer node records when this save
+ * created its hold; an obligation that already has the time keeps it.
+ */
+function withSigningHoldTime(event: ShipmentNotificationEvent, now: number): ShipmentNotificationEvent {
+  return Number(event.signingHeadlineAtMs) > 0 && !(Number(event.signingHeldAtMs) > 0)
+    ? { ...event, signingHeldAtMs: now } : event;
+}
+
+/** A queued signing that still waits under its 4039 hold (not released, not waiting for its carrier). */
+function heldSigningEvent(event: ShipmentNotificationEvent): boolean {
+  return event.semantic === "COMPLETED" && Number(event.signingHeadlineAtMs) > 0 && !event.signingReleased &&
+    !event.awaitingCarrier;
+}
+
+/**
+ * 4039 review (2026-12-08): exactly one held signing per row. When a newer one is queued for the same
+ * row (the row signed, went back and signed again before any drain retired the first), the older one is retired here
+ * and logged (`retire`), never posted. Two held cards would each be counted alone and reset each other's per-episode
+ * counter, so neither would reach its fallback, and both could be posted later. The newer one is the one whose hold
+ * was created last (signingHeldAtMs), or the later one in the outbox; its episode starts its own counters. Released
+ * cards are not holds and go out as stored.
+ */
+function withOneHeldSigningPerRow(
+  events: readonly ShipmentNotificationEvent[],
+  retire: (event: ShipmentNotificationEvent) => void,
+): ShipmentNotificationEvent[] {
+  const newest = new Map<string, ShipmentNotificationEvent>();
+  for (const event of events) {
+    if (!heldSigningEvent(event)) continue;
+    const kept = newest.get(event.shipmentId);
+    if (!kept || (Number(event.signingHeldAtMs) || 0) >= (Number(kept.signingHeldAtMs) || 0)) {
+      newest.set(event.shipmentId, event);
+    }
+  }
+  if (newest.size === events.filter(heldSigningEvent).length) return [...events];
+  return events.filter((event) => {
+    if (!heldSigningEvent(event) || newest.get(event.shipmentId) === event) return true;
+    retire(event);
+    return false;
+  });
+}
+
+/** A signing card a takeover moves (4039): one still held, or a release decided but not posted yet. */
+function movableSigning(event: ShipmentNotificationEvent): boolean {
+  return event.semantic === "COMPLETED" && (event.signingReleased === true || heldSigningEvent(event));
+}
+
+/**
+ * 4039 review (2026-12-08), N1: each manual row this write hides behind an automatic row that now shows its number
+ * (stored and listed before, when no automatic row showed the number; visibleShipments) → that row, when both stand
+ * for the same parcel generation. Manual rows take no part in occupancy (T1–T7): a path that gives an order its number
+ * without absorbing the manual row, such as the enhanced detail metadata (applyEnhancementMetadata), hides it so.
+ */
+function newlyHiddenManualOwners(previousShipments: readonly Shipment[],
+  shipments: readonly Shipment[]): Map<string, string> {
+  const owners = new Map<string, string>();
+  const shownBy = (rows: readonly Shipment[]) => {
+    const attached = attachedShipmentIds(rows);
+    const shown = new Map<string, Shipment>();
+    for (const row of rows) {
+      if (row.identity.manuallyAdded || unprojectedAccountOrder(row) || internationalShipment(row) ||
+          attached.has(row.identity.id)) continue;
+      const bill = normalizeWaybill(displayWaybill(row));
+      if (bill && !shown.has(bill)) shown.set(bill, row);
+    }
+    return shown;
+  };
+  const shown = shownBy(shipments);
+  if (!shown.size) return owners;
+  const shownBefore = shownBy(previousShipments);
+  const listedBefore = new Set(previousShipments.filter((row) => row.identity.manuallyAdded &&
+    !shownBefore.has(normalizeWaybill(displayWaybill(row)))).map((row) => row.identity.id));
+  for (const row of shipments) {
+    if (!row.identity.manuallyAdded || !listedBefore.has(row.identity.id)) continue;
+    const owner = shown.get(normalizeWaybill(displayWaybill(row)));
+    if (!owner || newerWaybillReuseGeneration(row, owner) || newerWaybillReuseGeneration(owner, row)) continue;
+    owners.set(row.identity.id, owner.identity.id);
+  }
+  return owners;
+}
+
+/**
+ * The rows this commit takes over (4039 review (2026-12-08)): the absorbed rows its context names, the rows it attaches
+ * behind another row shown for their number (newlyAttachedOwners), and the manual rows it hides behind an automatic row
+ * that now shows their number (newlyHiddenManualOwners, 2026-12-08), read only while a signing card can move.
+ */
+function signingTakeovers(
+  events: readonly ShipmentNotificationEvent[],
+  previousShipments: readonly Shipment[],
+  shipments: readonly Shipment[],
+  absorbedRows: ReadonlyMap<string, string> | undefined,
+): ReadonlyMap<string, string> | undefined {
+  const movable = events.filter(movableSigning);
+  if (!movable.length) return absorbedRows;
+  const attached = newlyAttachedOwners(previousShipments, shipments);
+  const manualIds = new Set(shipments.filter((row) => row.identity.manuallyAdded).map((row) => row.identity.id));
+  const hidden = movable.some((event) => manualIds.has(event.shipmentId))
+    ? newlyHiddenManualOwners(previousShipments, shipments) : undefined;
+  if (!attached.size && !hidden?.size) return absorbedRows;
+  return new Map([...(hidden || []), ...attached, ...(absorbedRows || [])]);
+}
+
+/** Why a takeover retires a signing card instead of moving it (4039 review (2026-12-08), N2 and C1). */
+type TakeoverRetireReason = "retired_not_shown" | "retired_not_signed" | "retired_signing_posted";
+
+/**
+ * 4039 review (2026-12-08), identity change: when a row's identity or ownership changes, its open hold or its release
+ * decided but not posted yet moves to the row that now shows the parcel; it is never silently deleted (owner 2026-12-09,
+ * 「按建议」: a held card keeps waiting there under its own rule and fallback, on every carrier). `takenOver` names each row whose parcel another row shows
+ * from this commit on (taken-over id → that row, signingTakeovers): a row the commit absorbed
+ * (RefreshNotificationContext.absorbedRows: the account list taking over a manual or historical duplicate, a JD order
+ * projection taking over a manual row), one it attached behind the row shown for its number (an order projected onto
+ * a number another row already shows, newlyAttachedOwners), or a manual row it hid behind an automatic row that now
+ * shows its number (newlyHiddenManualOwners).
+ * - When that row is shown and signed, an open hold moves there unreleased (same id and batch), so it keeps waiting
+ *   under its own rule and fallback, on every carrier (owner 2026-12-09, 「按建议」); a decided release moves there as
+ *   decided. When that row's carrier is not matched yet (T23), the
+ *   moved card waits for it there (awaitingCarrier), and T23 posts it once the carrier is matched, rebuilt from that
+ *   row as it is then (2026-12-08: left on the taken-over row, it was dropped with that row).
+ * - 2026-12-08 (N2, the iOS review's rule for a held card whose row is not signed): when that row is not shown (gone,
+ *   hidden, attached) or not signed, the card is retired explicitly with one log line, never posted with its queued
+ *   text. That row's own signing card goes out under the normal rules when it signs.
+ * - 2026-12-08 (C1): when that row already posted its signing card and has stayed signed since (row ledger,
+ *   signingPostedFor), the moved card is retired with one log line, not posted again.
+ * - 2026-12-08: when the row that took the parcel over is itself attached, the card goes on to the row shown for its
+ *   number (shownOccupantOf), and the checks above read that row.
+ * - 2026-12-08: when that row is signed and still holds its own signing card, the moved card merges into that hold:
+ *   one card, posted under that row's own rule and its fallback.
+ * Exactly one card: when the row already has a signing queued that is not held (released, queued without a hold, or
+ * waiting for its carrier), that one is the card and the moved one is retired; a held signing of the row gives way to
+ * the released one. The move follows the commit that took the row over only, never a waybill: a reused waybill is a
+ * different parcel. `retire` logs each card it retires, against the row named when the taken-over row is gone.
+ */
+function withAbsorbedSigningsReleased(
+  events: readonly ShipmentNotificationEvent[],
+  shipments: readonly Shipment[],
+  previousShipments: readonly Shipment[],
+  takenOver: ReadonlyMap<string, string> | undefined,
+  now: number,
+  retire: (event: ShipmentNotificationEvent, reason?: TakeoverRetireReason, row?: Shipment) => void,
+  carried?: (fromRowId: string, event: ShipmentNotificationEvent) => void,
+): ShipmentNotificationEvent[] {
+  if (!takenOver?.size || !events.some((event) => movableSigning(event) && takenOver.has(event.shipmentId))) {
+    return [...events];
+  }
+  const byId = new Map(shipments.map((shipment) => [shipment.identity.id, shipment]));
+  const previousById = new Map(previousShipments.map((shipment) => [shipment.identity.id, shipment]));
+  const attached = attachedShipmentIds(shipments);
+  const moved = new Map<ShipmentNotificationEvent, ShipmentNotificationEvent>();
+  const retired = new Map<ShipmentNotificationEvent, { reason: TakeoverRetireReason; row?: Shipment }>();
+  for (const event of events) {
+    const survivorId = movableSigning(event) ? takenOver.get(event.shipmentId) : undefined;
+    if (survivorId === undefined) continue;
+    const takenBy = byId.get(survivorId);
+    const held = byId.get(event.shipmentId) ?? previousById.get(event.shipmentId);
+    // 4039 review (2026-12-08): an absorbing row that is itself attached hands the card on to the row shown for its
+    // number, so the checks below read that row.
+    const survivor = takenBy && attached.has(takenBy.identity.id) ? shownOccupantOf(shipments, takenBy) : takenBy;
+    if (!survivor || isHiddenSignedShipment(survivor, now) || isHiddenCancelledShipment(survivor, now) ||
+        isConfirmedNoItemOrder(survivor) || isHiddenCompletedOrderPlaceholder(survivor) ||
+        attached.has(survivor.identity.id) || survivor.identity.id === event.shipmentId) {
+      retired.set(event, { reason: "retired_not_shown", row: survivor ?? takenBy ?? held });
+      continue;
+    }
+    if (shipmentPresentationStatus(survivor).semantic !== "COMPLETED") {
+      retired.set(event, { reason: "retired_not_signed", row: survivor });
+      continue;
+    }
+    if (signingPostedFor(survivor.identity.id)) {
+      retired.set(event, { reason: "retired_signing_posted", row: survivor });
+      continue;
+    }
+    const awaitingCarrier = carrierAwaitingRecognition(survivor);
+    // Owner 2026-12-09 (「按建议」): a held card moves unreleased and keeps waiting on that row under its own rule and
+    // fallback, on every carrier (before, only an SF hold did; the others went out at once with the current headline).
+    // A decided release moves as decided.
+    moved.set(event, withCarrierHold({ ...event, shipmentId: survivor.identity.id }, awaitingCarrier));
+  }
+  if (!moved.size && !retired.size) return [...events];
+  const queuedCard = (survivorId: string, except: ShipmentNotificationEvent) => events.some((other) =>
+    other !== except && !moved.has(other) && !retired.has(other) && other.shipmentId === survivorId &&
+    other.semantic === "COMPLETED" && !heldSigningEvent(other));
+  // 4039 review (2026-12-08): the row that now shows the parcel holds its own signing card. The moved card merges into
+  // that hold: one card, posted under that row's own rule and its fallback (SF: the same-state headline; otherwise
+  // status-clock alignment), never at once with the headline the taken-over row held.
+  const openHold = (survivorId: string, except: ShipmentNotificationEvent) => events.some((other) =>
+    other !== except && !moved.has(other) && !retired.has(other) && other.shipmentId === survivorId &&
+    heldSigningEvent(other));
+  const releasedFor = new Set<string>();
+  // Owner 2026-12-09 (「按建议」): an open hold that moves keeps the progress it has used (rows it came from).
+  const carriedFrom = new Map<ShipmentNotificationEvent, string>();
+  const kept: ShipmentNotificationEvent[] = [];
+  for (const event of events) {
+    const next = moved.get(event);
+    const retiring = retired.get(event);
+    if (retiring) {
+      retire(event, retiring.reason, retiring.row);
+    } else if (!next) {
+      kept.push(event);
+    } else if (queuedCard(next.shipmentId, event) || releasedFor.has(next.shipmentId) ||
+        openHold(next.shipmentId, event)) {
+      // Logged against the row that keeps the card: the taken-over row may be gone.
+      retire(event, undefined, byId.get(next.shipmentId));
+    } else {
+      if (next.signingReleased) releasedFor.add(next.shipmentId);
+      else if (heldSigningEvent(next)) carriedFrom.set(next, event.shipmentId);
+      kept.push(next);
+    }
+  }
+  const result = kept.filter((event) => {
+    if (!releasedFor.has(event.shipmentId) || !heldSigningEvent(event)) return true;
+    retire(event);
+    return false;
+  });
+  for (const event of result) {
+    const from = carriedFrom.get(event);
+    if (from !== undefined) carried?.(from, event);
+  }
+  return result;
+}
+
 function withCarrierHold(
   event: ShipmentNotificationEvent,
   hold: boolean,
@@ -3750,9 +4149,17 @@ function settleCarrierHolds(
       continue;
     }
     if (freshEventShipmentIds.has(event.shipmentId)) continue;
+    const presentation = shipmentNotificationPresentation(shipment);
     const released = {
-      ...shipmentNotificationPresentation(shipment),
+      ...presentation,
       ...(event.batchId ? { batchId: event.batchId } : {}),
+      // 4039: a held signing keeps the headline it waits to pass, its B0 (rule a′) and the time its hold was created.
+      ...(event.signingHeadlineAtMs && presentation.semantic === "COMPLETED"
+        ? { signingHeadlineAtMs: event.signingHeadlineAtMs,
+            ...(event.signingHeadlineText ? { signingHeadlineText: event.signingHeadlineText } : {}),
+            ...(typeof event.signingShownAtMs === "number" ? { signingShownAtMs: event.signingShownAtMs } : {}),
+            ...(event.signingShownText ? { signingShownText: event.signingShownText } : {}),
+            ...(event.signingHeldAtMs ? { signingHeldAtMs: event.signingHeldAtMs } : {}) } : {}),
     };
     if (!notificationEnabled(released.semantic)) continue;
     settled.push({ ...released, id: checksum({ revision, event: released }) });
@@ -3928,6 +4335,8 @@ function saveStateAndPrune(
   const reusedNumberRows = new Set(retainedShipments
     .filter((shipment) => newerWaybillReuseGeneration(previousById.get(shipment.identity.id), shipment))
     .map((shipment) => shipment.identity.id));
+  const savedShipments = withStaleStatusClocks(retainedShipments, previousById, reusedNumberRows,
+    notificationCommit.context?.orderMerges);
   // This outbox has one owner; an older refresh snapshot cannot erase or revive its obligations.
   const unsubscribes = normalizeEnhancementUnsubscribes(previous.pendingEnhancementUnsubscribes).filter(item =>
     item.id !== notificationCommit.acknowledgedEnhancementUnsubscribeId);
@@ -3998,7 +4407,7 @@ function saveStateAndPrune(
     activeSource: SCRIPT_BINDING_SOURCE,
     bindings: uniqueBindings(candidate.bindings),
     pendingQueries: nextPendingQueries,
-    shipments: sortShipments(retainedShipments),
+    shipments: sortShipments(savedShipments),
     ...(savedWatchSource ? {
       watchSource: savedWatchSource,
     } : {}),
@@ -4009,6 +4418,7 @@ function saveStateAndPrune(
     ...(savedPickupCodes ? { pickupCodeRecords: savedPickupCodes } : {}),
     ...(pickupArtworkChoices && Object.keys(pickupArtworkChoices).length ? { pickupArtworkChoices } : {}),
     // An unsent event of the old parcel goes with it when a new parcel takes the reused number (user 2026-10-02).
+    // 4039 review (2026-12-08): held signings too; a reused waybill is another parcel, not a new generation.
     pendingNotifications: (previous.pendingNotifications || []).filter((event) =>
       event.id !== notificationCommit.acknowledgedId &&
       !notificationCommit.acknowledgedIds?.has(event.id) &&
@@ -4026,6 +4436,13 @@ function saveStateAndPrune(
       ...events.filter((event) => event.id !== notificationCommit.deferredId),
       ...events.filter((event) => event.id === notificationCommit.deferredId),
     ];
+  }
+  const releasedEvent = notificationCommit.releasedEvent;
+  if (releasedEvent) {
+    // 4039 review (2026-12-08): a release decided on another row's copy (a takeover moved the event since) leaves the
+    // stored event as it is; the drain reads that as event_gone.
+    next.pendingNotifications = (next.pendingNotifications || []).map((event) =>
+      event.id === releasedEvent.id && event.shipmentId === releasedEvent.shipmentId ? releasedEvent : event);
   }
   // Rows that received a deliverable event in this save; a held event of theirs is superseded (T23).
   const freshEventShipmentIds = new Set<string>();
@@ -4059,10 +4476,17 @@ function saveStateAndPrune(
         baseline && !newerWaybillReuseGeneration(baseline, shipment) ? baseline : null;
       const notificationBaseline =
         (absorbedId && baselineById.get(absorbedId)) || sameGeneration(baselineById.get(shipment.identity.id));
+      // 4039 review (2026-12-08): a held signing's baseline is the row as persisted just before this
+      // write (the state an earlier checkpoint of this round stored), the same previous row R1 reads; in a merge round
+      // the absorbed waybill row while it is still stored (persistedPreviousRow).
+      const persistedAbsorbedId = merge?.find((id) => previousById.has(id));
+      const persistedBaseline = (persistedAbsorbedId && previousById.get(persistedAbsorbedId)) ||
+        sameGeneration(previousById.get(shipment.identity.id)) || notificationBaseline;
       const event = shipmentNotificationEvent(
         notificationBaseline,
         shipment,
         rule,
+        persistedBaseline,
       );
       if (recordDecisions && !notificationBaseline && !previousById.has(shipment.identity.id)) {
         decisions.push({ shipment, result: "suppressed", skipReason: "first_seen" });
@@ -4075,28 +4499,62 @@ function saveStateAndPrune(
         shipment,
         rule,
       )) {
+        // 4039 review (2026-12-08): the signing card another writer already queued for this row (held,
+        // waiting for its carrier, or released and not yet posted). A pending event of this round is not turned into a
+        // second, newly held signing beside it: that one is the row's card and keeps its hold (its baselines, taken
+        // before the signing, and its episode), so the card is neither lost nor sent twice. A released
+        // one counts too (its hold fields are gone); that also ends a duplicate 已签收 card HEAD sends when a round's
+        // earlier event meets it. A signing waiting for its carrier still counts: it keeps those baselines, while this
+        // round's rewrite would take them from the row the app had already signed. It is kept because this branch
+        // marks the row fresh (settleCarrierHolds) only when it keeps an event of its own.
+        const queuedSigning = Number(event.signingHeadlineAtMs) > 0 &&
+          (next.pendingNotifications || []).some((other) => other.shipmentId === shipment.identity.id &&
+            other.batchId !== context.batchId && other.semantic === "COMPLETED" &&
+            (Number(other.signingHeadlineAtMs) > 0 || other.signingReleased === true));
+        const sameCard = (pending: ShipmentNotificationEvent) =>
+          (pending.title === event.title || formatCjkSpacing(pending.title) === formatCjkSpacing(event.title)) &&
+          (pending.body === event.body || formatCjkSpacing(pending.body) === formatCjkSpacing(event.body)) &&
+          pending.semantic === event.semantic && pending.iconName === event.iconName;
         // Another writer may have published and acknowledged this same transition.
         // Only retain this round's still-pending obligation; never recreate it.
-        events.push(...(next.pendingNotifications || []).filter((pending) =>
+        const retained = (next.pendingNotifications || []).filter((pending) =>
           pending.batchId === context.batchId && pending.shipmentId === shipment.identity.id
-        ).map((pending) =>
-          (pending.title === event.title || formatCjkSpacing(pending.title) === formatCjkSpacing(event.title)) &&
-            (pending.body === event.body || formatCjkSpacing(pending.body) === formatCjkSpacing(event.body)) &&
-            pending.semantic === event.semantic && pending.iconName === event.iconName
+        ).filter((pending) => {
+          // Only an obligation that would be rewritten into a newly held signing gives way.
+          if (!queuedSigning || pending.signingReleased || Number(pending.signingHeadlineAtMs) > 0 ||
+              sameCard(pending)) return true;
+          if (recordDecisions) {
+            decisions.push({ shipment, semantic: event.semantic, result: "suppressed", skipReason: "signing_queued" });
+          }
+          return false;
+        }).map((pending) => pending.signingReleased ? pending : sameCard(pending)
           ? (pending.title === event.title && pending.body === event.body
             ? pending
             : { ...pending, title: event.title, body: event.body })
-          : { ...pending, ...event, id: checksum({ revision: next.revision, event }) })
-          .map((pending) => withCarrierHold(pending, hold)));
-        if (!hold) freshEventShipmentIds.add(shipment.identity.id);
+          : { ...pending, ...event,
+            // 4039: the obligation keeps the hold it was queued with (its baselines and episode).
+            ...(Number(pending.signingHeadlineAtMs) > 0 ? signingHoldFields(pending) : {}),
+            id: checksum({ revision: next.revision, event }) })
+          .map((pending) => withCarrierHold(withSigningHoldTime(pending, now), hold));
+        events.push(...retained);
+        // 4039 review (2026-12-08): only an event this round keeps supersedes the row's carrier-held one (settleCarrierHolds).
+        if (!hold && retained.length) freshEventShipmentIds.add(shipment.identity.id);
         continue;
       }
       if (event) {
-        events.push(withCarrierHold({
-          ...event,
+        // 4039: a later checkpoint of the round that already queued this signing keeps that hold: its baseline (taken
+        // before the signing was first written) and the time it was created, so its episode and counters go on.
+        const earlier = context && event.semantic === "COMPLETED" && Number(event.signingHeadlineAtMs) > 0
+          ? (next.pendingNotifications || []).find((pending) => pending.batchId === context.batchId &&
+            pending.shipmentId === shipment.identity.id && pending.semantic === "COMPLETED" &&
+            !pending.signingReleased && Number(pending.signingHeadlineAtMs) > 0)
+          : undefined;
+        const queued = earlier ? { ...event, ...signingHoldFields(earlier) } : event;
+        events.push(withCarrierHold(withSigningHoldTime({
+          ...queued,
           ...(context ? { batchId: context.batchId } : {}),
-          id: checksum({ revision: next.revision, event }),
-        }, hold));
+          id: checksum({ revision: next.revision, event: queued }),
+        }, now), hold));
         if (!hold) freshEventShipmentIds.add(shipment.identity.id);
       }
     }
@@ -4109,9 +4567,19 @@ function saveStateAndPrune(
       ...events,
     ];
   }
-  next.pendingNotifications = settleCarrierHolds(
-    next.pendingNotifications || [], next.shipments, next.revision, now, freshEventShipmentIds,
-  );
+  const superseded = (event: ShipmentNotificationEvent, reason: TakeoverRetireReason | "signing_superseded" = "signing_superseded",
+    row?: Shipment) => {
+    const shipment = recordDecisions && (row ?? next.shipments.find((item) => item.identity.id === event.shipmentId));
+    if (shipment) decisions.push({ shipment, semantic: event.semantic, result: "suppressed", skipReason: reason });
+  };
+  const carriedHolds: Array<readonly [string, ShipmentNotificationEvent]> = [];
+  next.pendingNotifications = withOneHeldSigningPerRow(settleCarrierHolds(
+    withAbsorbedSigningsReleased(next.pendingNotifications || [], next.shipments, previous.shipments, signingTakeovers(
+      next.pendingNotifications || [], previous.shipments, next.shipments,
+      notificationCommit.notifyChanges ? notificationCommit.context?.absorbedRows : undefined,
+    ), now, superseded, (from, event) => carriedHolds.push([from, event])),
+    next.shipments, next.revision, now, freshEventShipmentIds,
+  ), superseded);
   const stored = encodeState(next);
   try {
     writeDurableState(stored);
@@ -4127,6 +4595,15 @@ function saveStateAndPrune(
     throw new Error("本地快递数据保存失败");
   }
   const writeFinishedAtMs = Date.now();
+  // Owner 2026-12-09 (「按建议」): a held card moved by this commit keeps its used rounds and refreshes on its new row,
+  // carried before the ledger of a row this commit removed is pruned below.
+  // Only a moved card still queued after the one-card-per-row pass below it, so a row's own hold keeps its own counts.
+  for (const [from, event] of carriedHolds) {
+    if (stored.state.pendingNotifications?.some((queued) => queued.id === event.id &&
+        queued.shipmentId === event.shipmentId && heldSigningEvent(queued))) {
+      carrySigningHold(from, event.shipmentId, now);
+    }
+  }
   const backupStored = mirrorStoredState(STATE_BACKUP_KEY, stored, true);
   let primaryStored = true;
   primaryStored = mirrorStoredState(STATE_KEY, stored, false);
@@ -4165,6 +4642,13 @@ function saveStateAndPrune(
       now,
     );
   }
+  // 4039 review (2026-12-08), C1: a posted signing record holds while its row stays signed; a row that left 已签收
+  // drops it on this save.
+  const storedById = new Map(stored.state.shipments.map((shipment) => [shipment.identity.id, shipment]));
+  clearSigningPostedUnlessSigned(stored.state.shipments.map((shipment) => shipment.identity.id), (rowId) => {
+    const shipment = storedById.get(rowId);
+    return Boolean(shipment && shipmentPresentationStatus(shipment).semantic === "COMPLETED");
+  }, now);
   if (
     previous.shipments.length > 0 &&
     stored.state.shipments.length === 0 &&
@@ -4391,6 +4875,9 @@ const REFRESH_VOLATILE_FIELDS = new Set([
   "updatedAtMs",
   "successAtMs",
   "observedAtMs",
+  // 4039 review (2026-12-08): the stored raw list reading is derived from the row's raw status inputs, so a
+  // comparison of row content never sees it.
+  "rawListStatus",
 ]);
 
 function withoutRefreshVolatility(value: unknown): unknown {
@@ -4620,6 +5107,25 @@ export function deferShipmentNotificationSnapshot(
     const state = loaded.state;
     if (!state.pendingNotifications?.some((event) => event.id === eventId)) return loaded;
     const saved = saveStateAndPrune(state, now, { deferredId: eventId }, state);
+    return { state: saved.state, ...(saved.verified ? { verified: saved.verified } : {}) };
+  });
+}
+
+/**
+ * 4039 review (2026-12-08): stores a released signing's card in place of its pending event before it is posted, so a
+ * failed post or an ended process replays the same card. Nothing happens when the event is gone.
+ */
+export function releaseShipmentNotificationSnapshot(
+  released: ShipmentNotificationEvent,
+  now = Date.now(),
+  prior?: LoadedStateSnapshot,
+): LoadedStateSnapshot {
+  return withSharedFileTransaction(() => {
+    const loaded = loadStateSnapshot(now, prior);
+    const state = loaded.state;
+    if (!state.pendingNotifications?.some((event) => event.id === released.id &&
+        event.shipmentId === released.shipmentId)) return loaded;
+    const saved = saveStateAndPrune(state, now, { releasedEvent: released }, state);
     return { state: saved.state, ...(saved.verified ? { verified: saved.verified } : {}) };
   });
 }

@@ -238,6 +238,21 @@ case "$MODE" in
     echo "APK: $ROOT/dist/Pipi-Deliveries.apk"
     echo "APK: $ROOT/dist/Pipi-Deliveries-Android10.apk"
     ;;
+  build-only)
+    # Owner 2026-12-09 (popup, option `加 build-only 模式`): the formal Release packages only, with the normal
+    # signing, as tools/validate_release.sh --build-only does for Pipi. No unit tests and no lint: run them on their
+    # own once the change is complete.
+    load_release_signing
+    "$ROOT/gradlew" -p "$ROOT" :app:assembleStandardRelease :app:assembleCompatRelease
+    mkdir -p "$ROOT/dist"
+    cp "$ROOT/app/build/outputs/apk/standard/release/app-standard-release.apk" \
+      "$ROOT/dist/Pipi-Deliveries.apk"
+    cp "$ROOT/app/build/outputs/apk/compat/release/app-compat-release.apk" \
+      "$ROOT/dist/Pipi-Deliveries-Android10.apk"
+    echo "APK: $ROOT/dist/Pipi-Deliveries.apk"
+    echo "APK: $ROOT/dist/Pipi-Deliveries-Android10.apk"
+    echo "result=BUILD_ONLY_PASS"
+    ;;
   check)
     load_release_signing
     "$ROOT/gradlew" -p "$ROOT" \
@@ -257,7 +272,7 @@ case "$MODE" in
     "$ROOT/gradlew" -p "$ROOT" clean
     ;;
   *)
-    echo "Usage: $0 [beta|debug|compat|release|check|test|clean]" >&2
+    echo "Usage: $0 [beta|debug|compat|release|build-only|check|test|clean]" >&2
     exit 2
     ;;
 esac

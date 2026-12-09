@@ -114,6 +114,15 @@ assert.match(SMS_SHORTCUT_INSTALL_URL, /^https:\/\/www\.icloud\.com\/shortcuts\/
 assert.notEqual(SMS_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_INSTALL_URL);
 assert.equal(updateSms, SMS_SHORTCUT_INSTALL_URL, "older SMS shortcuts open the same recipe as the SMS button in Settings");
 assert.equal(smsSaves, 0, "the update check must run before the pickup card is saved");
+// 2026-12-08: the owner shared the revision 2 SMS recipe (any sender) as a new link. An installed
+// revision 1 recipe opens that link; revision 2 saves its card.
+assert.equal(SMS_SHORTCUT_VERSION, 2);
+assert.equal(SMS_SHORTCUT_INSTALL_URL, "https://www.icloud.com/shortcuts/2d8a036712f04276a79345bbf6fd121d");
+assert.equal(SCREEN_SHORTCUT_VERSION, 1, "the screenshot recipe keeps revision 1");
+assert.equal(SCREEN_SHORTCUT_INSTALL_URL, "https://www.icloud.com/shortcuts/4d660f6862fc477d958f6c90694e2626");
+assert.equal(await runSmsRevision(1, () => { smsSaves++; }), "https://www.icloud.com/shortcuts/2d8a036712f04276a79345bbf6fd121d",
+  "pipi.sms.pickup@1 opens the revision 2 link");
+assert.equal(smsSaves, 0);
 for (const revision of [SMS_SHORTCUT_VERSION, SMS_SHORTCUT_VERSION + 1]) {
   const record = { kind: "pickup", platform: "cainiao", code: smsCard.pickupCode,
     locationName: smsCard.pickupLocation, capturedAtMs: 1, id: "sms:synthetic" };

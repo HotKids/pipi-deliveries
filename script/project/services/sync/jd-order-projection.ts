@@ -506,6 +506,11 @@ export function applyAccountOrderProjectionToOwner(
   boundPhones: readonly string[],
   now: number,
   routeMutations: DeferredRouteMutations,
+  /**
+   * 4039 review (2026-12-08): collects each manual row this projection absorbs, absorbed row id → the
+   * order row (RefreshNotificationContext.absorbedRows). The manual row stays stored, hidden behind the order row.
+   */
+  absorbedRows?: Map<string, string>,
 ): Shipment[] {
   const ownerId = projectionOwnerId(parcel);
   const owner = shipmentsInput.find(
@@ -531,6 +536,7 @@ export function applyAccountOrderProjectionToOwner(
     for (const duplicate of manualDuplicates) {
       projected = absorbManualShipment(projected, duplicate, now);
       projected = withAbsorbedParcelFields(projected, duplicate, owner, { skipPddSource: true });
+      absorbedRows?.set(duplicate.identity.id, projected.identity.id);
     }
   }
   return replaceById(shipmentsInput, projected);
@@ -664,6 +670,8 @@ export async function projectAccountOrders(
    * reason, so the page stage writes none of its own.
    */
   callerEndsCancelledAttempt = false,
+  /** 4039 review (2026-12-08): the round's absorbed rows (applyAccountOrderProjectionToOwner). */
+  absorbedRows?: Map<string, string>,
 ): Promise<{
   state: AppState;
   attempted: number;
@@ -1040,6 +1048,7 @@ export async function projectAccountOrders(
         boundPhones,
         Date.now(),
         attemptMutations,
+        absorbedRows,
       );
       const retainedParcel = accountParcelWithExistingProjection(
         parcel,
@@ -1257,9 +1266,11 @@ async function runStoredOrderProjection(
     const summary = await runtimeState.refreshCoordinator.runFull(
       source,
       async (skipRefreshIds, lease) => {
+        const absorbedRows = new Map<string, string>();
         const notificationContext = {
           previousById: new Map(before.shipments.map((shipment) => [shipment.identity.id, shipment])),
           batchId: flowId,
+          absorbedRows,
         };
         const { checkpoint, projectionCheckpoint } = fullRefreshCheckpoints(
           runtimeState, source, flowId, lease, before, notificationContext,
@@ -1287,6 +1298,7 @@ async function runStoredOrderProjection(
           new CarrierRecognitionBudget(undefined, { flowId }),
           // The pass's catch below writes a cancelled attempt's end.
           true,
+          absorbedRows,
         );
         let state = projection.state;
         if (projection.stateChanged) {

@@ -1,9 +1,11 @@
 import type { AppState, BindingSource, Shipment } from "../models";
 import { beginDiagnosticFlow, createDiagnosticFlowId, diagnosticErrorDetails, writeDiagnostic, type DiagnosticDetails } from "./logger";
 import { projectionViewportHostAvailable } from "./projection-viewport";
-import { parseAlignmentAttempt, rowLedgerKey } from "./row-ledger";
+import { alignmentGroupRecord, parseAlignmentAttempt, recordSigningUnsentRound, rowLedgerKey } from "./row-ledger";
 import {
-  alignmentRecordStore as ledgerRecordStore, alignmentTimesKey as timesKey, alignmentAttemptDue,
+  alignmentRecordStore as ledgerRecordStore, alignmentTimesKey as timesKey, countSigningHoldRefresh, pendingSigningHold,
+  signingEpisode,
+  statusAlignmentDue,
   reserveAlignmentAttempt, finishAlignmentAttempt, newerAlignmentEvidence, publishAlignmentPresentation,
   type StatusAlignmentRecordStore,
 } from "./status-alignment-state";
@@ -13,9 +15,6 @@ import {
   isShunFengSourceShipment,
   MANUAL_REFRESH_MIN_INTERVAL_MS,
   selectShipmentTimeline,
-  signedRefreshFrozen,
-  statusAlignmentOutOfStep,
-  statusAlignmentReason,
   statusAlignmentTimes,
   statusPackageHeadlineShown,
   type StatusAlignmentReason,
@@ -35,7 +34,8 @@ import {
 /**
  * The app host repairs visible mismatches through the existing forced-detail chain after list work settles.
  * Each S/H/D group gets at most three attempts, at the row's ordinary minimum interval; only newer node/status
- * evidence completes it. Unavailable hosts/sources reserve nothing, and signed-frozen rows stay untouched.
+ * evidence completes it. Unavailable hosts/sources reserve nothing, and signed-frozen rows stay untouched unless their
+ * signing card is held for a newer node (4039, statusAlignmentDue), which also makes an in-step row due.
  * The shared row ledger retains hidden rows and migrates old start-only records without claiming success.
  * See docs/EXPRESS_HEAD_STATUS_ALIGNMENT_20261002.md, the 2026-10-08 revision.
  */
@@ -49,11 +49,14 @@ export type StatusAlignmentCandidate = Readonly<{
   shipment: Shipment;
   times: Times;
   reason: StatusAlignmentReason;
+  /** 4039: the row's signing is held for a newer node (statusAlignmentDue). */
+  signingHold: boolean;
 }>;
 
 /**
  * Visible rows with an unfinished attempt allowance, in list order; one chain visits each row once.
- * Signed-frozen rows are not checked, and temporarily hidden rows keep their ledger.
+ * Signed-frozen rows are not checked unless their signing is held (4039) or their status changed at an unchanged clock
+ * and that group has attempts left (4039 R1); temporarily hidden rows keep their ledger.
  */
 function dueStatusAlignments(
   state: AppState,
@@ -64,16 +67,35 @@ function dueStatusAlignments(
 ): StatusAlignmentCandidate[] {
   const due: StatusAlignmentCandidate[] = [];
   for (const shipment of storedShipmentsForProcessing(state, now)) {
-    if (shipment.timeline.provider === "demo" ||
-        shipmentPresentationStatus(shipment).semantic === "CANCELLED") continue;
-    if (excludeIds.has(shipment.identity.id) || signedRefreshFrozen(shipment, now)) continue;
-    const times = statusAlignmentTimes(shipment, now);
-    if (!times || !statusAlignmentOutOfStep(times)) continue;
-    const record = parseAlignmentAttempt(records[rowKey(shipment)]);
-    if (!alignmentAttemptDue(record, times, now, MANUAL_REFRESH_MIN_INTERVAL_MS, includeWaiting)) continue;
-    due.push({ shipment, times, reason: statusAlignmentReason(times) });
+    if (excludeIds.has(shipment.identity.id)) continue;
+    // 4039 review (2026-12-08): one row whose due check cannot be read is logged and skipped.
+    try {
+      const candidate = statusAlignmentDue(shipment, now, records, includeWaiting,
+        Boolean(pendingSigningHold(state, shipment)));
+      if (candidate) due.push({ shipment, ...candidate });
+    } catch (error) {
+      alignmentRowSkipped(error);
+    }
   }
   return due;
+}
+
+/** One row the sweep could not read: logged (no flow is opened for it) and skipped. */
+function alignmentRowSkipped(error: unknown): void {
+  writeDiagnostic("alignment.completed", {
+    source: SCRIPT_BINDING_SOURCE, trigger: "status_alignment", result: "skipped", skipReason: "row_unreadable",
+    ...diagnosticErrorDetails(error),
+  }, "warning");
+}
+
+/** Whether the sweep may ask a source for this row; a row whose check throws is logged and not asked. */
+function guardedCanAsk(canAsk: StatusAlignmentPassDependencies["canAsk"], shipment: Shipment): boolean {
+  try {
+    return canAsk(shipment);
+  } catch (error) {
+    alignmentRowSkipped(error);
+    return false;
+  }
 }
 
 /** The alignment line's details for one row (its own flow). */
@@ -139,8 +161,9 @@ const defaultPassDependencies: StatusAlignmentPassDependencies = {
 function pendingAlignmentRetry(state: AppState, now: number, records: Record<string, string>,
   canAsk: StatusAlignmentPassDependencies["canAsk"]): boolean {
   return dueStatusAlignments(state, now, records, new Set(), true).some(candidate => {
-    const record = parseAlignmentAttempt(records[rowKey(candidate.shipment)]);
-    return record?.times === timesKey(candidate.times) && record.attempts > 0 && canAsk(candidate.shipment);
+    const record = alignmentGroupRecord(parseAlignmentAttempt(records[rowKey(candidate.shipment)]),
+      timesKey(candidate.times));
+    return Boolean(record && record.attempts > 0 && guardedCanAsk(canAsk, candidate.shipment));
   });
 }
 
@@ -157,17 +180,25 @@ export async function runStatusAlignmentPass(
   const records = dependencies.records.load();
   const state = dependencies.load(now);
   const due = dueStatusAlignments(state, now, records, options.excludeIds);
-  const target = due.find(candidate => dependencies.canAsk(candidate.shipment));
+  const target = due.find(candidate => guardedCanAsk(dependencies.canAsk, candidate.shipment));
   if (!target) return { result: "nothing_due", moreDue: false,
     retryPending: pendingAlignmentRetry(state, now, records, dependencies.canAsk) };
   let attempt: NonNullable<ReturnType<typeof parseAlignmentAttempt>> | undefined;
   let reservationError: unknown;
+  const staleClaim = new Error("Alignment target changed before dispatch");
   const beforeQuery = () => {
     if (reservationError) throw reservationError;
     if (attempt) return;
     try {
+      // 4039 review (2026-12-08): a row write between the sweep and the dispatch makes these times stale. Claimed
+      // anyway, they would replace the row's per-set progress (alignmentRecordWith) and give a spent set its attempts
+      // back; the claim is refused and no request goes out.
+      const latest = dependencies.load(dependencies.now()).shipments
+        .find(shipment => shipment.identity.id === target.shipment.identity.id);
+      const fresh = latest ? statusAlignmentTimes(latest, now) : null;
+      if (!fresh || timesKey(fresh) !== timesKey(target.times)) throw staleClaim;
       attempt = reserveAlignmentAttempt(target.shipment.identity.id, target.times,
-        dependencies.now(), MANUAL_REFRESH_MIN_INTERVAL_MS, dependencies.records);
+        dependencies.now(), MANUAL_REFRESH_MIN_INTERVAL_MS, dependencies.records, target.signingHold);
     } catch (error) {
       reservationError = error;
       throw error;
@@ -178,7 +209,25 @@ export async function runStatusAlignmentPass(
     const after = state?.shipments.find(shipment => shipment.identity.id === target.shipment.identity.id);
     const complete = newerAlignmentEvidence(target.shipment, after);
     const snapshot = complete && after ? statusAlignmentTimes(after, now) : null;
-    finishAlignmentAttempt(target.shipment.identity.id, attempt, complete, snapshot, dependencies.records);
+    if (finishAlignmentAttempt(target.shipment.identity.id, attempt, complete, snapshot, dependencies.records) && state) {
+      // 4039 count-after-hold: this dispatched refresh counts for a held signing only if it started after the hold.
+      countSigningHoldRefresh(state, target.shipment.identity.id, attempt, dependencies.now());
+    }
+  };
+  /**
+   * 4039: a round that had the held signing due and sent no request for it counts (at most one per row interval); its
+   * third releases the card with the current headline, like the Bot's three unsent sweeps, so a long cooldown or a
+   * refusing ledger cannot hold it indefinitely.
+   */
+  const countUnsentRound = async (current: AppState): Promise<AppState> => {
+    const hold = target.signingHold ? pendingSigningHold(current,
+      current.shipments.find(shipment => shipment.identity.id === target.shipment.identity.id) ??
+        target.shipment) : null;
+    if (!hold || recordSigningUnsentRound(target.shipment.identity.id, signingEpisode(hold), now,
+      MANUAL_REFRESH_MIN_INTERVAL_MS) < 3) return current;
+    return await replayPendingShipmentNotifications(() => !options.isActive || options.isActive(), {
+      alignedShipmentId: target.shipment.identity.id,
+    }) ?? current;
   };
   const details = alignmentDiagnosticDetails(target);
   const flowId = details.flowId;
@@ -200,17 +249,32 @@ export async function runStatusAlignmentPass(
     refreshError = error;
     refreshedState = dependencies.load(now);
   }
+  if (reservationError === staleClaim) {
+    // 4039 review (2026-12-08): the row changed before dispatch; nothing was claimed or asked, the next pass reads it again.
+    writeDiagnostic("alignment.completed", { ...details, result: "skipped", skipReason: "stale_target", ...ledger() });
+    return { result: "nothing_due", shipmentId: target.shipment.identity.id, moreDue: due.length > 1,
+      retryPending: pendingAlignmentRetry(refreshedState, now, dependencies.records.load(), dependencies.canAsk) };
+  }
   // Source flows may turn a transport exception into an unchanged result; a failed reservation still fails this pass.
-  if (reservationError) throw reservationError;
+  if (reservationError) {
+    // 4039 review (2026-12-08): the ledger refused this due round for a held row, so no request left for it. The round counts as unsent, so a hold can never get stuck on refusals.
+    try {
+      await countUnsentRound(refreshedState);
+    } catch { /* best effort: the refusal below is what this pass reports */ }
+    throw reservationError;
+  }
   if (!attempt) {
     // D107: the forced refresh asked no source, so the alignment flow ends without using an attempt.
     writeDiagnostic("alignment.completed", {
       ...details, result: "skipped", skipReason: "no_query", ...ledger(),
       ...(refreshFailed ? diagnosticErrorDetails(refreshError) : {}),
     });
+    // 4039: a held signing counts this pass (countUnsentRound).
+    refreshedState = await countUnsentRound(refreshedState);
     const current = dependencies.records.load();
     const blocked = dueStatusAlignments(refreshedState, now, current, new Set(), true).some(candidate =>
-      candidate.shipment.identity.id === target.shipment.identity.id && dependencies.canAsk(candidate.shipment));
+      candidate.shipment.identity.id === target.shipment.identity.id && guardedCanAsk(dependencies.canAsk,
+        candidate.shipment));
     return { result: "nothing_due", shipmentId: target.shipment.identity.id, moreDue: due.length > 1,
       retryPending: blocked || pendingAlignmentRetry(refreshedState, now, current, dependencies.canAsk) };
   }
@@ -218,12 +282,13 @@ export async function runStatusAlignmentPass(
   refreshedState = publishAlignmentPresentation(state, target.shipment, attempt, dependencies.now(),
     () => !options.isActive || options.isActive()) ?? refreshedState;
   const signedTarget = refreshedState.shipments.find(shipment => shipment.identity.id === target.shipment.identity.id);
-  if (signedTarget && isShunFengSourceShipment(signedTarget) &&
-      shipmentPresentationStatus(signedTarget).semantic === "COMPLETED" &&
+  if (signedTarget && shipmentPresentationStatus(signedTarget).semantic === "COMPLETED" &&
       refreshedState.pendingNotifications?.some(event => event.shipmentId === signedTarget.identity.id &&
-        event.semantic === "COMPLETED" && !event.awaitingCarrier)) {
+        event.semantic === "COMPLETED" && !event.awaitingCarrier &&
+        (isShunFengSourceShipment(signedTarget) || Number(event.signingHeadlineAtMs) > 0))) {
     // The existing finished attempt unlocks SF's final coarse fallback even without newer evidence.
     // Keep its queued signing until the unified presentation has a same-state headline.
+    // 4039: any source's held signing is checked again, so a newer node or a used-up allowance releases it now.
     refreshedState = await replayPendingShipmentNotifications(() => !options.isActive || options.isActive(), {
       alignedShipmentId: signedTarget.identity.id,
     }) ?? refreshedState;

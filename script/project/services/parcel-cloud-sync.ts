@@ -1548,8 +1548,12 @@ function isCloudRecordSemanticallyConverged(
     const localCaptured = cloudTime(payload.capturedAt, now);
     const remoteCompleted = cloudTime(cp.completedAt, now);
     const localCompleted = cloudTime(payload.completedAt, now);
+    // Remote history and a local active card captured within a day are the same capture whose completion has
+    // not reached this device yet, unless the local capture came after the remote completion: then this device
+    // re-scanned (reactivated) the completed card and its active state must be uploaded.
     if ((cloud.lifecycle === "history" || remoteCompleted > 0) && lifecycle === "active" &&
-        Math.abs(remoteCaptured - localCaptured) < WAYBILL_REUSE_MIN_GAP_MS) {
+        Math.abs(remoteCaptured - localCaptured) < WAYBILL_REUSE_MIN_GAP_MS &&
+        !(remoteCompleted > 0 && localCaptured > remoteCompleted)) {
       return true;
     }
     if (remoteCaptured > localCaptured && lifecycle === "active") {
@@ -1569,7 +1573,11 @@ function isCloudRecordSemanticallyConverged(
   if (type === "parcel_handoff") {
     const remoteCompleted = cloudTime(cp.completedAt, now);
     const localCompleted = cloudTime(payload.completedAt, now);
-    if ((cloud.lifecycle === "history" || remoteCompleted > 0) && lifecycle === "active") {
+    // A local active handoff captured after the remote completion is this device's re-scan of that handoff,
+    // so its active state is not converged with the remote history and must be uploaded.
+    const localCaptured = cloudTime(payload.capturedAt, now);
+    if ((cloud.lifecycle === "history" || remoteCompleted > 0) && lifecycle === "active" &&
+        !(remoteCompleted > 0 && localCaptured > remoteCompleted)) {
       return true;
     }
     const futureBound = now + 366 * 86_400_000;
@@ -2277,6 +2285,11 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
             if (!previousSync && Math.max(item.capturedAtMs, item.editedAtMs ?? 0) > envelope.editedAt) {
               return true;
             }
+            // A synced card that this device re-scanned (reactivated) after a peer deleted it keeps the newer
+            // capture; the outbound pass then restores it on the tombstone. A note or completion alone does not.
+            if (previousSync && item.capturedAtMs > envelope.editedAt && item.capturedAtMs > previousSync.editedAt) {
+              return true;
+            }
             return false;
           });
           if (filtered.length !== pickupRecords.length) {
@@ -2357,7 +2370,12 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           if (localBeatsRemote && localCarrier) carrierCode = localCarrier;
           if (localBeatsRemote && localCap > capturedAt) mergedCapturedAt = localCap;
           const reactivatedAfterRemoteCompletion = localComp === 0 && completedAt > 0 && localCap > completedAt && localBeatsRemote;
-          mergedCompletedAt = reactivatedAfterRemoteCompletion
+          // A peer that re-scans a completed card (Pipi `storeRecognizedAtKey`, or another iPhone) clears
+          // `completedAt` and moves `capturedAt` past the completion. A newer active edit captured after the
+          // local completion is that reactivation, not a stale active copy, so the local completion yields.
+          const remoteReactivatedAfterLocalCompletion = localComp > 0 && completedAt === 0 &&
+            envelope.lifecycle === "active" && capturedAt > localComp && envelope.editedAt > localEditedAt;
+          mergedCompletedAt = reactivatedAfterRemoteCompletion || remoteReactivatedAfterLocalCompletion
             ? 0
             : completedAt > 0 && localComp > 0
               ? (localBeatsRemote ? localComp : completedAt)
@@ -2504,7 +2522,10 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
               localWinsWholeRecordTie("parcel_handoff", localUserLifecycle, localPayload, envelope, now));
           if (localBeatsRemote) mergedLink = { ...remoteLink, ...localLink };
           const reactivatedHandoff = localComp === 0 && completedAt > 0 && localCap > completedAt && localBeatsRemote;
-          mergedCompletedAt = reactivatedHandoff
+          // Same as pickups: a newer active edit captured after the local completion is a peer's re-scan.
+          const remoteReactivatedHandoff = localComp > 0 && completedAt === 0 &&
+            envelope.lifecycle === "active" && capturedAt > localComp && envelope.editedAt > localEditedAt;
+          mergedCompletedAt = reactivatedHandoff || remoteReactivatedHandoff
             ? 0
             : completedAt > 0 && localComp > 0
               ? (localBeatsRemote ? existingItem.completedAtMs! : completedAt)

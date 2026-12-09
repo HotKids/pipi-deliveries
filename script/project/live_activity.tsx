@@ -51,6 +51,8 @@ function registerParcelActivityOnce(): ParcelActivityBuilder {
       const compactCode = parcelActivityCompactText(data);
       const handoff = data.kind === "handoff";
       const meal = data.kind === "meal";
+      // The full Starbucks code (from 2026-12-08) is longer than other meal codes, so it scales like a parcel code.
+      const fullCodeMeal = meal && data.mealBrandId === "xingbake";
       const { mark, sticker } = parcelCardArtwork(data);
       const logoPath = sticker ? `${imageRoot}/${sticker.name}` : undefined;
       const brand = mark ? parcelActivityImage(`${imageRoot}/${mark.name}`) : null;
@@ -105,7 +107,8 @@ function registerParcelActivityOnce(): ParcelActivityBuilder {
           compactLeading={<HStack widgetURL={url}>{glyph}</HStack>}
           compactTrailing={(
             <Text font={15} fontWeight="semibold" foregroundStyle={compactCodeColor}
-              lineLimit={1} allowsTightening={!meal} minScaleFactor={meal ? 0.75 : 0.4} widgetURL={url}>
+              lineLimit={1} allowsTightening={!meal || fullCodeMeal} minScaleFactor={meal && !fullCodeMeal ? 0.75 : 0.4}
+              widgetURL={url}>
               {compactCode}
             </Text>
           )}

@@ -3,13 +3,13 @@ import type { AbortSignal } from "scripting";
 import type { AccountBinding, AppState, BindingSource, RefreshSummary, Shipment, StatusSemantic } from "../../models";
 import { parcelToShipment, prepareAccountParcelCarrier, refreshAccountParcel } from "../account-sync";
 import type { AccountParcelDto } from "../account-parser";
-import { replayPendingShipmentNotifications } from "../notifications";
-import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, displayWaybill, hasRealShipmentHeadline, isCainiaoV5AutomaticShipment, isHeadlinePlaceholder, isShunFengSourceShipment, detailEntryQueryReason, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection, withFirstCainiaoDetailPolicy } from "../shipment-policy";
+import { registerSigningAlignmentSource, replayPendingShipmentNotifications } from "../notifications";
+import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, displayWaybill, hasRealShipmentHeadline, isCainiaoV5AutomaticShipment, isHeadlinePlaceholder, isShunFengSourceShipment, detailEntryQueryReason, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection, withFirstCainiaoDetailPolicy, withoutStaleStatusClock } from "../shipment-policy";
 import { bindingsForSource, commitTargetShipmentRefresh, loadState, privateHash, refreshValueFingerprint as shipmentEffectiveFingerprint } from "../storage";
 import { sortShipments, timedTracks } from "../status";
-import { recordRefreshProviderResult, refreshProviderDue, refreshProviderCooldownDetails } from "../refresh-runtime-state";
+import { acquireDurableRefreshLease, recordRefreshProviderResult, refreshProviderDue, refreshProviderCooldownDetails, type DurableRefreshLease } from "../refresh-runtime-state";
 import { requestWidgetReload } from "../widgets";
-import { loadAlignmentRecords, parseAlignmentAttempt, rowLedgerKey, saveAlignmentRecords, type AlignmentAttempt } from "../row-ledger";
+import { alignmentClaimLeaseKey, alignmentGroupRecord, alignmentRecordWith, loadAlignmentRecords, parseAlignmentAttempt, rowLedgerKey, saveAlignmentRecords, type AlignmentAttempt, type AlignmentGroupRecord } from "../row-ledger";
 import { alignmentOwnerCurrent } from "../status-alignment-state";
 import { deadlineAfter, deadlineExpired, OperationTimeoutError } from "../deadline";
 import { ACCOUNT_DETAIL_BUDGET_MS, accountChildDeadline } from "../account-sync-policy";
@@ -104,13 +104,14 @@ export function cainiaoForcedSupplementDue(
   if (!cainiaoListUpdated && !hasPriorComparison) {
     return { forced: false, timesKey, statusSemantic };
   }
-  let record: AlignmentAttempt | null = null;
+  let record: AlignmentGroupRecord | null = null;
   try {
-    record = parseAlignmentAttempt(loadAlignmentRecords()[rowLedgerKey(shipment.identity.id)]);
+    // 4039: this group's own progress, also while another group of its S|H|D owns the slot.
+    record = alignmentGroupRecord(parseAlignmentAttempt(loadAlignmentRecords()[rowLedgerKey(shipment.identity.id)]),
+      timesKey);
   } catch { /* best-effort read falls back to normal eligibility */ }
   const alreadyForced = Boolean(
     record &&
-    record.times === timesKey &&
     record.attempts >= 1 &&
     (!record.completionStatus || record.completionStatus === statusSemantic),
   );
@@ -129,19 +130,20 @@ export function recordCainiaoSupplementAttempt(
     const current = loadAlignmentRecords();
     const key = rowLedgerKey(rowId);
     const old = parseAlignmentAttempt(current[key]);
-    const sameGroup = Boolean(
-      old &&
-      old.times === timesKey &&
-      (!old.completionStatus || old.completionStatus === statusSemantic),
-    );
-    const next: AlignmentAttempt = {
-      times: timesKey,
-      attempts: sameGroup ? Math.max(1, old!.attempts) : 1,
-      lastAttemptAtMs: now,
-      complete,
-      finished: true,
-      completionStatus: statusSemantic,
-    };
+    // 4039 review (2026-12-08): an R1 group's record is also written to the plain group of its times, as HEAD wrote it.
+    const next: AlignmentAttempt = alignmentRecordWith(old, timesKey, group => {
+      const sameGroup = Boolean(
+        group &&
+        (!group.completionStatus || group.completionStatus === statusSemantic),
+      );
+      return {
+        attempts: sameGroup ? Math.max(1, group!.attempts) : 1,
+        lastAttemptAtMs: now,
+        complete,
+        finished: true,
+        completionStatus: statusSemantic,
+      };
+    });
     current[key] = JSON.stringify(next);
     saveAlignmentRecords(current);
   } catch { /* best-effort ledger persistence cannot fail background supplement */ }
@@ -153,6 +155,12 @@ function persistsFirstCainiaoLaggingDetail(previous: Shipment, answer: Shipment)
   return cainiaoHasRealIncomingTracks(answer);
 }
 
+/**
+ * 4039 review (2026-12-08), in-flight covers every claim path: the Home supplement records its group's attempt as it
+ * dispatches; the row stays marked in flight from that claim until the task ends (alignmentClaimLeaseKey).
+ */
+type AlignmentClaim = { lease: DurableRefreshLease | null };
+
 export async function refreshHomeAccountShipment(
   runtimeState: SyncRuntimeState,
   state: AppState, source: BindingSource, flowId: string, checkpoint: RefreshCheckpoint,
@@ -160,6 +168,23 @@ export async function refreshHomeAccountShipment(
   query: typeof refreshAccountParcel,
   /** C1: called once this task passed its gates, right before it queries. */
   onQueryStarted: () => void = () => {},
+): Promise<RefreshSummary> {
+  const claim: AlignmentClaim = { lease: null };
+  try {
+    return await refreshClaimedHomeAccountShipment(runtimeState, state, source, flowId, checkpoint, task,
+      deadlineAtMs, signal, query, onQueryStarted, claim);
+  } finally {
+    try { claim.lease?.release(); } catch { /* the mark expires with its short lifetime */ }
+  }
+}
+
+async function refreshClaimedHomeAccountShipment(
+  runtimeState: SyncRuntimeState,
+  state: AppState, source: BindingSource, flowId: string, checkpoint: RefreshCheckpoint,
+  task: ManualRefreshTask, deadlineAtMs: number | undefined, signal: AbortSignal,
+  query: typeof refreshAccountParcel,
+  onQueryStarted: () => void,
+  claim: AlignmentClaim,
 ): Promise<RefreshSummary> {
   const now = Date.now();
   const original = state.shipments.find(item => item.identity.id === task.id);
@@ -179,7 +204,11 @@ export async function refreshHomeAccountShipment(
   const scheduleKey = `${source}:${original.identity.id}`;
   const providerFingerprint = [displayWaybill(original), original.identity.courierCode,
     original.identity.phoneTail].join(":");
-  const forcedInfo = cainiaoForcedSupplementDue(original, Boolean(task.cainiaoListUpdated), now);
+  // 4039 review (2026-12-08), keeping the owner's `不增加任何后台网络请求` (2026-12-08, `后台按 3 轮兜底`): a widget or
+  // App Intent round decides on the row without the R1 marker, with HEAD's plain group key; only the foreground app
+  // forces for R1.
+  const decisionRow = (row: Shipment) => task.backgroundHost ? withoutStaleStatusClock(row) : row;
+  const forcedInfo = cainiaoForcedSupplementDue(decisionRow(original), Boolean(task.cainiaoListUpdated), now);
   const due = refreshProviderDue(scheduleKey, "account_detail", providerFingerprint, now);
   const cooldown = refreshProviderCooldownDetails(scheduleKey, "account_detail", providerFingerprint, now);
   const riskControlled = !due &&
@@ -205,6 +234,13 @@ export async function refreshHomeAccountShipment(
   const recordAttempt = (complete = false) => {
     if (!forcedInfo.timesKey) return;
     tupleRecorded = true;
+    // The row is in flight from its claim until the task ends (released by refreshHomeAccountShipment).
+    if (!complete && !claim.lease) {
+      try {
+        claim.lease = acquireDurableRefreshLease(alignmentClaimLeaseKey(original.identity.id),
+          ACCOUNT_DETAIL_BUDGET_MS + 5_000);
+      } catch { /* best effort: the claim itself must not fail the request */ }
+    }
     recordCainiaoSupplementAttempt(original.identity.id, forcedInfo.timesKey,
       forcedInfo.statusSemantic, Date.now(), complete);
   };
@@ -351,7 +387,7 @@ export async function refreshHomeAccountShipment(
   }
   const committedRow = next.shipments.find(item => item.identity.id === original.identity.id) || merged;
   if (lagging) {
-    const partial = cainiaoSupplementTimes(committedRow);
+    const partial = cainiaoSupplementTimes(decisionRow(committedRow));
     if (partial) recordCainiaoSupplementAttempt(committedRow.identity.id, partial.timesKey,
       partial.statusSemantic, Date.now(), false);
     return reportLagging(next, hasRealShipmentHeadline(committedRow));
@@ -386,6 +422,9 @@ export function statusAlignmentHasSource(shipment: Shipment): boolean {
   return shipment.identity.manuallyAdded || isShunFengSourceShipment(shipment) ||
     supportsOrdinaryAutomaticDetailSupplement(shipment) || Boolean(storedCainiaoRoute(shipment));
 }
+
+// 4039: a held signing waits only while the alignment can still ask this row's source.
+registerSigningAlignmentSource(statusAlignmentHasSource);
 
 export async function runDetailEntryQuery(
   base: AppState,

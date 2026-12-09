@@ -108,6 +108,43 @@ public final class ExpressTimeline {
         return parse(tracksJson, fallbackTime, fallbackDetail, "");
     }
 
+    /**
+     * Owner 2026-12-08 (4039, rule N: a same-time node counts by the source's own newest-first order, `按来源自己的新到旧顺序`).
+     * 4039 review (2026-12-08), rule N order: {@link #parse} in the source's own newest-first order. parse sorts newest
+     * first and keeps same-time nodes in their stored order, so a timeline stored oldest first (its first timed node
+     * earlier than its last) is reversed before that stable sort: same-time nodes then keep the source's true recency.
+     * Only the signing hold's same-time test reads this; every display keeps {@link #parse}.
+     */
+    public static List<Track> parseSourceNewestFirst(String tracksJson, String provider) {
+        String json = tracksJson;
+        try {
+            Object root = new JSONTokener(clean(tracksJson).isEmpty() ? "[]" : tracksJson).nextValue();
+            JSONArray values = findArray(root);
+            if (values != null && storedOldestFirst(values)) {
+                JSONArray reversed = new JSONArray();
+                for (int index = values.length() - 1; index >= 0; index--) reversed.put(values.opt(index));
+                json = reversed.toString();
+            }
+        } catch (Throwable ignored) {
+            // An unreadable timeline reads as parse reads it.
+        }
+        return parse(json, "", "", provider);
+    }
+
+    private static boolean storedOldestFirst(JSONArray values) {
+        long first = 0L;
+        long last = 0L;
+        for (int index = 0; index < values.length(); index++) {
+            JSONObject value = values.optJSONObject(index);
+            if (value == null) continue;
+            long at = parseTime(first(value, "time", "ftime", "date", "logisticsGmtModified"));
+            if (at <= 0L) continue;
+            if (first == 0L) first = at;
+            last = at;
+        }
+        return first > 0L && last > first;
+    }
+
     public static List<Track> parse(
             String tracksJson, String fallbackTime, String fallbackDetail, String provider) {
         ReadScope scope = READ_SCOPE.get();

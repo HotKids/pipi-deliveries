@@ -25,7 +25,19 @@ export type NotificationDecision = Readonly<{
   shipment: Shipment;
   semantic?: string;
   result: "held" | "notified" | "suppressed";
-  skipReason?: "first_seen" | "retention_hidden" | "attached" | "no_item_order" | "channel_off" | "removed";
+  skipReason?: "first_seen" | "retention_hidden" | "attached" | "no_item_order" | "channel_off" | "removed" |
+    /** 4039 review (2026-12-08): a held signing retired because a newer one was queued for its row. */
+    "signing_superseded" |
+    /**
+     * 4039 review (2026-12-08): a round's earlier event for a row that another writer has since signed,
+     * not turned into a second signing card because that writer's signing card is already queued for the row.
+     */
+    "signing_queued" |
+    /**
+     * 4039 review (2026-12-08): a signing card a takeover retires instead of moving it to the row that now shows the
+     * parcel: that row is not shown (N2), not signed (N2), or already posted the card of the signing it shows (C1).
+     */
+    "retired_not_shown" | "retired_not_signed" | "retired_signing_posted";
 }>;
 
 function rowTail(shipment: Shipment): string {

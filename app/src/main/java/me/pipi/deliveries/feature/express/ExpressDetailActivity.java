@@ -60,6 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import me.pipi.deliveries.R;
 import me.pipi.deliveries.background.ExpressScheduler;
+import me.pipi.deliveries.background.ExpressStatusAlignment;
 import me.pipi.deliveries.background.AccountCarrierRecognition;
 import me.pipi.deliveries.data.CarrierRegistry;
 import me.pipi.deliveries.data.ExpressRepository;
@@ -1054,15 +1055,26 @@ public final class ExpressDetailActivity extends AppCompatActivity {
      * A JD web capture more than five minutes behind structured status may query its v5 account
      * on detail entry. The row ledger shares the alignment's ordinary interval and three-attempt
      * cap; failures and empty responses remain retryable, and only an advancing slot completes the set.
+     *
+     * <p>4039 review (2026-12-08), in-flight: like the background check, the row is marked in flight before the claim
+     * and unmarked at once when the claim fails; a successful claim leaves it marked until the entry refresh settles
+     * it.
      */
     static boolean claimWebLagEntryQuery(ExpressRepository repository, ExpressItem owner) {
         if (owner == null || !allowsJingDongCapture(owner)) return false;
         ExpressRepository.StatusAlignmentProbe probe = repository.statusAlignmentProbe(owner);
         if (probe == null || !probe.detailFromWebCapture || probe.statusAt <= 0L || probe.detailAt <= 0L
                 || probe.statusAt - probe.detailAt <= ExpressRepository.STATUS_ALIGNMENT_MILLIS) return false;
-        return repository.beginStatusAlignment(owner,
-                probe.statusAt + "|" + probe.headlineAt + "|" + probe.detailAt,
-                System.currentTimeMillis());
+        ExpressStatusAlignment.markInFlight(owner.rowId);
+        boolean claimed = false;
+        try {
+            claimed = repository.beginStatusAlignment(owner,
+                    probe.statusAt + "|" + probe.headlineAt + "|" + probe.detailAt,
+                    System.currentTimeMillis());
+        } finally {
+            if (!claimed) ExpressStatusAlignment.unmarkInFlight(owner.rowId);
+        }
+        return claimed;
     }
 
     /** 详情页显示的那一包，与 DetailState 同一口径。 */
@@ -1275,17 +1287,42 @@ public final class ExpressDetailActivity extends AppCompatActivity {
                         renderRefreshedDetail(generation, refreshedItem);
                         return;
                     }
+                    if (webLagQuery && !usesNativeAutomaticDetail(requestItem)) {
+                        // Defensive: a claimed web-lag attempt that this path cannot send never stays in flight.
+                        ExpressStatusAlignment.unmarkInFlight(cacheOwner.rowId);
+                    }
                     if (usesNativeAutomaticDetail(requestItem)) {
-                        ExpressRepository.StatusAlignmentProbe entryProbe = webLagQuery
-                                ? repository.statusAlignmentProbe(cacheOwner) : null;
-                        java.util.Map<String, Long> before = webLagQuery
-                                ? repository.statusAlignmentEvidence(cacheOwner) : java.util.Collections.emptyMap();
+                        ExpressRepository.StatusAlignmentProbe entryProbe = null;
+                        java.util.Map<String, Long> before = java.util.Collections.emptyMap();
+                        // The entry's web-lag attempt is settled in the finally below even when the refresh returns
+                        // before it sends anything (its owner claim fails, the row changed or went away). Owner
+                        // 2026-12-08 (4039, 3-refresh fallback, `3 次真正发出去的强刷`): such an attempt is not a refresh of a
+                        // waiting signing card; only one whose v5 request was actually sent counts (4039 review
+                        // (2026-12-08), count-after-hold: and only toward a hold that existed when the attempt was
+                        // claimed).
+                        // The row stays marked in flight from the claim until this attempt is settled (4039 review
+                        // (2026-12-08), in-flight: no held signing card is released while its forced request is in
+                        // flight).
+                        java.util.concurrent.atomic.AtomicBoolean v5Sent =
+                                new java.util.concurrent.atomic.AtomicBoolean();
                         try {
+                            if (webLagQuery) {
+                                entryProbe = repository.statusAlignmentProbe(cacheOwner);
+                                before = repository.statusAlignmentEvidence(cacheOwner);
+                            }
                             refreshedItem = refreshAutomaticDetail(repository, refreshedItem, cancellation,
-                                    detailPull, explicitDetailPull);
+                                    detailPull, explicitDetailPull, v5Sent);
                         } finally {
-                            if (entryProbe != null) repository.finishStatusAlignment(cacheOwner,
-                                    entryProbe.statusAt + "|" + entryProbe.headlineAt + "|" + entryProbe.detailAt, before);
+                            try {
+                                if (entryProbe != null) repository.finishStatusAlignment(cacheOwner,
+                                        entryProbe.statusAt + "|" + entryProbe.headlineAt + "|" + entryProbe.detailAt,
+                                        before, v5Sent.get());
+                            } finally {
+                                if (webLagQuery) {
+                                    ExpressStatusAlignment.unmarkInFlight(cacheOwner.rowId);
+                                    repository.replayStatusAlignmentNotification(cacheOwner);
+                                }
+                            }
                         }
                         if (refreshedItem == null) {
                             end.gate("state_changed");
@@ -1451,8 +1488,14 @@ public final class ExpressDetailActivity extends AppCompatActivity {
                 && repository.detailRanksPackageComplete(owner, provider);
     }
 
+    /**
+     * {@code v5Sent} is set only when the interface 5 account detail request actually leaves (the query's dispatch
+     * hook), and stays unset on every return before it (no owner claim, a pull, SF, another interface, an early return
+     * inside the query).
+     */
     private ExpressItem refreshAutomaticDetail(ExpressRepository repository, ExpressItem expected,
-            ExpressQueryCancellation cancellation, boolean detailPull, boolean explicitDetailPull) throws Exception {
+            ExpressQueryCancellation cancellation, boolean detailPull, boolean explicitDetailPull,
+            java.util.concurrent.atomic.AtomicBoolean v5Sent) throws Exception {
         if (allowsJingDongCapture(expected) && expected.isAccountOrder()
                 && expected.projectedWaybill.isEmpty()) {
             // T23（用户 2026-09-26，跨端对齐裁决 #28）：已经知道的运单号（feed 文案、已存 v5_query 文案、暂存的京粉页）
@@ -1472,6 +1515,7 @@ public final class ExpressDetailActivity extends AppCompatActivity {
         if (!detailPull && usesInterface5Automatic(expected)
                 && !"ShunFeng".equalsIgnoreCase(expected.sourceProvider)) {
             try (ExpressQueryCancellation stage = cancellation.child(10_000L)) {
+                stage.onDispatch(() -> v5Sent.set(true));
                 ExpressQueryResult query = new ExpressDiscoveryClient().refreshKnown(
                         getApplicationContext(), expected, true, stage);
                 cancellation.throwIfCancelled();

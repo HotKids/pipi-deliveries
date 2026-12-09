@@ -2,6 +2,7 @@ import { Button, HStack, Rectangle, Spacer, Text, VStack, useMemo } from "script
 import type { Shipment } from "../models";
 import {
   listHeadline,
+  NOTE_SEPARATOR,
   shipmentPresentationStatus,
   statusTextTint,
   waybillSuffix,
@@ -48,6 +49,9 @@ export function ShipmentRow(props: {
     () => (headline?.timeText ? formatListTime(headline.timeText) : fallbackEventTime ? formatListTime(fallbackEventTime) : ""),
     [headline?.timeText, fallbackEventTime],
   );
+
+  const sender = item.identity.sender === true;
+  const senderNote = sender ? String(item.note || "").trim() : "";
 
   return (
     <HStack
@@ -96,17 +100,33 @@ export function ShipmentRow(props: {
       />
       <VStack alignment="leading" spacing={4} frame={{ maxWidth: "infinity" }}>
         <HStack spacing={8}>
-          <HStack alignment="center" spacing={6}>
-            <Text
-              font="body"
-              fontWeight="semibold"
-              foregroundStyle={statusTextTint(presentationStatus.semantic, { label: presentationStatus.text })}
-              lineLimit={1}
-            >
-              {formatCjkSpacing(withShipmentNote(presentationStatus.text, item))}
-            </Text>
-            {item.identity.sender === true ? (
-              <SenderBadge semantic={presentationStatus.semantic} label={presentationStatus.text} />
+          {/* Owner 2026-12-08 (「备注放在 寄 后面」「全都改」): an outgoing parcel reads 状态 [寄] · 备注,
+              the note in the status word's own type and colour after the tag, giving way first. Any
+              other row keeps the single 状态 · 备注 text. */}
+          <HStack alignment="center" spacing={0}>
+            <HStack alignment="center" spacing={6}>
+              <Text
+                font="body"
+                fontWeight="semibold"
+                foregroundStyle={statusTextTint(presentationStatus.semantic, { label: presentationStatus.text })}
+                lineLimit={1}
+              >
+                {formatCjkSpacing(sender ? presentationStatus.text : withShipmentNote(presentationStatus.text, item))}
+              </Text>
+              {sender ? (
+                <SenderBadge semantic={presentationStatus.semantic} label={presentationStatus.text} />
+              ) : null}
+            </HStack>
+            {senderNote ? (
+              <Text
+                font="body"
+                fontWeight="semibold"
+                foregroundStyle={statusTextTint(presentationStatus.semantic, { label: presentationStatus.text })}
+                lineLimit={1}
+                layoutPriority={-1}
+              >
+                {formatCjkSpacing(`${NOTE_SEPARATOR}${senderNote}`)}
+              </Text>
             ) : null}
           </HStack>
           <Spacer />

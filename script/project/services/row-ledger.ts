@@ -40,13 +40,43 @@ export type RowLedgerEntry = Readonly<{
   signed?: SignedGeneration;
   /** The parcelAnchorAtMs this row first sent with the paid carrier classification (优化 5 续). */
   classifyAnchorAtMs?: number;
+  signingHold?: SigningHoldProgress;
+  /**
+   * 4039 review (2026-12-08), C1: this row posted its signing card (the status clock it showed then is kept for the
+   * log only). While the row stays signed, a signing card that another row's takeover moves here is retired with a log
+   * line, not posted again (storage's withAbsorbedSigningsReleased); a save that finds the row not signed clears it.
+   */
+  signingPosted?: SigningPosted;
   /** When this entry was last written (an entry of a row never saved expires on it). */
   updatedAtMs?: number;
 }>;
 
 export type RowLedger = Record<string, RowLedgerEntry>;
 
-export type AlignmentAttempt = Readonly<{
+/** The row's last posted signing card (RowLedgerEntry.signingPosted). */
+export type SigningPosted = Readonly<{ statusAtMs: number; postedAtMs: number }>;
+
+/**
+ * 4039 (the 3-refresh fallback, owner 2026-12-08, `四端一起改`, and the background 3-round fallback, owner 2026-12-08,
+ * `后台按 3 轮兜底`; the Bot's `unsent_sweeps` and `completed_refreshes`): the fallback progress of the row's held
+ * signing of one signing episode (`episode`, signingEpisode: its baseline and the time its hold was created; 4039
+ * review (2026-12-08): a re-signing never inherits used counters). Cleared when that card is released or retired.
+ * - `rounds`: rounds that had it waiting and sent no forced request for the row (foreground alignment passes, widget
+ *   and App Intent drains), at most one per row interval after `lastAtMs`.
+ * - `refreshes`: forced refreshes that dispatched a request, finished, and started after the hold was created (the
+ *   refresh that delivered the signing started before it). `lastRefreshAtMs` is the start of the last one counted, so
+ *   one attempt counts once.
+ */
+export type SigningHoldProgress = Readonly<{
+  episode: string;
+  rounds: number;
+  lastAtMs?: number;
+  refreshes: number;
+  lastRefreshAtMs?: number;
+}>;
+
+/** One alignment group's progress: its key (S|H|D, plus `|clock:<status>` for a 4039 R1 group) and its attempts. */
+export type AlignmentGroupRecord = Readonly<{
   times: string;
   attempts: number;
   lastAttemptAtMs: number;
@@ -56,25 +86,111 @@ export type AlignmentAttempt = Readonly<{
   completionHeadline?: string;
 }>;
 
+export type AlignmentAttempt = AlignmentGroupRecord & Readonly<{
+  /**
+   * 4039 review (2026-12-08), keeping the owner's `不增加任何后台网络请求` (2026-12-08, `后台按 3 轮兜底`): the other
+   * groups of the same S|H|D, each kept with its own progress while another one owns the slot. The plain group (HEAD's
+   * key) is the row's total for its S|H|D. Every write of an R1 group is also written to it (alignmentRecordWith) and a
+   * finished R1 attempt finishes it too, so background request decisions, which read the plain group, see every
+   * foreground attempt of the same times exactly as HEAD's single group did. Each R1 group (one per status that changed
+   * at those times) keeps its own count for its three foreground attempts, so a status that flips back does not regain
+   * attempts. At most one group per key, so at most the plain group and one per distinct status.
+   */
+  groups?: readonly AlignmentGroupRecord[];
+}>;
+
+/** More groups than statuses at one S|H|D only come from a damaged record. */
+const MAX_ALIGNMENT_GROUPS = 24;
+
+function parseGroupRecord(parsed: unknown): AlignmentGroupRecord | null {
+  if (!isPlainObject(parsed) || typeof parsed.times !== "string" || !Number.isInteger(parsed.attempts) ||
+      (parsed.attempts as number) < 0 || !Number.isFinite(parsed.lastAttemptAtMs)) return null;
+  return { times: parsed.times, attempts: parsed.attempts as number, lastAttemptAtMs: parsed.lastAttemptAtMs as number,
+    complete: parsed.complete === true, finished: parsed.finished === true,
+    ...(typeof parsed.completionStatus === "string" ? { completionStatus: parsed.completionStatus } : {}),
+    ...(typeof parsed.completionHeadline === "string" ? { completionHeadline: parsed.completionHeadline } : {}) };
+}
+
+/** The S|H|D part of a group key, without the 4039 `|clock:<status>` suffix. */
+export function alignmentGroupBase(times: string): string {
+  return times.replace(/\|clock:[^|]*$/, "");
+}
+
 /** Old start-only records prove an attempt, never that it returned newer evidence. */
 export function parseAlignmentAttempt(value: string | undefined): AlignmentAttempt | null {
   if (!value) return null;
   try {
     const parsed = JSON.parse(value);
-    if (parsed && typeof parsed.times === "string" && Number.isInteger(parsed.attempts) &&
-        parsed.attempts >= 0 && Number.isFinite(parsed.lastAttemptAtMs)) {
-      return { times: parsed.times, attempts: parsed.attempts, lastAttemptAtMs: parsed.lastAttemptAtMs,
-        complete: parsed.complete === true, finished: parsed.finished === true,
-        ...(typeof parsed.completionStatus === "string" ? { completionStatus: parsed.completionStatus } : {}),
-        ...(typeof parsed.completionHeadline === "string" ? { completionHeadline: parsed.completionHeadline } : {}) };
+    const record = parseGroupRecord(parsed);
+    if (record) {
+      const base = alignmentGroupBase(record.times);
+      const seen = new Set([record.times]);
+      const groups: AlignmentGroupRecord[] = [];
+      for (const item of Array.isArray(parsed.groups) ? parsed.groups : []) {
+        const group = parseGroupRecord(item);
+        if (!group || seen.has(group.times) || alignmentGroupBase(group.times) !== base ||
+            groups.length >= MAX_ALIGNMENT_GROUPS) continue;
+        seen.add(group.times);
+        groups.push(group);
+      }
+      return groups.length ? { ...record, groups } : record;
     }
   } catch { /* legacy three-time key */ }
   return { times: value, attempts: 1, lastAttemptAtMs: 0, complete: false, finished: false };
 }
 
+/** Every group in the row's record (4039): the one that owns the slot first, then the others of its S|H|D. */
+function recordGroups(record: AlignmentAttempt | null | undefined): AlignmentGroupRecord[] {
+  if (!record) return [];
+  const { groups, ...own } = record;
+  return [own, ...(groups || [])];
+}
+
+/** The progress of group `times` in the row's record: the record itself or another group of its S|H|D, else none. */
+export function alignmentGroupRecord(record: AlignmentAttempt | null | undefined,
+  times: string): AlignmentGroupRecord | null {
+  return recordGroups(record).find(group => group.times === times) ?? null;
+}
+
+/**
+ * The record a write of group `times` leaves over `old` (4039 review (2026-12-08)). `write` builds a group's new progress from that group's
+ * previous progress (null for none). The written group owns the slot; the other groups of its S|H|D stay with their own
+ * progress, and a record of other times is replaced, as on HEAD.
+ * - An R1 group's write (`|clock:<status>`) is also applied to the plain group of its S|H|D, which
+ *   holds the row's total for those times: foreground and background share one budget per S|H|D, as on HEAD.
+ * - A plain group's write leaves the R1 groups as they are.
+ * - Every R1 group of those times keeps its progress (one per status), so a status that comes back at the same times
+ *   finds the attempts it already used.
+ */
+export function alignmentRecordWith(old: AlignmentAttempt | null | undefined, times: string,
+  write: (group: AlignmentGroupRecord | null) => Omit<AlignmentGroupRecord, "times">): AlignmentAttempt {
+  const base = alignmentGroupBase(times);
+  const kept = recordGroups(old).filter(group => alignmentGroupBase(group.times) === base);
+  const next: AlignmentGroupRecord = { ...write(kept.find(group => group.times === times) ?? null), times };
+  const groups = kept.filter(group => group.times !== times).map(group =>
+    times !== base && group.times === base ? { ...write(group), times: base } : group);
+  if (times !== base && !groups.some(group => group.times === base)) groups.unshift({ ...write(null), times: base });
+  return groups.length ? { ...next, groups } : next;
+}
+
+/**
+ * 4039 review (2026-12-08), in-flight covers every claim path: the durable lease that marks a row's alignment claim in
+ * flight where no reserved attempt shows it (the Home supplement claims its attempt finished as it dispatches). While it
+ * is held, the row's held signing is not released.
+ */
+export function alignmentClaimLeaseKey(rowId: string): string {
+  return `alignment-claim:${rowId}`;
+}
+
+/**
+ * Whether an attempt of the row's S|H|D (`times` without its 4039 status key) has finished, in either group: the plain
+ * one or the one keyed by a status that changed at its unchanged clock. A marked and an unmarked reading of the row
+ * give the same answer, so the marker never changes what the SF coarse fallback shows (4039 review (2026-12-08): display stays put).
+ */
 export function alignmentAttemptFinished(rowId: string, times: string): boolean {
   const record = parseAlignmentAttempt(loadRowLedger()[rowLedgerKey(rowId)]?.alignment);
-  return record?.times === times && record.finished;
+  const base = alignmentGroupBase(times);
+  return recordGroups(record).some(group => group.finished === true && alignmentGroupBase(group.times) === base);
 }
 
 type RowLedgerStore = Readonly<{
@@ -98,14 +214,40 @@ function parseEntry(value: unknown): RowLedgerEntry | null {
     if (completedAtMs) signed = { completedAtMs, ...(gapAtMs ? { jingDongUnionGapAtMs: gapAtMs } : {}) };
   }
   const classifyAnchorAtMs = validTime(raw.classifyAnchorAtMs);
+  const signingHold = parseSigningHold(raw.signingHold);
+  const signingPosted = parseSigningPosted(raw.signingPosted);
   const updatedAtMs = validTime(raw.updatedAtMs);
-  if (!alignment && !signed && !classifyAnchorAtMs) return null;
+  if (!alignment && !signed && !classifyAnchorAtMs && !signingHold && !signingPosted) return null;
   return {
     ...(alignment ? { alignment } : {}),
     ...(signed ? { signed } : {}),
     ...(classifyAnchorAtMs ? { classifyAnchorAtMs } : {}),
+    ...(signingHold ? { signingHold } : {}),
+    ...(signingPosted ? { signingPosted } : {}),
     ...(updatedAtMs ? { updatedAtMs } : {}),
   };
+}
+
+/** A malformed record reads as absent: it needs the time it was posted; a status clock that is not one reads as 0. */
+function parseSigningPosted(value: unknown): SigningPosted | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const postedAtMs = validTime(value.postedAtMs);
+  return postedAtMs ? { statusAtMs: validTime(value.statusAtMs), postedAtMs } : undefined;
+}
+
+/** A malformed hold record reads as absent (4039 robustness); each count needs the time it was last raised. */
+function parseSigningHold(value: unknown): SigningHoldProgress | undefined {
+  if (!isPlainObject(value)) return undefined;
+  const episode = typeof value.episode === "string" ? value.episode : "";
+  const count = (raw: unknown, at: number) => {
+    const n = Number(raw);
+    return at && Number.isInteger(n) && n > 0 ? Math.min(3, n) : 0;
+  };
+  const lastAtMs = validTime(value.lastAtMs), lastRefreshAtMs = validTime(value.lastRefreshAtMs);
+  const rounds = count(value.rounds, lastAtMs), refreshes = count(value.refreshes, lastRefreshAtMs);
+  if (!episode || (!rounds && !refreshes)) return undefined;
+  return { episode, rounds, ...(rounds ? { lastAtMs } : {}),
+    refreshes, ...(refreshes ? { lastRefreshAtMs } : {}) };
 }
 
 /** An entry of a row no saved state has carried is kept this long, waiting for its row to land (优化 5 续). */
@@ -251,7 +393,10 @@ function updateEntry(
   const before = ledger[key];
   const after = change(before);
   if (JSON.stringify(before ?? null) === JSON.stringify(after ?? null)) return;
-  if (after && (after.alignment || after.signed || after.classifyAnchorAtMs)) ledger[key] = { ...after, updatedAtMs: now };
+  if (after && (after.alignment || after.signed || after.classifyAnchorAtMs || after.signingHold ||
+      after.signingPosted)) {
+    ledger[key] = { ...after, updatedAtMs: now };
+  }
   else delete ledger[key];
   saveRowLedger(ledger);
 }
@@ -284,6 +429,49 @@ export function recordSignedRelease(
   });
 }
 
+/** 4039 review (2026-12-08), C1: records that the row's signing card, at status clock `statusAtMs`, went out. */
+export function recordSigningPosted(rowId: string, statusAtMs: number, now = Date.now()): void {
+  const posted: SigningPosted = { statusAtMs: validTime(statusAtMs), postedAtMs: validTime(now) || Date.now() };
+  updateEntry(rowId, (entry) => ({ ...(entry || {}), signingPosted: posted }), now);
+}
+
+/**
+ * 4039 review (2026-12-08), C1: whether the row posted its signing card and has stayed signed since. The record holds
+ * for as long as the row shows 已签收, however its status clock moves; a save that finds the row not signed clears it
+ * (clearSigningPostedUnlessSigned), and deletion or waybill reuse drops the row's entry (pruneRowLedgerForState).
+ */
+export function signingPostedFor(rowId: string): boolean {
+  return Boolean(loadRowLedger()[rowLedgerKey(rowId)]?.signingPosted);
+}
+
+/**
+ * 4039 review (2026-12-08), C1: drops the posted signing record of each row that is gone or not signed now
+ * (`signed(rowId)` false). Reads nothing more while no row has one.
+ */
+export function clearSigningPostedUnlessSigned(
+  rowIds: readonly string[],
+  signed: (rowId: string) => boolean,
+  now = Date.now(),
+): void {
+  const ledger = loadRowLedger();
+  const posted = Object.keys(ledger).filter((key) => ledger[key]!.signingPosted);
+  if (!posted.length) return;
+  const rowOf = new Map(rowIds.map((rowId) => [rowLedgerKey(rowId), rowId]));
+  let changed = false;
+  for (const key of posted) {
+    const rowId = rowOf.get(key);
+    if (rowId !== undefined && signed(rowId)) continue;
+    const { signingPosted: _posted, ...rest } = ledger[key]!;
+    if (rest.alignment || rest.signed || rest.classifyAnchorAtMs || rest.signingHold) {
+      ledger[key] = { ...rest, updatedAtMs: now };
+    } else {
+      delete ledger[key];
+    }
+    changed = true;
+  }
+  if (changed) saveRowLedger(ledger);
+}
+
 /**
  * 优化 5 续（用户 2026-10-03「第一次识别时记下锚点，之后不变」）：the parcelAnchorAtMs this row sends with the paid carrier
  * classification. Asked right before the request goes out: the first time, `compute` gives the row's reuse anchor from
@@ -307,6 +495,109 @@ export function firstClassifyAnchor(
   if (!anchor || anchor > now) return undefined;
   updateEntry(rowId, (entry) => ({ ...(entry || {}), classifyAnchorAtMs: anchor }), now);
   return anchor;
+}
+
+/** The fallback progress of the row's held signing of `episode` (4039). */
+function signingHoldProgress(rowId: string, episode: string): SigningHoldProgress | undefined {
+  const record = loadRowLedger()[rowLedgerKey(rowId)]?.signingHold;
+  return record && record.episode === episode ? record : undefined;
+}
+
+/** 4039: how many rounds without a forced request the row's held signing of `episode` has had. */
+export function signingUnsentRounds(rowId: string, episode: string): number {
+  return signingHoldProgress(rowId, episode)?.rounds ?? 0;
+}
+
+/** 4039: how many forced refreshes that started after the hold was created have finished for the held signing. */
+export function signingHoldRefreshes(rowId: string, episode: string): number {
+  return signingHoldProgress(rowId, episode)?.refreshes ?? 0;
+}
+
+function emptySigningHold(episode: string): SigningHoldProgress {
+  return { episode, rounds: 0, refreshes: 0 };
+}
+
+/**
+ * 4039: counts one round that had the held signing waiting and sent no forced request: a foreground alignment pass that
+ * had it due and asked nothing, or a widget or App Intent drain (owner 2026-12-08, `后台按 3 轮兜底`). A round within
+ * `interval` of the last counted one is not counted (the app re-checks every few seconds while a retry is pending).
+ * Returns the count after this round. Another episode's progress is replaced.
+ */
+export function recordSigningUnsentRound(rowId: string, episode: string, now: number, interval: number): number {
+  if (!episode) return 0;
+  let rounds = 0;
+  updateEntry(rowId, (entry) => {
+    const record = entry?.signingHold?.episode === episode ? entry.signingHold : emptySigningHold(episode);
+    if (record.rounds >= 3 || (record.lastAtMs !== undefined && now - record.lastAtMs < interval)) {
+      rounds = record.rounds;
+      return entry;
+    }
+    rounds = record.rounds + 1;
+    return { ...(entry || {}), signingHold: { ...record, rounds, lastAtMs: now } };
+  }, now);
+  return rounds;
+}
+
+/**
+ * 4039 count-after-hold (4039 review (2026-12-08)): counts one forced refresh of the row that dispatched a request
+ * and finished, for the held signing of `episode`, when the caller found it started after the hold was created.
+ * `startedAtMs` is the attempt's reservation at the dispatch boundary; an attempt already counted is not counted again.
+ * Returns the count.
+ */
+export function recordSigningHoldRefresh(rowId: string, episode: string, startedAtMs: number, now: number): number {
+  if (!episode || !validTime(startedAtMs)) return 0;
+  let refreshes = 0;
+  updateEntry(rowId, (entry) => {
+    const record = entry?.signingHold?.episode === episode ? entry.signingHold : emptySigningHold(episode);
+    if (record.refreshes >= 3 || (record.lastRefreshAtMs !== undefined && startedAtMs <= record.lastRefreshAtMs)) {
+      refreshes = record.refreshes;
+      return entry;
+    }
+    refreshes = record.refreshes + 1;
+    return { ...(entry || {}), signingHold: { ...record, refreshes, lastRefreshAtMs: startedAtMs } };
+  }, now);
+  return refreshes;
+}
+
+/**
+ * 4039 review (2026-12-08): the held signing of `episode` was released or retired, so its fallback
+ * progress goes; another episode's stays. Best effort.
+ */
+export function clearSigningHold(rowId: string, episode: string, now = Date.now()): void {
+  try {
+    updateEntry(rowId, (entry) => {
+      if (!entry?.signingHold || entry.signingHold.episode !== episode) return entry;
+      const { signingHold: _cleared, ...rest } = entry;
+      return rest;
+    }, now);
+  } catch { /* best effort: a stale record only belongs to an episode no event carries any more */ }
+}
+
+/**
+ * Owner 2026-12-09 (「按建议」: a held card carried to the row that now shows the parcel keeps waiting there with the
+ * progress it has used): moves the row's held-signing progress from `fromRowId` to `toRowId`. A row holds one signing
+ * card, so the record on `fromRowId` is the moved card's; reads match the episode, so a stale one is never counted.
+ * Progress `toRowId` already has for the same episode keeps the larger of each count. Best effort.
+ */
+export function carrySigningHold(fromRowId: string, toRowId: string, now = Date.now()): void {
+  if (!fromRowId || !toRowId || fromRowId === toRowId) return;
+  try {
+    const record = loadRowLedger()[rowLedgerKey(fromRowId)]?.signingHold;
+    if (!record) return;
+    updateEntry(toRowId, (entry) => {
+      const own = entry?.signingHold?.episode === record.episode ? entry.signingHold : undefined;
+      return { ...(entry || {}), signingHold: own ? mergedSigningHold(record, own) : record };
+    }, now);
+    clearSigningHold(fromRowId, record.episode, now);
+  } catch { /* best effort: the card still waits on its new row, with the counts that row has */ }
+}
+
+function mergedSigningHold(a: SigningHoldProgress, b: SigningHoldProgress): SigningHoldProgress {
+  const rounds = Math.max(a.rounds, b.rounds), refreshes = Math.max(a.refreshes, b.refreshes);
+  const lastAtMs = Math.max(a.lastAtMs ?? 0, b.lastAtMs ?? 0);
+  const lastRefreshAtMs = Math.max(a.lastRefreshAtMs ?? 0, b.lastRefreshAtMs ?? 0);
+  return { episode: a.episode, rounds, ...(rounds && lastAtMs ? { lastAtMs } : {}),
+    refreshes, ...(refreshes && lastRefreshAtMs ? { lastRefreshAtMs } : {}) };
 }
 
 /** A failed read cannot become an empty mixed ledger and erase another row or its signed/classification fields. */

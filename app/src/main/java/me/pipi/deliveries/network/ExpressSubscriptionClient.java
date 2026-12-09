@@ -24,6 +24,21 @@ import java.util.Locale;
 public final class ExpressSubscriptionClient {
     private static final String TAG = "ExpressSubscription";
     private static final int MAX_MANUAL_RESPONSE_DEPTH = 12;
+    private final ExpressGatewayTransport transport;
+
+    public ExpressSubscriptionClient() {
+        this(null);
+    }
+
+    /** {@code transport}: the gateway seam a test answers; null for the signed gateway. */
+    ExpressSubscriptionClient(ExpressGatewayTransport transport) {
+        this.transport = transport;
+    }
+
+    private ExpressGatewayTransport transport(Context context) {
+        return transport == null ? new ExpressGatewayClient(context) : transport;
+    }
+
     public void sendCode(Context context, String phone) throws Exception {
         requestBind(context, phone, "");
     }
@@ -40,7 +55,7 @@ public final class ExpressSubscriptionClient {
         JSONObject payload = new JSONObject()
                 .put("interface", "v6")
                 .put("identity", identity(context));
-        HttpClient.Response response = new ExpressGatewayClient(context).post(
+        HttpClient.Response response = transport(context).post(
                 "/api/express/accounts/sync", payload, cancellation);
         if (!response.successful()) {
             throw GatewayHttpErrors.forResponse(response, "快递同步失败");
@@ -77,7 +92,7 @@ public final class ExpressSubscriptionClient {
         long startedAt = android.os.SystemClock.elapsedRealtime();
         ExpressLog.line("v6", "v6_query", "", "request",
                 "mode", "refresh", "tail", ExpressLog.tail(number));
-        HttpClient.Response response = new ExpressGatewayClient(context).post(
+        HttpClient.Response response = transport(context).post(
                 "/api/express/timeline/source", payload, cancellation);
         logQueryResponse(response, number,
                 android.os.SystemClock.elapsedRealtime() - startedAt);
@@ -286,7 +301,7 @@ public final class ExpressSubscriptionClient {
                 value, sending ? "" : code,
                 DeviceIdentity.imei(context), DeviceIdentity.clientIp());
         Log.i(TAG, operation + " request routed through express gateway");
-        HttpClient.Response response = new ExpressGatewayClient(context).post(
+        HttpClient.Response response = transport(context).post(
                 sending ? "/api/express/accounts/code" : "/api/express/accounts/bind",
                 payload);
         if (!response.successful()) {

@@ -344,8 +344,45 @@ export type Shipment = {
    * 表头。每次落库按挂靠关系重算，只在比订单自己的状态新时被列表采用；轨迹各存各的，这里不存轨迹。
    */
   attachedCarrierStatus?: AttachedCarrierStatus;
+  /**
+   * 4039 R1 (owner 2026-12-08「建议都采纳」, `四端一起改`): the list status changed while its status clock stayed where it
+   * was. Alignment reads that clock as unknown, so the row is out of step and gets the forced refresh, until the clock
+   * moves or a node newer than the headline shown before the change arrives. Each save sets, keeps or drops it.
+   */
+  staleStatusClock?: StaleStatusClock;
+  /**
+   * 4039 review (2026-12-08), saveState cost: the raw list status and clock R1 compares, as read when this row was
+   * saved, with a hash of the raw status inputs it was read from. The next save reads the previous side from it while the
+   * stored row still has those inputs, instead of selecting that row's list again. A row without it, or whose inputs no
+   * longer match, is read as before. Display never reads it.
+   */
+  rawListStatus?: RawListStatusReading;
   updatedAtMs: number;
 };
+
+export type RawListStatusReading = Readonly<{
+  /** Hash of the raw status inputs the reading was taken from. */
+  inputs: string;
+  /** The structured list status; absent when the list had none to compare (unknown or cancelled). */
+  semantic?: StatusSemantic;
+  /** Its clock, 0 for none; present with `semantic`. */
+  statusAtMs?: number;
+}>;
+
+export type StaleStatusClock = Readonly<{
+  /** The new list status. */
+  semantic: StatusSemantic;
+  /** The unchanged status clock it arrived with, always > 0 (a status without a time is not R1). */
+  statusAtMs: number;
+  /** The headline time shown before the change, or the row's newest node then when later. */
+  headlineAtMs: number;
+  /**
+   * The text of the headline shown before the change (4039 rule N, owner 2026-12-08 22:40「采纳」,
+   * `同一时间、排在旧头条前面的也算`): a node at headlineAtMs listed ahead of that headline's own node in the same
+   * timeline also counts as newer.
+   */
+  headlineText?: string;
+}>;
 
 export type AttachedCarrierStatus = {
   /** The attached carrier row the status was read from. */
@@ -385,6 +422,34 @@ export type ShipmentNotificationEvent = Readonly<{
    * T23（用户 2026-09-26）：排队时这一行的承运商还没对上。不投递；承运商对上的那次存盘按当时的行重新生成标题再放行。
    */
   awaitingCarrier?: true;
+  /**
+   * 4039 R2 hold (owner 2026-12-08「建议都采纳」, `四端一起改`): a change to 已签收 records the headline time shown
+   * before it. Delivery waits until the shown headline is newer (rule N, with signingHeadlineText), or until the row
+   * will not be force-refreshed again, then sends the current presentation.
+   */
+  signingHeadlineAtMs?: number;
+  /** The text of that headline (4039 rule N): a same-time node listed ahead of it in its timeline is newer too. */
+  signingHeadlineText?: string;
+  /**
+   * 4039 review (2026-12-08), release rule a′ (it keeps the owner's 2026-09-24 JD rule: the 转为已签收 card's body
+   * matches the list headline): B0, the latest of the headline shown and the status time before the change, without
+   * stored nodes. The hold goes out at once, quoting the list headline, when that headline is newer than it. A hold
+   * stored without it skips a′.
+   */
+  signingShownAtMs?: number;
+  /** The headline shown before the change, when B0 is its time (rule N b for a′). */
+  signingShownText?: string;
+  /**
+   * When the hold was created: the save that queued the signing. A forced refresh counts toward the hold's fallback
+   * only if it started after this (4039 review (2026-12-08): the refresh that delivered the signing does not
+   * count).
+   */
+  signingHeldAtMs?: number;
+  /**
+   * 4039 review (2026-12-08): the R2 hold was released and title, body, semantic and icon are the card it decided
+   * on, quote included. Stored before the card is posted, so a failed post or an ended process replays the same card.
+   */
+  signingReleased?: true;
 }>;
 
 export type PendingEnhancementUnsubscribe = Readonly<{

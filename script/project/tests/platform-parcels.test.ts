@@ -2468,6 +2468,48 @@ test("6.2 #1: pre-upgrade untimed Cainiao station card is adopted in place with 
   assert.equal(activePickupCards([], taken.pickupCodeRecords).length, 0);
 });
 
+test("d05e4007 review N6: a Cainiao taken time completes only the same-code duplicates captured by then", () => {
+  memory.clear();
+  const owner = "synthetic-taken-owner";
+  const place = "示例取件驿站";
+  const code = "5-2-1077";
+  const arrival = NOW - 45_000;
+  const station = { source: "cainiao" as const, waybill: "", unnumbered: true, code, name: place, address: "示例路 7 号",
+    stationArrivedAtMs: arrival };
+  const synced = savePlatformParcelData({
+    observed: saveState(emptyState(), NOW - 60_000),
+    owner,
+    parcels: [station],
+    current: () => true,
+  }, NOW - 60_000).state;
+  assert.equal(synced.pickupCodeRecords?.length, 1);
+  const stationCard = synced.pickupCodeRecords![0]!;
+  // Two hidden waybill-less Cainiao copies of the same station code (as a cloud card from another device):
+  // one captured before the parcel was taken, one after it.
+  const earlierCopy = { id: randomUUID(), kind: "pickup" as const, platform: "cainiao" as const, code,
+    capturedAtMs: NOW - 30_000 };
+  const laterCopy = { id: randomUUID(), kind: "pickup" as const, platform: "cainiao" as const, code,
+    capturedAtMs: NOW + 10_000 };
+  const copies = [stationCard, earlierCopy, laterCopy];
+  const withCopies = saveState({ ...synced, pickupCodeRecords: copies }, NOW + 10_000, { pickupCodeRecords: copies });
+  assert.equal(withCopies.pickupCodeRecords?.length, 3);
+  const takenAtMs = NOW + 5_000;
+  const taken = savePlatformParcelData({
+    observed: withCopies,
+    owner,
+    parcels: [{ ...station, taken: true, takenAtMs }],
+    current: () => true,
+  }, NOW + 20_000).state;
+  const byId = new Map((taken.pickupCodeRecords ?? []).map(record => [record.id, record]));
+  assert.equal(byId.get(stationCard.id)?.completedAtMs, takenAtMs);
+  assert.equal(byId.get(earlierCopy.id)?.completedAtMs, takenAtMs, "a copy captured before the taken time completes with it");
+  assert.equal(byId.get(laterCopy.id)?.completedAtMs, undefined,
+    "a copy captured after the taken time is not completed before its own capture");
+  for (const record of byId.values()) {
+    if (record.completedAtMs) assert.ok(record.completedAtMs >= record.capturedAtMs, `${record.id} completes after capture`);
+  }
+});
+
 test("6.1 #9 (Q3): single-platform manual sync uses Pipi specific toasts while multi-platform sync keeps combined summary", () => {
   assert.equal(
     platformRefreshMessage({ only: "cainiao", succeeded: 1, failed: 0, added: 0, issues: [] }),

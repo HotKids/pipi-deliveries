@@ -15,6 +15,7 @@ import type {
   AutomaticOwnership,
   AutomaticSourceObservation,
   Shipment,
+  StaleStatusClock,
   StatusSemantic,
   TimelinePackage,
   TrackNode,
@@ -901,8 +902,7 @@ export function shipmentHeadlineMatchesStatus(shipment: Shipment): boolean {
   const reading = alignmentReading(shipment, presented, evidence.headlineProvider);
   if (reading?.times.needsNonCoarse) {
     const times = statusAlignmentTimes(shipment);
-    if (!times || !alignmentAttemptFinished(shipment.identity.id,
-      `${times.statusAtMs}|${times.headlineAtMs}|${times.detailAtMs}`)) return false;
+    if (!times || !coarseFallbackAttemptFinished(shipment.identity.id, times)) return false;
   }
   return Boolean(reading?.headline &&
     sameStateNode(reading.headline.track, presented.semantic, reading.times.statusAtMs));
@@ -1101,8 +1101,13 @@ export function cainiaoSupplementTimes(
   const statusAtMs = Number(candidate.statusEventAtMs) || 0;
   const headlineAtMs = cainiaoHeadlineAtMs(shipment, presented);
   const detailAtMs = newestTrack(presented)?.timeMs || 0;
+  // 4039: this writes the same per-row ledger slot as the status alignment, so a status that changed at an unchanged
+  // clock keys the same status group there; two keys would keep resetting each other's attempts.
+  const alignment = statusAlignmentTimes(input, now);
   return {
-    timesKey: `${statusAtMs}|${headlineAtMs}|${detailAtMs}`,
+    timesKey: statusAlignmentGroupKey({ statusAtMs, headlineAtMs, detailAtMs,
+      statusSemantic: alignment?.statusSemantic ?? candidate.semantic,
+      ...(alignment?.statusClockUnknown ? { statusClockUnknown: true } : {}) }),
     statusAtMs,
     headlineAtMs,
     detailAtMs,
@@ -1301,10 +1306,38 @@ function withStatusPackageHeadline(
   return { ...presented, latestDetail: donor.track.detail, latestTimeText: donor.track.timeText };
 }
 
-export type StatusAlignmentReason = "status_ahead" | "headline_ahead" | "detail_behind";
+/**
+ * 4039: `status_clock_unknown`, the status changed while its clock stayed (R1, owner 2026-12-08; the Bot's reason);
+ * `signing_awaits_node` (4039 review (2026-12-08)), the row is forced only because its queued signing still waits for a
+ * node newer than the headline shown before it.
+ */
+export type StatusAlignmentReason = "status_ahead" | "headline_ahead" | "detail_behind" | "status_clock_unknown" |
+  "signing_awaits_node";
 
 export type StatusAlignmentTimes = { statusAtMs: number; headlineAtMs: number; detailAtMs: number;
-  statusSemantic?: StatusSemantic; headlineSemantic?: StatusSemantic; needsNonCoarse?: boolean };
+  statusSemantic?: StatusSemantic; headlineSemantic?: StatusSemantic; needsNonCoarse?: boolean;
+  /** 4039: the status changed while its clock stayed (Shipment.staleStatusClock); the clock counts as unknown. */
+  statusClockUnknown?: boolean };
+
+/**
+ * The ledger's group key. A status whose clock stayed through a change (4039) is its own group, per status, so the
+ * retry allowance of an earlier status at the same three times (say 派送中, then 已签收 at one clock) is neither reused
+ * nor reported as finished.
+ */
+export function statusAlignmentGroupKey(times: Readonly<StatusAlignmentTimes>): string {
+  const clock = times.statusClockUnknown ? `|clock:${times.statusSemantic || "UNKNOWN"}` : "";
+  return `${times.statusAtMs}|${times.headlineAtMs}|${times.detailAtMs}${clock}`;
+}
+
+/**
+ * Whether the SF coarse-node fallback is open: an attempt of the row's alignment group has finished. Either group of the
+ * row's S|H|D counts (4039 review (2026-12-08)), the plain one or the one keyed by a status that changed at its
+ * unchanged clock (4039), whether or not this reading carries the marker: the marked and the unmarked row read the same,
+ * so the marker never changes what the list, widgets or card show (display stays put).
+ */
+function coarseFallbackAttemptFinished(rowId: string, times: Readonly<StatusAlignmentTimes>): boolean {
+  return alignmentAttemptFinished(rowId, statusAlignmentGroupKey(times));
+}
 
 type HeadlineEvidence = { provider: string; track: TrackNode };
 type AlignmentReading = { semantic: StatusSemantic; trustedTime: boolean; times: StatusAlignmentTimes;
@@ -1342,6 +1375,9 @@ function alignmentReading(shipment: Shipment, list: TimelinePackage,
   const packages = alignmentPackages(shipment);
   const donors = packages.filter(timeline => timeline.structuredStatus === true && timeline.semantic === list.semantic &&
     (timeline.statusEventAtMs || 0) === (list.statusEventAtMs || 0));
+  const clockUnknown = staleStatusClockApplies(shipment.staleStatusClock, list, () => newsPackages(shipment));
+  // 4039 review (2026-12-08): the unchanged clock (R1) does not lift the signed freeze; only the forced
+  // status_alignment of the row's group may pass it, while that group has attempts left (statusAlignmentDue).
   const trustedTime = (list.statusEventAtMs || 0) > 0;
   const statusAtMs = list.statusEventAtMs || Math.max(0, ...donors.map(timelineLatestTrackAt));
   if (!(statusAtMs > 0)) return null;
@@ -1366,7 +1402,268 @@ function alignmentReading(shipment: Shipment, list: TimelinePackage,
       statusSemantic: list.semantic,
       ...(headlineSemantic !== "UNKNOWN" ? { headlineSemantic } : {}),
       ...(sf && donors.some(timeline => coarseAlignmentPackage(shipment, timeline)) && !nonCoarseMatch
-        ? { needsNonCoarse: true } : {}) } };
+        ? { needsNonCoarse: true } : {}),
+      ...(clockUnknown ? { statusClockUnknown: true } : {}) } };
+}
+
+/** The headline shown before a change: its time and, when known, its text. */
+export type HeadlineBaseline = Readonly<{ atMs: number; text?: string }>;
+
+function nodeAt(track: TrackNode, atMs: number): boolean {
+  return track.timeMs === atMs || parseProviderTime(track.timeText) === atMs;
+}
+
+/**
+ * 4039 rule N (owner 2026-12-08 22:40「采纳」, `同一时间、排在旧头条前面的也算`): whether `track` of `timeline` is newer
+ * than the baseline headline. It is when its time is strictly later, or when its time is equal and this timeline also holds the baseline's own node (same
+ * time, same text) and lists `track` ahead of it in the source's own newest-first order. Without the baseline's text, or
+ * with no such node in this timeline, an equal time is not newer. Update summaries are not nodes. The held signing and
+ * the stale-clock marker use this one test.
+ */
+export function nodeNewerThanHeadline(timeline: Pick<TimelinePackage, "tracks">, track: TrackNode,
+  baseline: HeadlineBaseline): boolean {
+  if (isAccountUpdateSummary(track.detail) || isHeldTrack(track)) return false;
+  if (!nodeAt(track, baseline.atMs)) return (track.timeMs ?? 0) > baseline.atMs;
+  if (!baseline.text || track.detail === baseline.text) return false;
+  const tracks = newestFirstTracks(timeline.tracks);
+  const old = tracks.findIndex(item => nodeAt(item, baseline.atMs) && item.detail === baseline.text);
+  const own = tracks.indexOf(track);
+  return old >= 0 && own >= 0 && own < old;
+}
+
+/**
+ * A timeline in the source's own newest-first order (4039 rule N; 4039 review (2026-12-08)): one stored oldest-first is
+ * reversed, so nodes at the same time keep the source's true recency.
+ */
+function newestFirstTracks(tracks: readonly TrackNode[]): readonly TrackNode[] {
+  const timed = timedTracks(tracks);
+  return timed.length >= 2 && timed[0].timeMs! < timed[timed.length - 1].timeMs! ? [...tracks].reverse() : tracks;
+}
+
+function packagesHaveNodeNewerThan(packages: readonly TimelinePackage[], baseline: HeadlineBaseline): boolean {
+  return packages.some(timeline => timedTracks(timeline.tracks)
+    .some(track => nodeNewerThanHeadline(timeline, track, baseline)));
+}
+
+/**
+ * Every stored package of the row that the held signing and the stale-clock marker read (one node set, 4039): the
+ * source package and each selected detail package of the shown waybill, as alignment reads them, without the sign-off
+ * latch and temporary JD reviews. A package the list headline does not use still counts.
+ */
+function storedNodePackages(shipment: Shipment): TimelinePackage[] {
+  return alignmentPackages(withoutTemporaryReviews(withoutForcedCompletion(shipment)));
+}
+
+/** A stored node and the package that holds it. */
+export type StoredHeadlineNode = Readonly<{ timeline: TimelinePackage; track: TrackNode }>;
+
+/** A real node: timed, not an update summary, not a held Watch scan; each package in its newest-first order. */
+function storedNodes(packages: readonly TimelinePackage[]): StoredHeadlineNode[] {
+  return packages.flatMap(timeline => timedTracks([...newestFirstTracks(timeline.tracks)])
+    .filter(track => !isAccountUpdateSummary(track.detail) && !isHeldTrack(track)).map(track => ({ timeline, track })));
+}
+
+/** The newest node; equal times keep package order, then each package's own newest-first order. */
+function newestStoredNode(nodes: readonly StoredHeadlineNode[]): StoredHeadlineNode | null {
+  return nodes.reduce<StoredHeadlineNode | null>((latest, node) =>
+    !latest || node.track.timeMs! > latest.track.timeMs! ? node : latest, null);
+}
+
+/**
+ * Baseline v2 (4039 review (2026-12-08), all four clients, reading the owner's R2 hold
+ * `等轨迹里出现比签收前头条更新的节点再发`: 出现 is a node that appears after the change, so a node the row already held is
+ * not news). For a change from `previous`,
+ * B is the latest of the headline shown before it, the status time before it (only a positive clock no later than
+ * `now`, the freshness rule: a future clock is left out, never clamped to now) and the newest real node of any stored
+ * package before it. Its text is that of the node at B, the
+ * shown headline's on a tie; there is none when B is the status time with no node. The held signing and the R1 marker
+ * both use it.
+ */
+export function headlineBaselineBefore(previous: Shipment, now = Date.now()): HeadlineBaseline {
+  const { shownAt, shownText, statusAt } = shownHeadlineAndStatusBefore(previous, now);
+  const newest = newestStoredNode(storedNodes(storedNodePackages(previous)));
+  const atMs = Math.max(shownAt, statusAt, newest?.track.timeMs || 0);
+  if (!(atMs > 0)) return { atMs: 0 };
+  const text = shownText && shownAt === atMs ? shownText
+    : newest && newest.track.timeMs === atMs ? newest.track.detail : "";
+  return text ? { atMs, text } : { atMs };
+}
+
+/**
+ * B0 for release rule a′ (4039 review (2026-12-08), keeping the owner's 2026-09-24 JD rule that the 转为已签收 card's
+ * body matches the list headline, and the 10-01 handover): the latest of the headline shown before the change and the status time then (a clock
+ * later than `now` is left out, as for B). Unlike B (headlineBaselineBefore) it reads no stored node. Its node is the
+ * headline shown before; it has no text when B0 is the status time alone.
+ */
+export function shownHeadlineBaselineBefore(previous: Shipment, now = Date.now()): HeadlineBaseline {
+  const { shownAt, shownText, statusAt } = shownHeadlineAndStatusBefore(previous, now);
+  const atMs = Math.max(shownAt, statusAt);
+  if (!(atMs > 0)) return { atMs: 0 };
+  return shownText && shownAt === atMs ? { atMs, text: shownText } : { atMs };
+}
+
+/** The headline shown before a change (its text only when it is a real node) and the list status time then. */
+function shownHeadlineAndStatusBefore(previous: Shipment, now: number) {
+  const shownAt = parseProviderTime(previous.timeline.latestTimeText || "") || 0;
+  const detail = String(previous.timeline.latestDetail || "");
+  const shownText = detail && !isAccountUpdateSummary(detail) ? detail : "";
+  const list = selectUnalignedShipmentTimeline(withoutTemporaryReviews(withoutForcedCompletion(previous)));
+  // 4039 review (2026-12-08): the existing freshness rule, only positive accepted clocks no later than the current
+  // time. A status clock in the future is left out, not clamped to now: clamping would raise B to now and hold the
+  // card until the fallback.
+  const clock = Number(list.statusEventAtMs) || 0;
+  const statusAt = clock > 0 && clock <= now ? clock : 0;
+  return { shownAt, shownText, statusAt };
+}
+
+/**
+ * Packages whose nodes may prove a signing (rule b). The SF coarse rules apply where they already exclude nodes: an SF
+ * row's coarse packages count only once its coarse-node fallback is open (a finished attempt of its group).
+ */
+function signingEvidencePackages(shipment: Shipment): TimelinePackage[] {
+  const packages = storedNodePackages(shipment);
+  if (!isShunFengSourceShipment(shipment)) return packages;
+  const times = statusAlignmentTimes(shipment);
+  if (times && coarseFallbackAttemptFinished(shipment.identity.id, times)) return packages;
+  return packages.filter(timeline => !coarseAlignmentPackage(shipment, timeline));
+}
+
+/**
+ * Rule a (4039 review (2026-12-08)): the newest stored node whose own structured status is 已签收. It proves the
+ * signing, so a held signing goes out at once quoting it, whenever it arrived. A node's own status is the client's
+ * existing per-node reader (the 10-08 definition: latestTimelineTrackSemantic, which
+ * reads the Worker projection, the raw status codes, JT labels and account states), not the Worker projection alone.
+ */
+export function storedSignedNode(shipment: Shipment): StoredHeadlineNode | null {
+  return newestStoredNode(storedNodes(signingEvidencePackages(shipment))
+    .filter(node => latestTimelineTrackSemantic([node.track]) === "COMPLETED"));
+}
+
+/**
+ * The stored packages whose nodes can be news for rule b and the R1 lapse check: every stored package, except an SF
+ * row's coarse packages (4039 review (2026-12-08): a coarse node is never newer than B and is never quoted, except by the
+ * existing SF final fallback).
+ */
+function newsPackages(shipment: Shipment): TimelinePackage[] {
+  const packages = storedNodePackages(shipment);
+  return isShunFengSourceShipment(shipment)
+    ? packages.filter(timeline => !coarseAlignmentPackage(shipment, timeline)) : packages;
+}
+
+/**
+ * Rule b: the newest node of any stored package that is newer than the baseline by rule N (4039 review (2026-12-08):
+ * every stored timeline counts, shown by the list or not; an SF row's coarse nodes do not, newsPackages).
+ */
+export function newerStoredNode(shipment: Shipment, baseline: HeadlineBaseline): StoredHeadlineNode | null {
+  return newestStoredNode(storedNodes(newsPackages(shipment))
+    .filter(node => nodeNewerThanHeadline(node.timeline, node.track, baseline)));
+}
+
+/**
+ * Whether the headline shown now is newer than the baseline (rule N): later by its own time, or at the same time
+ * and listed ahead of the baseline's node in a timeline of the row that holds both. An SF row's coarse headline (its
+ * coarse-node fallback) is never news.
+ */
+export function shownHeadlineNewerThan(shipment: Shipment, baseline: HeadlineBaseline): boolean {
+  const evidence: ShipmentSelectionEvidence = {
+    historyProvider: "none", headlineProvider: "none", statusProvider: "none", selectionReason: "source_policy",
+  };
+  const shown = selectShipmentTimeline(shipment, evidence);
+  if (isShunFengSourceShipment(shipment) && coarseAlignmentPackage(shipment, { provider: evidence.headlineProvider })) {
+    return false;
+  }
+  const shownAt = parseProviderTime(shown.latestTimeText || "") || 0;
+  if (shownAt !== baseline.atMs) return shownAt > baseline.atMs;
+  return newsPackages(shipment).some(timeline => timedTracks(timeline.tracks).some(track =>
+    track.detail === shown.latestDetail && nodeAt(track, shownAt) && nodeNewerThanHeadline(timeline, track, baseline)));
+}
+
+/**
+ * Whether a held signing may go out on news (4039, baseline v2): a stored node typed 已签收 (rule a), or the headline
+ * shown now or a node of any stored package newer than the baseline (rule b, by rule N). Otherwise only the fallback
+ * releases it.
+ */
+export function signingNewerNodeArrived(shipment: Shipment, baseline: HeadlineBaseline): boolean {
+  return storedSignedNode(shipment) !== null || shownHeadlineNewerThan(shipment, baseline) ||
+    newerStoredNode(shipment, baseline) !== null;
+}
+
+/**
+ * The marker still describes this list status: same status, same clock, nothing newer than the old headline. The
+ * stored packages are scanned last, only when status and clock still match (4039 review (2026-12-08), saveState cost).
+ */
+function staleStatusClockApplies(marker: StaleStatusClock | undefined, list: TimelinePackage,
+  packages: () => readonly TimelinePackage[]): boolean {
+  return list.structuredStatus === true &&
+    staleStatusClockMatches(marker, { semantic: list.semantic, statusAtMs: list.statusEventAtMs || 0 }, packages);
+}
+
+function staleStatusClockMatches(marker: StaleStatusClock | undefined, list: RawListStatus,
+  packages: () => readonly TimelinePackage[]): boolean {
+  return Boolean(marker && marker.semantic === list.semantic &&
+    marker.statusAtMs > 0 && marker.statusAtMs === list.statusAtMs &&
+    !packagesHaveNodeNewerThan(packages(), { atMs: marker.headlineAtMs, text: marker.headlineText }));
+}
+
+/** The structured list status and its clock (0 for none) that R1 compares (4039). */
+export type RawListStatus = Readonly<{ semantic: StatusSemantic; statusAtMs: number }>;
+
+/**
+ * The list status and clock alignment compares, without the sign-off latch and temporary JD reviews; null when the list
+ * has no structured status to compare (unknown or cancelled). Storage keeps this reading on the saved row
+ * (Shipment.rawListStatus), so the next save need not select the previous row's list again (4039 review (2026-12-08)).
+ */
+export function rawListStatus(input: Shipment): RawListStatus | null {
+  const shipment = withoutTemporaryReviews(withoutForcedCompletion(input));
+  const list = selectUnalignedShipmentTimeline(shipment);
+  if (list.structuredStatus !== true || list.semantic === "UNKNOWN" || list.semantic === "CANCELLED") return null;
+  return { semantic: list.semantic, statusAtMs: list.statusEventAtMs || 0 };
+}
+
+/** The row as it reads without the 4039 marker: what a rule the marker must not change is judged on. */
+export function withoutStaleStatusClock(shipment: Shipment): Shipment {
+  if (!shipment.staleStatusClock) return shipment;
+  const { staleStatusClock: _marker, ...rest } = shipment;
+  return rest;
+}
+
+/**
+ * 4039 R1 (owner 2026-12-08「建议都采纳」, `四端一起改`:
+ * `状态变了、状态时间没动时，按状态时间未知处理，算作对不上，触发强刷，每组最多 3 次`). Each save calls this with the
+ * stored row and the row being saved (no previous row for a new parcel or a reused number). A change of the list
+ * status at the same clock records the baseline before it (B and the text of its node, headlineBaselineBefore). The
+ * marker stays while the status and clock stay and no node of a stored package is newer than B by rule N
+ * (nodeNewerThanHeadline, owner 2026-12-08 22:40「采纳」); a moved clock or a newer node drops it. It never supplies a
+ * status time and does not change display.
+ * Parity rule (4039 review (2026-12-08), all four clients): the same clock means equal and > 0 on both sides. A status
+ * that never had a time (0 → 0) or lost it (T → 0) is not R1; the missing-clock rules apply, and a signing is still
+ * held.
+ */
+export function staleStatusClockFor(previous: Shipment | undefined, current: Shipment,
+  readings: Readonly<{
+    /** The current row's rawListStatus, when the caller has read it. */
+    now?: RawListStatus | null;
+    /** The previous row's rawListStatus; storage passes the reading stored with that row (4039 review (2026-12-08)). */
+    before?: () => RawListStatus | null;
+  }> = {},
+): StaleStatusClock | undefined {
+  const now = readings.now !== undefined ? readings.now : rawListStatus(current);
+  if (!now) return undefined;
+  // The same stored node set the held signing reads as news (newsPackages: an SF row's coarse nodes do not count),
+  // read only when a marker's status and clock still match.
+  let scanned: readonly TimelinePackage[] | undefined;
+  const packages = () => scanned ??= newsPackages(current);
+  const carried = previous?.staleStatusClock ?? current.staleStatusClock;
+  if (carried && staleStatusClockMatches(carried, now, packages)) return carried;
+  if (!previous) return undefined;
+  const before = readings.before ? readings.before() : rawListStatus(previous);
+  const clock = now.statusAtMs;
+  if (!before || before.semantic === now.semantic || !(clock > 0) || before.statusAtMs !== clock) return undefined;
+  // An older node the row already had is not news (baseline v2): only a node newer than B by rule N clears it.
+  const baseline = headlineBaselineBefore(previous);
+  const marker: StaleStatusClock = { semantic: now.semantic, statusAtMs: clock,
+    headlineAtMs: baseline.atMs, ...(baseline.text ? { headlineText: baseline.text } : {}) };
+  return staleStatusClockMatches(marker, now, packages) ? marker : undefined;
 }
 
 function sameStateHeadline(shipment: Shipment, list: TimelinePackage, reading: AlignmentReading): HeadlineEvidence | null {
@@ -1380,7 +1677,7 @@ function sameStateHeadline(shipment: Shipment, list: TimelinePackage, reading: A
   const detailed = newest(reading.packages.filter(timeline => !coarseAlignmentPackage(shipment, timeline)));
   if (detailed) return detailed;
   const times = reading.times;
-  return alignmentAttemptFinished(shipment.identity.id, `${times.statusAtMs}|${times.headlineAtMs}|${times.detailAtMs}`)
+  return coarseFallbackAttemptFinished(shipment.identity.id, times)
     ? newest(reading.donors) : null;
 }
 
@@ -1507,20 +1804,26 @@ export function shouldRefreshShipmentRow(shipment: Shipment, now = Date.now()): 
     (forcedCompletedAt(shipment) > 0 || !signedTripleReached(shipment, now));
 }
 
-/** Time skew, a known conflicting headline enum, or SF's missing non-coarse same-state history needs repair. */
+/**
+ * Time skew, a known conflicting headline enum, SF's missing non-coarse same-state history, or a status that changed
+ * at an unchanged clock (4039) needs repair.
+ */
 export function statusAlignmentOutOfStep(
   times: Readonly<StatusAlignmentTimes>,
 ): boolean {
   const values = [times.statusAtMs, times.headlineAtMs, times.detailAtMs];
-  return times.needsNonCoarse === true || Boolean(times.headlineSemantic && times.statusSemantic &&
-    times.headlineSemantic !== times.statusSemantic) || values.some((left, index) => values.slice(index + 1).some(right =>
-    left > 0 && right > 0 && Math.abs(left - right) > STATUS_ALIGNMENT_MS));
+  return times.needsNonCoarse === true || times.statusClockUnknown === true ||
+    Boolean(times.headlineSemantic && times.statusSemantic && times.headlineSemantic !== times.statusSemantic) ||
+    values.some((left, index) => values.slice(index + 1).some(right =>
+      left > 0 && right > 0 && Math.abs(left - right) > STATUS_ALIGNMENT_MS));
 }
 
 /** Which side is behind, for the log only (Pipi ExpressStatusAlignment.reason, same order). */
 export function statusAlignmentReason(
-  times: Readonly<{ statusAtMs: number; headlineAtMs: number; detailAtMs: number }>,
+  times: Readonly<{ statusAtMs: number; headlineAtMs: number; detailAtMs: number; statusClockUnknown?: boolean }>,
 ): StatusAlignmentReason {
+  // 4039 R1: the status moved without its clock, so its time is unknown.
+  if (times.statusClockUnknown) return "status_clock_unknown";
   if (times.headlineAtMs > 0 && times.statusAtMs - times.headlineAtMs > STATUS_ALIGNMENT_MS) return "status_ahead";
   if (times.headlineAtMs > 0 && times.headlineAtMs - times.statusAtMs > STATUS_ALIGNMENT_MS) return "headline_ahead";
   return "detail_behind";
@@ -1653,7 +1956,7 @@ function selectUnalignedShipmentTimeline(
   const resolved = detailHeadline
     ? { ...statusResolved, latestDetail: detailHeadline.latestDetail, latestTimeText: detailHeadline.latestTimeText }
     : statusResolved;
-  const presented = applyForcedCompletion(
+  const presented = manualStructuredStatusOverRetainedSigning(shipment, resolved, applyForcedCompletion(
     shipment,
     preservesTerminalStatus(
       withoutJingDongOrderCompletion(shipment.timeline, shipment.identity,
@@ -1662,12 +1965,30 @@ function selectUnalignedShipmentTimeline(
       isFrozenJingDongShipment(shipment) || shipment.timeline.structuredStatus === true,
       isFrozenJingDongShipment(shipment),
     ),
-  );
+  ));
   if (evidence && (presented.semantic !== resolved.semantic ||
       presented.statusEventAtMs !== resolved.statusEventAtMs)) {
     evidence.statusProvider = shipment.forcedCompletedAtMs ? "forced_completion" : "retained_terminal";
   }
   return displayedTimelinePresentation(shipment, presented);
+}
+
+/**
+ * Owner 2026-12-09 (「我们只能从 status 跟 statusdesc 获取状态」, then 「A」, 尾号 5716): on a manual row, a 已签收 kept
+ * from before does not hold against the selected structured status when that status is at the same time or later.
+ * A 已签收 the selected status itself gives, and every other status, is left as it is.
+ */
+function manualStructuredStatusOverRetainedSigning(
+  shipment: Shipment,
+  resolved: TimelinePackage,
+  presented: TimelinePackage,
+): TimelinePackage {
+  if (!shipment.identity.manuallyAdded || shipment.forcedCompletedAtMs || presented.semantic !== "COMPLETED" ||
+      resolved.semantic === "COMPLETED" || resolved.semantic === "UNKNOWN" || resolved.structuredStatus !== true) {
+    return presented;
+  }
+  const resolvedAt = Number(resolved.statusEventAtMs) || 0;
+  return resolvedAt > 0 && resolvedAt >= (Number(presented.statusEventAtMs) || 0) ? resolved : presented;
 }
 
 /**
@@ -2447,10 +2768,24 @@ export function rankShipmentDetailCandidates(
  * 「完成时间当时或之后抓过」同一口径。没有结构化签收时间就谈不上完成之后。
  */
 function capturedAtOrAfterCompletion(shipment: Shipment, timeline: TimelinePackage): boolean {
-  const source = sourceTimeline(shipment);
-  const completedAt = source?.structuredStatus === true && source.semantic === "COMPLETED"
-    ? source.statusEventAtMs || 0 : 0;
+  const completedAt = captureCompletionAt(shipment);
   return completedAt > 0 && Number(timeline.successAtMs) >= completedAt;
+}
+
+/** The feed's structured completion time a package's capture clock is compared with (capturedAtOrAfterCompletion). */
+function captureCompletionAt(shipment: Shipment): number {
+  const source = sourceTimeline(shipment);
+  return source?.structuredStatus === true && source.semantic === "COMPLETED" ? source.statusEventAtMs || 0 : 0;
+}
+
+/**
+ * 4039 review (2026-12-08), saveState cost: the completion time rawListStatus compares capture clocks with,
+ * on the row as its selection reads it. A capture clock (successAtMs) is read by the list reading only there
+ * (capturedAtOrAfterCompletion), so the row's stored reading depends on each capture clock only through whether it is
+ * at or after this time (never when it is 0).
+ */
+export function rawListCaptureCompletionAt(input: Shipment): number {
+  return captureCompletionAt(withoutTemporaryReviews(withoutForcedCompletion(input)));
 }
 
 function rankDetailPackages(

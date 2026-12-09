@@ -133,19 +133,20 @@
         <item name="android:textSize">11dp</item>
     </style>
 
-    <!-- Owner 2026-11-21 & 2026-11-27: an outgoing parcel's neutral light-capsule 寄 tag right after the
-         waybill tail, before the status capsule, stepped down one notch (16dp height, 10dp medium text)
-         so the single CJK glyph matches the optical scale and light-capsule style of the status badge. -->
+    <!-- An outgoing parcel's 寄 tag on every 4×2 row. Owner 2026-12-08 (「差不多样式就是 4*2 小组件前后对调
+         保持跟状态词一模一样的框跟圆角」「颜色也跟随」「那就按照 11-27 定的」): it follows the status capsule
+         in the capsule's 3dp light-capsule fill and text colour (bindWideRow sets both from the status), at
+         the 2026-11-27 size one notch below the capsule (16dp height, 10dp medium text). The neutral
+         background below only stands until the first bind. -->
     <style name="DeliveriesExpressWideSenderTag" parent="DeliveriesExpressWideStatus">
         <item name="android:layout_height">16dp</item>
         <item name="android:layout_marginStart">@dimen/express_widget_sender_tag_gap</item>
-        <item name="android:background">@drawable/widget_express_sender_tag_bg</item>
+        <item name="android:background">@drawable/widget_express_status_neutral_bg</item>
         <item name="android:contentDescription">@string/express_sender_description</item>
         <item name="android:minWidth">0dp</item>
         <item name="android:paddingStart">@dimen/express_widget_sender_tag_padding_horizontal</item>
         <item name="android:paddingEnd">@dimen/express_widget_sender_tag_padding_horizontal</item>
         <item name="android:text">@string/express_sender</item>
-        <item name="android:textColor">@color/widget_sender_tag_text</item>
         <item name="android:textSize">10dp</item>
         <item name="android:visibility">gone</item>
     </style>

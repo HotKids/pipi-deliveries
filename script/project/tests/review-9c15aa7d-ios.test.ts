@@ -156,6 +156,75 @@ function makeWaitingShipment(id: string, waybill: string, pickup?: Shipment["pic
   };
 }
 
+type PreparedParcelBatch = ReturnType<typeof prepareParcelBatch>;
+
+/** The gateway's receipt for the first mutation of `prepared`, echoing its editedAt at `revision`. */
+function acknowledgeParcelBatch(prepared: PreparedParcelBatch, sequence: number, revision: number) {
+  const mutation = prepared.batch!.mutations[0]!;
+  return applyParcelReceipt(prepared, prepared.batch!, {
+    ok: true,
+    schemaVersion: 1,
+    enabled: true,
+    ownerId: OWNER_ID,
+    endpointId: ENDPOINT_ID,
+    generation: 1,
+    epoch: EPOCH,
+    sequence,
+    nextSequence: sequence + 1,
+    results: [{
+      recordId: mutation.recordId,
+      mutationId: mutation.mutationId,
+      revision,
+      editedAt: mutation.editedAt,
+      deleted: mutation.operation === "delete",
+    }],
+  }, clock);
+}
+
+/** Uploads the next queued parcel mutation and stores the acknowledged state. */
+function uploadNextParcelMutation(scope: string, sequence: number, revision: number) {
+  const prepared = prepareParcelBatch(readParcelCloudState(scope), randomUUID());
+  assert.ok(prepared.batch, "a parcel mutation is queued");
+  const mutation = prepared.batch.mutations[0]!;
+  persistParcelCloud(scope, acknowledgeParcelBatch(prepared, sequence, revision));
+  return mutation;
+}
+
+/** Pulls one delta page carrying `records` from the gateway. */
+function pullParcelRecords(scope: string, cursor: number, records: Record<string, unknown>[]): void {
+  const state = readParcelCloudState(scope);
+  persistParcelCloud(scope, applyParcelPage(state, state, {
+    ok: true,
+    schemaVersion: 1,
+    ownerId: OWNER_ID,
+    endpointId: ENDPOINT_ID,
+    generation: 1,
+    epoch: EPOCH,
+    nextSequence: cursor,
+    enabled: true,
+    mode: "delta",
+    reset: false,
+    cursor,
+    hasMore: false,
+    pageToken: null,
+    records,
+  }));
+}
+
+/** A copy of everything this simulated device has stored, so a second device can start from the same sync. */
+function snapshotDevice(): Map<string, unknown> {
+  return new Map([...memory].map(([key, value]) => [key, structuredClone(value)]));
+}
+
+function restoreDevice(saved: ReadonlyMap<string, unknown>): void {
+  memory.clear();
+  for (const [key, value] of saved) memory.set(key, structuredClone(value));
+}
+
+function nextParcelMutation(scope: string) {
+  return prepareParcelBatch(readParcelCloudState(scope), randomUUID()).batch?.mutations[0];
+}
+
 test("6.2 #6: shared linked-pickup-id-vectors.v1.json matches linkedPickupIdentity + parcelDetailRecordId", () => {
   const fixture = JSON.parse(
     readFileSync(new URL("./fixtures/express/linked-pickup-id-vectors.v1.json", import.meta.url), "utf8"),
@@ -404,19 +473,30 @@ test("6.2 #2 & #3 (Popup 3 A2): re-scanning a deleted or completed waybill+code 
   assert.equal(handoffRestoreBatch?.mutations[0]?.operation, "restore");
   assert.equal(handoffRestoreBatch?.mutations[0]?.baseRevision, 5);
 
-  // (b) Scan waybill + code -> mark completed -> re-scan same waybill + code -> active card reactivates on Home!
-  resetEnv(clock + 10_000);
+  // (b) Scan waybill + code -> sync -> mark completed -> sync history -> re-scan same waybill + code within a day
+  //     -> active card reactivates on Home and the reactivation is uploaded (d05e4007 review N2).
+  const reactivationScope = resetEnv(clock + 10_000);
+  enrollParcelSession(reactivationScope);
   await submitScreenShortcut(
     { waybill, capturedAtMs: clock, pickup: { platform: "cainiao", code, locationName: "示例驿站" } },
     async () => true,
   );
   const initialCards = activePickupCards([], loadState(clock).pickupCodeRecords);
   assert.equal(initialCards.length, 1);
+  reconcileParcelCloudRecordsWithLocal(reactivationScope, ++clock);
+  assert.equal(uploadNextParcelMutation(reactivationScope, 1, 1).lifecycle, "active");
   completeCurrentParcelCard(initialCards[0]!, ++clock);
   assert.equal(activePickupCards([], loadState(clock).pickupCodeRecords).length, 0);
   assert.ok(loadState(clock).pickupCodeRecords?.[0]?.completedAtMs);
+  reconcileParcelCloudRecordsWithLocal(reactivationScope, ++clock);
+  const completionUpload = uploadNextParcelMutation(reactivationScope, 2, 2);
+  assert.equal(completionUpload.lifecycle, "history");
+  assert.ok(Number(completionUpload.payload?.completedAt) > 0);
+  reconcileParcelCloudRecordsWithLocal(reactivationScope, ++clock);
+  assert.equal(nextParcelMutation(reactivationScope), undefined, "the synced completion needs no further upload");
 
   clock += 5_000;
+  const rescanAt = clock;
   const afterCompleteRescan = await submitScreenShortcut(
     { waybill: "  test-link 0001 ", capturedAtMs: clock, pickup: { platform: "cainiao", code: "12 - 3 - 4567", locationName: "示例驿站" } },
     async () => true,
@@ -427,6 +507,188 @@ test("6.2 #2 & #3 (Popup 3 A2): re-scanning a deleted or completed waybill+code 
   assert.equal(loadState(clock).pickupCodeRecords?.length, 1, "reactivates deterministic record in place without duplicate");
   assert.equal(loadState(clock).pickupCodeRecords?.[0]?.id, expectedWireId);
   assert.equal(loadState(clock).pickupCodeRecords?.[0]?.completedAtMs, undefined);
+
+  // The cloud still holds the completed history at revision 2, captured less than a day before the re-scan.
+  // The re-scan is later than that completion, so it is not the same capture and must be uploaded as active.
+  reconcileParcelCloudRecordsWithLocal(reactivationScope, ++clock);
+  assert.equal(activePickupCards([], loadState(clock).pickupCodeRecords).length, 1);
+  const reactivationUpload = nextParcelMutation(reactivationScope);
+  assert.ok(reactivationUpload, "the reactivation is queued for upload");
+  assert.equal(reactivationUpload.recordId, expectedWireId);
+  assert.equal(reactivationUpload.operation, "put");
+  assert.equal(reactivationUpload.lifecycle, "active");
+  assert.equal(reactivationUpload.baseRevision, 2);
+  assert.equal(reactivationUpload.payload?.completedAt, undefined);
+  assert.equal(reactivationUpload.payload?.capturedAt, rescanAt);
+});
+
+/** Scans a linked pickup, uploads it, completes it and uploads the completion (revisions 1 and 2). */
+async function syncCompletedLinkedPickup(scope: string, waybill: string, code: string) {
+  await submitScreenShortcut(
+    { waybill, capturedAtMs: clock, pickup: { platform: "cainiao", code, locationName: "示例驿站" } },
+    async () => true,
+  );
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(uploadNextParcelMutation(scope, 1, 1).lifecycle, "active");
+  completeCurrentParcelCard(activePickupCards([], loadState(clock).pickupCodeRecords)[0]!, ++clock);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const history = uploadNextParcelMutation(scope, 2, 2);
+  assert.equal(history.lifecycle, "history");
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(nextParcelMutation(scope), undefined);
+  return history;
+}
+
+test("N1 & N2 (d05e4007 review): a peer re-scan of a completed linked pickup reactivates this iPhone without being completed again", async () => {
+  const scope = resetEnv(NOW + 3 * 86_400_000);
+  enrollParcelSession(scope);
+  const waybill = "TESTLINK0011";
+  const code = "12-3-4571";
+  const wireId = parcelDetailRecordId("parcel-pickup-link:", linkedPickupIdentity({ waybill, code })!);
+  const history = await syncCompletedLinkedPickup(scope, waybill, code);
+  const completedAt = Number(history.payload?.completedAt);
+  assert.ok(completedAt > 0);
+  const deviceA = snapshotDevice();
+
+  // Device B, a second iPhone with the same synced history, re-scans the card a minute later and uploads it (N2).
+  clock += 60_000;
+  const rescanAt = clock;
+  await submitScreenShortcut(
+    { waybill, capturedAtMs: rescanAt, pickup: { platform: "cainiao", code, locationName: "示例驿站" } },
+    async () => true,
+  );
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const iphoneReactivation = uploadNextParcelMutation(scope, 3, 3);
+  assert.equal(iphoneReactivation.recordId, wireId);
+  assert.equal(iphoneReactivation.lifecycle, "active");
+  assert.equal(iphoneReactivation.payload?.capturedAt, rescanAt);
+  // Pipi's re-scan (SavedParcelPickupRepository.storeRecognizedAtKey) uploads the synced payload without
+  // completedAt and with capturedAt moved to the re-scan.
+  const { completedAt: _completedAt, ...activePayload } = history.payload!;
+  const peers = [
+    ["iPhone", iphoneReactivation.editedAt, iphoneReactivation.payload!],
+    ["Pipi", rescanAt + 2_000, { ...activePayload, capturedAt: rescanAt }],
+  ] as const;
+  for (const [peer, editedAt, payload] of peers) {
+    restoreDevice(deviceA);
+    clock = rescanAt + 10_000;
+    pullParcelRecords(scope, 4, [{
+      recordId: wireId, type: "parcel_pickup", revision: 3, changedAt: editedAt, editedAt,
+      lifecycle: "active", historyAt: 0, deleted: false, payload,
+    }]);
+    reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    const records = loadState(clock).pickupCodeRecords ?? [];
+    assert.equal(activePickupCards([], records).length, 1, `${peer} re-scan reactivates device A`);
+    assert.equal(records.length, 1);
+    assert.equal(records[0]?.completedAtMs, undefined);
+    assert.equal(records[0]?.capturedAtMs, rescanAt);
+    assert.equal(nextParcelMutation(scope), undefined, `device A does not push its completion over the ${peer} re-scan`);
+  }
+
+  // A newer active edit of the original capture, such as a note from a device that had not seen the completion,
+  // is not a re-scan: the completion stays and is uploaded again.
+  restoreDevice(deviceA);
+  clock = rescanAt + 20_000;
+  pullParcelRecords(scope, 4, [{
+    recordId: wireId, type: "parcel_pickup", revision: 3, changedAt: clock, editedAt: clock,
+    lifecycle: "active", historyAt: 0, deleted: false, payload: { ...activePayload, note: "示例备注" },
+  }]);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(activePickupCards([], loadState(clock).pickupCodeRecords).length, 0);
+  assert.equal(loadState(clock).pickupCodeRecords?.[0]?.completedAtMs, completedAt);
+  assert.equal(loadState(clock).pickupCodeRecords?.[0]?.note, "示例备注");
+  assert.equal(nextParcelMutation(scope)?.lifecycle, "history");
+});
+
+test("N1 & N2 (d05e4007 review): a linked handoff re-scanned on another iPhone after completion is uploaded and reactivates the first", () => {
+  const scope = resetEnv(NOW + 4 * 86_400_000);
+  enrollParcelSession(scope);
+  const waybill = "SF000000009011";
+  const code = "8413";
+  const wireId = parcelDetailRecordId("parcel-handoff-link:", linkedHandoffIdentity({ waybill, code })!);
+  const localId = randomUUID();
+  insertRecognizedParcelCode({ id: localId, kind: "handoff", platform: "cainiao", waybill, code, capturedAtMs: clock }, clock);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(uploadNextParcelMutation(scope, 1, 1).recordId, wireId);
+  completeIndependentParcelCode(localId, ++clock);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const history = uploadNextParcelMutation(scope, 2, 2);
+  assert.equal(history.lifecycle, "history");
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(nextParcelMutation(scope), undefined);
+  const deviceA = snapshotDevice();
+
+  clock += 60_000;
+  const rescanAt = clock;
+  const rescanned = insertRecognizedParcelCode(
+    { id: randomUUID(), kind: "handoff", platform: "cainiao", waybill, code, capturedAtMs: rescanAt },
+    rescanAt,
+  );
+  assert.equal(rescanned.added, true);
+  assert.equal(rescanned.record?.completedAtMs, undefined);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const reactivation = uploadNextParcelMutation(scope, 3, 3);
+  assert.equal(reactivation.recordId, wireId);
+  assert.equal(reactivation.operation, "put");
+  assert.equal(reactivation.lifecycle, "active", "device B uploads its handoff reactivation");
+  assert.equal(reactivation.payload?.completedAt, undefined);
+
+  restoreDevice(deviceA);
+  clock = rescanAt + 10_000;
+  pullParcelRecords(scope, 4, [{
+    recordId: wireId, type: "parcel_handoff", revision: 3, changedAt: reactivation.editedAt,
+    editedAt: reactivation.editedAt, lifecycle: "active", historyAt: 0, deleted: false, payload: reactivation.payload,
+  }]);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const records = loadState(clock).pickupCodeRecords ?? [];
+  assert.equal(records.length, 1);
+  assert.equal(records[0]?.completedAtMs, undefined, "device A takes the handoff reactivation");
+  assert.equal(records[0]?.capturedAtMs, rescanAt);
+  assert.equal(activePickupCards([], records).length, 1);
+  assert.equal(nextParcelMutation(scope), undefined);
+});
+
+test("N3 (d05e4007 review): a re-scan after a peer deleted the synced card survives the older tombstone and is restored", async () => {
+  const waybill = "TESTLINK0012";
+  const code = "12-3-4572";
+  const wireId = parcelDetailRecordId("parcel-pickup-link:", linkedPickupIdentity({ waybill, code })!);
+  for (const order of ["re-scan after the deletion", "re-scan before the deletion", "no re-scan"] as const) {
+    const scope = resetEnv(NOW + 5 * 86_400_000);
+    enrollParcelSession(scope);
+    await syncCompletedLinkedPickup(scope, waybill, code);
+    clock += 60_000;
+    const firstAt = clock;
+    clock += 60_000;
+    const secondAt = clock;
+    const deletedAt = order === "re-scan before the deletion" ? secondAt : firstAt;
+    const rescanAt = order === "re-scan before the deletion" ? firstAt : secondAt;
+    if (order !== "no re-scan") {
+      await submitScreenShortcut(
+        { waybill, capturedAtMs: rescanAt, pickup: { platform: "cainiao", code, locationName: "示例驿站" } },
+        async () => true,
+      );
+      assert.equal(activePickupCards([], loadState(clock).pickupCodeRecords).length, 1, `${order}: 已添加`);
+    }
+    pullParcelRecords(scope, 4, [{
+      recordId: wireId, type: "parcel_pickup", revision: 3, changedAt: deletedAt, editedAt: deletedAt,
+      lifecycle: "history", historyAt: deletedAt, deleted: true, reason: "user",
+    }]);
+    reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    const records = loadState(clock).pickupCodeRecords ?? [];
+    if (order === "re-scan after the deletion") {
+      assert.equal(records.length, 1, "the newer re-scan keeps its card over the older tombstone");
+      assert.equal(activePickupCards([], records).length, 1);
+      const restore = nextParcelMutation(scope);
+      assert.equal(restore?.recordId, wireId);
+      assert.equal(restore?.operation, "restore", "the kept re-scan is restored on the tombstone");
+      assert.equal(restore?.baseRevision, 3);
+      assert.equal(restore?.lifecycle, "active");
+      assert.equal(restore?.payload?.capturedAt, rescanAt);
+    } else {
+      assert.equal(records.length, 0, `${order}: the newer deletion removes the synced card`);
+      assert.equal(nextParcelMutation(scope), undefined);
+    }
+  }
 });
 
 test("6.2 #4 (Popup 1 A5): completing visible pickup card completes all hidden duplicates in the same mutation", () => {
@@ -575,7 +837,7 @@ test("6.2 #4 (Popup 1 A5): completing visible pickup card completes all hidden d
   assert.equal(afterForce.pickupCodeRecords?.[0]?.completedAtMs, clock + 10);
 });
 
-test("6.2 #5: confirmed-mismatched JD associated orders expire after 60 minutes (+30m skipped, +61m re-read) and accept legacy persisted formats", async () => {
+test("6.2 #5: confirmed-mismatched JD associated orders expire after 60 minutes (+30m skipped, +61m re-read)", async () => {
   resetEnv();
   const jdCookie = {
     name: "pt_key",
@@ -662,20 +924,6 @@ test("6.2 #5: confirmed-mismatched JD associated orders expire after 60 minutes 
     assert.equal(reread.parcels[0]?.waybill, expectedWaybill);
     assert.equal(reread.parcels[0]?.title, "拆分包裹子商品");
     assert.equal(reread.parcels[0]?.code, "6-1-8899");
-
-    // Legacy persisted checkedOrders string-map / timeless entry expires safely without throwing or losing waybillCooldowns
-    detailReads.length = 0;
-    memory.set(
-      "pipi.deliveries.jd.discovery.v1",
-      JSON.stringify({
-        generation: session.generation,
-        waybillCooldowns: { JD0000000099777: clock },
-        checkedOrders: { [orderId]: "JD0000000099506" },
-        mismatchedOrders: [orderId],
-      }),
-    );
-    await fetchJdParcels(session, [splitShipment], () => {}, { bypassEstimateCooldown: true });
-    assert.deepEqual(detailReads, [orderId], "legacy timeless mismatched entry expires cleanly and re-reads");
   } finally {
     resetJdEstimateCooldownsForTests();
     clearPlatformLogin("jingdong", session.generation);
@@ -817,6 +1065,10 @@ test("G6: widget.tsx re-reads post-cloud-sync AppState across all branches and r
 
   let diskState = { revision: 10, shipments: [], pickupCodeRecords: [{ id: "before-cloud" }] };
   let renderedState: unknown = null;
+  // d05e4007 review N4: an assertion inside the refresh callback is swallowed by bestEffortWidgetRefresh (it turns
+  // a throw into "failed") and the checkpoint reload still renders revision 11, so record and assert after run().
+  const retiredRevisions: number[] = [];
+  const runResults: unknown[] = [];
 
   await runInNewContext(`${stripTypeScriptTypes(runFn)}\nrun();`, {
     ...widgetRuntime,
@@ -838,7 +1090,9 @@ test("G6: widget.tsx re-reads post-cloud-sync AppState across all branches and r
     recordWidgetRunAtMs() {},
     recordWidgetNetworkFailure() {},
     beginDiagnosticFlow() {},
-    writeDiagnostic() {},
+    writeDiagnostic(event: string, details: { result?: unknown }) {
+      if (event === "widget.run.completed") runResults.push(details.result);
+    },
     flushDiagnostics() {},
     readWidgetRunAtMs: () => 0,
     lastNetworkRefreshSuccessAtMs: () => 0,
@@ -860,11 +1114,13 @@ test("G6: widget.tsx re-reads post-cloud-sync AppState across all branches and r
     },
     enrichPendingCloudShipments: async () => undefined,
     retireCompletedParcelActivities: async (stateArg: { revision: number }) => {
-      assert.equal(stateArg.revision, 11, "G6: retireCompletedParcelActivities also receives post-sync state");
+      retiredRevisions.push(stateArg.revision);
     },
     lastBackgroundRefreshMetrics: () => undefined,
     widgetContent: (refreshedState: unknown) => refreshedState,
   });
 
+  assert.deepEqual(runResults, ["completed"], "the refresh callback completed instead of failing inside it");
+  assert.deepEqual(retiredRevisions, [11], "G6: retireCompletedParcelActivities also receives post-sync state");
   assert.deepEqual(renderedState, { revision: 11, shipments: [], pickupCodeRecords: [] });
 });

@@ -42,9 +42,11 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.util.ReflectionHelpers;
 
 /**
- * Owner 2026-11-21 ("Lite 也加寄标签"): the Lite widgets carry Pipi's small gray 寄 tag at Pipi's
- * positions, after the status word on the 2×2 card and after the waybill tail on every 4×2 row,
- * as white 寄 on gray {@code #9A9AA0} with 3dp corners, shown only for an outgoing parcel.
+ * Owner 2026-11-21 ("Lite 也加寄标签"): the Lite widgets carry Pipi's small 寄 tag, shown only for an
+ * outgoing parcel. Owner 2026-12-08 (「差不多样式就是 4*2 小组件前后对调 保持跟状态词一模一样的框跟圆角
+ * 然后寄的圆角始终保留 即使状态词没外框」「颜色也跟随」「那就按照 11-27 定的」): it follows the status
+ * capsule on every 4×2 row and the status word on the 2×2 card, keeps its 3dp corners and 2026-11-27
+ * size, and takes the status capsule's fill and text colour.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, manifest = Config.NONE, application = Application.class)
@@ -57,20 +59,69 @@ public final class ExpressWidgetSenderTagTest {
     private static final int[] WIDE_STATUS_IDS = {
             R.id.widget_express_status1, R.id.widget_express_status2, R.id.widget_express_status3};
 
-    @Test public void theCompactLayoutCarriesOneHiddenGrayTagRightAfterTheStatusWord() {
+    private static final StatusSemantic[] SEMANTICS = {StatusSemantic.TRANSIT,
+            StatusSemantic.DELIVERY, StatusSemantic.WAITING_PICKUP, StatusSemantic.COMPLETED};
+    private static final String[] LABELS = {"运输中", "派送中", "待取件", "已签收"};
+
+    @Test public void theCompactLayoutCarriesOneHiddenTagRightAfterTheStatusWord() {
         assertCompactTag(RuntimeEnvironment.getApplication());
     }
 
-    @Test public void everyWideRowCarriesOneHiddenGrayTagBetweenTheTailAndTheStatus() {
+    @Test public void everyWideRowCarriesOneHiddenTagRightAfterTheStatusCapsule() {
         assertWideTags(RuntimeEnvironment.getApplication());
     }
 
-    /** The tag keeps its gray and white text when the host is dark. */
     @Test @Config(qualifiers = "night")
-    public void bothLayoutsKeepTheGrayTagAtNight() {
+    public void bothLayoutsKeepTheirTagsAtNight() {
         Context context = RuntimeEnvironment.getApplication();
         assertCompactTag(context);
         assertWideTags(context);
+    }
+
+    @Test public void tagsTakeTheStatusCapsuleColoursByDay() throws Exception {
+        assertTagsFollowTheStatus(RuntimeEnvironment.getApplication());
+    }
+
+    @Test @Config(qualifiers = "night")
+    public void tagsTakeTheStatusCapsuleColoursAtNight() throws Exception {
+        assertTagsFollowTheStatus(RuntimeEnvironment.getApplication());
+    }
+
+    /**
+     * Each bound 寄 tag shows exactly the status capsule's fill and text colour for its status: the
+     * 4×2 row's capsule beside it, and on the frameless 2×2 status word the capsule that status would
+     * have on a 4×2 row.
+     */
+    private static void assertTagsFollowTheStatus(Context context) throws Exception {
+        boolean night = (context.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        for (int index = 0; index < SEMANTICS.length; index++) {
+            String label = LABELS[index] + (night ? " night" : " day");
+            ExpressItem item = parcel(1, true, SEMANTICS[index], LABELS[index]);
+            List<ExpressItem> rows = List.of(item, parcel(2, false, SEMANTICS[index], LABELS[index]));
+            View wide = render(context, "updateWide", R.layout.express_widget_4x2, rows, 360, 220)
+                    .apply(context, new FrameLayout(context));
+            TextView tag = wide.findViewById(WIDE_SENDER_IDS[0]);
+            TextView status = wide.findViewById(WIDE_STATUS_IDS[0]);
+            assertEquals(label, View.VISIBLE, tag.getVisibility());
+            int statusFill = fill(status);
+            assertEquals(label + " 4×2 fill", statusFill, fill(tag));
+            assertEquals(label + " 4×2 fill is the status tint",
+                    me.pipi.deliveries.feature.express.ExpressStatusColors.widgetBadgeFill(context, item),
+                    statusFill);
+            assertEquals(label + " 4×2 text", status.getCurrentTextColor(), tag.getCurrentTextColor());
+            assertEquals(label + " the capsule's corners", corner(status), corner(tag), 0.01f);
+            assertEquals(label, dp(context, 3f), corner(tag), 0.01f);
+
+            View compact = render(context, "updateCompact", R.layout.express_widget_2x2,
+                    List.of(item), 180, 189).apply(context, new FrameLayout(context));
+            TextView compactTag = compact.findViewById(R.id.widget_compact_sender);
+            assertEquals(label, View.VISIBLE, compactTag.getVisibility());
+            assertEquals(label + " 2×2 fill", statusFill, fill(compactTag));
+            assertEquals(label + " 2×2 text", status.getCurrentTextColor(),
+                    compactTag.getCurrentTextColor());
+            assertEquals(label, dp(context, 3f), corner(compactTag), 0.01f);
+        }
     }
 
     @Test public void wideRowsShowTheTagOnlyForAnOutgoingParcelAndAReapplyClearsIt()
@@ -107,7 +158,7 @@ public final class ExpressWidgetSenderTagTest {
 
     /**
      * Fourth review R4-NEW-08 ③ (owner 2026-11-23「报告里的都直接做」): as on Pipi, an extreme carrier name on a wide
-     * row ellipsizes before the 寄 tag and the status capsule, also at a large font scale.
+     * row ellipsizes before the status capsule and the 寄 tag after it, also at a large font scale.
      */
     @Test public void aLongCarrierNameYieldsToTheTagAndTheStatusOnWideRows() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
@@ -223,13 +274,9 @@ public final class ExpressWidgetSenderTagTest {
         View root = LayoutInflater.from(context).inflate(R.layout.express_widget_2x2, null);
         TextView tag = root.findViewById(R.id.widget_compact_sender);
         TextView status = root.findViewById(R.id.widget_priority_status);
-        boolean night = (context.getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         assertEquals("寄", tag.getText().toString());
         assertEquals("寄件", tag.getContentDescription().toString());
         assertEquals(View.GONE, tag.getVisibility());
-        assertEquals(night ? ExpressWidgetProvider.SENDER_TAG_DARK_INK
-                : ExpressWidgetProvider.SENDER_TAG_LIGHT_INK, tag.getCurrentTextColor());
         assertEquals(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11f,
                 context.getResources().getDisplayMetrics()), tag.getTextSize(), 0.01f);
         assertEquals(1, tag.getMaxLines());
@@ -238,7 +285,7 @@ public final class ExpressWidgetSenderTagTest {
         ViewGroup line = (ViewGroup) status.getParent();
         assertEquals(line.indexOfChild(status) + 1, line.indexOfChild(tag));
         assertSame(root.findViewById(R.id.widget_compact_identity), line.getParent());
-        assertGray(context, tag);
+        assertEquals(dp(context, 3f), corner(tag), 0.01f);
         int horizontal = context.getResources().getDimensionPixelSize(
                 R.dimen.express_widget_sender_tag_padding_horizontal);
         assertEquals(horizontal, tag.getPaddingStart());
@@ -258,8 +305,6 @@ public final class ExpressWidgetSenderTagTest {
     private static void assertWideTags(Context context) {
         View root = LayoutInflater.from(context).inflate(
                 R.layout.express_widget_4x2, new FrameLayout(context), false);
-        boolean night = (context.getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         for (int index = 0; index < 3; index++) {
             String label = "row " + index;
             TextView identity = root.findViewById(WIDE_COMPANY_IDS[index]);
@@ -268,15 +313,14 @@ public final class ExpressWidgetSenderTagTest {
             ViewGroup line = (ViewGroup) identity.getParent();
             assertSame(label, line, tag.getParent());
             assertSame(label, line, status.getParent());
-            assertEquals(label, line.indexOfChild(identity) + 1, line.indexOfChild(tag));
-            assertEquals(label, line.indexOfChild(tag) + 1, line.indexOfChild(status));
+            // 承运商 尾号, then the status capsule, then the 寄 tag.
+            assertEquals(label, line.indexOfChild(identity) + 1, line.indexOfChild(status));
+            assertEquals(label, line.indexOfChild(status) + 1, line.indexOfChild(tag));
 
             assertEquals(label, View.GONE, tag.getVisibility());
             assertEquals("寄", tag.getText().toString());
             assertEquals("寄件", tag.getContentDescription().toString());
-            assertEquals(night ? ExpressWidgetProvider.SENDER_TAG_DARK_INK
-                    : ExpressWidgetProvider.SENDER_TAG_LIGHT_INK, tag.getCurrentTextColor());
-            assertGray(context, tag);
+            assertEquals(dp(context, 3f), corner(tag), 0.01f);
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) tag.getLayoutParams();
             assertEquals(context.getResources().getDimensionPixelSize(
                     R.dimen.express_widget_sender_tag_gap), params.getMarginStart());
@@ -293,20 +337,20 @@ public final class ExpressWidgetSenderTagTest {
             assertEquals("The tag shares the capsule's medium weight",
                     status.getTypeface().getWeight(), tag.getTypeface().getWeight());
             assertEquals(1, tag.getMaxLines());
-            // The capsule keeps its own 6dp gap after the tag.
+            // The capsule keeps its own 6dp gap after the identity.
             assertEquals(dp(context, 6f),
                     ((ViewGroup.MarginLayoutParams) status.getLayoutParams()).getMarginStart());
         }
     }
 
-    private static void assertGray(Context context, TextView tag) {
-        boolean night = (context.getResources().getConfiguration().uiMode
-                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        assertTrue(tag.getBackground() instanceof GradientDrawable);
-        GradientDrawable fill = (GradientDrawable) tag.getBackground();
-        assertEquals(night ? ExpressWidgetProvider.SENDER_TAG_DARK_FILL
-                : ExpressWidgetProvider.SENDER_TAG_LIGHT_FILL, fill.getColor().getDefaultColor());
-        assertEquals(dp(context, 3f), fill.getCornerRadius(), 0.01f);
+    private static int fill(TextView view) {
+        assertTrue(view.getBackground() instanceof GradientDrawable);
+        return ((GradientDrawable) view.getBackground()).getColor().getDefaultColor();
+    }
+
+    private static float corner(TextView view) {
+        assertTrue(view.getBackground() instanceof GradientDrawable);
+        return ((GradientDrawable) view.getBackground()).getCornerRadius();
     }
 
     private static RemoteViews render(Context context, String method, int layout,
@@ -341,8 +385,12 @@ public final class ExpressWidgetSenderTagTest {
     }
 
     private static ExpressItem parcel(int row, boolean sender, StatusSemantic semantic) {
+        return parcel(row, sender, semantic, "运输中");
+    }
+
+    private static ExpressItem parcel(int row, boolean sender, StatusSemantic semantic, String status) {
         return new ExpressItem(row, "", "SF12345678" + row, "SF", "顺丰速运", semantic,
-                "运输中", "快件已到达转运中心", "", "[]", "", "interface5", "")
+                status, "快件已到达转运中心", "", "[]", "", "interface5", "")
                 .withAccountListMetadata("", 0L, sender);
     }
 

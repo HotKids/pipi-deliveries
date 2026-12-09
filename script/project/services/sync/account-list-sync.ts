@@ -119,6 +119,11 @@ export function mergeAccountParcel(
   orderMerges?: Map<string, string[]>,
   /** The sync round's flow, for the reuse line below (D129); diagnostics only. */
   flowId?: string,
+  /**
+   * 4039 review (2026-12-08): collects each manual or historical duplicate this merge absorbs, absorbed
+   * row id → the surviving row id (RefreshNotificationContext.absorbedRows), so a held signing of it is not lost.
+   */
+  absorptions?: Map<string, string>,
 ): Shipment[] {
   let shipments = [...shipmentsInput];
   const resolvedParcel = accountParcelWithExistingProjection(parcel, shipments);
@@ -179,6 +184,7 @@ export function mergeAccountParcel(
         isHistoricalAccountDuplicate(item, merged)
       ),
   );
+  const absorbedIds: string[] = [];
   for (const duplicate of duplicates) {
     if (duplicate.identity.manuallyAdded && !jingDongOrderOnNumber &&
         manualShipmentReusedBy(duplicate, incoming, now)) {
@@ -191,14 +197,18 @@ export function mergeAccountParcel(
       // 归属-6 & §8.6 #5: preserve remarks, pickup codes, manual completion, non-PDD platformFields,
       // and confirmed PDD source (unless a JD shopping order occupies the waybill).
       merged = withAbsorbedParcelFields(merged, duplicate, current, { skipPddSource: jingDongOrderOnNumber });
+      absorbedIds.push(duplicate.identity.id);
     } else {
       merged = absorbHistoricalShipment(merged, duplicate, now);
       merged = deferPersistedRoute(merged, duplicate, now, routeMutations);
+      absorbedIds.push(duplicate.identity.id);
     }
     shipments = shipments.filter(
       (item) => item.identity.id !== duplicate.identity.id,
     );
   }
+  // Only rows merged into this parcel: an old parcel's rows that a new one on its reused number retires are not.
+  for (const id of absorbedIds) absorptions?.set(id, merged.identity.id);
   if (reusedWaybill) {
     // Pipi 同一事件：不带运单号、行 id 或手机号。
     writeDiagnostic("account.owner.superseded", {
@@ -266,6 +276,8 @@ export async function synchronizeAccountList(
     queueOffsetMs?: number;
     onAccountHttpTiming?: (accountHttpMs: number) => void;
   }> = {},
+  /** 4039 review (2026-12-08): the round's absorbed rows (mergeAccountParcel). */
+  absorbedRows?: Map<string, string>,
 ): Promise<{
   state: AppState;
   parcels: readonly AccountParcelDto[];
@@ -433,6 +445,7 @@ export async function synchronizeAccountList(
       routeMutations,
       orderMerges,
       flowId,
+      absorbedRows,
     );
   }
   // T23 (user 2026-09-26): a projected order already stored without a matched carrier is recognised again with

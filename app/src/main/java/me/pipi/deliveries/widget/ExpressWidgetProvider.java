@@ -65,7 +65,7 @@ public class ExpressWidgetProvider extends AppWidgetProvider {
             R.id.widget_express_status2,
             R.id.widget_express_status3
     };
-    /** Each 4×2 row's small gray 寄 tag after the waybill tail (owner 2026-11-21). */
+    /** Each 4×2 row's small 寄 tag after the status capsule (owner 2026-11-21, moved 2026-12-08). */
     private static final int[] WIDE_SENDER_IDS = {
             R.id.widget_express_sender1,
             R.id.widget_express_sender2,
@@ -130,14 +130,17 @@ public class ExpressWidgetProvider extends AppWidgetProvider {
                         R.drawable.widget_express_brand_gradient_mask);
                 String status = ExpressWidgetPresentation.statusText(item);
                 views.setTextViewText(R.id.widget_priority_status, status);
-                // Owner 2026-11-21 ("Lite 也加寄标签"): an outgoing parcel's gray 寄 tag follows the
-                // status word, which steps down only as far as the tag needs (Pipi's 2×2 rule).
+                // Owner 2026-11-21 ("Lite 也加寄标签"): an outgoing parcel's 寄 tag follows the status
+                // word, which steps down only as far as the tag needs (Pipi's 2×2 rule). Owner 2026-12-08
+                // (「然后寄的圆角始终保留 即使状态词没外框」「颜色也跟随」): the frameless status word's tag keeps
+                // its rounded light capsule, tinted and inked like the 4×2 status capsule of this status.
                 views.setViewVisibility(R.id.widget_compact_sender,
                         item.sender ? View.VISIBLE : View.GONE);
                 views.setTextViewTextSize(R.id.widget_priority_status, TypedValue.COMPLEX_UNIT_SP,
                         compactStatusTextSp(context, status, item.sender,
                                 widthDp * hostRatio, layout));
                 applyStatusTextColor(context, views, R.id.widget_priority_status, item, accent, false);
+                if (item.sender) applySenderTagColors(context, views, R.id.widget_compact_sender, item, accent);
                 views.setImageViewResource(R.id.widget_compact_courier_logo,
                         item.displayIconResource());
                 views.setTextViewText(R.id.widget_compact_company,
@@ -273,17 +276,19 @@ public class ExpressWidgetProvider extends AppWidgetProvider {
                 ExpressWidgetPresentation.rowIdentity(item));
         // Cleared on every bind; ExpressWidgetMeasurements.centerWideRowGlyphs caps it again.
         views.setInt(WIDE_COMPANY_IDS[index], "setMaxWidth", Integer.MAX_VALUE);
-        views.setViewVisibility(WIDE_SENDER_IDS[index], item.sender ? View.VISIBLE : View.GONE);
-        if (item.sender) {
-            applySenderTagTextColor(context, views, WIDE_SENDER_IDS[index],
-                    ExpressWidgetPalette.accent(context, items.get(0)));
-        }
         views.setTextViewText(WIDE_STATUS_IDS[index],
                 ExpressWidgetPresentation.statusText(item));
         views.setInt(WIDE_STATUS_IDS[index],
                 "setBackgroundResource", ExpressStatusColors.widgetBadgeBackground(item));
         applyStatusTextColor(context, views, WIDE_STATUS_IDS[index], item,
                 ExpressWidgetPalette.accent(context, items.get(0)), true);
+        // Owner 2026-12-08 (「差不多样式就是 4*2 小组件前后对调」「颜色也跟随」): an outgoing parcel's 寄 tag
+        // follows the status capsule in the capsule's own fill and text colour.
+        views.setViewVisibility(WIDE_SENDER_IDS[index], item.sender ? View.VISIBLE : View.GONE);
+        if (item.sender) {
+            applySenderTagColors(context, views, WIDE_SENDER_IDS[index], item,
+                    ExpressWidgetPalette.accent(context, items.get(0)));
+        }
         views.setTextViewTextSize(WIDE_DETAIL_IDS[index], TypedValue.COMPLEX_UNIT_SP,
                 mediumLayout.detailTextSizeSp);
         views.setInt(WIDE_DETAIL_IDS[index], "setMaxLines", rowLayout.detailMaxLines);
@@ -371,7 +376,7 @@ public class ExpressWidgetProvider extends AppWidgetProvider {
         return Math.max(10f, layout.companyTextSizeSp - COMPACT_SENDER_TEXT_OFFSET_SP);
     }
 
-    /** Width of the 2×2 card's small gray 寄 tag, including its gap after the status word. */
+    /** Width of the 2×2 card's small 寄 tag, including its gap after the status word. */
     static float compactSenderTagPx(Context context, ExpressWidgetLayout.Compact layout) {
         Resources resources = context.getResources();
         TextPaint paint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);
@@ -511,36 +516,14 @@ public class ExpressWidgetProvider extends AppWidgetProvider {
                 androidx.core.graphics.ColorUtils.compositeColors(fill, tinted));
     }
 
-    static final int SENDER_TAG_LIGHT_FILL = 0x1F757575;
-    static final int SENDER_TAG_DARK_FILL = 0x38757575;
-    static final int SENDER_TAG_LIGHT_INK = 0xFF616161;
-    static final int SENDER_TAG_DARK_INK = 0xFFBDBDBD;
-
-    private static void applySenderTagTextColor(Context context, RemoteViews views, int id, int accent) {
-        if (Build.VERSION.SDK_INT >= 31) {
-            Configuration appearance = new Configuration(context.getResources().getConfiguration());
-            appearance.uiMode = (appearance.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
-                    | Configuration.UI_MODE_NIGHT_NO;
-            int day = senderTagTextColor(context.createConfigurationContext(appearance), accent, false);
-            appearance.uiMode = (appearance.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
-                    | Configuration.UI_MODE_NIGHT_YES;
-            int night = senderTagTextColor(context.createConfigurationContext(appearance), accent, true);
-            ExpressWidgetApi31.applyStatusTextColor(views, id, day, night);
-        } else {
-            views.setTextColor(id, senderTagTextColor(
-                    context, accent, ExpressStatusColors.isNight(context)));
-        }
-    }
-
-    static int senderTagTextColor(Context context, int accent, boolean night) {
-        int ink = night ? SENDER_TAG_DARK_INK : SENDER_TAG_LIGHT_INK;
-        int fill = night ? SENDER_TAG_DARK_FILL : SENDER_TAG_LIGHT_FILL;
-        int surface = context.getColor(R.color.widget_surface);
-        int tinted = androidx.core.graphics.ColorUtils.compositeColors(
-                (accent & 0x00ffffff) | 0x55000000, surface);
-        return ExpressStatusColors.brandGradientFloor(ink,
-                androidx.core.graphics.ColorUtils.compositeColors(fill, surface),
-                androidx.core.graphics.ColorUtils.compositeColors(fill, tinted));
+    /**
+     * The 寄 tag's fill and text colour: exactly the status capsule's for this parcel, the status
+     * light-capsule background (with its night variant) and the capsule text colour over it.
+     */
+    private static void applySenderTagColors(Context context, RemoteViews views, int id,
+            ExpressItem item, int accent) {
+        views.setInt(id, "setBackgroundResource", ExpressStatusColors.widgetBadgeBackground(item));
+        applyStatusTextColor(context, views, id, item, accent, true);
     }
 
 }

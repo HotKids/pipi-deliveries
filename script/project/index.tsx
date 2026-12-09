@@ -40,7 +40,8 @@ import { PickupPage } from "./pages/PickupPage";
 import { prewarmPickupTabAssets } from "./components/PickupTabCard";
 import { ROOT_PAGE_BG } from "./components/TabFloatingActionButton";
 import type { PickupEmptyArtwork } from "./components/EmptyDeliveryVehicle";
-import { expireDueParcelHandoffs, loadAppState, peekStateRevision, refreshStoredWatchShipments, toggleParcelArtwork, visibleShipments } from "./services/storage";
+import { expireDueParcelHandoffs, loadAppState, peekStateRevision, refreshStoredWatchShipments, stateLoadFailure, toggleParcelArtwork, visibleShipments } from "./services/storage";
+import { startupFailureReason } from "./services/startup-failure";
 import { performPickupAction, platformObservationSignature, refreshPlatformParcels } from "./services/platform-parcel-sync";
 import { SCRIPT_VERSION } from "./services/build-track";
 import {
@@ -98,6 +99,8 @@ import { ShipmentLifecycleChangedError } from "./services/shipment-lifecycle";
 
 type StartupState = {
   state: AppState | null;
+  /** Owner 2026-12-09: the reason line of the 本地数据暂不可用 page. */
+  failureReason?: string;
 };
 
 const LAUNCH_INTERACTION_GRACE_MS = 250;
@@ -138,7 +141,7 @@ async function readStartupState(): Promise<StartupState> {
     return { state };
   } catch (error) {
     finish("failed", diagnosticErrorDetails(error), "error");
-    return { state: null };
+    return { state: null, failureReason: startupFailureReason(error, stateLoadFailure()) };
   }
 }
 
@@ -777,7 +780,9 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
         onLoadFailed: (error) => {
           if (request !== resumeGeneration.current) return;
           writeDiagnostic("app.resume.failed", diagnosticErrorDetails(error), "error");
-          setStartup({ state: null });
+          // Owner 2026-12-09 (option `重新拼路径，再显示原因（推荐）`): a failure on resume shows the same reason
+          // line as one at launch.
+          setStartup({ state: null, failureReason: startupFailureReason(error, stateLoadFailure()) });
         },
         applyPersisted: (persisted, shipmentId) => {
           if (request !== resumeGeneration.current) return;
@@ -848,6 +853,9 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
             <Text>
               脚本没有覆盖现有数据。请稍后重试读取本地快递信息。
             </Text>
+            {startup.failureReason
+              ? <Text font="footnote" foregroundStyle="secondaryLabel">{startup.failureReason}</Text>
+              : null}
             <Button title="重试" action={() => void readStartupState().then(setStartup)} />
           </Section>
         </List>

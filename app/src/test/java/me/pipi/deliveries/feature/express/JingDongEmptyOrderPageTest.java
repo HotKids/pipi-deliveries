@@ -353,7 +353,9 @@ public final class JingDongEmptyOrderPageTest {
                 ClassParameter.from(ExpressItem.class, repository.find(order.rowId)),
                 ClassParameter.from(ExpressQueryCancellation.class, new ExpressQueryCancellation(5_000L)),
                 ClassParameter.from(boolean.class, false),
-                ClassParameter.from(boolean.class, false));
+                ClassParameter.from(boolean.class, false),
+                ClassParameter.from(java.util.concurrent.atomic.AtomicBoolean.class,
+                        new java.util.concurrent.atomic.AtomicBoolean()));
     }
 
     /** The ten-minute union page cooldown is over. */

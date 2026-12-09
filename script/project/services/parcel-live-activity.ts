@@ -168,20 +168,55 @@ function prepareArtwork(content: ParcelActivityContent): void {
     const destination = Path.join(root, file.name);
     if (kind === "mealWatch" || kind === "mealStickerWatch") {
       try {
-        if (FileManager.existsSync(destination) && FileManager.isFileSync(destination)) continue;
         const source = Path.join(Script.directory, "assets", file.path);
         if (!FileManager.isFileSync(source)) continue;
         FileManager.createDirectorySync(root, true);
-        FileManager.copyFileSync(source, destination);
+        stageArtworkFile(source, destination);
       } catch {
         continue;
       }
       continue;
     }
-    if (FileManager.existsSync(destination) && FileManager.isFileSync(destination)) continue;
     const source = Path.join(Script.directory, "assets", file.path);
     if (content.kind === "meal" && kind === "mark" && !FileManager.isFileSync(source)) continue;
-    FileManager.copyFileSync(source, destination);
+    stageArtworkFile(source, destination);
+  }
+}
+
+function sameArtworkBytes(source: string, destination: string): boolean {
+  try {
+    if (FileManager.statSync(source).size !== FileManager.statSync(destination).size) return false;
+    return FileManager.readAsDataSync(source).toBase64String() === FileManager.readAsDataSync(destination).toBase64String();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Copies one bundled image into the App Group folder that the Live Activity reads. The folder name stays the same
+ * across app updates, so a file whose bytes differ from the bundled image (an image changed by an update) is
+ * replaced; an identical file is left alone. The copy goes to a temporary name in the same folder and is renamed
+ * into place. Like the widget sidecar in storage.ts, it does not rely on rename replacing an existing file: the old
+ * file is removed right before the rename. An existing file whose bundled source is missing is kept.
+ */
+function stageArtworkFile(source: string, destination: string): void {
+  const present = FileManager.existsSync(destination) && FileManager.isFileSync(destination);
+  if (present && (!FileManager.isFileSync(source) || sameArtworkBytes(source, destination))) return;
+  const pending = `${destination}.pending-${Date.now()}-${Math.random().toString(36).slice(2) || "0"}`;
+  try {
+    FileManager.copyFileSync(source, pending);
+    if (FileManager.existsSync(destination)) FileManager.removeSync(destination);
+    FileManager.renameSync(pending, destination);
+  } catch (error) {
+    // Another process may have published the same bundled image first.
+    if (FileManager.existsSync(destination) && sameArtworkBytes(source, destination)) return;
+    throw error;
+  } finally {
+    try {
+      if (FileManager.existsSync(pending)) FileManager.removeSync(pending);
+    } catch {
+      /* A leftover temporary file is harmless; the next copy uses a new name. */
+    }
   }
 }
 

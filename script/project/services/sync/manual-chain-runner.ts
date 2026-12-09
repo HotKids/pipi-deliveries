@@ -6,13 +6,13 @@ import type { AppState, BindingSource, PendingManualQuery, RefreshSummary, Shipm
 import { manualProviderSchedule, queryManualForSource, type ManualCarrierDetection, type ManualQueryOutcome, type ManualSourceDependencies } from "../manual-query";
 import { committedPendingPromotionShipmentId } from "../pending-promotion";
 import { loadShipmentRoute, saveShipmentRoute } from "../routes";
-import { applyManualShipment, beginManualRefreshAttempt, displayWaybill, MANUAL_REFRESH_MIN_INTERVAL_MS, forcedCompletedAt, hasPickerTimelineStart, hasTimelineStartBeforeKdniao, isShunFengSourceShipment, isHomeAccountQuerySource, ownsManualRefreshLease, releaseManualRefreshLease, selectShipmentTimeline, shipmentSelectionEvidence, shipmentHeadlineMatchesStatus, shipmentDetailComplete, shouldRefreshShipmentRow, shouldScheduleManualRefresh, manualPullHistoryIncomplete, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, type StatusAlignmentTimes, unprojectedAccountOrder } from "../shipment-policy";
+import { applyManualShipment, beginManualRefreshAttempt, displayWaybill, MANUAL_REFRESH_MIN_INTERVAL_MS, forcedCompletedAt, hasPickerTimelineStart, hasTimelineStartBeforeKdniao, isShunFengSourceShipment, isHomeAccountQuerySource, ownsManualRefreshLease, releaseManualRefreshLease, selectShipmentTimeline, shipmentSelectionEvidence, shipmentHeadlineMatchesStatus, shipmentDetailComplete, shouldRefreshShipmentRow, shouldScheduleManualRefresh, manualPullHistoryIncomplete, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, type StatusAlignmentTimes, unprojectedAccountOrder, withoutStaleStatusClock } from "../shipment-policy";
 import { bindingsForSource, commitRefreshState, commitRoutePointers, loadState, pruneRoutesForState as safelyPruneRoutes, saveState } from "../storage";
 import { normalizeWaybill, shipmentPresentationStatus, sortShipments, timedTracks } from "../status";
 import { acquireRenewingDurableRefreshLease, beginRuntimeManualRefreshAttempt, ownsRuntimeManualRefreshAttempt, refreshProviderDue, refreshProviderCooldownDetails, releaseRuntimeManualRefreshAttempt } from "../refresh-runtime-state";
 import { requestWidgetReload } from "../widgets";
 import { loadAlignmentRecords, parseAlignmentAttempt, rowLedgerKey, type AlignmentAttempt } from "../row-ledger";
-import { alignmentAttemptDue, alignmentOwnerCurrent, alignmentTimesKey, reserveAlignmentAttempt, finishAlignmentAttempt, newerAlignmentEvidence, publishAlignmentPresentation } from "../status-alignment-state";
+import { alignmentAttemptDue, alignmentOwnerCurrent, alignmentTimesKey, countSigningHoldRefresh, reserveAlignmentAttempt, finishAlignmentAttempt, newerAlignmentEvidence, publishAlignmentPresentation } from "../status-alignment-state";
 import { assertWithinDeadline, deadlineAfter, deadlineExpired } from "../deadline";
 import { accountChildDeadline, oldestBatchIndices } from "../account-sync-policy";
 import { pendingManualPreviewShipment, prepareManualPreview } from "../manual-preview";
@@ -53,8 +53,16 @@ import {
 } from "./route-publications";
 import { refreshWebTimeline } from "./h5-capture";
 
-/** The signed background exception is Online-only; the foreground retains its complete source chain. */
-export function backgroundSfAlignmentTimes(shipment: Shipment, now: number): StatusAlignmentTimes | null {
+/**
+ * The signed background exception is Online-only; the foreground retains its complete source chain.
+ * 4039 review (2026-12-08), keeping the owner's `不增加任何后台网络请求` (2026-12-08, `后台按 3 轮兜底`): widget and App
+ * Intent hosts decide on the row without the R1 marker, with HEAD's plain times, group key and three-attempt budget. The plain group keeps its own
+ * progress while the foreground's R1 group owns the ledger slot (AlignmentAttempt.groups), and every foreground
+ * attempt of an R1 group at the same times is counted in it too, so the app and these hosts share
+ * one budget per S|H|D as on HEAD. The returned times are plain: the attempt is reserved and counted in the plain group.
+ */
+export function backgroundSfAlignmentTimes(input: Shipment, now: number): StatusAlignmentTimes | null {
+  const shipment = withoutStaleStatusClock(input);
   if (shipment.identity.manuallyAdded || !isShunFengSourceShipment(shipment) ||
       shipment.timeline.provider === "demo" || forcedCompletedAt(shipment) || signedRefreshFrozen(shipment, now) ||
       shipmentHeadlineMatchesStatus(shipment)) return null;
@@ -115,6 +123,7 @@ export function manualRefreshTasks(
       lastAttemptAtMs: Number(effective.manualRefreshAttemptAtMs) || 0,
       accountDetail: accountSourceFollowup && isHomeAccountQuerySource(current),
       backgroundAlignment: backgroundStatusAlignment && Boolean(backgroundSfAlignmentTimes(current, now)),
+      ...(backgroundStatusAlignment ? { backgroundHost: true } : {}),
       cainiaoFollowup: cainiaoFollowupIds.has(current.identity.id),
       cainiaoListUpdated: cainiaoListUpdatedIds.has(current.identity.id),
     };
@@ -229,6 +238,8 @@ export async function refreshBackgroundSfAlignment(
     const complete = newerAlignmentEvidence(original, after);
     if (finishAlignmentAttempt(task.id, attempt, complete,
       complete && after ? statusAlignmentTimes(after) : null)) {
+      // 4039 count-after-hold: this dispatched refresh counts for a held signing only if it started after the hold.
+      countSigningHoldRefresh(current, task.id, attempt, Date.now());
       const published = publishAlignmentPresentation(state, original, attempt, Date.now(), isCurrent);
       if (published) {
         current = published;

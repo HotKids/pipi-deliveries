@@ -71,6 +71,47 @@ export function attachedShipmentIds(shipments: readonly Shipment[]): Set<string>
   return attached;
 }
 
+/**
+ * 4039 review (2026-12-08): each row this write attaches (stored before and not attached then) → the row shown for its
+ * number, when both stand for the same parcel generation. A signing card queued for the attached row moves to the
+ * shown row (storage's withAbsorbedSigningsReleased), so an order projected onto a number another row already shows
+ * does not take its card into hiding.
+ */
+export function newlyAttachedOwners(previousShipments: readonly Shipment[],
+  shipments: readonly Shipment[]): Map<string, string> {
+  const owners = new Map<string, string>();
+  const attached = attachedShipmentIds(shipments);
+  if (!attached.size) return owners;
+  const previouslyAttached = attachedShipmentIds(previousShipments);
+  const previousIds = new Set(previousShipments.map((shipment) => shipment.identity.id));
+  const first = firstWaybillOccupants(shipments);
+  for (const shipment of shipments) {
+    const id = shipment.identity.id;
+    if (!attached.has(id) || !previousIds.has(id) || previouslyAttached.has(id)) continue;
+    const visible = first.get(occupancyKey(shipment));
+    if (!visible || newerWaybillReuseGeneration(shipment, visible) || newerWaybillReuseGeneration(visible, shipment)) {
+      continue;
+    }
+    owners.set(id, visible.identity.id);
+  }
+  return owners;
+}
+
+/**
+ * 4039 review (2026-12-08): the row shown for the number `shipment` is attached behind, when both stand for the same
+ * parcel generation; undefined when `shipment` is not attached or the shown row is a reused number's other parcel. A
+ * takeover whose absorbing row is itself attached moves the signing card on to this row (storage's
+ * withAbsorbedSigningsReleased).
+ */
+export function shownOccupantOf(shipments: readonly Shipment[], shipment: Shipment): Shipment | undefined {
+  const key = occupancyKey(shipment);
+  if (!key) return undefined;
+  const first = firstWaybillOccupants(shipments.filter((candidate) => occupancyKey(candidate) === key)).get(key);
+  if (!first || first.identity.id === shipment.identity.id) return undefined;
+  if (newerWaybillReuseGeneration(shipment, first) || newerWaybillReuseGeneration(first, shipment)) return undefined;
+  return first;
+}
+
 export function isAttachedShipment(shipments: readonly Shipment[], shipment: Shipment): boolean {
   const key = occupancyKey(shipment);
   if (!key) return false;

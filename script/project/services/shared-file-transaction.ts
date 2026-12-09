@@ -1,4 +1,4 @@
-import { removeBestEffort } from "./durable-files";
+import { appGroupLinkLeaf, removeBestEffort } from "./durable-files";
 import type { CloudParcelMetadataCache } from "./cloud-parcel-metadata";
 import { writeDiagnostic } from "./logger";
 import { sha256Hex } from "./scripting-data";
@@ -64,8 +64,9 @@ function linkTarget(name: string): string | null {
 function linkedId(name: string): string | null {
   const target = linkTarget(name);
   if (target == null) return null;
-  const id = target.slice(root().length + 1);
-  if (target !== path(id)) throw new Error("Invalid shared pointer");
+  // Owner 2026-12-09: links restored from another iPhone name its container; the generation is read under this one.
+  const id = appGroupLinkLeaf(target, root(), DIRECTORY);
+  if (id == null || !ID.test(id)) throw new Error("Invalid shared pointer");
   return id;
 }
 function readFrame(id: string): Frame {

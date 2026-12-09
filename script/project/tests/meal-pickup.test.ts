@@ -5,7 +5,8 @@ import { runInNewContext } from "node:vm";
 import { installSharedFileMock } from "./shared-file-mock";
 import { createPickupRuntime } from "../services/meal/pickup-runtime";
 import { contentBrand, isUnmaskedHit, normalizePickupText, parsePickupCredentials, onlineBrand, trimOnlineMealField } from "../services/meal/pickup-parser";
-import { chineseParentheses, mealFromModel, onlineMealRequiresQR, recognizeMealText } from "../services/meal/recognize";
+import { chineseParentheses, mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText }
+  from "../services/meal/recognize";
 import { decodeMealQRs } from "../services/meal/qr";
 import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
 import { PARCEL_STATUS_CAPSULE_TONES } from "../services/status-tones.generated";
@@ -356,7 +357,7 @@ const [starbucksId] = putMealObservations(starbucksScope, [{
 }], true);
 const starbucksCard = cards.mealCard(starbucksScope, starbucksId, readMeals(starbucksScope), now)!;
 assert.equal(starbucksCard.code, "96.笑一个吧", "the Lock Screen, expanded island and copy keep the full code");
-assert.equal(starbucksCard.mealCompactCode, "96", "the compact island shows only the Starbucks number");
+assert.equal(starbucksCard.mealCompactCode, "96.笑一个吧", "R46: the compact island shows the full Starbucks code");
 const scope = "a".repeat(64);
 stageLuckinDraft(scope, order.draft!, true);
 assert.equal(currentLuckinDraft(scope, now + 1)?.automaticRescan, true);
@@ -1266,6 +1267,19 @@ assert.equal(emptyBrandFallsBackToSupplemental.payload.brandId, "xingbake");
   assert.equal(parseMeta([["共1份餐具", 320]])?.itemCount, undefined, "共1份餐具 ignored");
   assert.equal(parseMeta([["共 2 份", 320]])?.itemCount, 2, "共 2 份 recognized");
 
+  // Revision 15 R37: 份 followed by 合计/实付/总计/总价, an opening bracket or a currency sign still counts.
+  for (const [line, count] of [
+    ["共3份合计¥36", 3], ["共1份实付¥20", 1], ["共2份总计¥30", 2], ["共2份总价¥30", 2],
+    ["共2份¥30", 2], ["共2份￥30", 2], ["共2份（含餐具）", 2], ["共2份(含餐具)", 2],
+    ["共2份【含餐具】", 2], ["共2份商品合计¥30", 2], ["共2份，实付¥20", 2], ["共3件餐具", 3],
+  ] as const) {
+    assert.equal(parseMeta([[line, 320]])?.itemCount, count, `${line} counted`);
+  }
+  for (const line of ["共1份餐具", "共1份米饭", "共2份商品餐具", "共2份商品券"]) {
+    assert.equal(parseMeta([[line, 320]])?.itemCount, undefined, `${line} ignored`);
+  }
+  assert.equal(parseMeta([["共3份合计¥36", 320]])?.totalAmount, "36", "共3份合计¥36 total");
+
   const jianAndHeji = parseMeta([["共 2 件 合计 ¥30", 320]]);
   assert.equal(jianAndHeji?.itemCount, 2);
   assert.equal(jianAndHeji?.totalAmount, "30");
@@ -1374,6 +1388,144 @@ assert.equal(emptyBrandFallsBackToSupplemental.payload.brandId, "xingbake");
     onlineLuckinWithCode,
   );
   assert.deepEqual(cancelledLuckin, { meals: [] });
+}
+
+// d05e4007 review N5 (R43): the native reader returns one QR and jsQR the others. A second distinct valid Luckin QR
+// that only jsQR decodes still makes the screen ambiguous, so neither the Shortcut check nor the image path pairs the
+// online code with the native QR. Synthetic version 1 symbols: QR A "a1234567AA0=" and QR B "a7654321AA1=".
+{
+  const luckinQrA = `
+  00000000000000000000000
+  01111111000101011111110
+  01000001000001010000010
+  01011101010100010111010
+  01011101000001010111010
+  01011101001011010111010
+  01000001001110010000010
+  01111111010101011111110
+  00000000010100000000000
+  01110111110101110001000
+  00100010110110000110010
+  01000011111110100111010
+  01110000100111001110000
+  00010101100110011110010
+  00000000011010100110110
+  01111111011001110100110
+  01000001011100000010100
+  01011101010110011110100
+  01011101001101100110100
+  01011101010101110110010
+  01000001011010101010100
+  01111111010101101110110
+  00000000000000000000000
+  `.trim().split("\n");
+  const luckinQrB = `
+  00000000000000000000000
+  01111111000101011111110
+  01000001000001010000010
+  01011101010100010111010
+  01011101000001010111010
+  01011101001011010111010
+  01000001001110010000010
+  01111111010101011111110
+  00000000010100000000000
+  01110111110101110001000
+  00100110111110100100010
+  00110101001010110110010
+  00101100000011001110000
+  01101011111110010110010
+  00000000010110100100110
+  01111111011001110100110
+  01000001011000000110100
+  01011101010110010110100
+  01011101001001100100100
+  01011101011101110111010
+  01000001011100101010100
+  01111111011101101110110
+  00000000000000000000000
+  `.trim().split("\n");
+  const qrImage = (grid: readonly string[] | undefined) => {
+    const pixelSize = 200, scale = 5, margin = 16;
+    const rgba = new Uint8Array(pixelSize * pixelSize * 4).fill(255);
+    for (const [y, row] of (grid ?? []).entries()) {
+      for (const [x, bit] of [...row].entries()) {
+        if (bit !== "1") continue;
+        for (let dy = 0; dy < scale; dy++) {
+          for (let dx = 0; dx < scale; dx++) {
+            const pixel = ((y * scale + margin + dy) * pixelSize + x * scale + margin + dx) * 4;
+            rgba.fill(0, pixel, pixel + 3);
+          }
+        }
+      }
+    }
+    return {
+      width, height, scale: 1,
+      toPixels: () => ({ width: pixelSize, height: pixelSize, data: rgba }),
+    } as unknown as UIImage;
+  };
+  const luckinPage = candidates([
+    ["瑞幸咖啡", 40],
+    ["精心制作中", 90, 30, 250],
+    ["取餐码", 90, 900, 1050],
+    ["示例海岸城2楼平台店 (NO.90021)", 260, 30, 620],
+    ["生椰拿铁", 430, 250, 560],
+    ["×1", 490, 250, 320],
+    ["共 1 份 总价 ¥18", 650, 30, 360],
+  ]);
+  const onlineLuckin = { brand: "瑞幸咖啡", pickupCode: "482", merchantName: "示例海岸城店 (NO.90021)", productName: "生椰拿铁" };
+  const host = globalThis as Record<string, unknown>;
+  const previousQRCode = host.QRCode;
+  try {
+    host.QRCode = { parseImage: async () => " a1234567AA0= " };
+    for (const [label, grid, expected] of [
+      ["jsQR decodes nothing", undefined, " a1234567AA0= "],
+      ["jsQR decodes the same QR", luckinQrA, " a1234567AA0= "],
+      ["jsQR decodes only a second distinct QR", luckinQrB, undefined],
+    ] as const) {
+      assert.equal(await readLuckinPickupQR(qrImage(grid), rules), expected, `N5 Shortcut QR check: ${label}`);
+      const recognized = await recognizeMealImage(qrImage(grid), luckinPage, now, rules, onlineLuckin);
+      if (expected) {
+        assert.equal(recognized.meals.length, 1, `N5 image path: ${label} makes a card`);
+        assert.equal(recognized.meals[0]?.payload.code, "482");
+        assert.equal(recognized.meals[0]?.payload.qrPayload, "a1234567AA0=");
+      } else {
+        assert.deepEqual(recognized.meals, [], `N5 image path: ${label} keeps the draft`);
+        assert.equal(recognized.draft?.payload.brandId, "ruixing");
+        assert.equal(recognized.draft?.payload.qrPayload, undefined);
+      }
+    }
+  } finally {
+    if (previousQRCode === undefined) delete host.QRCode;
+    else host.QRCode = previousQRCode;
+  }
+}
+
+// R43 parity with Pipi `PickupParser.parseLuckinOrderDraft`: a Luckin order page without a usable QR is kept as a
+// draft. The screen's own merchant and product come first; the online reading fills in only what the screen lacks.
+{
+  const onlineLuckin = { brand: "瑞幸咖啡", pickupCode: "", merchantName: "示例线上门店 (NO.90031)", productName: "示例线上拿铁" };
+  const header: [string, number, number?, number?][] = [["瑞幸咖啡", 40], ["精心制作中", 90, 30, 250], ["取餐码", 90, 900, 1050]];
+  const localMerchant: [string, number, number?, number?] = ["示例海岸城2楼平台店 (NO.90021)", 260, 30, 620];
+  const localProduct: [string, number, number?, number?] = ["生椰拿铁", 430, 250, 560];
+  const footer: [string, number, number?, number?][] = [["×1", 490, 250, 320], ["共 1 份 总价 ¥18", 650, 30, 360]];
+  const draftOf = (rows: [string, number, number?, number?][], model: Record<string, unknown> = onlineLuckin) => {
+    const result = recognizeMealText(candidates([...header, ...rows, ...footer]), width, height, now, [], rules, model);
+    assert.deepEqual(result.meals, [], "an order page without a QR is never a complete card");
+    return result.draft?.payload;
+  };
+  const both = draftOf([localMerchant, localProduct]);
+  assert.deepEqual([both?.brandId, both?.merchantName, both?.productName], ["ruixing", "示例海岸城2楼平台店", "生椰拿铁"],
+    "the screen's merchant and product win over the online reading");
+  const noMerchant = draftOf([localProduct]);
+  assert.deepEqual([noMerchant?.merchantName, noMerchant?.productName], ["示例线上门店", "生椰拿铁"],
+    "the online merchant fills a screen without one");
+  const noProduct = draftOf([localMerchant]);
+  assert.deepEqual([noProduct?.brandId, noProduct?.merchantName, noProduct?.productName],
+    ["ruixing", "示例海岸城2楼平台店", "示例线上拿铁"], "the online product fills a screen without one");
+  assert.equal(draftOf([localMerchant], { ...onlineLuckin, productName: "" }), undefined,
+    "without a product on the screen or online there is no draft");
+  assert.equal(recognizeMealText(candidates([...header, localMerchant, ...footer]), width, height, now, [], rules).draft,
+    undefined, "local recognition alone still needs a product on the screen");
 }
 
 // 6.6 #3 (R30 / Popup 1 A2): empty productName cup selection parity

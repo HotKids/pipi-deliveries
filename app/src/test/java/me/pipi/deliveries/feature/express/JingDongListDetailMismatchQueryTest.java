@@ -75,6 +75,8 @@ public final class JingDongListDetailMismatchQueryTest {
         repository.bindPhoneLocally(PHONE, "interface5");
         QueryShadow.calls = 0;
         QueryShadow.fail = false;
+        QueryShadow.dispatch = true;
+        QueryShadow.inFlightDuringCall.clear();
     }
 
     @After public void tearDown() throws Exception {
@@ -147,6 +149,76 @@ public final class JingDongListDetailMismatchQueryTest {
         elapseRetryInterval(owner);
         open(repository.find(owner.rowId));
         assertEquals(2, QueryShadow.calls);
+    }
+
+    /**
+     * 4039 review (2026-12-08), second round: the entry's web-lag claim is settled in a finally even when the detail
+     * refresh returns before it sends its v5 request (here its owner claim fails: the binding generation moved). Such
+     * an attempt does not count toward a waiting signing card; a request actually sent does.
+     */
+    @Test public void aWebLagAttemptWithoutARequestDoesNotCountTowardAWaitingSigningCard() throws Exception {
+        ExpressItem owner = signedOrderWhoseUnionPageStopsBeforeTheSignature();
+        repository.claimLedger(owner.rowId, ExpressRepository.LEDGER_SIGNING_NOTIFICATION, new JSONObject()
+                .put("id", "synthetic-hold").put("token", "synthetic-token").put("headlineAt", 1L)
+                .put("headlineDetail", "").put("refreshes", 0).put("unsent", 0).toString());
+        android.database.sqlite.SQLiteDatabase db = ((ExpressDatabase) ReflectionHelpers.getField(
+                repository, "helper")).getWritableDatabase();
+        String generation = repository.bindingGeneration(PHONE, "interface5");
+        android.content.ContentValues rotated = new android.content.ContentValues();
+        rotated.put("uuid", "synthetic-rotated-generation");
+        assertEquals(1, db.update(ExpressDatabase.PHONE_TABLE, rotated, "LOWER(sync_status)=?",
+                new String[]{"interface5"}));
+
+        open(owner);
+        assertEquals("nothing was sent", 0, QueryShadow.calls);
+        JSONObject record = new JSONObject(repository.ledgerValue(owner.rowId,
+                ExpressRepository.LEDGER_STATUS_ALIGNMENT));
+        assertEquals("the entry claimed its attempt", 1, record.getInt("attempts"));
+        assertTrue("and settled it", record.getBoolean("finished"));
+        assertEquals("an attempt without a request is not a refresh of the card", 0, new JSONObject(
+                repository.ledgerValue(owner.rowId, ExpressRepository.LEDGER_SIGNING_NOTIFICATION)).getInt("refreshes"));
+
+        android.content.ContentValues restored = new android.content.ContentValues();
+        restored.put("uuid", generation);
+        assertEquals(1, db.update(ExpressDatabase.PHONE_TABLE, restored, "LOWER(sync_status)=?",
+                new String[]{"interface5"}));
+        elapseRetryInterval(owner);
+        open(repository.find(owner.rowId));
+        assertEquals(1, QueryShadow.calls);
+        assertEquals("a request actually sent counts", 1, new JSONObject(repository.ledgerValue(owner.rowId,
+                ExpressRepository.LEDGER_SIGNING_NOTIFICATION)).getInt("refreshes"));
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 3: "dispatched" means a request actually left. A forced query that returns before
+     * its request is sent (an early return inside the client) is not a refresh of a waiting signing card.
+     */
+    @Test public void aWebLagQueryThatReturnsBeforeSendingDoesNotCountTowardAWaitingSigningCard() throws Exception {
+        ExpressItem owner = signedOrderWhoseUnionPageStopsBeforeTheSignature();
+        repository.claimLedger(owner.rowId, ExpressRepository.LEDGER_SIGNING_NOTIFICATION, new JSONObject()
+                .put("id", "synthetic-hold").put("token", "synthetic-token").put("headlineAt", 1L)
+                .put("headlineDetail", "").put("refreshes", 0).put("unsent", 0).toString());
+        QueryShadow.dispatch = false;
+
+        open(owner);
+        assertEquals("the query was called", 1, QueryShadow.calls);
+        assertEquals("but nothing left, so the card's hold is not counted", 0, new JSONObject(
+                repository.ledgerValue(owner.rowId, ExpressRepository.LEDGER_SIGNING_NOTIFICATION)).getInt("refreshes"));
+    }
+
+    /**
+     * 4039 review (2026-12-08), round 3, in-flight: the detail entry's web-lag claim marks its row in flight before the
+     * claim and clears it when the attempt settles, so a held signing card is never released while that request is out.
+     */
+    @Test public void aWebLagEntryQueryKeepsItsRowInFlightUntilItSettles() throws Exception {
+        ExpressItem owner = signedOrderWhoseUnionPageStopsBeforeTheSignature();
+
+        open(owner);
+        assertEquals(1, QueryShadow.calls);
+        assertEquals("the row was in flight while its request was out", java.util.Collections.singletonList(true),
+                QueryShadow.inFlightDuringCall);
+        assertFalse("and is cleared once the attempt settles", me.pipi.deliveries.background.ExpressStatusAlignment
+                .notificationAlignmentInProgress(owner.rowId));
     }
 
     private void elapseRetryInterval(ExpressItem owner) throws Exception {
@@ -326,10 +398,19 @@ public final class JingDongListDetailMismatchQueryTest {
     public static class QueryShadow {
         static volatile int calls;
         static volatile boolean fail;
+        /** False: the query returns before its request leaves (as the real client does on its early returns). */
+        static volatile boolean dispatch = true;
+        static final java.util.List<Boolean> inFlightDuringCall =
+                java.util.Collections.synchronizedList(new java.util.ArrayList<>());
 
         @Implementation protected ExpressQueryResult refreshKnown(Context ignored,
                 ExpressItem owner, boolean force, ExpressQueryCancellation cancellation) throws Exception {
             calls++;
+            inFlightDuringCall.add(me.pipi.deliveries.background.ExpressStatusAlignment
+                    .notificationAlignmentInProgress(owner.rowId));
+            if (!dispatch) return null;
+            // The real client reports its dispatch right before the request is posted.
+            if (cancellation != null) cancellation.dispatched();
             if (fail) throw new java.io.IOException("offline");
             return null;
         }

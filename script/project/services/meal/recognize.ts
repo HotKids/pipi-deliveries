@@ -240,12 +240,27 @@ function readNativeMealQR(image: UIImage): Promise<string | null> {
   return QRCode.parseImage(image).catch(() => null);
 }
 
+/**
+ * The native reader returns one symbol. R43 (exactly one distinct valid Luckin QR on the screen makes a card)
+ * counts it together with every symbol jsQR decodes, so a second QR that only jsQR reads still counts.
+ * Values are distinct after trimming; the native value keeps its original text.
+ */
+function nativeAndDecodedMealQRs(image: UIImage, native: string): string[] {
+  const seen = new Set([native.trim()]);
+  const others = readMealQRs(image).filter(value => {
+    const trimmed = value.trim();
+    if (!trimmed || seen.has(trimmed)) return false;
+    seen.add(trimmed);
+    return true;
+  });
+  return [native, ...others];
+}
+
 export async function readLuckinPickupQR(image: UIImage, rules: MealRules): Promise<string | undefined> {
   const raw = await readNativeMealQR(image);
   const luckin = rules.parsed.brandsById.get("ruixing");
   if (!raw || !luckin?.qrPattern?.matches(raw.trim())) return undefined;
-  const decoded = readMealQRs(image);
-  if (decoded.length > 1 && !uniqueMatchingBarcode(luckin, [raw, ...decoded])) return undefined;
+  if (!uniqueMatchingBarcode(luckin, nativeAndDecodedMealQRs(image, raw))) return undefined;
   return raw;
 }
 
@@ -267,11 +282,9 @@ export async function recognizeMealImage(image: UIImage, candidates: readonly Ca
     ? readMealQRs(image)
     : await readNativeMealQR(image).then(value => {
         if (!value) return [];
-        if (rules.parsed.brandsById.get("ruixing")?.qrPattern?.matches(value.trim())) {
-          const decoded = readMealQRs(image);
-          if (decoded.length > 1) return [value, ...decoded];
-        }
-        return [value];
+        return rules.parsed.brandsById.get("ruixing")?.qrPattern?.matches(value.trim())
+          ? nativeAndDecodedMealQRs(image, value)
+          : [value];
       });
   return recognizeMealText(candidates, width, height, capturedAt, qrPayloads, rules, model);
 }
@@ -359,7 +372,11 @@ export function recognizeMealText(
       };
     }
   }
-  const draft = !model || onlineLuckin ? parseLuckinDraft(input, rules.parsed, onlineBrandHint) : undefined;
+  const draft = !model || onlineLuckin
+    ? parseLuckinDraft(input, rules.parsed, onlineBrandHint,
+      model && onlineLuckin ? modelText(model, "merchantName") : "",
+      model && onlineLuckin ? modelText(model, "productName") : "")
+    : undefined;
   if (model) {
     const luckinBrand = rules.parsed.brandsById.get("ruixing");
     const uniqueLuckinQr = uniqueMatchingBarcode(luckinBrand, qrPayloads);

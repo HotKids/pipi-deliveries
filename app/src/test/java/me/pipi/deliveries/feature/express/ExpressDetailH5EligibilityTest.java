@@ -183,7 +183,9 @@ public class ExpressDetailH5EligibilityTest {
                 ClassParameter.from(ExpressItem.class, owner),
                 ClassParameter.from(ExpressQueryCancellation.class, new ExpressQueryCancellation(1000L)),
                 ClassParameter.from(boolean.class, true),
-                ClassParameter.from(boolean.class, true));
+                ClassParameter.from(boolean.class, true),
+                ClassParameter.from(java.util.concurrent.atomic.AtomicBoolean.class,
+                        new java.util.concurrent.atomic.AtomicBoolean()));
     }
 
     @Implements(ExpressAutomaticTimelineCapture.class)

@@ -227,9 +227,11 @@ export type DiagnosticDetails = Partial<RequestTimeoutDetails & WaitTimeoutDetai
   trigger?: string;
   /**
    * alignment.completed（用户 2026-10-02 状态对齐强刷；D183 前为 detail.refresh.alignment）：哪一边落后——status_ahead / headline_ahead /
-   * detail_behind（与 Pipi ExpressStatusAlignment.reason 同一套）。
+   * detail_behind（与 Pipi ExpressStatusAlignment.reason 同一套）；status_clock_unknown：状态变了、状态时间没动，按状态时间
+   * 未知强刷（4039 R1，用户 2026-12-08）；signing_awaits_node：只因签收卡在等比签收前头条更新的节点才强刷（4039 review
+   * 2026-12-08）。
    */
-  alignmentReason?: "status_ahead" | "headline_ahead" | "detail_behind";
+  alignmentReason?: "status_ahead" | "headline_ahead" | "detail_behind" | "status_clock_unknown" | "signing_awaits_node";
   /** The list headline time the alignment check compared (before its headline swap). */
   headlineAtMs?: number;
   /** The local detail selection's newest timed node the alignment check compared. */
@@ -1115,7 +1117,8 @@ function sanitizeDetails(value: DiagnosticDetails, event = ""): DiagnosticDetail
       continue;
     }
     if (key === "alignmentReason") {
-      if (rawValue === "status_ahead" || rawValue === "headline_ahead" || rawValue === "detail_behind") {
+      if (rawValue === "status_ahead" || rawValue === "headline_ahead" || rawValue === "detail_behind" ||
+          rawValue === "status_clock_unknown" || rawValue === "signing_awaits_node") {
         result.alignmentReason = rawValue;
       }
       continue;

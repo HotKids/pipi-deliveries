@@ -8,7 +8,7 @@ import {
   ZStack,
 } from "scripting";
 import type { WidgetRow, WidgetSnapshot } from "../models";
-import { withNote } from "../services/status";
+import { NOTE_SEPARATOR } from "../services/status";
 import { CourierIcon } from "../components/CourierIcon";
 import { widgetIdentityText } from "../services/carrier-presentation";
 import { EmptyDeliveryStateGroup } from "../components/EmptyDeliveryVehicle";
@@ -34,6 +34,7 @@ function Row(props: {
   detailLineLimit: number | null;
 }) {
   const statusStyle = widgetStatusStyle(props.row.semantic, props.brandAccent, props.row.statusLabel);
+  const note = String(props.row.note || "").trim();
   return (
     <Link url={props.openURL}>
       <HStack
@@ -53,34 +54,49 @@ function Row(props: {
           size={props.iconSize}
         />
         <VStack alignment="leading" spacing={1} frame={{ maxWidth: "infinity" }}>
-          <HStack spacing={6} frame={{ maxWidth: "infinity" }}>
-            {/* An outgoing parcel's small gray 寄 tag follows the waybill tail, 4 points after it, at the
-                status capsule's size and height (owner 2026-11-20). The tag is never compressed: the
-                identity text gives way before it. The identity and the capsule keep sharing the
-                row width as on every other row. */}
-            <HStack spacing={4}>
+          <HStack spacing={0} frame={{ maxWidth: "infinity" }}>
+            {/* Owner 2026-12-08 (「差不多样式就是 4*2 小组件前后对调」「颜色也跟随」「备注放在 寄 后面」
+                「全都改」): an outgoing parcel's 寄 tag follows the status capsule 4 points after it, in the
+                capsule's own fill, text colour and corners at the 2026-11-27 size (「那就按照 11-27 定的」),
+                never compressed. The note leaves the capsule and follows the tag (or the capsule) as
+                status-coloured text at the identity's size; it gives way first, then the identity and the
+                capsule keep sharing the row width as on every other row. */}
+            <HStack spacing={6}>
               <Text font={15} fontWeight="semibold" monospacedDigit lineLimit={1}>
                 {widgetIdentityText(props.row)}
               </Text>
-              {props.row.sender === true ? (
-                <WidgetSenderTag font={10} verticalPadding={1.5} brandAccent={props.brandAccent} />
-              ) : null}
+              <HStack spacing={4}>
+                <Text
+                  font={11}
+                  fontWeight="medium"
+                  foregroundStyle={statusStyle.foreground}
+                  padding={{ horizontal: 5, vertical: 2 }}
+                  background={statusStyle.background}
+                  clipShape={{
+                    type: "rect",
+                    cornerRadius: 3,
+                    style: "continuous",
+                  }}
+                  lineLimit={1}
+                >
+                  {props.row.statusLabel}
+                </Text>
+                {props.row.sender === true ? (
+                  <WidgetSenderTag font={10} verticalPadding={1.5} colors={statusStyle} />
+                ) : null}
+              </HStack>
             </HStack>
-            <Text
-              font={11}
-              fontWeight="medium"
-              foregroundStyle={statusStyle.foreground}
-              padding={{ horizontal: 5, vertical: 2 }}
-              background={statusStyle.background}
-              clipShape={{
-                type: "rect",
-                cornerRadius: 3,
-                style: "continuous",
-              }}
-              lineLimit={1}
-            >
-              {withNote(props.row.statusLabel, props.row.note)}
-            </Text>
+            {note ? (
+              <Text
+                font={15}
+                fontWeight="semibold"
+                foregroundStyle={statusStyle.foreground}
+                lineLimit={1}
+                layoutPriority={-1}
+              >
+                {`${NOTE_SEPARATOR}${note}`}
+              </Text>
+            ) : null}
             <Spacer />
           </HStack>
           {props.detailLineLimit == null ? (

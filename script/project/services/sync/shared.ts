@@ -271,7 +271,13 @@ export function replaceById(
 }
 
 export type ManualRefreshTask = { id: string; lastAttemptAtMs: number; accountDetail?: boolean;
-  cainiaoFollowup?: boolean; cainiaoListUpdated?: boolean; backgroundAlignment?: boolean };
+  cainiaoFollowup?: boolean; cainiaoListUpdated?: boolean; backgroundAlignment?: boolean;
+  /**
+   * A widget or App Intent round (backgroundHostSafe). 4039 review (2026-12-08), keeping the owner's
+   * `不增加任何后台网络请求` (2026-12-08, `后台按 3 轮兜底`): its request decisions read the row without the R1 marker, with
+   * HEAD's plain times and group keys.
+   */
+  backgroundHost?: boolean };
 
 export type EnrichmentRuntime = Readonly<{
   refreshAccountParcel?: typeof refreshAccountParcel;

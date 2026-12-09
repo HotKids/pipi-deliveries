@@ -116,7 +116,9 @@ public final class JingDongSignedHistoryGapPullTest {
                 ClassParameter.from(ExpressItem.class, owner),
                 ClassParameter.from(ExpressQueryCancellation.class, new ExpressQueryCancellation(1000L)),
                 ClassParameter.from(boolean.class, true),
-                ClassParameter.from(boolean.class, true));
+                ClassParameter.from(boolean.class, true),
+                ClassParameter.from(java.util.concurrent.atomic.AtomicBoolean.class,
+                        new java.util.concurrent.atomic.AtomicBoolean()));
     }
 
     /** 已签收（结构化，完成时间比签收晚八个多小时）、已投影、feed 有揽收、带可信京粉页路由的订单行。 */

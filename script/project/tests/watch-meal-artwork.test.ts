@@ -118,6 +118,11 @@ test("§6.1 I12-8: prepareArtwork stages both 300×351 <cup>.png and 100×117 <c
         appGroupDocumentsDirectory: "/app-group",
         createDirectorySync: () => {},
         existsSync: (dest: string) => copied.has(dest),
+        // prepareArtwork copies to a temporary name and renames it; an identical staged file is not copied again.
+        removeSync: (path: string) => { copied.delete(path); },
+        renameSync: (from: string, to: string) => { copied.set(to, copied.get(from)!); copied.delete(from); },
+        statSync: () => ({ size: 1 }),
+        readAsDataSync: (path: string) => ({ toBase64String: () => copied.get(path) ?? path }),
         isFileSync: () => true,
         copyFileSync: (src: string, dest: string) => {
           copied.set(dest, src);
@@ -397,6 +402,11 @@ test("[L-3]: missing -watch.png on disk never aborts prepareArtwork, LiveActivit
         appGroupDocumentsDirectory: "/app-group",
         createDirectorySync: () => {},
         existsSync: (dest: string) => copied.has(dest),
+        // prepareArtwork copies to a temporary name and renames it; an identical staged file is not copied again.
+        removeSync: (path: string) => { copied.delete(path); },
+        renameSync: (from: string, to: string) => { copied.set(to, copied.get(from)!); copied.delete(from); },
+        statSync: () => ({ size: 1 }),
+        readAsDataSync: (path: string) => ({ toBase64String: () => copied.get(path) ?? path }),
         isFileSync: (path: string) =>
           path.startsWith("/app-group/") ? copied.has(path) : !path.endsWith("-watch.png"),
         copyFileSync: (src: string, dest: string) => {
@@ -567,6 +577,11 @@ test("[L-3]: copyFileSync throwing specifically on -watch.png never blocks iPhon
         appGroupDocumentsDirectory: "/app-group",
         createDirectorySync: () => {},
         existsSync: (dest: string) => copied.has(dest),
+        // prepareArtwork copies to a temporary name and renames it; an identical staged file is not copied again.
+        removeSync: (path: string) => { copied.delete(path); },
+        renameSync: (from: string, to: string) => { copied.set(to, copied.get(from)!); copied.delete(from); },
+        statSync: () => ({ size: 1 }),
+        readAsDataSync: (path: string) => ({ toBase64String: () => copied.get(path) ?? path }),
         isFileSync: (path: string) => (path.startsWith("/app-group/") ? copied.has(path) : true),
         copyFileSync: (src: string, dest: string) => {
           if (src.endsWith("-watch.png") || dest.endsWith("-watch.png")) {
@@ -1076,4 +1091,112 @@ test("Smart Stack renders native Watch artwork and places the divider at the sam
         { lineHeight: 40.6, topBlank: 6.699, inkHeight: 27.173, bottomBlank: 6.728 }, 5.6972);
     }
   }
+});
+
+// 2026-12-08: the App Group artwork folder keeps its name across app updates. prepareArtwork used to skip every file
+// that already existed there, so an image changed by an update never reached a Live Activity. These cases drive the
+// real prepareArtwork against a byte-level file mock whose copy and rename reject an existing destination.
+function artworkHarness(staged: Record<string, string>, missingSources: readonly string[] = []) {
+  const files = new Map(Object.entries(staged));
+  const calls: string[] = [];
+  const bundled = (path: string) => path.startsWith("/bundle/assets/") && !missingSources.some(name => path.endsWith(`/${name}`));
+  const bytes = (path: string) => {
+    if (files.has(path)) return files.get(path)!;
+    if (bundled(path)) return `bundled ${path.slice(path.lastIndexOf("/") + 1)} 1.0.4`;
+    throw new Error(`ENOENT ${path}`);
+  };
+  const FileManager = {
+    appGroupDocumentsDirectory: "/app-group",
+    createDirectorySync: () => {},
+    existsSync: (path: string) => files.has(path) || bundled(path),
+    isFileSync: (path: string) => files.has(path) || bundled(path),
+    statSync: (path: string) => ({ type: "file", size: Buffer.byteLength(bytes(path)) }),
+    readAsDataSync: (path: string) => {
+      const value = bytes(path);
+      return { toBase64String: () => Buffer.from(value).toString("base64") };
+    },
+    copyFileSync: (from: string, to: string) => {
+      calls.push(`copy ${from} ${to}`);
+      if (files.has(to)) throw new Error("copy rejected: destination exists");
+      files.set(to, bytes(from));
+    },
+    removeSync: (path: string) => {
+      calls.push(`remove ${path}`);
+      files.delete(path);
+    },
+    renameSync: (from: string, to: string) => {
+      calls.push(`rename ${from} ${to}`);
+      if (!files.has(from) || files.has(to)) throw new Error("rename rejected");
+      files.set(to, files.get(from)!);
+      files.delete(from);
+    },
+  };
+  const serviceSource = ["parcel-activity-action", "parcel-live-activity"]
+    .map((name) =>
+      stripTypeScriptTypes(readFileSync(new URL(`../services/${name}.ts`, import.meta.url), "utf8"), { mode: "transform" })
+        .replace(/^import[\s\S]*?;\n/gm, "")
+        .replace(/^export /gm, ""),
+    )
+    .join("\n");
+  const { prepareArtwork } = runInNewContext(`${serviceSource}\n({ prepareArtwork });`, {
+    Path: { join: (...parts: string[]) => parts.join("/") },
+    Script: { directory: "/bundle" },
+    Date: { now: () => 2_000 },
+    FileManager,
+    PARCEL_ACTIVITY_ART: "art",
+    PARCEL_LOCK_SCREEN_BOX,
+    parcelCardArtwork,
+  }) as { prepareArtwork: (content: ParcelActivityContent) => void };
+  return { files, calls, prepareArtwork };
+}
+
+const syntheticPickup: ParcelActivityContent = {
+  kind: "pickup", platform: "cainiao", title: "示例商品", location: "示例驿站", code: "1-2-3001",
+};
+const bundledBox = "bundled box.png 1.0.4";
+
+test("Live Activity artwork: a staged file with different bytes is replaced by the bundled image", () => {
+  const { files, calls, prepareArtwork } = artworkHarness({ "/app-group/art/box.png": "box.png from 1.0.3, longer" });
+  prepareArtwork(syntheticPickup);
+  assert.equal(files.get("/app-group/art/box.png"), bundledBox);
+  assert.ok(calls.includes("remove /app-group/art/box.png"), "the old file is removed right before the rename");
+  assert.ok(calls.some(call => /^rename \/app-group\/art\/box\.png\.pending-\S+ \/app-group\/art\/box\.png$/.test(call)),
+    "the new bytes arrive through a temporary file in the same folder");
+  assert.deepEqual([...files.keys()].filter(path => path.includes(".pending-")), [], "no temporary file is left behind");
+
+  // The same size with other bytes is compared by content.
+  const sameSize = artworkHarness({ "/app-group/art/box.png": bundledBox.replace("1.0.4", "1.0.3") });
+  sameSize.prepareArtwork(syntheticPickup);
+  assert.equal(sameSize.files.get("/app-group/art/box.png"), bundledBox);
+});
+
+test("Live Activity artwork: an identical staged file is not copied or renamed", () => {
+  const staged = Object.fromEntries(["box.png", PARCEL_LOCK_SCREEN_BOX, "island-platform-cainiao.png", "cainiao.png"]
+    .map(name => [`/app-group/art/${name}`, `bundled ${name} 1.0.4`]));
+  const { calls, prepareArtwork } = artworkHarness(staged);
+  prepareArtwork(syntheticPickup);
+  assert.deepEqual(calls, []);
+});
+
+test("Live Activity artwork: a missing staged file is copied", () => {
+  const { files, calls, prepareArtwork } = artworkHarness({});
+  prepareArtwork(syntheticPickup);
+  for (const name of ["box.png", PARCEL_LOCK_SCREEN_BOX, "island-platform-cainiao.png", "cainiao.png"]) {
+    assert.equal(files.get(`/app-group/art/${name}`), `bundled ${name} 1.0.4`);
+  }
+  assert.equal(calls.filter(call => call.startsWith("remove ")).length, 0, "nothing is removed when nothing was staged");
+});
+
+test("Live Activity artwork: a meal without a bundled brand mark skips the mark and stages the rest", () => {
+  const meal: ParcelActivityContent = {
+    kind: "meal", title: "示例拿铁", location: "示例门店", code: "A101", mealBrandId: "synthetic-brand",
+    mealStyle: { artworkAsset: "aod_static_coffee_synthetic_hot.webp" } as ParcelActivityContent["mealStyle"],
+  };
+  const { files, calls, prepareArtwork } = artworkHarness({}, ["brand-synthetic-brand.png"]);
+  prepareArtwork(meal);
+  assert.equal(files.has("/app-group/art/brand-synthetic-brand.png"), false);
+  assert.ok(!calls.some(call => call.includes("brand-synthetic-brand.png")), "the missing mark is never copied");
+  assert.equal(files.get("/app-group/art/aod_static_coffee_synthetic_hot.png"),
+    "bundled aod_static_coffee_synthetic_hot.png 1.0.4");
+  assert.equal(files.get("/app-group/art/box.png"), bundledBox);
 });

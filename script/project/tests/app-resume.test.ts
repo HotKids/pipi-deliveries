@@ -170,7 +170,11 @@ assert.match(
   indexSource,
   /applyPersisted:[\s\S]*?setStartup\(current =>[\s\S]*?\{ state: resumed \}\)[\s\S]*?setNavigationRequest/,
 );
-assert.match(indexSource, /onLoadFailed:[\s\S]*?"app.resume.failed"[\s\S]*?setStartup\(\{ state: null \}\)/);
+assert.match(
+  indexSource,
+  /onLoadFailed:[\s\S]*?"app.resume.failed"[\s\S]*?setStartup\(\{ state: null, failureReason: startupFailureReason\(error, stateLoadFailure\(\)\) \}\)/,
+  "a load failure on resume shows the same reason line as one at launch",
+);
 assert.match(indexSource, /refresh: \(\) => refreshAllShipments\(\)/);
 assert.match(
   homeSource,

@@ -1,4 +1,4 @@
-import { removeBestEffort } from "./durable-files";
+import { appGroupLinkLeaf, removeBestEffort } from "./durable-files";
 
 type StoredRow = { value: unknown; path: string; order: string };
 const DIRECTORY = "pipi-deliveries/diagnostics-v2";
@@ -23,6 +23,15 @@ function names(): string[] {
   const directory = root();
   if (!FileManager.existsSync(directory)) return [];
   return FileManager.readDirectorySync(directory, false).map(name => name.split("/").pop()!);
+}
+/**
+ * Whether the published link `ready` names `directory` (`<root>/<leaf>`). Owner 2026-12-09: a link restored from
+ * another iPhone names that device's container, so only its app-group-relative place is compared. Throws as
+ * `destinationOfSymbolicLink` does when `ready` is not a link.
+ */
+function linksTo(ready: string, directory: string): boolean {
+  const leaf = directory.slice(directory.lastIndexOf("/") + 1);
+  return appGroupLinkLeaf(FileManager.destinationOfSymbolicLink(ready), root(), DIRECTORY) === leaf;
 }
 function verifiedWrite(path: string, text: string): void {
   FileManager.writeAsStringSync(path, text);
@@ -78,7 +87,7 @@ function diagnosticBatch(id: string, epoch: string) {
   const directory = `${root()}/${id}.batch`;
   const ready = `${root()}/${id}.ready`;
   const published = () => {
-    try { return FileManager.destinationOfSymbolicLink(ready) === directory; } catch { return false; }
+    try { return linksTo(ready, directory); } catch { return false; }
   };
   return { directory, ready, published };
 }
@@ -146,7 +155,7 @@ export function diagnosticFiles(epoch = diagnosticEpoch()): StoredRow[] {
   for (const name of names().filter(name => BATCH.test(name)).sort()) {
     const directory = `${root()}/${name.replace(/\.ready$/, ".batch")}`;
     try {
-      if (FileManager.destinationOfSymbolicLink(`${root()}/${name}`) !== directory) continue;
+      if (!linksTo(`${root()}/${name}`, directory)) continue;
       const metadata = JSON.parse(FileManager.readAsStringSync(`${directory}/meta.json`));
       if (metadata?.version !== 2 || metadata.epoch !== epoch) continue;
       for (const row of FileManager.readDirectorySync(directory, false)) {
@@ -271,7 +280,7 @@ export function retireUnkeyedDiagnosticBatches(): boolean {
     const { ready, directory } = batchPaths(staged ? `${staged}.ready` : name);
     try {
       if (staged && FileManager.isLinkSync(ready)) continue;
-      if (!staged && FileManager.destinationOfSymbolicLink(ready) !== directory) continue;
+      if (!staged && !linksTo(ready, directory)) continue;
       const metadata = JSON.parse(FileManager.readAsStringSync(`${directory}/meta.json`)) as { keyedHandles?: unknown };
       if (metadata.keyedHandles === true) continue;
       retired ||= FileManager.readDirectorySync(directory, false).some(row => ROW.test(row.split("/").pop()!));
@@ -378,7 +387,7 @@ export function pruneDiagnosticBatchesByMetadata(
   const batches = names().filter(name => BATCH.test(name)).sort().map(name => {
     const { ready, directory } = batchPaths(name);
     try {
-      if (FileManager.destinationOfSymbolicLink(ready) !== directory) return;
+      if (!linksTo(ready, directory)) return;
       const metadata = JSON.parse(FileManager.readAsStringSync(`${directory}/meta.json`)) as BatchMetadata;
       const count = metadata.version === 2 && metadata.epoch === epoch
         ? recordedRowCount(metadata) ?? FileManager.readDirectorySync(directory, false).filter(row => ROW.test(row.split("/").pop()!)).length
@@ -400,7 +409,7 @@ export async function pruneDiagnosticBatchesAsync(epoch: string, now: number, ma
     const { ready, directory } = batchPaths(name);
     try {
       const metadata = JSON.parse(await FileManager.readAsString(`${directory}/meta.json`)) as BatchMetadata;
-      if (FileManager.destinationOfSymbolicLink(ready) !== directory) return;
+      if (!linksTo(ready, directory)) return;
       const count = metadata.version === 2 && metadata.epoch === epoch
         ? recordedRowCount(metadata) ?? (await FileManager.readDirectory(directory, false)).filter(row => ROW.test(row.split("/").pop()!)).length
         : 0;
@@ -431,7 +440,7 @@ export function pruneDiagnosticFiles(keep: ReadonlySet<string>, epoch: string, o
     const ready = `${root()}/${name}`;
     const directory = `${root()}/${name.replace(/\.ready$/, ".batch")}`;
     try {
-      if (FileManager.destinationOfSymbolicLink(ready) !== directory) continue;
+      if (!linksTo(ready, directory)) continue;
       const metadata = JSON.parse(FileManager.readAsStringSync(`${directory}/meta.json`));
       const olderEpoch = metadata.epoch === "legacy" && epoch !== "legacy"
         || typeof metadata.epoch === "string" && EPOCH.test(metadata.epoch)

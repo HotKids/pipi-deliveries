@@ -123,7 +123,9 @@ public final class CainiaoOrderPageTimelineTest {
                 ClassParameter.from(ExpressItem.class, repository.find(owner.rowId)),
                 ClassParameter.from(ExpressQueryCancellation.class, new ExpressQueryCancellation(5_000L)),
                 ClassParameter.from(boolean.class, pull),
-                ClassParameter.from(boolean.class, pull));
+                ClassParameter.from(boolean.class, pull),
+                ClassParameter.from(java.util.concurrent.atomic.AtomicBoolean.class,
+                        new java.util.concurrent.atomic.AtomicBoolean()));
     }
 
     /** An interface-5 Cainiao-source row — an order row or a waybill row — in transit, with its own route. */

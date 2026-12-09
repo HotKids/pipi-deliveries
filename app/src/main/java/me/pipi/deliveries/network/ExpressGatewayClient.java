@@ -55,6 +55,10 @@ final class ExpressGatewayClient implements ExpressGatewayTransport {
             String route, String body, ExpressQueryCancellation cancellation,
             boolean afterReenrollment) throws Exception {
         GatewaySessionSigner.SignedHeaders signed = signer.headers(route, body, cancellation);
+        // 4039 review (2026-12-08), dispatched, round 5 (only refreshes actually sent count toward the owner's
+        // 3-refresh fallback, owner 2026-12-08, 4039, `3 次真正发出去的强刷`): the request leaves now, past every early return
+        // of this client (not configured, cancelled or interrupted, the signer failing).
+        if (cancellation != null) cancellation.dispatched();
         HttpClient.Response response = postJson(route, body, signed.values, cancellation);
         if (response.status == 401 && !afterReenrollment) {
             throw new GatewaySessionSigner.RejectedSession(signed.session);
@@ -106,6 +110,8 @@ interface ExpressGatewayTransport {
             throws Exception {
         if (cancellation == null) return post(path, payload);
         cancellation.throwIfCancelled();
+        // The request leaves now (4039 review (2026-12-08), dispatched, round 5), as in {@link ExpressGatewayClient}.
+        cancellation.dispatched();
         HttpClient.Response response = post(path, payload);
         cancellation.throwIfCancelled();
         return response;

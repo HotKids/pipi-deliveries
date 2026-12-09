@@ -183,3 +183,18 @@ export function writeDurableText(name: string, value: string): void {
   }
   removeBestEffort(rollback);
 }
+
+/**
+ * Owner 2026-12-09 (option `重新拼路径，再显示原因`, on 「ios 换个设备就这样 可以独立使用吗」): moving to a new
+ * iPhone by migration or backup restore gives the App Group container a new absolute path, while the symbolic links
+ * it carries still name the old one. Returns the last component a link target names inside `root`
+ * (`<appGroupDocumentsDirectory>/<relative>`): either the target is exactly `<root>/<leaf>`, or it is an absolute
+ * path ending in `/<relative>/<leaf>`, the same app-group-relative place on the device the data came from. Anything
+ * else returns null, so a pointer that leads elsewhere stays invalid.
+ */
+export function appGroupLinkLeaf(target: string, root: string, relative: string): string | null {
+  const leaf = target.slice(target.lastIndexOf("/") + 1);
+  if (!leaf || leaf === "." || leaf === "..") return null;
+  if (target === `${root}/${leaf}`) return leaf;
+  return target.startsWith("/") && target.endsWith(`/${relative}/${leaf}`) ? leaf : null;
+}

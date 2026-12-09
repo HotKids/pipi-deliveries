@@ -11,6 +11,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 import me.pipi.deliveries.data.ExpressRepository;
 import me.pipi.deliveries.data.ManualTimelineAuthorityPolicy;
@@ -50,7 +51,10 @@ public final class ExpressStatusAlignment {
     private static volatile boolean liveChecks;
     private static ScheduledExecutorService executor;
     private static boolean scheduled;
+    /** Rows with an alignment attempt in flight. */
     private static final Set<Long> ALIGNING = ConcurrentHashMap.newKeySet();
+    /** How many claim paths hold each row of {@link #ALIGNING}. */
+    private static final ConcurrentHashMap<Long, Integer> IN_FLIGHT_MARKS = new ConcurrentHashMap<>();
 
     private ExpressStatusAlignment() {}
 
@@ -58,29 +62,87 @@ public final class ExpressStatusAlignment {
         return ALIGNING.contains(rowId);
     }
 
-    /** The requests a forced refresh may make in a host without an Activity. */
+    /**
+     * 4039 review (2026-12-08), in-flight (no release while a forced alignment request for the row is in flight): every
+     * path that claims an alignment attempt — this check and the detail entry's web-lag query — marks its row before
+     * the claim and {@link #unmarkInFlight unmarks} it in a finally (at once when the claim fails). A held signing card
+     * is never released while its row is marked. Marks nest, so two paths on one row never clear each other's.
+     */
+    public static void markInFlight(long rowId) {
+        if (rowId <= 0L) return;
+        IN_FLIGHT_MARKS.compute(rowId, (key, count) -> {
+            ALIGNING.add(key);
+            return count == null ? 1 : count + 1;
+        });
+    }
+
+    public static void unmarkInFlight(long rowId) {
+        if (rowId <= 0L) return;
+        IN_FLIGHT_MARKS.compute(rowId, (key, count) -> {
+            if (count != null && count > 1) return count - 1;
+            ALIGNING.remove(key);
+            return null;
+        });
+    }
+
+    /**
+     * The requests a forced refresh may make in a host without an Activity. The three-argument forms run
+     * {@code dispatched} right before a request actually leaves (4039 review (2026-12-08), dispatched; only such a
+     * refresh counts toward a signing hold, as the owner's 3-refresh fallback counts only refreshes actually sent:
+     * owner 2026-12-08, 4039); a source without its own hook counts its call as sent.
+     */
     interface Sources {
         ExpressQueryResult accountDetail(Context context, ExpressItem row) throws Exception;
 
         ExpressQueryResult picker(Context context, String waybill) throws Exception;
+
+        default ExpressQueryResult accountDetail(Context context, ExpressItem row, Runnable dispatched)
+                throws Exception {
+            dispatched.run();
+            return accountDetail(context, row);
+        }
+
+        default ExpressQueryResult picker(Context context, String waybill, Runnable dispatched) throws Exception {
+            dispatched.run();
+            return picker(context, waybill);
+        }
     }
 
-    static final Sources NETWORK = new Sources() {
-        @Override public ExpressQueryResult accountDetail(Context context, ExpressItem row)
-                throws Exception {
-            // The detail entry's forced per-parcel query: past the signature cache and this round's sync.
-            try (ExpressQueryCancellation budget = new ExpressQueryCancellation(
-                    ExpressDiscoveryClient.ACCOUNT_DETAIL_BUDGET_MS)) {
-                return new ExpressDiscoveryClient().refreshKnown(context, row, true, budget);
-            }
-        }
+    static final Sources NETWORK = network(ExpressDiscoveryClient::new, ExpressSubscriptionClient::new);
 
-        @Override public ExpressQueryResult picker(Context context, String waybill) throws Exception {
-            try (ExpressQueryCancellation budget = new ExpressQueryCancellation(PICKER_BUDGET_MS)) {
-                return new ExpressSubscriptionClient().queryManual(context, waybill, budget);
+    /**
+     * The network sources through clients made by {@code discovery} and {@code subscription} (the gateway's own, or, in a
+     * test, clients on a stub transport). Each request's budget tells the attempt when the request actually leaves.
+     */
+    static Sources network(Supplier<ExpressDiscoveryClient> discovery,
+            Supplier<ExpressSubscriptionClient> subscription) {
+        return new Sources() {
+            @Override public ExpressQueryResult accountDetail(Context context, ExpressItem row)
+                    throws Exception {
+                return accountDetail(context, row, () -> { });
             }
-        }
-    };
+
+            @Override public ExpressQueryResult accountDetail(Context context, ExpressItem row, Runnable dispatched)
+                    throws Exception {
+                // The detail entry's forced per-parcel query: past the signature cache and this round's sync.
+                try (ExpressQueryCancellation budget = new ExpressQueryCancellation(
+                        ExpressDiscoveryClient.ACCOUNT_DETAIL_BUDGET_MS)) {
+                    return discovery.get().refreshKnown(context, row, true, budget.onDispatch(dispatched));
+                }
+            }
+
+            @Override public ExpressQueryResult picker(Context context, String waybill) throws Exception {
+                return picker(context, waybill, () -> { });
+            }
+
+            @Override public ExpressQueryResult picker(Context context, String waybill, Runnable dispatched)
+                    throws Exception {
+                try (ExpressQueryCancellation budget = new ExpressQueryCancellation(PICKER_BUDGET_MS)) {
+                    return subscription.get().queryManual(context, waybill, budget.onDispatch(dispatched));
+                }
+            }
+        };
+    }
 
     /** Any two of the three times, each present, more than five minutes apart (用户 2026-10-02「五分钟」). */
     static boolean outOfStep(long statusAt, long headlineAt, long detailAt) {
@@ -97,6 +159,17 @@ public final class ExpressStatusAlignment {
             }
         }
         return false;
+    }
+
+    /**
+     * Which side is out of step, for the log. 4039 review (2026-12-08): an unknown status clock (R1) is named first,
+     * and a row forced only because its signing notification awaits a newer node (the R2 hold) is
+     * {@code signing_awaits_node}.
+     */
+    static String reason(ExpressRepository.StatusAlignmentProbe probe, boolean signingAwaitsNode) {
+        if (probe.statusClockUnknown) return "status_clock_unchanged";
+        if (signingAwaitsNode && !misaligned(probe)) return "signing_awaits_node";
+        return reason(probe.statusAt, probe.headlineAt, probe.comparedDetailAt());
     }
 
     /** Which side is out of step, for the log; the same order of checks as Pipi's ExpressStatusAlignment. */
@@ -169,31 +242,74 @@ public final class ExpressStatusAlignment {
         }
     }
 
+    /**
+     * Whether the row of {@code probe} is out of step (对不上): any two times more than five minutes apart, a known
+     * headline state other than the status, SF's coarse feed in the headline or detail, or (owner 2026-12-08, 4039) a
+     * status that changed while its status time stayed where it was.
+     */
+    static boolean misaligned(ExpressRepository.StatusAlignmentProbe probe) {
+        if (probe == null || probe.row == null) return false;
+        boolean semanticMismatch = probe.headlineSemantic != StatusSemantic.UNKNOWN
+                && probe.headlineSemantic != probe.row.semantic;
+        boolean coarseSf = probe.headlineCoarse || probe.detailCoarse;
+        boolean cainiaoWithoutTimeline = probe.row.isCainiaoSource() && runsAccountDetail(probe.row);
+        return probe.statusClockUnknown || semanticMismatch || coarseSf
+                || outOfStep(probe.statusAt, probe.headlineAt, probe.comparedDetailAt(), cainiaoWithoutTimeline);
+    }
+
+    /** Whether this host has a request a forced refresh of {@code row} can make (its account detail or Picker). */
+    public static boolean hasForcedSource(ExpressItem row) {
+        return runsAccountDetail(row) || runsPicker(row);
+    }
+
     /** Checks visible rows and starts the next eligible attempt for an unfinished alignment set. */
     static int check(Context context, ExpressRepository repository, String bindingSource,
             BooleanSupplier stopped, Sources sources) {
         int forced = 0;
         for (ExpressRepository.StatusAlignmentProbe probe : repository.statusAlignmentProbes(bindingSource)) {
-            long detailAt = probe.comparedDetailAt();
-            boolean semanticMismatch = probe.headlineSemantic != StatusSemantic.UNKNOWN
-                    && probe.headlineSemantic != probe.row.semantic;
-            boolean coarseSf = probe.headlineCoarse || probe.detailCoarse;
-            boolean cainiaoWithoutTimeline = probe.row != null && probe.row.isCainiaoSource()
-                    && runsAccountDetail(probe.row);
-            if (!outOfStep(probe.statusAt, probe.headlineAt, detailAt, cainiaoWithoutTimeline)
-                    && !semanticMismatch && !coarseSf) continue;
             if (stopped.getAsBoolean() || Thread.currentThread().isInterrupted()) break;
-            // 优化 3: a signed-frozen row is not checked: nothing is recorded or logged for it.
-            if (signedFrozen(repository, probe)) continue;
-            if (!runsAccountDetail(probe.row) && !runsPicker(probe.row)) continue;
-            String set = ExpressRepository.alignmentTimes(probe);
-            if (!repository.statusAlignmentDue(probe.row, set, System.currentTimeMillis())) continue;
-            Attempt attempt = new Attempt(repository, probe.row, set);
-            try { refresh(context, repository, probe, bindingSource, sources, attempt); }
-            finally { attempt.finish(); }
-            if (attempt.started) forced++;
+            // 4039 review (2026-12-08), sweep robustness: one row's bad record is logged and skipped; the sweep goes
+            // on.
+            try {
+                if (checkRow(context, repository, probe, bindingSource, stopped, sources)) forced++;
+            } catch (RuntimeException failure) {
+                Log.w(TAG, "Status alignment row skipped: " + failure.getClass().getSimpleName());
+            }
         }
         return forced;
+    }
+
+    /** One row of {@link #check}; true when it started a forced attempt. */
+    private static boolean checkRow(Context context, ExpressRepository repository,
+            ExpressRepository.StatusAlignmentProbe probe, String bindingSource, BooleanSupplier stopped,
+            Sources sources) {
+        // Owner 2026-12-08 (4039, R2 hold): a signing notification waits for a node newer than the headline before the
+        // signing. 4039 review (2026-12-08), amendment: such a waiting notification makes its row due by itself,
+        // aligned or signed-frozen; ordinary per-row work stays frozen.
+        boolean awaiting = signingAwaitsNode(repository, probe);
+        if (!awaiting && !misaligned(probe)) return false;
+        String set = ExpressRepository.alignmentTimes(probe);
+        // 优化 3: a signed-frozen row is not checked: nothing is recorded or logged for it. Only this check passes the
+        // freeze (4039 review (2026-12-08)): for a waiting signing card, and for a row whose status changed with its
+        // clock kept while that status-keyed set has attempts left. Every other per-row refresh stays frozen.
+        boolean pastFreeze = awaiting || probe.statusClockUnknown && !statusAlignmentSpent(repository, probe, set);
+        if (!pastFreeze && signedFrozen(repository, probe)) return false;
+        if (!hasForcedSource(probe.row)) return false;
+        if (!repository.statusAlignmentDue(probe.row, set, System.currentTimeMillis())) return false;
+        Attempt attempt = new Attempt(repository, probe.row, set);
+        try { refresh(context, repository, probe, bindingSource, sources, attempt, awaiting); }
+        finally { attempt.finish(); }
+        // A due round that dispatched nothing (4039 review (2026-12-08), dispatched: no attempt, or a claimed attempt
+        // whose request never left) counts toward a waiting signing notification, at most one per the row's ordinary
+        // interval; a stopped or interrupted round is not such a round. A failure here never ends the sweep.
+        if (!attempt.dispatched && !stopped.getAsBoolean() && !Thread.currentThread().isInterrupted()) {
+            try {
+                repository.recordSigningRefreshUnsent(probe.row);
+            } catch (RuntimeException failure) {
+                Log.w(TAG, "Signing hold round not counted: " + failure.getClass().getSimpleName());
+            }
+        }
+        return attempt.started;
     }
 
     /**
@@ -227,13 +343,20 @@ public final class ExpressStatusAlignment {
                 && ExpressSyncEngine.isLocalTimelineSource(row.source);
     }
 
-    /** Persistence precedes the first actual query; a blocked lease does not consume an attempt. */
+    /**
+     * Persistence precedes the first actual query; a blocked lease does not consume an attempt. The row is marked in
+     * flight before the claim (and unmarked at once when the claim fails), so no held signing card is released between
+     * the claim and the request. {@link #dispatched} is set only right before a request actually leaves (4039 review
+     * (2026-12-08), dispatched): an attempt that returns before sending does not count toward a signing hold (the
+     * owner's 3-refresh fallback counts only refreshes actually sent: owner 2026-12-08, 4039).
+     */
     private static final class Attempt {
         final ExpressRepository repository;
         final ExpressItem row;
         final String times;
         Map<String, Long> before;
         boolean started;
+        volatile boolean dispatched;
 
         Attempt(ExpressRepository repository, ExpressItem row, String times) {
             this.repository = repository;
@@ -244,23 +367,34 @@ public final class ExpressStatusAlignment {
         boolean start() {
             if (started) return true;
             Map<String, Long> evidence = repository.statusAlignmentEvidence(row);
-            if (!repository.beginStatusAlignment(row, times, System.currentTimeMillis())) return false;
+            markInFlight(row.rowId);
+            boolean claimed = false;
+            try {
+                claimed = repository.beginStatusAlignment(row, times, System.currentTimeMillis());
+            } finally {
+                if (!claimed) unmarkInFlight(row.rowId);
+            }
+            if (!claimed) return false;
             before = evidence;
             started = true;
-            ALIGNING.add(row.rowId);
             return true;
+        }
+
+        void dispatched() {
+            dispatched = true;
         }
 
         void finish() {
             if (!started) return;
-            try { repository.finishStatusAlignment(row, times, before); }
-            finally { ALIGNING.remove(row.rowId); }
+            try { repository.finishStatusAlignment(row, times, before, dispatched); }
+            finally { unmarkInFlight(row.rowId); }
             repository.replayStatusAlignmentNotification(row);
         }
     }
 
     private static void refresh(Context context, ExpressRepository repository,
-            ExpressRepository.StatusAlignmentProbe probe, String bindingSource, Sources sources, Attempt attempt) {
+            ExpressRepository.StatusAlignmentProbe probe, String bindingSource, Sources sources, Attempt attempt,
+            boolean signingAwaitsNode) {
         ExpressItem row = probe.row;
         boolean accountDetail = runsAccountDetail(row);
         boolean picker = runsPicker(row);
@@ -269,7 +403,8 @@ public final class ExpressStatusAlignment {
             ExpressLog.write(EVENT, "waybillTail", ExpressLog.tail(row.displayWaybill()),
                     "sourceProvider", ExpressLog.source(row.sourceProvider, row.manuallyAdded),
                     "automatic", !row.manuallyAdded,
-                    "alignmentReason", reason(probe.statusAt, probe.headlineAt, probe.comparedDetailAt()),
+                    "alignmentReason", reason(probe, signingAwaitsNode),
+                    "signingAwaitsNode", signingAwaitsNode,
                     "statusEventAtMs", probe.statusAt, "headlineAtMs", probe.headlineAt,
                     "detailLatestTrackAtMs", probe.detailAt,
                     "detailCompared", !probe.detailFromWebCapture,
@@ -279,6 +414,28 @@ public final class ExpressStatusAlignment {
             if (picker && !Thread.currentThread().isInterrupted()) {
                 refreshPicker(context, repository, row, bindingSource, sources, attempt);
             }
+        }
+    }
+
+    /** A failed read holds nothing: the row is checked by its times as before. */
+    private static boolean signingAwaitsNode(ExpressRepository repository,
+            ExpressRepository.StatusAlignmentProbe probe) {
+        try {
+            return repository.signingAwaitsNode(probe.row);
+        } catch (RuntimeException failure) {
+            Log.w(TAG, "Signing hold read failed: " + failure.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /** A failed read counts the set as spent: the freeze then applies as before. */
+    private static boolean statusAlignmentSpent(ExpressRepository repository,
+            ExpressRepository.StatusAlignmentProbe probe, String set) {
+        try {
+            return repository.statusAlignmentSpent(probe.row, set);
+        } catch (RuntimeException failure) {
+            Log.w(TAG, "Status alignment ledger read failed: " + failure.getClass().getSimpleName());
+            return true;
         }
     }
 
@@ -311,7 +468,7 @@ public final class ExpressStatusAlignment {
             if (current == null) return;
             String generation = repository.bindingGeneration(current.phone, "interface5");
             if (!attempt.start()) return;
-            ExpressQueryResult refreshed = sources.accountDetail(context, current);
+            ExpressQueryResult refreshed = sources.accountDetail(context, current, attempt::dispatched);
             if (refreshed == null || ExpressStatusNormalizer.isProviderErrorDetail(refreshed.latestDetail)) return;
             // A waybill the reply's order text names is held for the next round's recognition (T23): null
             // saves the reply without projecting it.
@@ -341,7 +498,7 @@ public final class ExpressStatusAlignment {
             ManualTimelineAuthorityPolicy.Candidate cached =
                     repository.manualTimelineCandidate(owner, TimelineSlot.V6_QUERY);
             ManualQueryCoordinator.Batch batch = ManualQueryCoordinator.queryOnlineFirst(
-                    () -> attempt.start() ? sources.picker(context, owner.displayWaybill()) : null,
+                    () -> attempt.start() ? sources.picker(context, owner.displayWaybill(), attempt::dispatched) : null,
                     cached, null, false, null, null, owner.semantic == StatusSemantic.UNKNOWN);
             repository.saveClaimedManualQueryBatch(owner, ownerClaim, batch.successes,
                     owner.phone, bindingSource, sharedPicker(owner), claim, null);
