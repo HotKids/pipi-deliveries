@@ -582,7 +582,7 @@
     "formalStartupBase": {
       "track": "formal",
       "artifactPath": "cloudflare/express-gateway/src/worker.js",
-      "artifactSha256": "aafeeacaebed9a1e0b5179b81e8212a94c2285bacf239260858ac37273c40a0b"
+      "artifactSha256": "e8d81fc70cafea7d46827ec80cd4dd38b8a96d8e9c851eeb6fa0fd74b9a62d4b"
     }
   },
   "cases": [

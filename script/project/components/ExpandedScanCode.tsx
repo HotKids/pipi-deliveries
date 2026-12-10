@@ -79,7 +79,8 @@ export function ExpandedQRCode({ data, title, titleLogo, number, footer, hint, h
           shape: SCAN_PANEL_SHAPE,
         } : undefined}
         accessibilityActions={close ? [{ name: close.label, action: close.action }] : undefined}>
-        <GeometryReader padding={showsCard ? { top: 48 } : undefined}>
+        {/* Owner 2026-12-10: the QR and its caption are centred in the panel, so the QR sits slightly above centre. */}
+        <GeometryReader>
           {({ size }) => {
             const inset = title ? 2 * (SCAN_PANEL_INSET + SCAN_QUIET_ZONE) : 2 * SCAN_QUIET_ZONE;
             const qrSize = Math.min(320, size.width - inset, size.height - inset - (title ? CAPTION_ROOM : 0));

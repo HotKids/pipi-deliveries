@@ -112,3 +112,42 @@ test("a branch captured from part of an OCR line anchors product selection below
   assert.equal(draft?.payload.merchantName, branch);
   assert.equal(draft?.payload.productName, product);
 });
+
+// Meal rules revision 16 (owner 2026-12-10): the WeChat Luckin pickup page prints `<store> 提取` on one line.
+for (const storeLine of [store + " 提取", store + "提取"]) {
+  test(`a store line ending in 提取 keeps the store: ${storeLine}`, () => {
+    const { meals } = recognizeMealText([...detail(storeLine), row("取餐码 842", 190)],
+      width, height, capture, [qr], rules);
+    assert.equal(meals.length, 1);
+    assert.equal(meals[0].payload.merchantName, store);
+    assert.equal(meals[0].payload.productName, product);
+  });
+}
+
+test("提取 after a line that is not a store name does not make it one", () => {
+  const { draft } = recognizeMealText(detail("示例路11号 提取"), width, height, capture, [], rules);
+  assert.ok(draft);
+  assert.equal(draft.payload.merchantName, "");
+});
+
+test("the WeChat Luckin pickup page keeps the store printed before 提取", () => {
+  const W = 919, H = 1999;
+  const at = (content: string, y: number, x: number, w: number) =>
+    ({ content, boundingBox: { x: x / W, y: 1 - (y + 40) / H, width: w / W, height: 40 / H } });
+  const branch = "Lab·云帆示例广场11号门店";
+  const page = [
+    at("取餐码", 155, 400, 120),
+    at("请持取餐码至 luckin coffee", 855, 255, 410),
+    at(branch + " 提取", 915, 230, 460),
+    at("预计 2026-12-10 16:24 可制作完成", 975, 230, 460),
+    at("取餐码：035", 1430, 335, 250),
+    at("自提订单：*****************321", 1540, 75, 390), at("2026-12-10 16:14", 1540, 612, 230),
+    at("手冲·示例拼配豆", 1640, 75, 350), at("x1", 1655, 652, 30), at("¥22", 1655, 792, 50),
+    at("合计：", 1815, 665, 70), at("¥9.9", 1810, 755, 90),
+  ];
+  const { meals } = recognizeMealText(page, W, H, capture, [qr], rules);
+  assert.equal(meals.length, 1);
+  assert.equal(meals[0].payload.brandId, "ruixing");
+  assert.equal(meals[0].payload.code, "035");
+  assert.equal(meals[0].payload.merchantName, branch);
+});

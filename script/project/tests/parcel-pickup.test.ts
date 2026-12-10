@@ -1552,6 +1552,12 @@ assert.match(expandedScanSource, /<ScanCodeCaption number=\{number\} footer=\{fo
 assert.match(expandedScanSource, /preferredColorScheme=\{followsSystemAppearance \? undefined : "light"\}\s+contentShape="rect" onTapGesture=\{onClose\}/);
 assert.match(expandedScanSource, /width > 0 \? header\?\.\(width\)[\s\S]*?<GeometryReader>\{\(\{ size \}\) => content\(size\.width - 2 \* horizontalInset\)\}/,
   "the sheet provides the card with the available width inside its horizontal insets");
+// Owner 2026-12-10 「还有 ios 这个二维码应该居中或者偏上吧 查一下」 / 「二维码这个你一起改 待会我合并进去就行」:
+// the Luckin 取餐码 and Chayan 核销码 sheets centre the QR and its caption in the gray panel with no extra top inset.
+assert.doesNotMatch(expandedScanSource, /<GeometryReader padding=/, "no inset pushes the QR below the panel centre");
+assert.match(expandedScanSource,
+  /accessibilityActions=\{close \?[^\n]*\n[^\n]*\n\s*<GeometryReader>\n\s*\{\(\{ size \}\) => \{[\s\S]*?<VStack spacing=\{12\} frame=\{\{ maxWidth: "infinity", maxHeight: "infinity" \}\}>/,
+  "the QR and caption block fills the whole panel and is centred in it");
 const mealQrSheet = pickupSource.match(/<ScanCodeSurface followsSystemAppearance>[\s\S]*?<\/ScanCodeSurface>/)?.[0] ?? "";
 assert.match(mealQrSheet, /title=\{shownQr\?\.brandName\?\.trim\(\) \|\| redemption\.title\}\s+titleLogo=\{parcelCardArtwork\(mealQrCard\)\.mark\?\.path\}/);
 assert.match(mealQrSheet, /hint=\{redemption\.prompt\} header=\{width => cardRow\(mealQrCard, true, false, width\)\}\s+close=\{\{ label: `关闭\$\{redemption\.title\}`, action: closeMealCode/);
