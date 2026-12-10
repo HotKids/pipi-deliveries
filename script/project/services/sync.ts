@@ -9,7 +9,7 @@
  *   Lite `ExpressSyncManager.java` / `ExpressRepository.java`、Bot `pipi-bot/bot/bot.py`。
  */
 import { AbortController, type AbortSignal } from "scripting";
-import type { AppState, BindingSource, RefreshSummary } from "../models";
+import type { AppState, BindingSource, RefreshSummary, Shipment } from "../models";
 import { replayPendingShipmentNotifications } from "./notifications";
 import { replayEnhancementUnsubscribes } from "./enhancement-unsubscribe";
 import { saveAccountAppRoutes } from "./routes";
@@ -17,8 +17,14 @@ import {
   automaticBindingIdentityOf,
   cainiaoHasTrajectoryGap,
   hasRealShipmentHeadline,
+  isCainiaoEnhancementActive,
+  isCainiaoV5AutomaticShipment,
   isHomeAccountQuerySource,
+  resolveCainiaoStatusAuthority,
+  signedRefreshFrozen,
+  withoutStaleStatusClock,
 } from "./shipment-policy";
+import { cainiaoForcedSupplementDue } from "./sync/cainiao-v5-supplement";
 import { loadState, loadStateSnapshot, readAppStateSnapshot, refreshStoredWatchShipments, saveCloudPddParcels, visibleShipments, type LoadedStateSnapshot } from "./storage";
 import { shipmentPresentationStatus } from "./status";
 import { acquireRenewingDurableRefreshLease, durableRefreshLeaseDiagnostics, recordNetworkRefreshSuccess } from "./refresh-runtime-state";
@@ -165,13 +171,19 @@ export function planCainiaoFollowupIds(input: {
     const phoneStillBound = !shipmentPhone || boundPhones.has(shipmentPhone);
     const missingRealHeadline = !hasRealShipmentHeadline(shipment);
     const needsSupplement = cainiaoHasTrajectoryGap(shipment, gapNow) || missingRealHeadline;
+    const samsungHandover = isCainiaoEnhancementActive(shipment) &&
+      resolveCainiaoStatusAuthority(shipment).owner === "samsung";
     const presentedSemantic = shipmentPresentationStatus(shipment).semantic;
     const cancelledParcel =
       shipment.timeline.semantic === "CANCELLED" ||
       presentedSemantic === "CANCELLED";
     // Supplement observed rows whenever saved list status and real tracks still have an unaligned gap or lack a real headline;
+    // enhanced Samsung-owned rows whose detail lags also supplement even when omitted from Xiaomi's latest list;
     // omitted Xiaomi parcels are supplemented strictly on explicit manual pull for bound non-cancelled rows unless frozen (§3.1).
     if ((input.accountSucceeded > 0 && observedInList && needsSupplement) ||
+        (input.accountSucceeded > 0 && samsungHandover && !observedInList &&
+          !cancelledParcel && phoneStillBound && !signedRefreshFrozen(shipment, gapNow) &&
+          needsSupplement) ||
         (input.explicitHomePull && input.accountSucceeded > 0 && !observedInList &&
           !cancelledParcel && phoneStillBound &&
           canPlanUnobservedCainiaoDetail(shipment, gapNow) &&
@@ -345,8 +357,14 @@ async function runFullRefresh(
       const previousById = new Map(initial.shipments.map(shipment => [shipment.identity.id, shipment]));
       for (const shipment of account.state.shipments) {
         if (cainiaoListHasUpdate(previousById.get(shipment.identity.id), shipment)) {
-          cainiaoListUpdatedIds.add(shipment.identity.id);
-          cainiaoFollowupIds.add(shipment.identity.id);
+          const samsungAligned = isCainiaoEnhancementActive(shipment) &&
+            resolveCainiaoStatusAuthority(shipment).owner === "samsung" &&
+            !cainiaoHasTrajectoryGap(shipment, startedAt) &&
+            hasRealShipmentHeadline(shipment);
+          if (!samsungAligned) {
+            cainiaoListUpdatedIds.add(shipment.identity.id);
+            cainiaoFollowupIds.add(shipment.identity.id);
+          }
         }
       }
       currentState = checkpoint(account.state, accountMutations, "account_list");
@@ -404,6 +422,38 @@ async function runFullRefresh(
         explicitHomePull: forceManualRefresh && !backgroundHostSafe,
       });
       for (const id of planned) cainiaoFollowupIds.add(id);
+      if (currentState.bindings.some(binding => binding.source === source && binding.enhancedMode)) {
+        const handoverNow = Date.now();
+        let cainiaoSamsungCount = 0;
+        let cainiaoXiaomiFallbackCount = 0;
+        let cainiaoDetailBehindForcedCount = 0;
+        let cainiaoOtherFollowupCount = 0;
+        for (const row of currentState.shipments) {
+          if (!isCainiaoV5AutomaticShipment(row)) continue;
+          if (isCainiaoEnhancementActive(row)) {
+            if (resolveCainiaoStatusAuthority(row).owner === "samsung") cainiaoSamsungCount += 1;
+            else cainiaoXiaomiFallbackCount += 1;
+          }
+          if (!cainiaoFollowupIds.has(row.identity.id) || signedRefreshFrozen(row, handoverNow)) continue;
+          const decision = backgroundHostSafe ? withoutStaleStatusClock(row) : row;
+          const detailBehindForced = cainiaoHasTrajectoryGap(row, handoverNow) &&
+            hasRealShipmentHeadline(row) &&
+            cainiaoForcedSupplementDue(decision, cainiaoListUpdatedIds.has(row.identity.id), handoverNow).forced;
+          if (detailBehindForced) cainiaoDetailBehindForcedCount += 1;
+          else cainiaoOtherFollowupCount += 1;
+        }
+        if (cainiaoSamsungCount + cainiaoXiaomiFallbackCount + cainiaoDetailBehindForcedCount + cainiaoOtherFollowupCount > 0) {
+          writeDiagnostic("account.enhanced.cainiao_handover", {
+            flowId,
+            source,
+            result: "completed",
+            cainiaoSamsungCount,
+            cainiaoXiaomiFallbackCount,
+            cainiaoDetailBehindForcedCount,
+            cainiaoOtherFollowupCount,
+          });
+        }
+      }
     }
 
     // E1 (owner 2026-11-10): the account phase is stored (checkpointed and published above). A list pull

@@ -4,7 +4,7 @@ import type { AccountBinding, AppState, BindingSource, Shipment } from "../../mo
 import { accountParcelWithExistingProjection, fetchAccountParcels, parcelToShipment, applyEnhancementMetadata, withListStructuredSemantic, verifyAccountBinding, type AccountListPhaseTimings } from "../account-sync";
 import type { AccountParcelDto } from "../account-parser";
 import { EnhancementUnbindUnavailable } from "../enhancement-unsubscribe";
-import { absorbHistoricalShipment, absorbManualShipment, accountShipmentIsSupersededRecord, accountShipmentReusesWaybill, applyAccountShipment, automaticBindingIdentityOf, automaticSourceOf, displayWaybill, isHistoricalAccountDuplicate, manualShipmentReusedBy, reusedWaybillShipment, recordAutomaticOwnerRefresh, sameCanonicalWaybill } from "../shipment-policy";
+import { absorbHistoricalShipment, absorbManualShipment, accountShipmentIsSupersededRecord, accountShipmentReusesWaybill, applyAccountShipment, automaticBindingIdentityOf, automaticSourceOf, displayWaybill, isCainiaoV5AutomaticShipment, isHistoricalAccountDuplicate, manualShipmentReusedBy, reusedWaybillShipment, recordAutomaticOwnerRefresh, sameCanonicalWaybill, selectShipmentTimeline } from "../shipment-policy";
 import { addBinding, enableBindingEnhancement, bindingsForSource, loadState, privateHash, pruneRoutesForState as safelyPruneRoutes, removeBinding } from "../storage";
 import { withAbsorbedParcelFields } from "../platform-parcel-merge";
 import { normalizeWaybill, normalizedProjectedWaybill, sortShipments, timelineLatestEventAt, parseProviderTime } from "../status";
@@ -150,6 +150,24 @@ export function mergeAccountParcel(
   let merged = withListStructuredSemantic(reusedWaybill
     ? reusedWaybillShipment(incoming, now)
     : applyAccountShipment(current, incoming, now), resolvedParcel);
+  if (!resolvedParcel.enhancedMode && merged.identity.enhancedMode && isCainiaoV5AutomaticShipment(merged)) {
+    const { enhancedMode: _cleared, ...unenhancedIdentity } = merged.identity;
+    const cleared: Shipment = {
+      ...merged,
+      identity: unenhancedIdentity,
+      ...(merged.automaticOwnership ? {
+        automaticOwnership: {
+          ...merged.automaticOwnership,
+          observations: merged.automaticOwnership.observations.map(item => {
+            if (item.identity.id !== merged.identity.id || !item.identity.enhancedMode) return item;
+            const { enhancedMode: _obsCleared, ...restIdentity } = item.identity;
+            return { ...item, identity: restIdentity };
+          }),
+        },
+      } : {}),
+    };
+    merged = { ...cleared, timeline: selectShipmentTimeline(cleared) };
+  }
   const incomingSource = automaticSourceOf(incoming);
   const incomingBindingIdentity = automaticBindingIdentityOf(incoming);
   const ownership = merged.automaticOwnership;

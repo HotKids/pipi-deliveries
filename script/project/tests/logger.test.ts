@@ -725,7 +725,11 @@ assert.equal(boundedProbeText.includes("synthetic-private"), false,
   "probe diagnostics never allow response bodies, URLs, MIME values or arbitrary response types");
 console.log("bounded JD probe diagnostic fields passed");
 
-for (const key of ["requestedOrderCount", "matchedOrderCount", "realWaybillCount", "imageURLCount", "productImageCount", "ambiguousOrderCount"] as const) {
+for (const key of [
+  "requestedOrderCount", "matchedOrderCount", "realWaybillCount", "imageURLCount", "productImageCount", "ambiguousOrderCount",
+  "requestedParcelCount", "matchedParcelCount", "parcelEventCount",
+  "cainiaoSamsungCount", "cainiaoXiaomiFallbackCount", "cainiaoDetailBehindForcedCount", "cainiaoOtherFollowupCount",
+] as const) {
   for (const value of [0, 1, 100_000]) {
     writeDiagnostic("account.enhanced.completed", { [key]: value } as never);
     assert.equal(readDiagnostics()[0].details[key], value);

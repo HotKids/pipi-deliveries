@@ -28,6 +28,7 @@ import {
 import { GatewayError, postGateway } from "./gateway";
 import {
   incomingStatusAdvances,
+  mergeTimelineAuthorities,
   mergeTimelinePackage,
   normalizeWaybill,
   normalizedProjectedWaybill,
@@ -50,7 +51,13 @@ import {
 } from "./script-source";
 import { projectedCarrierPresentation } from "./carrier-presentation";
 import { accountOrderTextIdentity } from "./account-order-text-identity";
-import { displayWaybill } from "./shipment-policy";
+import {
+  displayWaybill,
+  isCainiaoV5AutomaticShipment,
+  selectShipmentTimeline,
+  shouldRefreshShipmentRow,
+  signedRefreshFrozen,
+} from "./shipment-policy";
 import {
   accountParcelClassifyAnchor,
   directAccountCarrierPresentation,
@@ -66,7 +73,12 @@ import {
 } from "./carrier-recognition";
 import { activeCarrierTableVersion } from "./carrier-query";
 import type { CarrierNormalization } from "./carrier-normalization";
-import { enhanceAccountParcels, enhancementPhone, withCurrentAccountEnhancement } from "./enhanced-account";
+import {
+  cainiaoEnhancementPhone,
+  enhanceAccountParcels,
+  enhancementPhone,
+  withCurrentAccountEnhancement,
+} from "./enhanced-account";
 import { accountParcelWithProjectionReference } from "./account-order-reference";
 
 export type AccountListPhaseTimings = {
@@ -293,16 +305,67 @@ function detailRecord(
   };
 }
 
+function cainiaoCachedEnhancementParcel(shipment: Shipment): AccountParcelDto | null {
+  if (shipment.identity.bindingSource !== SCRIPT_BINDING_SOURCE || !isCainiaoV5AutomaticShipment(shipment)) {
+    return null;
+  }
+  const waybill = displayWaybill(shipment);
+  if (!waybill) return null;
+  const timeline = shipment.sourceTimeline || shipment.timeline;
+  return {
+    source: SCRIPT_BINDING_SOURCE,
+    ownerId: shipment.identity.sourceId,
+    waybill,
+    orderId: "",
+    accountOrder: false,
+    courierCode: shipment.identity.courierCode,
+    rawCourierCode: shipment.identity.rawCourierCode || "",
+    rawCompanyName: shipment.identity.rawCompanyName || "",
+    companyName: shipment.identity.companyName,
+    carrierNormalization: shipment.identity.carrierIsBuiltIn != null
+      ? {
+          standardCode: shipment.identity.carrierIsBuiltIn ? shipment.identity.courierCode : "",
+          displayName: shipment.identity.carrierIsBuiltIn ? shipment.identity.companyName : "",
+          kuaidi100Code: shipment.identity.carrierKuaidi100Code || "",
+          isBuiltIn: shipment.identity.carrierIsBuiltIn === true,
+          tableVersion: shipment.identity.carrierTableVersion ?? "",
+        }
+      : null,
+    sourceProvider: shipment.identity.sourceProvider || "CaiNiao",
+    sourceStateCode: String(shipment.accountRecord?.stateNumber || ""),
+    sourceStateText: timeline.semantic,
+    semantic: timeline.semantic,
+    receiverPhone: shipment.identity.phone || shipment.accountRecord?.phone || "",
+    senderPhone: "",
+    latestTimeText: timeline.latestTimeText,
+    latestDetail: timeline.latestDetail,
+    tracks: [],
+    routeUrl: "",
+    projectionUrl: "",
+    cachedEnhancementReference: true,
+    ...(shipment.identity.enhancedMode ? { enhancedMode: true as const } : {}),
+  };
+}
+
 export function cachedEnhancementParcels(shipments: readonly Shipment[], bindings: readonly AccountBinding[],
-  freshIds: ReadonlySet<string>): AccountParcelDto[] {
+  freshIds: ReadonlySet<string>, now = Date.now()): AccountParcelDto[] {
+  const normalizedFreshIds = new Set([...freshIds].map(id => normalizeWaybill(id)));
   return shipments.flatMap(shipment => {
-    if (freshIds.has(shipment.identity.sourceId)) return [];
+    if (freshIds.has(shipment.identity.sourceId) || normalizedFreshIds.has(normalizeWaybill(shipment.identity.sourceId))) {
+      return [];
+    }
     const observation = shipment.automaticOwnership?.observations.find(value =>
       value.identity.id === shipment.identity.id && value.source === shipment.identity.bindingSource &&
       value.identity.phone === shipment.identity.phone);
     if (observation?.bindingValid === false) return [];
     const reference = accountParcelWithProjectionReference(shipment, null, "", true);
-    return reference && enhancementPhone(reference, bindings) ? [reference] : [];
+    if (reference && enhancementPhone(reference, bindings)) return [reference];
+    if (shipment.timeline.semantic === "CANCELLED" || selectShipmentTimeline(shipment).semantic === "CANCELLED" ||
+        signedRefreshFrozen(shipment, now) || !shouldRefreshShipmentRow(shipment, now)) {
+      return [];
+    }
+    const cainiaoRef = cainiaoCachedEnhancementParcel(shipment);
+    return cainiaoRef && cainiaoEnhancementPhone(cainiaoRef, bindings) ? [cainiaoRef] : [];
   });
 }
 
@@ -381,14 +444,17 @@ export async function fetchAccountParcels(
   });
   const { queueOffsetMs: _q, timings: _t, onAccountHttpTiming: _h, ...enhanceDiagnostics } = diagnosticContext;
   const parcels = await enhanceAccountParcels(references, bindings,
-    { purpose: "waybill", deadlineAtMs: requestDeadlineAtMs, signal, ...enhanceDiagnostics });
+    { purpose: "waybill", deadlineAtMs: requestDeadlineAtMs, signal, storedShipments: cachedShipments, ...enhanceDiagnostics });
   // 用户 2026-09-27 第二轮清单：截断排后。A waybill cut off in an earlier round is recognised after the others;
   // the list keeps its own order.
   const recognitionOrder = truncatedCarrierRecognitionLast(
     parcels.map((_parcel, index) => index),
-    (index) => [parcels[index].enhancedWaybill || accountOrderTextWaybill(parcels[index]), parcels[index].waybill],
+    (index) => parcels[index].cachedEnhancementReference
+      ? []
+      : [parcels[index].enhancedWaybill || accountOrderTextWaybill(parcels[index]), parcels[index].waybill],
   );
   for (const index of recognitionOrder) {
+    if (parcels[index].cachedEnhancementReference) continue;
     parcels[index] = await prepareAccountParcelCarrier(parcels[index], {
       deadlineAtMs: requestDeadlineAtMs,
       signal,
@@ -410,8 +476,45 @@ export async function fetchAccountParcels(
   };
 }
 
+function identityWithEnhancedMode(identity: ShipmentIdentity, active: boolean): ShipmentIdentity {
+  if (active) return identity.enhancedMode ? identity : { ...identity, enhancedMode: true };
+  if (!identity.enhancedMode) return identity;
+  const { enhancedMode: _removed, ...rest } = identity;
+  return rest;
+}
+
 /** Metadata cannot manufacture a fresh Xiaomi event or a new automatic-source observation. */
 export function applyEnhancementMetadata(shipment: Shipment, parcel: AccountParcelDto, now: number): Shipment {
+  if (!shipment.identity.accountOrder && isCainiaoV5AutomaticShipment(shipment) &&
+      shipment.identity.bindingSource === parcel.source &&
+      normalizeWaybill(shipment.identity.sourceId) === normalizeWaybill(parcel.ownerId) &&
+      (!shipment.identity.phone || shipment.identity.phone === fullPhone(parcel, [shipment.identity.phone]))) {
+    const active = Boolean(parcel.enhancedMode);
+    const identity = identityWithEnhancedMode(shipment.identity, active);
+    const cainiaoPacket = active && parcel.enhancedCainiaoTimeline
+      ? {
+          ...parcel.enhancedCainiaoTimeline,
+          waybill: displayWaybill(shipment),
+          courierCode: shipment.identity.courierCode,
+          companyName: shipment.identity.companyName || shipment.identity.courierCode,
+        }
+      : null;
+    if (!cainiaoPacket && identity === shipment.identity) return shipment;
+    const manualTimelines = cainiaoPacket
+      ? mergeTimelineAuthorities(shipment.manualTimelines || [], cainiaoPacket)
+      : shipment.manualTimelines;
+    const candidate: Shipment = {
+      ...shipment,
+      identity,
+      ...(manualTimelines ? { manualTimelines } : {}),
+      updatedAtMs: Math.max(now, shipment.updatedAtMs + 1),
+      ...(shipment.automaticOwnership ? { automaticOwnership: { ...shipment.automaticOwnership,
+        observations: shipment.automaticOwnership.observations.map(observation =>
+          observation.identity.id === identity.id && observation.identity.phone === identity.phone && observation.bindingValid !== false
+            ? { ...observation, identity } : observation) } } : {}),
+    };
+    return { ...candidate, timeline: selectShipmentTimeline(candidate) };
+  }
   if (!parcel.enhancedMode || !shipment.identity.accountOrder || shipment.identity.bindingSource !== parcel.source ||
       shipment.identity.sourceId !== parcel.ownerId || shipment.identity.phone !== fullPhone(parcel, [shipment.identity.phone || ""])) return shipment;
   const image = parcel.productImageURL || shipment.identity.productImageURL;
@@ -943,7 +1046,11 @@ export function parcelToShipment(
     },
     timeline,
     sourceTimeline: timeline,
-    manualTimelines: projectedJingDongH5 ? [projectedJingDongH5] : [],
+    manualTimelines: projectedJingDongH5
+      ? [projectedJingDongH5]
+      : parcel.enhancedMode && parcel.enhancedCainiaoTimeline
+        ? [{ ...parcel.enhancedCainiaoTimeline, waybill: displayWaybill, courierCode, companyName }]
+        : [],
     statusPresentation,
     route: routeKind ? { kind: routeKind, source: parcel.source } : null,
     accountRecord: detailRecord(parcel, associatedPhone),

@@ -189,7 +189,8 @@ assert.ok(Number.isInteger(completion[0].details.durationMs) && completion[0].de
 assert.deepEqual(completion[0].details, { durationMs: completion[0].details.durationMs, clientBuild: SCRIPT_CLIENT_BUILD, stage: "v3_list", result: "completed",
   interface: "v3", requestProvider: "v3_list", level: "v3_list", source: "v5", sourceProvider: "jingdong", purpose: "image",
   orders: 2, requestedOrderCount: 1, records: 1, matchedOrderCount: 1,
-  realWaybillCount: 0, imageURLCount: 1, productImageCount: 1, ambiguousOrderCount: 0 });
+  realWaybillCount: 0, imageURLCount: 1, productImageCount: 1, ambiguousOrderCount: 0,
+  requestedParcelCount: 0, matchedParcelCount: 0, parcelEventCount: 0 });
 for (const value of [PHONE, ORDER, identity.accountId, identity.androidId, "synthetic-private-product"]) {
   assert.equal(diagnosticText().includes(value), false, "metadata diagnostics exclude identifiers and image URLs");
 }
@@ -247,7 +248,8 @@ assert.equal(diagnosticText().includes("synthetic-private-error"), false);
 assert.deepEqual(readDiagnostics()[0].details, { durationMs: readDiagnostics()[0].details.durationMs, clientBuild: SCRIPT_CLIENT_BUILD,
   interface: "v3", requestProvider: "v3_list", level: "v3_list", source: "v5", sourceProvider: "jingdong", purpose: "waybill", stage: "v3_list", result: "failed",
   orders: 1, requestedOrderCount: 1, matchedOrderCount: 0, realWaybillCount: 0,
-  imageURLCount: 0, productImageCount: 0, errorCategory: "unknown" });
+  imageURLCount: 0, productImageCount: 0,
+  requestedParcelCount: 0, matchedParcelCount: 0, parcelEventCount: 0, errorCategory: "unknown" });
 clearDiagnostics();
 await enhanceAccountParcels([parcel], [binding], { identity, purpose: "image",
   request: async () => { throw new OperationTimeoutError(undefined, { timeoutOrigin: "timeout_signal",

@@ -67,7 +67,9 @@ import { proseContains, textConfirmsCompletion } from "./status-labels";
 import { EXPRESS_POLICY } from "../contracts/express-policy.generated";
 import {
   newerWaybillReuseGeneration,
+  shipmentReuseAnchorAtMs,
   shipmentReusesWaybill as presentedShipmentReusesWaybill,
+  WAYBILL_REUSE_MIN_GAP_MS,
 } from "./waybill-reuse";
 
 export const MANUAL_REFRESH_MIN_INTERVAL_MS = 30_000;
@@ -187,7 +189,10 @@ export function isVerifiedKuaidi100Timeline(
 
 function selectedManualTimelines(shipment: Shipment): TimelinePackage[] {
   const values = withoutForeignManualPackages(shipment, manualTimelines(shipment));
-  if (shipment.identity.manuallyAdded) return values;
+  if (shipment.identity.manuallyAdded) {
+    return values.filter(timeline => normalizeTimelineSlot(timeline.provider) !== TIMELINE_SLOT.V3_LIST);
+  }
+  const cainiaoEnhanced = isCainiaoEnhancementActive(shipment);
   const providers = new Set<string>([
     TIMELINE_SLOT.V5_QUERY,
     TIMELINE_SLOT.V4_QUERY,
@@ -200,11 +205,18 @@ function selectedManualTimelines(shipment: Shipment): TimelinePackage[] {
     TIMELINE_SLOT.JD_H5,
     TIMELINE_SLOT.KDNIAO,
     TIMELINE_SLOT.K100_PAID,
+    ...(cainiaoEnhanced ? [TIMELINE_SLOT.V3_LIST] : []),
   ]);
-  return values.filter((timeline) => {
+  const prunedSamsung = cainiaoEnhanced ? cainiaoSamsungPackage(shipment) : null;
+  return values.flatMap((timeline) => {
     const provider = normalizeTimelineSlot(timeline.provider);
-    return providers.has(provider) &&
-      (provider !== TIMELINE_SLOT.K100_H5 || isVerifiedKuaidi100Timeline(timeline));
+    if (!providers.has(provider)) return [];
+    if (provider === TIMELINE_SLOT.V3_LIST) {
+      return prunedSamsung && normalizeWaybill(timeline.waybill) === normalizeWaybill(prunedSamsung.waybill)
+        ? [prunedSamsung]
+        : [];
+    }
+    return provider !== TIMELINE_SLOT.K100_H5 || isVerifiedKuaidi100Timeline(timeline) ? [timeline] : [];
   });
 }
 
@@ -252,8 +264,9 @@ function displayedTimelinePresentation(_shipment: Shipment, value: TimelinePacka
 export { isHeadlinePlaceholder };
 
 export function hasRealShipmentHeadline(shipment: Shipment): boolean {
-  const headline = listHeadline(shipment.timeline);
-  return Boolean(headline && !isHeadlinePlaceholder(headline.detail, shipment.timeline.semantic));
+  const timeline = isCainiaoEnhancementActive(shipment) ? selectShipmentTimeline(shipment) : shipment.timeline;
+  const headline = listHeadline(timeline);
+  return Boolean(headline && !isHeadlinePlaceholder(headline.detail, timeline.semantic));
 }
 
 export function shipmentStageRank(semantic: StatusSemantic): number {
@@ -915,6 +928,259 @@ export function isCainiaoV5AutomaticShipment(shipment: Shipment): boolean {
     !unprojectedAccountOrder(shipment);
 }
 
+export function isCainiaoEnhancementActive(shipment: Shipment): boolean {
+  if (!isCainiaoV5AutomaticShipment(shipment) || shipment.identity.enhancedMode !== true) return false;
+  const observation = shipment.automaticOwnership?.observations.find(value =>
+    value.identity.id === shipment.identity.id && value.source === SCRIPT_BINDING_SOURCE &&
+    (!shipment.identity.phone || value.identity.phone === shipment.identity.phone));
+  return observation?.bindingValid !== false;
+}
+
+function pruneReusedSamsungTimeline(shipment: Shipment, raw: TimelinePackage): TimelinePackage | null {
+  const timed = timedTracks(raw.tracks);
+  if (!timed.length) return null;
+  const sortedTimes = [...new Set(timed.map(track => track.timeMs!).filter(t => t > 0))].sort((a, b) => a - b);
+  let cut = 0;
+  let earlierSemantic: StatusSemantic = "UNKNOWN";
+  for (let index = 0; index < sortedTimes.length; index += 1) {
+    const at = sortedTimes[index];
+    if (index > 0 &&
+        (earlierSemantic === "COMPLETED" || earlierSemantic === "CANCELLED") &&
+        at - sortedTimes[index - 1] >= WAYBILL_REUSE_MIN_GAP_MS) {
+      cut = Math.max(cut, at);
+    }
+    const atSemantic = latestTimelineTrackSemantic(timed.filter(track => track.timeMs === at));
+    if (atSemantic !== "UNKNOWN") earlierSemantic = atSemantic;
+  }
+  const waybill = displayWaybill(shipment);
+  const originCandidates = [
+    sourceTimeline(shipment),
+    ...manualTimelines(shipment).filter(timeline =>
+      normalizeTimelineSlot(timeline.provider) !== TIMELINE_SLOT.V3_LIST &&
+      normalizeWaybill(timeline.waybill) === waybill),
+  ].map(timeline => accountListOriginAtMs(timeline)).filter(at => at > 0);
+  if (originCandidates.length) {
+    cut = Math.max(cut, Math.min(...originCandidates) - WAYBILL_REUSE_MIN_GAP_MS);
+  }
+  if (Number(shipment.waybillReuseAtMs) > 0) {
+    const reuseAnchor = shipmentReuseAnchorAtMs(shipment);
+    if (reuseAnchor > 0) {
+      const floor = reuseAnchor - WAYBILL_REUSE_MIN_GAP_MS;
+      const newestAt = sortedTimes[sortedTimes.length - 1] || 0;
+      if (newestAt > 0 && newestAt <= floor) return null;
+      for (let index = 1; index < sortedTimes.length; index += 1) {
+        if (sortedTimes[index - 1] <= floor &&
+            sortedTimes[index] - sortedTimes[index - 1] >= WAYBILL_REUSE_MIN_GAP_MS) {
+          cut = Math.max(cut, sortedTimes[index]);
+        }
+      }
+    }
+  }
+  const tracks = cut > 0
+    ? raw.tracks.filter(track => !(typeof track.timeMs === "number" && track.timeMs > 0 && track.timeMs < cut))
+    : raw.tracks;
+  if (!timedTracks(tracks).length) return null;
+  if (cut <= 0 && raw.complete === false && normalizeTimelineSlot(raw.provider) === TIMELINE_SLOT.V3_LIST) {
+    return raw;
+  }
+  const head = headlineTrack(tracks) || tracks[0];
+  const statusStale = Boolean(cut > 0 && raw.statusEventAtMs && raw.statusEventAtMs < cut);
+  return {
+    ...raw,
+    provider: TIMELINE_SLOT.V3_LIST,
+    complete: false,
+    tracks,
+    latestTimeText: head?.timeText || "",
+    latestDetail: head?.detail || "",
+    ...(statusStale ? {
+      semantic: "UNKNOWN" as const,
+      structuredStatus: false,
+      statusEventAtMs: null,
+      normalizedStatus: undefined,
+    } : {}),
+  };
+}
+
+export function cainiaoSamsungPackage(shipment: Shipment): TimelinePackage | null {
+  if (!isCainiaoEnhancementActive(shipment)) return null;
+  const waybill = displayWaybill(shipment);
+  if (!waybill) return null;
+  const raw = manualTimelines(shipment).find(timeline =>
+    normalizeTimelineSlot(timeline.provider) === TIMELINE_SLOT.V3_LIST &&
+    normalizeWaybill(timeline.waybill) === waybill) || null;
+  return raw ? pruneReusedSamsungTimeline(shipment, raw) : null;
+}
+
+export type CainiaoStatusAuthority = Readonly<{
+  owner: "samsung" | "xiaomi" | "none";
+  samsungTimeline: TimelinePackage | null;
+  statusTimeline: TimelinePackage | null;
+  headlineText: string;
+  headlineTimeText: string;
+  headlineProvider: string;
+  xiaomiSemantic: StatusSemantic;
+  xiaomiStatusAtMs: number;
+  samsungStatusAtMs: number;
+}>;
+
+function isRealCainiaoHeadlineTrack(track: TrackNode, semantic: StatusSemantic): boolean {
+  const detail = String(track.detail || "").trim();
+  return Boolean(
+    typeof track.timeMs === "number" &&
+    Number.isFinite(track.timeMs) &&
+    track.timeMs > 0 &&
+    detail &&
+    !isNonEventDetail(detail) &&
+    !isAccountUpdateSummary(detail) &&
+    !isHeldTrack(track) &&
+    !isHeadlinePlaceholder(detail, semantic),
+  );
+}
+
+/**
+ * Single unified Cainiao status and headline handover decision (§2.3): compares Samsung `v3_list` whole-parcel status
+ * clock `S3` against the row's Xiaomi-only status clock `S5` (including `v5_query` updates), hands status and headline
+ * to Samsung when eligible (`S3 >= S5`, `S5 <= 0`, or `S3 >= S5 - 5min` with the same semantic), advances headline to a
+ * strictly newer real node in the selected non-Samsung detail package when present, and otherwise falls back cleanly to
+ * Xiaomi status and headline.
+ */
+export function resolveCainiaoStatusAuthority(
+  shipment: Shipment,
+  rankedDetail?: TimelinePackage | null,
+): CainiaoStatusAuthority {
+  if (!isCainiaoEnhancementActive(shipment)) {
+    return {
+      owner: "none",
+      samsungTimeline: null,
+      statusTimeline: null,
+      headlineText: "",
+      headlineTimeText: "",
+      headlineProvider: "none",
+      xiaomiSemantic: "UNKNOWN",
+      xiaomiStatusAtMs: 0,
+      samsungStatusAtMs: 0,
+    };
+  }
+  const { enhancedMode: _enhanced, ...unenhancedIdentity } = shipment.identity;
+  const { forcedCompletedAtMs: _latch, ...withoutLatch } = shipment;
+  const nonSamsungManuals = (shipment.manualTimelines || []).filter(
+    timeline => normalizeTimelineSlot(timeline.provider) !== TIMELINE_SLOT.V3_LIST,
+  );
+  const baseSource = sourceTimeline(shipment);
+  const nonSamsungHasTerminal = [baseSource, ...nonSamsungManuals].some(
+    pkg => pkg != null && (pkg.semantic === "COMPLETED" || pkg.semantic === "CANCELLED") && pkg.structuredStatus === true,
+  );
+  const xiaomiStoredTimeline = nonSamsungHasTerminal && normalizeTimelineSlot(shipment.timeline.provider) !== TIMELINE_SLOT.V3_LIST
+    ? shipment.timeline
+    : baseSource || {
+        ...shipment.timeline,
+        provider: SCRIPT_BINDING_SOURCE,
+        semantic: "UNKNOWN" as const,
+        structuredStatus: false,
+        statusEventAtMs: null,
+        normalizedStatus: undefined,
+      };
+  const xiaomiOnlyView: Shipment = {
+    ...withoutLatch,
+    identity: unenhancedIdentity,
+    timeline: xiaomiStoredTimeline,
+    manualTimelines: nonSamsungManuals,
+  };
+  const xiaomiEvidence: ShipmentSelectionEvidence = {
+    historyProvider: "none", headlineProvider: "none", statusProvider: "none", selectionReason: "source_policy",
+  };
+  const xiaomiUnaligned = selectUnalignedShipmentTimeline(xiaomiOnlyView, xiaomiEvidence);
+  const xiaomiAligned = withStatusPackageHeadline(
+    xiaomiOnlyView, xiaomiUnaligned, xiaomiEvidence.headlineProvider, xiaomiEvidence,
+  );
+  const xiaomiSemantic = xiaomiAligned.semantic;
+  const S5 = xiaomiAligned.structuredStatus === true && xiaomiSemantic !== "UNKNOWN"
+    ? (Number(xiaomiAligned.statusEventAtMs) || 0)
+    : 0;
+
+  const rawSamsung = cainiaoSamsungPackage(shipment);
+  if (!rawSamsung) {
+    return {
+      owner: "xiaomi",
+      samsungTimeline: null,
+      statusTimeline: xiaomiAligned,
+      headlineText: xiaomiAligned.latestDetail,
+      headlineTimeText: xiaomiAligned.latestTimeText,
+      headlineProvider: xiaomiEvidence.headlineProvider,
+      xiaomiSemantic,
+      xiaomiStatusAtMs: S5,
+      samsungStatusAtMs: 0,
+    };
+  }
+  const samsung = displayedTimelinePresentation(shipment, rawSamsung);
+  const samsungHeadlineTrack = timedTracks(samsung.tracks)
+    .filter(track => isRealCainiaoHeadlineTrack(track, samsung.semantic))
+    .reduce<TrackNode | null>((latest, track) =>
+      !latest || track.timeMs! > latest.timeMs! ? track : latest, null);
+  const projection = timelineNormalizedStatus(samsung);
+  const samsungStructured = samsung.structuredStatus === true && samsung.semantic !== "UNKNOWN" &&
+    (projection ? projection.structured && projection.semantic !== "UNKNOWN" : true);
+  const S3 = samsungStructured ? (Number(projection?.eventAtMs ?? samsung.statusEventAtMs) || 0) : 0;
+  const takesOver = Boolean(samsungHeadlineTrack) && samsungStructured && S3 > 0 && (
+    S5 <= 0 ||
+    S3 >= S5 ||
+    (S3 >= S5 - STATUS_ALIGNMENT_MS && samsung.semantic === xiaomiSemantic)
+  );
+  if (!takesOver) {
+    return {
+      owner: "xiaomi",
+      samsungTimeline: samsung,
+      statusTimeline: xiaomiAligned,
+      headlineText: xiaomiAligned.latestDetail,
+      headlineTimeText: xiaomiAligned.latestTimeText,
+      headlineProvider: xiaomiEvidence.headlineProvider,
+      xiaomiSemantic,
+      xiaomiStatusAtMs: S5,
+      samsungStatusAtMs: S3,
+    };
+  }
+  const detailCandidate = rankedDetail === undefined ? rankShipmentDetailCandidates(shipment) : rankedDetail;
+  const nonSamsungDetail = detailCandidate && normalizeTimelineSlot(detailCandidate.provider) !== TIMELINE_SLOT.V3_LIST
+    ? displayedTimelinePresentation(shipment, detailCandidate)
+    : null;
+  const newestDetailRealTrack = nonSamsungDetail
+    ? timedTracks(nonSamsungDetail.tracks)
+        .filter(track => isRealCainiaoHeadlineTrack(track, samsung.semantic))
+        .reduce<TrackNode | null>((latest, track) =>
+          !latest || track.timeMs! > latest.timeMs! ? track : latest, null)
+    : null;
+  const detailAhead = Boolean(
+    nonSamsungDetail &&
+    newestDetailRealTrack &&
+    newestDetailRealTrack.timeMs! > samsungHeadlineTrack!.timeMs!,
+  );
+  return {
+    owner: "samsung",
+    samsungTimeline: samsung,
+    statusTimeline: samsung,
+    headlineText: detailAhead ? newestDetailRealTrack!.detail : samsungHeadlineTrack!.detail,
+    headlineTimeText: detailAhead ? newestDetailRealTrack!.timeText : samsungHeadlineTrack!.timeText,
+    headlineProvider: detailAhead ? nonSamsungDetail!.provider : TIMELINE_SLOT.V3_LIST,
+    xiaomiSemantic,
+    xiaomiStatusAtMs: S5,
+    samsungStatusAtMs: S3,
+  };
+}
+
+function storedTimelineWithoutInactiveSamsungTerminal(shipment: Shipment): TimelinePackage {
+  const stored = shipment.timeline;
+  if (!isCainiaoV5AutomaticShipment(shipment) || isCainiaoEnhancementActive(shipment) || forcedCompletedAt(shipment)) {
+    return stored;
+  }
+  if (stored.semantic !== "COMPLETED" && stored.semantic !== "CANCELLED") return stored;
+  const nonSamsungHasTerminal = [
+    sourceTimeline(shipment),
+    ...manualTimelines(shipment).filter(timeline => normalizeTimelineSlot(timeline.provider) !== TIMELINE_SLOT.V3_LIST),
+  ].some(pkg => pkg != null && pkg.semantic === stored.semantic);
+  if (nonSamsungHasTerminal) return stored;
+  return { ...stored, semantic: "UNKNOWN", structuredStatus: false, statusEventAtMs: null, normalizedStatus: undefined };
+}
+
 function cainiaoHeadlineSemantic(
   shipment: Shipment,
   timeline: TimelinePackage,
@@ -1030,12 +1296,17 @@ export function cainiaoTimelineMatchesStatus(
   }
   const waybill = displayWaybill(shipment);
   if (!waybill || normalizeWaybill(presented.waybill) !== waybill) return false;
-  const tracks = timedTracks(presented.tracks);
+  const tracks = normalizeTimelineSlot(presented.provider) === TIMELINE_SLOT.V3_LIST
+    ? []
+    : timedTracks(presented.tracks);
   const detailText = String(presented.latestDetail || "").trim();
   if (!tracks.length || !detailText || isHeadlinePlaceholder(detailText, presented.semantic)) {
     return false;
   }
+  const samsungHandover = isCainiaoEnhancementActive(shipment) &&
+    resolveCainiaoStatusAuthority(shipment).owner === "samsung";
   if (
+    !samsungHandover &&
     !retainedBaseline &&
     isCainiaoV5AutomaticShipment(shipment) &&
     !cainiaoFeedHasRealHeadline(shipment) &&
@@ -1049,7 +1320,7 @@ export function cainiaoTimelineMatchesStatus(
   if (headlineSemantic !== "UNKNOWN" && headlineSemantic !== presented.semantic) return false;
   const statusAtMs = Number(presented.statusEventAtMs) || 0;
   if (statusAtMs > 0 && headlineAtMs < statusAtMs - STATUS_ALIGNMENT_MS) return false;
-  if (retainedBaseline && retainedBaseline.semantic !== presented.semantic) {
+  if (!samsungHandover && retainedBaseline && retainedBaseline.semantic !== presented.semantic) {
     const retainedHeadlineAtMs = cainiaoHeadlineAtMs(shipment, retainedBaseline);
     const retainedDetail = String(retainedBaseline.latestDetail || "").trim();
     if (headlineSemantic !== presented.semantic &&
@@ -1058,10 +1329,11 @@ export function cainiaoTimelineMatchesStatus(
       return false;
     }
   }
+  const referenceAtMs = samsungHandover ? Math.max(statusAtMs, headlineAtMs) : statusAtMs;
   return tracks.some(track => {
     const own = latestTimelineTrackSemantic([track]);
     if (own !== "UNKNOWN" && own !== presented.semantic) return false;
-    return statusAtMs <= 0 || track.timeMs! >= statusAtMs - STATUS_ALIGNMENT_MS;
+    return referenceAtMs <= 0 || track.timeMs! >= referenceAtMs - STATUS_ALIGNMENT_MS;
   });
 }
 
@@ -1100,7 +1372,9 @@ export function cainiaoSupplementTimes(
   const presented = selectShipmentTimeline(shipment);
   const statusAtMs = Number(candidate.statusEventAtMs) || 0;
   const headlineAtMs = cainiaoHeadlineAtMs(shipment, presented);
-  const detailAtMs = newestTrack(presented)?.timeMs || 0;
+  const detailAtMs = normalizeTimelineSlot(presented.provider) === TIMELINE_SLOT.V3_LIST
+    ? 0
+    : (newestTrack(presented)?.timeMs || 0);
   // 4039: this writes the same per-row ledger slot as the status alignment, so a status that changed at an unchanged
   // clock keys the same status group there; two keys would keep resetting each other's attempts.
   const alignment = statusAlignmentTimes(input, now);
@@ -1227,15 +1501,15 @@ export function withFirstCainiaoDetailPolicy(
 export function selectShipmentTimeline(
   shipment: Shipment, evidence?: ShipmentSelectionEvidence,
 ): TimelinePackage {
-  const selection = { jingDongDetailHeadline: false };
+  const selection = { jingDongDetailHeadline: false, cainiaoSamsungHandover: false };
   const selectedEvidence = evidence ?? { historyProvider: "none", headlineProvider: "none",
     statusProvider: "none", selectionReason: "source_policy" };
   const unaligned = selectUnalignedShipmentTimeline(shipment, selectedEvidence, selection);
   // 京东已签收头条例外（AGENTS §9，2026-09-24 / 09-27 / 09-28）选定的头条照旧：2026-10-02 的规则不改它（协调方规格
-  // 「不变」一节）；它若仍落后于状态，只由状态对齐强刷去追。
-  const candidate = selection.jingDongDetailHeadline ? unaligned
+  // 「不变」一节）；它若仍落后于状态，只由状态对齐强刷去追。三星菜鸟接管时同样已按时间取最新有效头条，不再被旧包换回。
+  const candidate = selection.jingDongDetailHeadline || selection.cainiaoSamsungHandover ? unaligned
     : withStatusPackageHeadline(shipment, unaligned, selectedEvidence.headlineProvider, selectedEvidence);
-  const retained = isCainiaoV5AutomaticShipment(shipment) && !forcedCompletedAt(shipment)
+  const retained = isCainiaoV5AutomaticShipment(shipment) && !forcedCompletedAt(shipment) && !selection.cainiaoSamsungHandover
     ? retainedAlignedCainiaoBaseline(shipment) : null;
   const retainsAlignedBaseline = Boolean(retained &&
     !cainiaoTimelineMatchesStatus(shipment, candidate, selectedEvidence.headlineProvider, retained));
@@ -1250,6 +1524,7 @@ export function selectShipmentTimeline(
   const provider = selectedEvidence.headlineProvider;
   if (
     isCainiaoV5AutomaticShipment(shipment) &&
+    !selection.cainiaoSamsungHandover &&
     !cainiaoFeedHasRealHeadline(shipment) &&
     !retainsAlignedBaseline &&
     cainiaoCandidateHeadlineSuppressed(shipment, presented, provider)
@@ -1286,6 +1561,9 @@ function withStatusPackageHeadline(
   if (forcedCompletedAt(shipment) || presented.structuredStatus !== true ||
       presented.semantic === "UNKNOWN" || presented.semantic === "CANCELLED") return presented;
   if (!shipment.identity.manuallyAdded && isJingDongSourceShipment(shipment)) return presented;
+  if (isCainiaoEnhancementActive(shipment) && resolveCainiaoStatusAuthority(shipment).owner === "samsung") {
+    return presented;
+  }
   const reading = alignmentReading(shipment, presented, headlineProvider);
   if (!reading) return presented;
   const { statusAtMs: S, headlineAtMs: H } = reading.times;
@@ -1316,6 +1594,8 @@ export type StatusAlignmentReason = "status_ahead" | "headline_ahead" | "detail_
 
 export type StatusAlignmentTimes = { statusAtMs: number; headlineAtMs: number; detailAtMs: number;
   statusSemantic?: StatusSemantic; headlineSemantic?: StatusSemantic; needsNonCoarse?: boolean;
+  /** True when the only available detail package is Samsung `v3_list` (`detailAtMs = 0`), so full detail still lags. */
+  missingDetail?: boolean;
   /** 4039: the status changed while its clock stayed (Shipment.staleStatusClock); the clock counts as unknown. */
   statusClockUnknown?: boolean };
 
@@ -1393,7 +1673,8 @@ function alignmentReading(shipment: Shipment, list: TimelinePackage,
   const headline = matches.find(item => item.provider === headlineProvider) ||
     (ownHeadline ? { provider: list.provider, track: ownHeadline } : null);
   const headlineSemantic = headline ? latestTimelineTrackSemantic([headline.track]) : "UNKNOWN";
-  const detail = newestTrack(list);
+  const samsungOnlyDetail = normalizeTimelineSlot(list.provider) === TIMELINE_SLOT.V3_LIST;
+  const detail = samsungOnlyDetail ? null : newestTrack(list);
   const sf = isShunFengSourceShipment(shipment);
   const nonCoarseMatch = packages.some(timeline => !coarseAlignmentPackage(shipment, timeline) &&
     timedTracks(timeline.tracks).some(track => sameStateNode(track, list.semantic, statusAtMs)));
@@ -1401,6 +1682,7 @@ function alignmentReading(shipment: Shipment, list: TimelinePackage,
     times: { statusAtMs, headlineAtMs, detailAtMs: detail?.timeMs || 0,
       statusSemantic: list.semantic,
       ...(headlineSemantic !== "UNKNOWN" ? { headlineSemantic } : {}),
+      ...(samsungOnlyDetail ? { missingDetail: true } : {}),
       ...(sf && donors.some(timeline => coarseAlignmentPackage(shipment, timeline)) && !nonCoarseMatch
         ? { needsNonCoarse: true } : {}),
       ...(clockUnknown ? { statusClockUnknown: true } : {}) } };
@@ -1812,7 +2094,7 @@ export function statusAlignmentOutOfStep(
   times: Readonly<StatusAlignmentTimes>,
 ): boolean {
   const values = [times.statusAtMs, times.headlineAtMs, times.detailAtMs];
-  return times.needsNonCoarse === true || times.statusClockUnknown === true ||
+  return times.needsNonCoarse === true || times.statusClockUnknown === true || times.missingDetail === true ||
     Boolean(times.headlineSemantic && times.statusSemantic && times.headlineSemantic !== times.statusSemantic) ||
     values.some((left, index) => values.slice(index + 1).some(right =>
       left > 0 && right > 0 && Math.abs(left - right) > STATUS_ALIGNMENT_MS));
@@ -1831,17 +2113,17 @@ export function statusAlignmentReason(
 
 /** Whether the list currently shows the status package's node in place of its own headline (diagnostics). */
 export function statusPackageHeadlineShown(shipment: Shipment): boolean {
-  const selection = { jingDongDetailHeadline: false };
+  const selection = { jingDongDetailHeadline: false, cainiaoSamsungHandover: false };
   const evidence = { historyProvider: "none", headlineProvider: "none",
     statusProvider: "none", selectionReason: "source_policy" };
   const unaligned = selectUnalignedShipmentTimeline(shipment, evidence, selection);
-  return !selection.jingDongDetailHeadline &&
+  return !selection.jingDongDetailHeadline && !selection.cainiaoSamsungHandover &&
     withStatusPackageHeadline(shipment, unaligned, evidence.headlineProvider) !== unaligned;
 }
 
 function selectUnalignedShipmentTimeline(
   shipment: Shipment, evidence?: ShipmentSelectionEvidence,
-  selection?: { jingDongDetailHeadline: boolean },
+  selection?: { jingDongDetailHeadline: boolean; cainiaoSamsungHandover?: boolean },
 ): TimelinePackage {
   const rawSource = sourceTimeline(shipment);
   const source = rawSource ? displayedTimelinePresentation(shipment, rawSource) : null;
@@ -1858,9 +2140,10 @@ function selectUnalignedShipmentTimeline(
       !cainiaoManualFallbackActivated(shipment) &&
       !(shipment.identity.bindingSource === SCRIPT_BINDING_SOURCE &&
         !timedTracks(source?.tracks || []).length)
-    ? selectedManuals.filter((timeline) =>
-        normalizeTimelineSlot(timeline.provider) === TIMELINE_SLOT.CN_H5
-      )
+    ? selectedManuals.filter((timeline) => {
+        const slot = normalizeTimelineSlot(timeline.provider);
+        return slot === TIMELINE_SLOT.CN_H5 || slot === TIMELINE_SLOT.V3_LIST;
+      })
     : selectedManuals;
   const onSelection = (reason: string) => {
     if (evidence) evidence.selectionReason = reason;
@@ -1945,9 +2228,48 @@ function selectUnalignedShipmentTimeline(
     evidence.headlineProvider = supplemented.latestDetail ? supplemented.provider : "none";
     evidence.statusProvider = supplemented.semantic === "UNKNOWN" ? "none" : supplemented.provider;
   }
-  const statusResolved = withAttachedCarrierStatus(
-    shipment, structuredStatusOverride(shipment, supplemented, evidence), evidence,
-  );
+  const cainiaoAuthority = isCainiaoEnhancementActive(shipment)
+    ? resolveCainiaoStatusAuthority(shipment, rankedDetail)
+    : null;
+  let statusResolved: TimelinePackage;
+  if (cainiaoAuthority && cainiaoAuthority.owner === "samsung" && cainiaoAuthority.statusTimeline) {
+    const donor = cainiaoAuthority.statusTimeline;
+    if (evidence) {
+      evidence.statusProvider = TIMELINE_SLOT.V3_LIST;
+      evidence.headlineProvider = cainiaoAuthority.headlineProvider;
+    }
+    if (selection) selection.cainiaoSamsungHandover = true;
+    statusResolved = {
+      ...supplemented,
+      semantic: donor.semantic,
+      structuredStatus: donor.structuredStatus,
+      statusEventAtMs: donor.statusEventAtMs,
+      ...statusProjectionFields(donor, supplemented),
+      latestDetail: cainiaoAuthority.headlineText,
+      latestTimeText: cainiaoAuthority.headlineTimeText,
+    };
+  } else if (cainiaoAuthority && cainiaoAuthority.owner === "xiaomi" &&
+      normalizeTimelineSlot(supplemented.provider) === TIMELINE_SLOT.V3_LIST &&
+      cainiaoAuthority.statusTimeline) {
+    const donor = cainiaoAuthority.statusTimeline;
+    if (evidence) {
+      evidence.statusProvider = donor.semantic === "UNKNOWN" ? "none" : donor.provider;
+      evidence.headlineProvider = cainiaoAuthority.headlineText ? cainiaoAuthority.headlineProvider : "none";
+    }
+    statusResolved = {
+      ...supplemented,
+      semantic: donor.semantic,
+      structuredStatus: donor.structuredStatus,
+      statusEventAtMs: donor.statusEventAtMs,
+      ...statusProjectionFields(donor, supplemented),
+      latestDetail: cainiaoAuthority.headlineText,
+      latestTimeText: cainiaoAuthority.headlineTimeText,
+    };
+  } else {
+    statusResolved = withAttachedCarrierStatus(
+      shipment, structuredStatusOverride(shipment, supplemented, evidence), evidence,
+    );
+  }
   // 首页和详情页走的是同一个选包（selectShipmentDetailTimeline 就是本函数），这里只换表头两个字段，
   // 轨迹、状态不动；接口 5 的行上表头取自的正是上面选中的那个包。
   const detailHeadline = jingDongDetailHeadlineAheadOfFeed(shipment, statusResolved, rankedDetail);
@@ -1956,13 +2278,14 @@ function selectUnalignedShipmentTimeline(
   const resolved = detailHeadline
     ? { ...statusResolved, latestDetail: detailHeadline.latestDetail, latestTimeText: detailHeadline.latestTimeText }
     : statusResolved;
+  const storedBaseline = storedTimelineWithoutInactiveSamsungTerminal(shipment);
   const presented = manualStructuredStatusOverRetainedSigning(shipment, resolved, applyForcedCompletion(
     shipment,
     preservesTerminalStatus(
-      withoutJingDongOrderCompletion(shipment.timeline, shipment.identity,
+      withoutJingDongOrderCompletion(storedBaseline, shipment.identity,
         false, jingDongSignedAnchorAtMs(shipment), jingDongAnchorEvidence(shipment)),
       resolved,
-      isFrozenJingDongShipment(shipment) || shipment.timeline.structuredStatus === true,
+      isFrozenJingDongShipment(shipment) || storedBaseline.structuredStatus === true,
       isFrozenJingDongShipment(shipment),
     ),
   ));
@@ -2310,7 +2633,8 @@ function resolveStructuredStatus(
   const preserveAutomaticStatus = !shipment.identity.manuallyAdded && selected.semantic !== "UNKNOWN";
   if (preserveAutomaticStatus && !isShunFengSourceShipment(shipment)) return selected;
   const evidenceOf = (timeline: TimelinePackage) => {
-    if (normalizeTimelineSlot(timeline.provider) === TIMELINE_SLOT.JD_H5) {
+    const slot = normalizeTimelineSlot(timeline.provider);
+    if (slot === TIMELINE_SLOT.JD_H5 || slot === TIMELINE_SLOT.V3_LIST) {
       return { semantic: "UNKNOWN" as const, eventAtMs: null };
     }
     const projection = timelineNormalizedStatus(timeline);
@@ -2513,6 +2837,7 @@ export function shipmentDetailIncompleteReason(input: Shipment): DetailIncomplet
   const shipment = withoutTemporaryReviews(refreshGateView(input));
   const selected = selectShipmentDetailTimeline(shipment);
   if (!timedTracks(selected.tracks).length) return "no_tracks";
+  if (normalizeTimelineSlot(selected.provider) === TIMELINE_SLOT.V3_LIST) return "time_mismatch";
   if (projectedJdCarrierStatusMissing(shipment, selected)) return "status_unknown";
   const expected = shipmentDetailPresentationStatus(shipment, selected).semantic;
   const terminalAt = terminalEvidenceAtMs({ ...shipment, timeline: selected });
@@ -2608,7 +2933,8 @@ export function shipmentDetailCandidateEvidence(input: Shipment, timeline: Timel
     ? pool.candidates.reduce<TimelinePackage | null>((latest, value) =>
       !latest || timelineLatestEventAt(value) > timelineLatestEventAt(latest) ? value : latest, null)
     : accountPresentationReference(withoutTemporaryReviews(shipment));
-  const incompleteReason = projectedJdCarrierStatusMissing(shipment, candidate) ? "status_unknown"
+  const incompleteReason = normalizeTimelineSlot(candidate.provider) === TIMELINE_SLOT.V3_LIST ? "time_mismatch"
+    : projectedJdCarrierStatusMissing(shipment, candidate) ? "status_unknown"
     : timedTracks(evaluated.tracks).length
     ? detailTimelineIncompleteReason(evaluated, reference,
         presented.semantic, terminalEvidenceAtMs({ ...shipment, timeline: presented }),
@@ -2652,6 +2978,11 @@ function detailManualRejectionReason(shipment: Shipment, timeline: TimelinePacka
 
   const capability = timelineCapability(timeline.provider);
   const provider = normalizeTimelineSlot(timeline.provider);
+  if (provider === TIMELINE_SLOT.V3_LIST) {
+    if (!isCainiaoV5AutomaticShipment(shipment)) return "source_policy";
+    if (!isCainiaoEnhancementActive(shipment)) return "enhancement_inactive";
+    return normalizeWaybill(timeline.waybill) === displayWaybill(shipment) ? null : "waybill_mismatch";
+  }
   if (provider === TIMELINE_SLOT.V5_QUERY &&
       normalizeWaybill(timeline.waybill) !== displayWaybill(shipment)) return "waybill_mismatch";
   if (unprojectedAccountOrder(shipment) && provider !== TIMELINE_SLOT.V5_QUERY) return "unprojected_order";
@@ -2709,7 +3040,9 @@ function detailHistoryCandidates(shipment: Shipment) {
   const sourceSummaryOnly = Boolean(source && timedTracks(source.tracks).length < SOURCE_TIMELINE_MIN_TRACKS &&
     !detailTimelineComplete(source, accountPresentationReference(shipment), presentedSource!.semantic,
       terminalEvidenceAtMs({ ...shipment, timeline: presentedSource! })) &&
-    eligible.some(timeline => timedTracks(timeline.tracks).length >= SOURCE_TIMELINE_MIN_TRACKS));
+    eligible.some(timeline =>
+      normalizeTimelineSlot(timeline.provider) !== TIMELINE_SLOT.V3_LIST &&
+      timedTracks(timeline.tracks).length >= SOURCE_TIMELINE_MIN_TRACKS));
   const candidates = sfManuals.length ? sfManuals : [
     ...(source && !sourceSummaryOnly && timedTracks(source.tracks).length ? [source] : []), ...eligible,
   ];
@@ -2732,6 +3065,17 @@ export function rankShipmentDetailCandidates(
     if (fallback) return finish(fallback, "sf_cached_query_fallback");
   }
   if (!candidates.length) return finish(null, "no_eligible_history");
+  const samsungCandidates = candidates.filter(
+    timeline => normalizeTimelineSlot(timeline.provider) === TIMELINE_SLOT.V3_LIST,
+  );
+  const primaryCandidates = samsungCandidates.length
+    ? candidates.filter(timeline => normalizeTimelineSlot(timeline.provider) !== TIMELINE_SLOT.V3_LIST)
+    : candidates;
+  if (!primaryCandidates.length) {
+    return samsungCandidates.length
+      ? finish(samsungCandidates[0], "enhanced_cainiao_fallback")
+      : finish(null, "no_eligible_history");
+  }
 
   const accountCandidates = accountPresentationCandidates(shipment);
   const isAccountCandidate = (timeline: TimelinePackage): boolean =>
@@ -2745,20 +3089,20 @@ export function rankShipmentDetailCandidates(
   // 评价（临时评价）照原来的排法算进账号自己的包（feed、v5_query）。先比一轮：去掉它的账号包对完成时间当时或之后抓到的非账号包（jd_h5 / cn_h5 / 手动链）——
   // 完整性（含账号参照对齐）、最新节点、节点数和粘性选包都按去掉它来算，胜出的是非账号包就选它。否则账号包与
   // 完成之前抓到的非账号包按原来的排法（评价照算）再比。没有临时评价的行与原来一字不差。选中的包照原样显示。
-  const accounts = candidates.filter(isAccountCandidate);
+  const accounts = primaryCandidates.filter(isAccountCandidate);
   const stripped = new Map(accounts.map(timeline => [timeline, withoutKeptReviewNodes(shipment, timeline)]));
   if (accounts.every(timeline => stripped.get(timeline) === timeline)) {
-    const [original, reason] = rank(candidates, (timeline) => timeline, accountPresentationReference(shipment));
+    const [original, reason] = rank(primaryCandidates, (timeline) => timeline, accountPresentationReference(shipment));
     return finish(original, reason);
   }
-  const captured = candidates.filter(timeline =>
+  const captured = primaryCandidates.filter(timeline =>
     !isAccountCandidate(timeline) && capturedAtOrAfterCompletion(shipment, timeline));
   if (captured.length) {
-    const [winner, reason] = rank(candidates.filter(timeline => isAccountCandidate(timeline) || captured.includes(timeline)),
+    const [winner, reason] = rank(primaryCandidates.filter(timeline => isAccountCandidate(timeline) || captured.includes(timeline)),
       (timeline) => stripped.get(timeline) || timeline, rankingAccountReference(shipment));
     if (!isAccountCandidate(winner)) return finish(winner, reason);
   }
-  const [winner, reason] = rank(candidates.filter(timeline => !captured.includes(timeline)),
+  const [winner, reason] = rank(primaryCandidates.filter(timeline => !captured.includes(timeline)),
     (timeline) => timeline, accountPresentationReference(shipment));
   return finish(winner, reason);
 }
@@ -2903,13 +3247,14 @@ function selectShipmentDetailTimelineInner(
 }
 
 function withSelectedDetailStatus(shipment: Shipment, selected: TimelinePackage): TimelinePackage {
+  const storedBaseline = storedTimelineWithoutInactiveSamsungTerminal(shipment);
   return applyForcedCompletion(
     shipment,
     preservesTerminalStatus(
-      withoutJingDongOrderCompletion(shipment.timeline, shipment.identity,
+      withoutJingDongOrderCompletion(storedBaseline, shipment.identity,
         false, jingDongSignedAnchorAtMs(shipment), jingDongAnchorEvidence(shipment)),
       structuredStatusOverride(shipment, selected),
-      shipment.timeline.structuredStatus === true,
+      storedBaseline.structuredStatus === true,
       isFrozenJingDongShipment(shipment),
     ),
   );
@@ -3137,7 +3482,11 @@ export function asAccountDetailObservation(
     ...incoming,
     // Query evidence has its own slot; the durable request tuple belongs to the list row.
     accountRecord: current.accountRecord ?? incoming.accountRecord,
-    identity: { ...incoming.identity, sender: current.identity.sender ?? incoming.identity.sender },
+    identity: {
+      ...incoming.identity,
+      sender: current.identity.sender ?? incoming.identity.sender,
+      ...(current.identity.enhancedMode ? { enhancedMode: true as const } : {}),
+    },
     timeline: placeholder,
     sourceTimeline: placeholder,
     manualTimelines: manuals,
@@ -3454,10 +3803,11 @@ function mergeAccountShipmentPackage(
     updatedAtMs: now,
   };
   const selected = selectShipmentTimeline(candidate);
+  const currentBaseline = current ? storedTimelineWithoutInactiveSamsungTerminal(current) : null;
   const protectsManualTerminal = Boolean(
     current &&
       !reclassifiesAccountOrder &&
-      (isFrozenJingDongShipment(current) || current.timeline.structuredStatus === true ||
+      (isFrozenJingDongShipment(current) || currentBaseline?.structuredStatus === true ||
         current.identity.manuallyAdded ||
         isShunFengSourceShipment(current) ||
         needsAutomaticManualFallback(current)),
@@ -3466,7 +3816,7 @@ function mergeAccountShipmentPackage(
     ...candidate,
     timeline: protectsManualTerminal
       ? preservesTerminalStatus(
-          current ? withoutJingDongOrderCompletion(current.timeline, current.identity,
+          currentBaseline ? withoutJingDongOrderCompletion(currentBaseline, current!.identity,
             false, jingDongSignedAnchorAtMs(current), jingDongAnchorEvidence(current)) : null,
           selected,
           isFrozenJingDongShipment(current),
@@ -4079,6 +4429,10 @@ function preserveSettledTimeline(
 ): Shipment {
   // A number a carrier reused: the old parcel's settled history is not the new parcel's (user 2026-10-02).
   if (newerWaybillReuseGeneration(current, merged)) return merged;
+  if (current && !isCainiaoEnhancementActive(merged) &&
+      normalizeTimelineSlot(current.timeline.provider) === TIMELINE_SLOT.V3_LIST) {
+    return merged;
+  }
   // History remains durable even when a missing terminal timestamp keeps refresh eligible.
   if (!current || (!forcedCompletedAt(current) &&
     !((current.timeline.semantic === "COMPLETED" || current.timeline.semantic === "CANCELLED") &&

@@ -6,6 +6,7 @@
  * `interface5` / `account` are feed packages (log level v5_list), not v5_query.
  */
 export const TIMELINE_SLOT = {
+  V3_LIST: "v3_list",
   V5_QUERY: "v5_query",
   V4_QUERY: "v4_query",
   V6_QUERY: "v6_query",

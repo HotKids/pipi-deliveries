@@ -51,7 +51,7 @@ export function SamsungAssistantPage(props: SamsungAssistantPageProps) {
     >
       <Section header={<Text>已绑定手机号</Text>} footer={
         <VStack alignment="leading" spacing={4}>
-          {props.bindings.length ? <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">选择手机号验证后，可补充京东订单的运单号和商品图片。</Text> : null}
+          {props.bindings.length ? <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">选择手机号验证后，可补充京东订单的运单号和商品图片，并及时更新菜鸟快递的最新动态。</Text> : null}
           {props.identityNotice ? <Text font="footnote" lineSpacing={3} foregroundStyle="systemRed">{props.identityNotice}</Text> : null}
           {props.unsubscribeNotice ? <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">{props.unsubscribeNotice}</Text> : null}
         </VStack>

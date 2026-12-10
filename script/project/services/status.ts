@@ -1264,6 +1264,11 @@ export function listHeadline(timeline: TimelinePackage, tracksOnly = false): { d
     const display = timelineDisplayDetail(timeline);
     return { detail: (usable(display) ? display : timeline.latestDetail).trim(), timeText: timeline.latestTimeText };
   }
+  if (!tracksOnly &&
+      normalizeTimelineSlot(timeline.provider) === TIMELINE_SLOT.V3_LIST &&
+      normalizeTimelineSlot(timeline.headlineDisplay?.provider) !== TIMELINE_SLOT.V3_LIST) {
+    return null;
+  }
   const tracks = timedTracks(timeline.tracks).filter(({ detail }) => !isAccountUpdateSummary(detail));
   if (tracksOnly) tracks.sort((left, right) => right.timeMs! - left.timeMs!);
   const track = headlineTrack(tracks);
@@ -1814,6 +1819,7 @@ export function mergeTimelinePackage(
 }
 
 const MANUAL_TIMELINE_PROVIDERS = new Set<string>([
+  TIMELINE_SLOT.V3_LIST,
   TIMELINE_SLOT.V5_QUERY,
   TIMELINE_SLOT.V4_QUERY,
   TIMELINE_SLOT.V6_QUERY,
@@ -1927,6 +1933,13 @@ export function mergeTimelineAuthorities(
     return [...current];
   }
   const provider = incoming.provider.trim().toLowerCase();
+  const normalizedProvider = normalizeTimelineSlot(provider);
+  if (normalizedProvider === TIMELINE_SLOT.V3_LIST) {
+    return [
+      ...current.filter((item) => normalizeTimelineSlot(item.provider) !== TIMELINE_SLOT.V3_LIST),
+      { ...incoming, provider: TIMELINE_SLOT.V3_LIST, complete: false },
+    ];
+  }
   const previous = current.find(
     (item) => item.provider.trim().toLowerCase() === provider,
   ) || null;

@@ -87,8 +87,12 @@ test("newer cross-semantic evidence wins while owner and terminal protection rem
     assert.equal(selectShipmentTimeline(row([...donors, h5], h5)).semantic, "TRANSIT");
   }
   const shipment = row([online, moto, h5], h5);
-  const terminal = pack("v4_query", "COMPLETED", 2, EVENT - 2000);
-  assert.equal(selectShipmentTimeline({ ...shipment, timeline: terminal }).semantic, "COMPLETED");
+  // Owner 2026-12-09 (尾号 5716, ruling A): on a manual row, a retained 已签收 yields to a same-time or newer
+  // structured status and holds against an older one.
+  const olderTerminal = pack("v4_query", "COMPLETED", 2, EVENT - 2000);
+  assert.equal(selectShipmentTimeline({ ...shipment, timeline: olderTerminal }).semantic, "TRANSIT");
+  const newerTerminal = pack("v4_query", "COMPLETED", 2, EVENT + 2000);
+  assert.equal(selectShipmentTimeline({ ...shipment, timeline: newerTerminal }).semantic, "COMPLETED");
   const owner = pack("interface5", "PICKED", 2, EVENT - 3000);
   assert.equal(selectShipmentTimeline({ ...shipment, identity: { ...shipment.identity,
     manuallyAdded: false, sourceProvider: "JingDong" }, sourceTimeline: owner, timeline: owner }).semantic, "PICKED");

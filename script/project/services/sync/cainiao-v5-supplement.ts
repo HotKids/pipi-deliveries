@@ -4,9 +4,10 @@ import type { AccountBinding, AppState, BindingSource, RefreshSummary, Shipment,
 import { parcelToShipment, prepareAccountParcelCarrier, refreshAccountParcel } from "../account-sync";
 import type { AccountParcelDto } from "../account-parser";
 import { registerSigningAlignmentSource, replayPendingShipmentNotifications } from "../notifications";
-import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, displayWaybill, hasRealShipmentHeadline, isCainiaoV5AutomaticShipment, isHeadlinePlaceholder, isShunFengSourceShipment, detailEntryQueryReason, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection, withFirstCainiaoDetailPolicy, withoutStaleStatusClock } from "../shipment-policy";
+import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, displayWaybill, hasRealShipmentHeadline, isCainiaoEnhancementActive, isCainiaoV5AutomaticShipment, isHeadlinePlaceholder, isShunFengSourceShipment, detailEntryQueryReason, resolveCainiaoStatusAuthority, selectShipmentDetailTimeline, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection, withFirstCainiaoDetailPolicy, withoutStaleStatusClock } from "../shipment-policy";
+import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import { bindingsForSource, commitTargetShipmentRefresh, loadState, privateHash, refreshValueFingerprint as shipmentEffectiveFingerprint } from "../storage";
-import { sortShipments, timedTracks } from "../status";
+import { sortShipments, timedTracks, timelineLatestTrackAt } from "../status";
 import { acquireDurableRefreshLease, recordRefreshProviderResult, refreshProviderDue, refreshProviderCooldownDetails, type DurableRefreshLease } from "../refresh-runtime-state";
 import { requestWidgetReload } from "../widgets";
 import { alignmentClaimLeaseKey, alignmentGroupRecord, alignmentRecordWith, loadAlignmentRecords, parseAlignmentAttempt, rowLedgerKey, saveAlignmentRecords, type AlignmentAttempt, type AlignmentGroupRecord } from "../row-ledger";
@@ -147,6 +148,18 @@ export function recordCainiaoSupplementAttempt(
     current[key] = JSON.stringify(next);
     saveAlignmentRecords(current);
   } catch { /* best-effort ledger persistence cannot fail background supplement */ }
+}
+
+function nonSamsungDetailLatestTrackAt(shipment: Shipment): number {
+  const detail = selectShipmentDetailTimeline(shipment);
+  return normalizeTimelineSlot(detail.provider) === TIMELINE_SLOT.V3_LIST ? 0 : timelineLatestTrackAt(detail);
+}
+
+function persistsSamsungOwnedCainiaoDetailAdvance(previous: Shipment, merged: Shipment): boolean {
+  if (!isCainiaoEnhancementActive(previous) || resolveCainiaoStatusAuthority(previous).owner !== "samsung") {
+    return false;
+  }
+  return nonSamsungDetailLatestTrackAt(merged) > nonSamsungDetailLatestTrackAt(previous);
 }
 
 function persistsFirstCainiaoLaggingDetail(previous: Shipment, answer: Shipment): boolean {
@@ -356,7 +369,8 @@ async function refreshClaimedHomeAccountShipment(
     flushDiagnostics();
     return summary(state, 1, 0, 1);
   };
-  if (lagging && !persistsFirstCainiaoLaggingDetail(latestRow, incoming)) {
+  if (lagging && !persistsFirstCainiaoLaggingDetail(latestRow, incoming) &&
+      !persistsSamsungOwnedCainiaoDetailAdvance(latestRow, merged)) {
     stageCancelled.close();
     return reportLagging(latest, false);
   }
@@ -495,7 +509,8 @@ export async function runDetailEntryQuery(
     }
     const laggingOnEntry = isCainiaoV5AutomaticShipment(targetOriginal) &&
       !cainiaoCandidateAlignsWithLatestStatus(merged, writeNow);
-    if (laggingOnEntry && !persistsFirstCainiaoLaggingDetail(targetOriginal, incoming)) {
+    if (laggingOnEntry && !persistsFirstCainiaoLaggingDetail(targetOriginal, incoming) &&
+        !persistsSamsungOwnedCainiaoDetailAdvance(targetOriginal, merged)) {
       recordRefreshProviderResult({ key, provider: "account_detail", identityFingerprint: providerFingerprint,
         result: "no_result" });
       writeDiagnostic("detail.refresh.stage_failed", {

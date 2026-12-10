@@ -188,6 +188,13 @@ export type DiagnosticDetails = Partial<RequestTimeoutDetails & WaitTimeoutDetai
   orders?: number;
   requestedOrderCount?: number;
   matchedOrderCount?: number;
+  requestedParcelCount?: number;
+  matchedParcelCount?: number;
+  parcelEventCount?: number;
+  cainiaoSamsungCount?: number;
+  cainiaoXiaomiFallbackCount?: number;
+  cainiaoDetailBehindForcedCount?: number;
+  cainiaoOtherFollowupCount?: number;
   /** Accepted metadata only; an image address does not prove a decoded image. */
   realWaybillCount?: number;
   imageURLCount?: number;
@@ -442,6 +449,8 @@ const JD_PROBE_COUNT_KEYS = new Set<keyof DiagnosticDetails>([
 
 const ENHANCEMENT_COUNT_KEYS = new Set<keyof DiagnosticDetails>([
   "requestedOrderCount", "matchedOrderCount", "realWaybillCount", "imageURLCount", "productImageCount", "ambiguousOrderCount",
+  "requestedParcelCount", "matchedParcelCount", "parcelEventCount",
+  "cainiaoSamsungCount", "cainiaoXiaomiFallbackCount", "cainiaoDetailBehindForcedCount", "cainiaoOtherFollowupCount",
 ]);
 
 const DETAIL_KEYS = new Set<keyof DiagnosticDetails>([
@@ -493,6 +502,8 @@ const DETAIL_KEYS = new Set<keyof DiagnosticDetails>([
   "rejectedRecords",
   "orders",
   "requestedOrderCount", "matchedOrderCount", "realWaybillCount", "imageURLCount", "productImageCount", "ambiguousOrderCount", "purpose",
+  "requestedParcelCount", "matchedParcelCount", "parcelEventCount",
+  "cainiaoSamsungCount", "cainiaoXiaomiFallbackCount", "cainiaoDetailBehindForcedCount", "cainiaoOtherFollowupCount",
   "enhancedMode", "productImagePresent",
   "routableOrders",
   "ownerFingerprint",

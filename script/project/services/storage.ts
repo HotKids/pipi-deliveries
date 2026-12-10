@@ -13,6 +13,7 @@ import { statusProjectionFields } from "./worker-status";
 import { replayPendingShipmentNotifications } from "./notifications";
 import { sharedCommitSequence, sharedData, sharedStateText, publishSharedData, withSharedFileTransaction, SharedCommitConflict, prefetchSharedStateFiles, type PrefetchedStateFiles } from "./shared-file-transaction";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "./timeline-slot";
+import { enhancementIdentityFingerprint, existingEnhancementIdentity } from "./enhanced-account";
 import { activeWatchScope, internationalShipment, legacyWatchSnapshot, refreshInternationalShipments, retireLegacyWatchSnapshot, type WatchSnapshot } from "./international-records";
 import type {
   AccountBinding,
@@ -763,9 +764,11 @@ function migrate(value: LegacyAppState | AppState, now: number): AppState {
   const splitShipments = alreadyClearedManualCloudImported
     ? split.shipments
     : split.shipments.map(stripLegacyManualCloudImported);
+  const normalizedBindings = uniqueBindings(base.bindings || []);
   const preRetentionShipments = applyEmptyTimelineRetirements(withWaybillOwnership(
     null,
     splitShipments
+      .map((shipment) => reconcileCainiaoShipmentEnhancement(shipment, normalizedBindings))
       .map((shipment) => normalizeShipmentAuthorities(shipment, now))
       .map((shipment) => feedSlotRebuiltAtMs ? shipment : markFeedSlotRebuild(shipment)),
     now,
@@ -787,7 +790,7 @@ function migrate(value: LegacyAppState | AppState, now: number): AppState {
     revision: base.revision,
     updatedAtMs: base.updatedAtMs,
     activeSource: SCRIPT_BINDING_SOURCE,
-    bindings: uniqueBindings(base.bindings || []),
+    bindings: normalizedBindings,
     pendingQueries: prunePending(
       canonical ? base.pendingQueries : migratePendingSources(base.pendingQueries || []),
       now,
@@ -4274,6 +4277,7 @@ function saveStateAndPrune(
   const previousById = new Map(
     previous.shipments.map((shipment) => [shipment.identity.id, shipment]),
   );
+  const candidateBindings = uniqueBindings(candidate.bindings || []);
   const normalizedShipments = withWaybillOwnership(
     previous.shipments,
     preserveDurableOrderProjections(
@@ -4288,6 +4292,7 @@ function saveStateAndPrune(
               persisted.identity.sourceId === shipment.identity.sourceId) {
             shipment = { ...shipment, identity: { ...shipment.identity, hadRealWaybill: true } };
           }
+          shipment = reconcileCainiaoShipmentEnhancement(shipment, candidateBindings);
           const settledAtMs = newerWaybillReuseGeneration(persisted, shipment)
             ? undefined
             : persisted?.settledAtMs;
@@ -5182,6 +5187,58 @@ export function addBinding(
   });
 }
 
+function reconcileCainiaoShipmentEnhancement(
+  shipment: Shipment,
+  bindings: readonly AccountBinding[],
+): Shipment {
+  const identity = shipment.identity;
+  if (identity.manuallyAdded || identity.accountOrder || identity.bindingSource !== SCRIPT_BINDING_SOURCE ||
+      String(identity.sourceProvider || "").trim().toLowerCase() !== "cainiao") {
+    return shipment;
+  }
+  const observation = shipment.automaticOwnership?.observations.find(value =>
+    value.identity.id === identity.id && value.source === SCRIPT_BINDING_SOURCE &&
+    (!identity.phone || value.identity.phone === identity.phone));
+  const sourceBindings = bindings.filter(binding => binding.source === SCRIPT_BINDING_SOURCE);
+  const explicitPhone = phone(identity.phone || shipment.accountRecord?.phone || "");
+  const tail = String(identity.phoneTail || "").replace(/\D/g, "");
+  const tailMatches = tail ? sourceBindings.filter(binding => binding.phone.endsWith(tail)) : [];
+  const ownerPhone = explicitPhone ||
+    (tailMatches.length === 1 ? tailMatches[0].phone : (!tail && sourceBindings.length === 1 ? sourceBindings[0].phone : ""));
+  const matched = observation?.bindingValid === false
+    ? undefined
+    : sourceBindings.find(binding => binding.phone === ownerPhone && binding.enhancedMode === true);
+  let active = Boolean(matched);
+  if (matched?.enhancedIdentityFingerprint) {
+    try {
+      const localIdentity = existingEnhancementIdentity();
+      active = Boolean(localIdentity && enhancementIdentityFingerprint(localIdentity) === matched.enhancedIdentityFingerprint);
+    } catch {
+      active = true;
+    }
+  }
+  if (active === Boolean(identity.enhancedMode)) return shipment;
+  const nextIdentity = (value: Shipment["identity"]): Shipment["identity"] => {
+    if (active) return value.enhancedMode ? value : { ...value, enhancedMode: true };
+    if (!value.enhancedMode) return value;
+    const { enhancedMode: _removed, ...rest } = value;
+    return rest;
+  };
+  return {
+    ...shipment,
+    identity: nextIdentity(identity),
+    ...(shipment.automaticOwnership ? {
+      automaticOwnership: {
+        ...shipment.automaticOwnership,
+        observations: shipment.automaticOwnership.observations.map(item =>
+          item.identity.id === identity.id && (!identity.phone || item.identity.phone === identity.phone)
+            ? { ...item, identity: nextIdentity(item.identity) }
+            : item),
+      },
+    } : {}),
+  };
+}
+
 export function enableBindingEnhancement(phoneNumber: string, expectedBoundAtMs: number, now = Date.now(),
   identityFingerprint?: string): AppState {
   if (identityFingerprint !== undefined && !/^[a-f0-9]{64}$/.test(identityFingerprint)) {
@@ -5189,12 +5246,17 @@ export function enableBindingEnhancement(phoneNumber: string, expectedBoundAtMs:
   }
   return withSharedFileTransaction(() => {
     const state = loadState(now), normalizedPhone = phone(phoneNumber);
-    const current = state.bindings.find(binding => binding.source === SCRIPT_BINDING_SOURCE && binding.phone === normalizedPhone);
+    const sourceBindings = state.bindings.filter(binding => binding.source === SCRIPT_BINDING_SOURCE);
+    const current = sourceBindings.find(binding => binding.phone === normalizedPhone);
     if (!current || current.boundAtMs !== expectedBoundAtMs) throw new Error("手机号绑定已变更，请稍后重试");
-    const mark = (identity: Shipment["identity"]): Shipment["identity"] =>
-      identity.bindingSource === SCRIPT_BINDING_SOURCE && identity.phone === normalizedPhone && identity.accountOrder &&
-      String(identity.sourceProvider || "").toLowerCase() === "jingdong"
-        ? { ...identity, enhancedMode: true } : identity;
+    const mark = (identity: Shipment["identity"]): Shipment["identity"] => {
+      const provider = String(identity.sourceProvider || "").trim().toLowerCase();
+      const matchesPhone = identity.phone === normalizedPhone ||
+        (!identity.phone && sourceBindings.length === 1 && current.phone === normalizedPhone);
+      const eligible = identity.bindingSource === SCRIPT_BINDING_SOURCE && !identity.manuallyAdded && matchesPhone &&
+        ((identity.accountOrder && provider === "jingdong") || (!identity.accountOrder && provider === "cainiao"));
+      return eligible ? { ...identity, enhancedMode: true } : identity;
+    };
     return saveBindingTransition(state, { ...state, bindings: state.bindings.map(binding =>
       binding === current ? { ...binding, enhancedMode: true, enhancedAtMs: now,
         enhancedIdentityFingerprint: identityFingerprint } : binding),

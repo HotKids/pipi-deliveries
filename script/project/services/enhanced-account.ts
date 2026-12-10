@@ -1,6 +1,6 @@
 import type { AbortSignal } from "scripting";
 import { normalizedProductImageMetadataURL } from "./product-image-url";
-import type { AccountBinding } from "../models";
+import type { AccountBinding, Shipment, TimelinePackage, TrackNode } from "../models";
 import type { AccountParcelDto } from "./account-parser";
 import { matchBoundPhone } from "./account-parser";
 import { postGateway } from "./gateway";
@@ -9,8 +9,11 @@ import { beginDiagnosticOperation, diagnosticErrorDetails, writeDiagnostic } fro
 import { readDurableTextResult, writeDurableText } from "./durable-files";
 import { withSharedFileTransaction } from "./shared-file-transaction";
 import { utf8Data } from "./scripting-data";
-import { normalizeWaybill } from "./status";
+import { headlineTrack, isHiddenSignedShipment, isNonEventDetail, normalizeWaybill } from "./status";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
+import { TIMELINE_SLOT } from "./timeline-slot";
+import { nodeNormalizedStatus, responseNormalizedStatus } from "./worker-status";
+import { selectShipmentTimeline, signedRefreshFrozen } from "./shipment-policy";
 
 export type EnhancementIdentity = Readonly<{ accountId: string; androidId: string }>;
 export const ENHANCEMENT_ROUTE = "/api/express/accounts/enhanced";
@@ -158,11 +161,29 @@ export function enhancementPhone(parcel: AccountParcelDto, bindings: readonly Ac
     ? phone : "";
 }
 
+export function cainiaoEnhancementPhone(parcel: AccountParcelDto, bindings: readonly AccountBinding[]): string {
+  if (parcel.source !== "interface5" || parcel.accountOrder || parcel.sourceProvider.trim().toLowerCase() !== "cainiao") {
+    return "";
+  }
+  const phones = bindings.filter(binding => binding.source === "interface5").map(binding => binding.phone);
+  const phone = matchBoundPhone(parcel, phones) ||
+    (!parcel.receiverPhone && !parcel.senderPhone && phones.length === 1 ? phones[0] : "");
+  return bindings.some(binding => binding.source === "interface5" && binding.phone === phone && binding.enhancedMode)
+    ? phone : "";
+}
+
 /** A cached row flag cannot outlive its current same-phone enhancement binding. */
 export function withCurrentAccountEnhancement(parcel: AccountParcelDto, bindings: readonly AccountBinding[]): AccountParcelDto {
-  const active = Boolean(enhancementPhone(parcel, bindings));
-  if (active === Boolean(parcel.enhancedMode)) return parcel;
-  return { ...parcel, enhancedMode: active ? true : undefined, enhancedWaybill: undefined };
+  const active = Boolean(enhancementPhone(parcel, bindings) || cainiaoEnhancementPhone(parcel, bindings));
+  if (active === Boolean(parcel.enhancedMode) && (active || (!parcel.enhancedWaybill && !parcel.enhancedCainiaoTimeline))) {
+    return parcel;
+  }
+  return {
+    ...parcel,
+    enhancedMode: active ? true : undefined,
+    enhancedWaybill: undefined,
+    enhancedCainiaoTimeline: undefined,
+  };
 }
 
 function enhancementRequested(parcel: AccountParcelDto, purpose: "waybill" | "image"): boolean {
@@ -173,19 +194,104 @@ function enhancementRequested(parcel: AccountParcelDto, purpose: "waybill" | "im
     normalizeWaybill(parcel.waybill) === normalizeWaybill(parcel.ownerId);
 }
 
+function validEnhancedCainiaoWaybill(value: string): string {
+  const trimmed = String(value || "").trim();
+  return trimmed && trimmed === value && trimmed.length >= 5 && trimmed.length <= 64 &&
+      !/[\u0000-\u001f\u007f]/.test(trimmed) && Boolean(normalizeWaybill(trimmed))
+    ? trimmed
+    : "";
+}
+
+function cainiaoEnhancementRequested(
+  parcel: AccountParcelDto,
+  purpose: "waybill" | "image",
+  storedByOwnerId: ReadonlyMap<string, Shipment>,
+  now: number,
+): boolean {
+  if (purpose !== "waybill" || !parcel.enhancedMode || parcel.accountOrder ||
+      parcel.sourceProvider.trim().toLowerCase() !== "cainiao") return false;
+  if (!validEnhancedCainiaoWaybill(parcel.waybill) || parcel.semantic === "CANCELLED") return false;
+  const stored = storedByOwnerId.get(`${parcel.source}\0${normalizeWaybill(parcel.ownerId)}`);
+  if (!stored) return true;
+  if (stored.timeline.semantic === "CANCELLED" || selectShipmentTimeline(stored).semantic === "CANCELLED") return false;
+  if (Number(stored.emptyTimelineHiddenAtMs) > 0 || isHiddenSignedShipment(stored, now)) return false;
+  return !signedRefreshFrozen(stored, now);
+}
+
+function parseEnhancedCainiaoTimeline(
+  parcel: AccountParcelDto,
+  record: Record<string, unknown>,
+  now: number,
+): TimelinePackage | null {
+  if (typeof record.waybill !== "string" || normalizeWaybill(record.waybill) !== normalizeWaybill(parcel.waybill)) {
+    return null;
+  }
+  const wholeStatus = responseNormalizedStatus(record);
+  if (!wholeStatus || wholeStatus.scope !== "SHIPMENT" || !Array.isArray(record.events)) return null;
+  const tracks: TrackNode[] = [];
+  for (const item of record.events) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const rawEvent = item as Record<string, unknown>;
+    const eventProjection = responseNormalizedStatus(rawEvent);
+    if (!eventProjection || eventProjection.scope !== "SHIPMENT") return null;
+    const atMs = rawEvent.atMs;
+    const time = typeof rawEvent.time === "string" ? rawEvent.time.trim() : "";
+    const detail = typeof rawEvent.detail === "string" ? rawEvent.detail.trim() : "";
+    if (!Number.isSafeInteger(atMs) || (atMs as number) <= 0 || !time || !detail || isNonEventDetail(detail)) {
+      continue;
+    }
+    const nodeStatus = nodeNormalizedStatus(rawEvent);
+    tracks.push({
+      timeText: time,
+      timeMs: atMs as number,
+      detail,
+      statusCode: nodeStatus?.code || "",
+      raw: {
+        ...(nodeStatus?.code ? { statusCode: nodeStatus.code } : {}),
+        ...(nodeStatus ? { normalizedStatus: nodeStatus } : {}),
+        _pipiStatusSource: TIMELINE_SLOT.V3_LIST,
+      },
+    });
+  }
+  tracks.sort((left, right) => right.timeMs! - left.timeMs!);
+  if (!tracks.length) return null;
+  const structured = wholeStatus.structured && wholeStatus.semantic !== "UNKNOWN" && wholeStatus.eventAtMs > 0;
+  const head = headlineTrack(tracks) || tracks[0];
+  return {
+    provider: TIMELINE_SLOT.V3_LIST,
+    complete: false,
+    waybill: normalizeWaybill(parcel.waybill),
+    courierCode: parcel.courierCode,
+    companyName: parcel.companyName || parcel.courierCode,
+    semantic: structured ? wholeStatus.semantic : "UNKNOWN",
+    structuredStatus: structured,
+    statusEventAtMs: structured ? wholeStatus.eventAtMs : null,
+    ...(structured ? { normalizedStatus: wholeStatus } : {}),
+    latestTimeText: head.timeText,
+    latestDetail: head.detail,
+    tracks,
+    successAtMs: now,
+  };
+}
+
 export const ENHANCEMENT_MIN_BUDGET_MS = 2_200;
 
 export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[], bindings: readonly AccountBinding[],
   options: { purpose?: "waybill" | "image"; deadlineAtMs?: number; signal?: AbortSignal;
     flowId?: string; trigger?: string;
+    storedShipments?: readonly Shipment[];
+    now?: number;
     identity?: EnhancementIdentity;
     request?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>> } = {}): Promise<AccountParcelDto[]> {
   const candidateOrders = parcels.filter(parcel => parcel.source === "interface5" && parcel.accountOrder &&
     parcel.sourceProvider.toLowerCase() === "jingdong");
   const purpose = options.purpose || "waybill";
-  const diagnostic = { interface: "v3", requestProvider: "v3_list", purpose,
-    stage: "v3_list", source: SCRIPT_BINDING_SOURCE, sourceProvider: "jingdong",
-    flowId: options.flowId, trigger: options.trigger, orders: candidateOrders.length } as const;
+  const now = options.now ?? Date.now();
+  const storedByOwnerId = new Map<string, Shipment>();
+  for (const shipment of options.storedShipments || []) {
+    if (shipment.identity.manuallyAdded || !shipment.identity.bindingSource) continue;
+    storedByOwnerId.set(`${shipment.identity.bindingSource}\0${normalizeWaybill(shipment.identity.sourceId)}`, shipment);
+  }
   const marked = parcels.map(parcel => withCurrentAccountEnhancement(parcel, bindings));
   const orders = marked.flatMap(parcel => {
     const phone = enhancementPhone(parcel, bindings);
@@ -198,10 +304,30 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
     seen.add(key);
     return true;
   });
-  if (!orders.length) {
+  const cainiaoRequests = marked.flatMap(parcel => {
+    const phone = cainiaoEnhancementPhone(parcel, bindings);
+    const waybill = validEnhancedCainiaoWaybill(parcel.waybill);
+    return phone && waybill && cainiaoEnhancementRequested(parcel, purpose, storedByOwnerId, now)
+      ? [{ phone, waybill }]
+      : [];
+  });
+  const seenParcels = new Set<string>();
+  const distinctParcels = cainiaoRequests.filter(parcel => {
+    const key = `${parcel.phone}\0${normalizeWaybill(parcel.waybill)}`;
+    if (seenParcels.has(key)) return false;
+    seenParcels.add(key);
+    return true;
+  });
+  const sourceProvider = candidateOrders.length > 0 || purpose === "image" || !distinctParcels.length
+    ? "jingdong" : "cainiao";
+  const diagnostic = { interface: "v3", requestProvider: "v3_list", purpose,
+    stage: "v3_list", source: SCRIPT_BINDING_SOURCE, sourceProvider,
+    flowId: options.flowId, trigger: options.trigger, orders: candidateOrders.length } as const;
+  if (!distinctOrders.length && !distinctParcels.length) {
     if (candidateOrders.length && bindings.some(binding => binding.source === "interface5" && binding.enhancedMode)) {
       writeDiagnostic("account.enhanced.skipped", { ...diagnostic, result: "no_eligible_orders",
-        requestedOrderCount: 0, matchedOrderCount: 0, realWaybillCount: 0, imageURLCount: 0, productImageCount: 0 });
+        requestedOrderCount: 0, matchedOrderCount: 0, realWaybillCount: 0, imageURLCount: 0, productImageCount: 0,
+        requestedParcelCount: 0, matchedParcelCount: 0, parcelEventCount: 0 });
     }
     return marked;
   }
@@ -217,6 +343,9 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
       realWaybillCount: 0,
       imageURLCount: 0,
       productImageCount: 0,
+      requestedParcelCount: distinctParcels.length,
+      matchedParcelCount: 0,
+      parcelEventCount: 0,
     });
     return marked;
   }
@@ -227,13 +356,44 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
     }));
     const identity = options.identity || existingEnhancementIdentity();
     if (!identity) throw new EnhancementIdentityMissing();
-    const response = await request({ operation: "sync", identity, orders: distinctOrders });
+    const response = await request({
+      operation: "sync",
+      identity,
+      orders: distinctOrders,
+      ...(distinctParcels.length ? { parcels: distinctParcels } : {}),
+    });
     if (options.signal?.aborted) throw new Error("增强模式同步已取消");
-    const { records: responseRecords, ambiguousOrderIds } = response;
-    if (!Array.isArray(responseRecords) || !Array.isArray(ambiguousOrderIds)) throw new Error("增强模式响应异常");
+    const { records: responseRecords, ambiguousOrderIds, parcels: responseParcels } = response;
+    if (!Array.isArray(responseRecords) || !Array.isArray(ambiguousOrderIds) ||
+        (distinctParcels.length > 0 && !Array.isArray(responseParcels))) {
+      throw new Error("增强模式响应异常");
+    }
+    const validatedParcels = Array.isArray(responseParcels) ? responseParcels : [];
     const ambiguous = new Set(ambiguousOrderIds);
     const matched = new Set<string>(), waybills = new Set<string>(), images = new Set<string>();
+    const matchedParcels = new Set<string>();
+    let parcelEventCount = 0;
+    const responseNow = Date.now();
     const enriched = marked.map(parcel => {
+      const cainiaoPhone = cainiaoEnhancementPhone(parcel, bindings);
+      if (cainiaoPhone && cainiaoEnhancementRequested(parcel, purpose, storedByOwnerId, now)) {
+        const waybillKey = normalizeWaybill(parcel.waybill);
+        const uniqueWaybill = distinctParcels.filter(item => normalizeWaybill(item.waybill) === waybillKey).length === 1;
+        const candidates = validatedParcels.filter(entry => entry && typeof entry === "object" && !Array.isArray(entry) &&
+          typeof (entry as Record<string, unknown>).waybill === "string" &&
+          normalizeWaybill((entry as Record<string, unknown>).waybill as string) === waybillKey &&
+          ((entry as Record<string, unknown>).phone === cainiaoPhone ||
+            (uniqueWaybill && (entry as Record<string, unknown>).phone === ""))) as Record<string, unknown>[];
+        if (candidates.length !== 1) return parcel;
+        const timeline = parseEnhancedCainiaoTimeline(parcel, candidates[0], responseNow);
+        if (!timeline) return parcel;
+        const pair = `${cainiaoPhone}\0${waybillKey}`;
+        if (!matchedParcels.has(pair)) {
+          matchedParcels.add(pair);
+          parcelEventCount += timeline.tracks.length;
+        }
+        return { ...parcel, enhancedCainiaoTimeline: timeline };
+      }
       const phone = enhancementPhone(parcel, bindings), orderId = parcel.orderId || parcel.ownerId;
       if (!phone || !enhancementRequested(parcel, purpose) || ambiguous.has(orderId)) return parcel;
       const uniqueOrder = distinctOrders.filter(order => order.orderId === orderId).length === 1;
@@ -258,14 +418,25 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
       requestedOrderCount: distinctOrders.length, records: responseRecords.length,
       matchedOrderCount: matched.size, productImageCount: images.size,
       realWaybillCount: waybills.size, imageURLCount: images.size,
-      ambiguousOrderCount: distinctOrders.filter(order => ambiguous.has(order.orderId)).length });
+      ambiguousOrderCount: distinctOrders.filter(order => ambiguous.has(order.orderId)).length,
+      requestedParcelCount: distinctParcels.length,
+      matchedParcelCount: matchedParcels.size,
+      parcelEventCount });
     return enriched;
   } catch (error) {
     if (options.signal?.aborted) throw error;
     // A failed request accepted no results; these counts do not describe the upstream response.
     writeDiagnostic("account.enhanced.failed", { ...diagnostic, result: "failed", durationMs: Date.now() - startedAt,
       requestedOrderCount: distinctOrders.length, matchedOrderCount: 0, realWaybillCount: 0,
-      imageURLCount: 0, productImageCount: 0, ...diagnosticErrorDetails(error) }, "warning");
+      imageURLCount: 0, productImageCount: 0,
+      requestedParcelCount: distinctParcels.length, matchedParcelCount: 0, parcelEventCount: 0,
+      ...diagnosticErrorDetails(error) }, "warning");
+    // Identity loss suspends Cainiao Samsung takeover until re-verified; JD retains its marked order policy.
+    if (error instanceof EnhancementIdentityMissing) {
+      return marked.map(parcel => !parcel.accountOrder && parcel.sourceProvider.trim().toLowerCase() === "cainiao"
+        ? { ...parcel, enhancedMode: undefined, enhancedCainiaoTimeline: undefined }
+        : parcel);
+    }
     // The base account remains usable; an enhancement failure never re-enables legacy number extraction.
     return marked;
   }

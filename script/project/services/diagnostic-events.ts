@@ -5,6 +5,7 @@
  * checks that every written event is listed and titled. Lines kept before an event left the table still read back.
  */
 export const DIAGNOSTIC_EVENTS: ReadonlySet<string> = new Set([
+  "account.enhanced.cainiao_handover",
   "account.enhanced.completed", "account.enhanced.failed", "account.enhanced.operation.completed",
   "account.enhanced.skipped", "account.enhanced.unsubscribe_failed", "account.enhanced.unsubscribe_skipped",
   "account.external.cached", "account.identity.generated", "account.list.record", "account.owner.superseded",

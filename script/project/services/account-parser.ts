@@ -67,6 +67,8 @@ export type AccountParcelDto = Readonly<{
   enhancedMode?: true;
   enhancedWaybill?: string;
   productImageURL?: string;
+  enhancedCainiaoTimeline?: TimelinePackage;
+  cachedEnhancementReference?: true;
 }>;
 
 export type AccountParcelDefaults = Readonly<{
