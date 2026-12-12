@@ -32,7 +32,7 @@ import type {
   WidgetSnapshot,
 } from "../models";
 import { nextParcelHandoffDeadline, parcelHandoffDeadline } from "./parcel-handoff-expiry";
-import { activePickupCards, applyRecognizedPickup, matchesWaybillLessCainiaoDuplicate, nextPickupArtwork, normalizedPickupLocations, parcelActivityContent, parcelCardKey, type ParcelActivityContent } from "./parcel-pickup";
+import { activePickupCards, applyRecognizedPickup, matchesWaybillLessCainiaoDuplicate, nextPickupArtwork, normalizedPickupLocations, parcelActivityContent, parcelCardKey, pickupComparisonKey, type ParcelActivityContent } from "./parcel-pickup";
 import { attachCloudPickup, linkedHandoffIdentity, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
 import { isSmsPickup, matchesSmsPickup, rememberSmsLocation, trackedSmsPickup } from "./sms-pickup-identity";
 import type { PickupArtworkChoice, RawListStatusReading } from "../models";
@@ -3084,13 +3084,13 @@ function reactivateCompletedParcelCode(
   const previousTerminalAt = existing.completedAtMs || (existing.kind === "handoff" ? existing.expiredAtMs ?? 0 : 0);
   if (!(previousTerminalAt > 0) || incoming.capturedAtMs <= previousTerminalAt) return undefined;
   if (existing.kind === "handoff") {
+    if (incoming.kind !== "handoff") return undefined;
     const deadline = parcelHandoffDeadline(incoming);
     if (deadline !== undefined && deadline <= now) return undefined;
     const { completedAtMs: _c, expiredAtMs: _e, ...rest } = existing;
-    const nextHandoff = incoming.kind === "handoff" ? incoming : rest;
     return {
       ...rest,
-      ...nextHandoff,
+      ...incoming,
       id: existing.id,
       platform: incoming.platform ?? existing.platform,
       ...(incoming.carrierCode || existing.carrierCode ? { carrierCode: incoming.carrierCode ?? existing.carrierCode } : {}),
@@ -3098,6 +3098,7 @@ function reactivateCompletedParcelCode(
       editedAtMs: Math.max(now, incoming.capturedAtMs),
     };
   }
+  if (incoming.kind !== "pickup") return undefined;
   const { completedAtMs: _c, ...rest } = existing;
   const enriched = isSmsPickup(rest) && isSmsPickup(incoming) ? rememberSmsLocation(rest, incoming) : rest;
   return {
@@ -3106,10 +3107,10 @@ function reactivateCompletedParcelCode(
     ...(incoming.waybill ? { waybill: normalizeWaybill(incoming.waybill) || incoming.waybill } : {}),
     platform: incoming.platform ?? enriched.platform,
     ...(incoming.carrierCode || enriched.carrierCode ? { carrierCode: incoming.carrierCode ?? enriched.carrierCode } : {}),
-    ...(incoming.kind === "pickup" && (incoming.locationName || enriched.locationName)
+    ...(incoming.locationName || enriched.locationName
       ? { locationName: incoming.locationName || enriched.locationName }
       : {}),
-    ...(incoming.kind === "pickup" && (incoming.address || enriched.address)
+    ...(incoming.address || enriched.address
       ? { address: incoming.address || enriched.address }
       : {}),
     capturedAtMs: incoming.capturedAtMs,
@@ -3137,6 +3138,7 @@ export function insertRecognizedParcelCode(record: PickupCodeRecord, now: number
     }
     const existing = saved.find((item) => item.id === record.id);
     if (existing) {
+      if (existing.kind !== record.kind) return { state: previous, added: false };
       const reactivated = reactivateCompletedParcelCode(existing, record, now);
       if (reactivated) {
         const records = saved.map((item) => item.id === existing.id ? reactivated : item);
@@ -3244,7 +3246,7 @@ function completePickupDuplicateGroup(
   }>,
 ): { records: PickupCodeRecord[]; changed: boolean } {
   const normalizedWaybill = normalizeWaybill(source.waybill || "");
-  const codeKey = platformPickupCodeKey(source.code) || cleanString(source.code);
+  const codeKey = pickupComparisonKey(source.code);
   if (!codeKey) return { records: [...records], changed: false };
   const generation = source.waybillGeneration ?? 0;
   const sourceLocations = source.isCainiao
@@ -3254,7 +3256,7 @@ function completePickupDuplicateGroup(
   const next = records.map((item) => {
     if (item.id === source.excludeId || item.kind !== "pickup" || item.completedAtMs) return item;
     if (item.capturedAtMs > completedAtMs) return item;
-    const itemCodeKey = platformPickupCodeKey(item.code) || cleanString(item.code);
+    const itemCodeKey = pickupComparisonKey(item.code);
     if (itemCodeKey !== codeKey) return item;
     const itemWaybill = normalizeWaybill(item.waybill || "");
     const sameWaybillCode = Boolean(

@@ -302,9 +302,9 @@ export async function submitScreenShortcut(lookup: ParcelLookup, presentPickup: 
       kind: "pickup", waybill: lookup.waybill, capturedAtMs: lookup.capturedAtMs, ...lookup.pickup,
     }, Date.now());
     const owner = visibleShipments(state).find(row =>
-      (linkedKey
-        ? linkedPickupIdentity({ waybill: row.pickup?.waybill, code: row.pickup?.code }) === linkedKey
-        : row.pickup?.waybill === lookup.waybill && row.pickup.code === lookup.pickup!.code) &&
+      row.pickup && (linkedKey
+        ? linkedPickupIdentity(row.pickup) === linkedKey
+        : row.pickup.waybill === lookup.waybill && row.pickup.code === lookup.pickup?.code) &&
       parcelActivityContent(row));
     if (!record && owner?.pickup) return notifyScreenShipment({ shipment: owner, added: false }, { code: owner.pickup.code, present: presentPickup });
     const card = record && independentPickupContent(record);

@@ -277,12 +277,17 @@ export function matchesWaybillLessCainiaoDuplicate(
   hasCainiaoSource: boolean,
   candidate: PickupCodeRecord,
 ): boolean {
-  if (!isCloudWaybillLessCainiaoPickup(candidate)) return false;
+  if (candidate.kind !== "pickup" || !isCloudWaybillLessCainiaoPickup(candidate)) return false;
   const cloudLoc = [cleanString(candidate.locationName), cleanString(candidate.address)]
     .filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
   return cloudLoc
     ? [...sourceLocations].some(loc => loc === cloudLoc || cloudLoc.startsWith(loc + " "))
     : hasCainiaoSource;
+}
+
+// Display and completion must agree even when a code has no platform-normalized key.
+export function pickupComparisonKey(code: string): string {
+  return platformPickupCodeKey(code) || cleanString(code);
 }
 
 export function activePickupCards(
@@ -294,7 +299,7 @@ export function activePickupCards(
   const covered = new Map<string, number>();
   const localCainiaoByCode = new Map<string, { locations: Set<string>; hasCainiao: boolean }>();
   const noteLocalCainiao = (code: string, locationName?: string, address?: string, isCainiao = false) => {
-    const codeKey = platformPickupCodeKey(code) || cleanString(code);
+    const codeKey = pickupComparisonKey(code);
     if (!codeKey) return;
     const entry = localCainiaoByCode.get(codeKey) ?? { locations: new Set<string>(), hasCainiao: false };
     for (const loc of normalizedPickupLocations(locationName, address)) entry.locations.add(loc);
@@ -306,7 +311,7 @@ export function activePickupCards(
     if (!card) continue;
     cards.push(card);
     if (card.target && "waybill" in card.target) {
-      const codeKey = platformPickupCodeKey(card.code) || cleanString(card.code);
+      const codeKey = pickupComparisonKey(card.code);
       const key = JSON.stringify([normalizeWaybill(card.target.waybill), codeKey]);
       covered.set(key, Math.max(covered.get(key) ?? 0, card.target.waybillGeneration));
     }
@@ -328,7 +333,7 @@ export function activePickupCards(
   for (const record of independent) {
     if (record.kind === "pickup" && record.waybill) {
       const normalizedWaybill = normalizeWaybill(record.waybill);
-      const codeKey = platformPickupCodeKey(record.code) || cleanString(record.code);
+      const codeKey = pickupComparisonKey(record.code);
       const key = JSON.stringify([normalizedWaybill, codeKey]);
       const generation = covered.get(key);
       if (generation !== undefined && record.capturedAtMs >= generation) continue;
@@ -337,7 +342,7 @@ export function activePickupCards(
         seenWaybillCodes.add(key);
       }
     } else if (!record.completedAtMs && isCloudWaybillLessCainiaoPickup(record)) {
-      const codeKey = platformPickupCodeKey(record.code) || cleanString(record.code);
+      const codeKey = pickupComparisonKey(record.code);
       const localMatch = codeKey ? localCainiaoByCode.get(codeKey) : undefined;
       if (localMatch && matchesWaybillLessCainiaoDuplicate(localMatch.locations, localMatch.hasCainiao, record)) {
         continue;

@@ -1786,3 +1786,46 @@ test("6.1 #5 & R21 (Q4) & R18 c: deterministic parcel-pickup-link IDs, waybill-l
     (globalThis as { Notification?: unknown }).Notification = originalNotification;
   }
 });
+
+test("pickup completion uses the same nonstandard code key as the visible card list", () => {
+  resetEnv(++clock);
+  const local = {
+    id: "cn-station:synthetic", kind: "pickup" as const, platform: "cainiao" as const,
+    code: "A·01", locationName: "示例驿站", capturedAtMs: clock,
+  };
+  const cloud = { ...local, id: randomUUID(), code: " A·01 " };
+  const other = { ...cloud, id: randomUUID(), locationName: "其他驿站" };
+  const handoff = { ...local, id: randomUUID(), kind: "handoff" as const };
+  for (const record of [local, cloud, other, handoff]) insertRecognizedParcelCode(record, clock);
+  const active = () => activePickupCards([], loadState(clock).pickupCodeRecords);
+  assert.equal(active().length, 3);
+  completeIndependentParcelCode(local.id, ++clock);
+  const completed = loadState(clock).pickupCodeRecords?.filter(record => record.completedAtMs);
+  assert.deepEqual(completed?.map(record => record.id).sort(), [local.id, cloud.id].sort());
+  assert.equal(active().length, 2);
+});
+
+test("parcel reactivation preserves the kind and cannot transfer a locker platform to a handoff", () => {
+  resetEnv(++clock);
+  const handoff = {
+    id: randomUUID(), kind: "handoff" as const, platform: "cainiao" as const,
+    code: "1234", capturedAtMs: clock, windowEndAtMs: clock + 60_000,
+  };
+  insertRecognizedParcelCode(handoff, clock);
+  completeIndependentParcelCode(handoff.id, ++clock);
+  const completedAtMs = clock;
+  const collision = insertRecognizedParcelCode({
+    id: handoff.id, kind: "pickup", platform: "fengchao", code: "5678", capturedAtMs: ++clock,
+  }, clock);
+  assert.equal(collision.added, false);
+  const [saved] = loadState(clock).pickupCodeRecords ?? [];
+  assert.equal(saved?.kind, "handoff");
+  assert.equal(saved?.platform, "cainiao");
+  assert.equal(saved?.completedAtMs, completedAtMs);
+  const rescan = insertRecognizedParcelCode({
+    ...handoff, platform: "pinduoduo", capturedAtMs: ++clock,
+  }, clock);
+  assert.equal(rescan.added, true);
+  assert.equal(rescan.record?.platform, "pinduoduo");
+  assert.equal(rescan.record?.completedAtMs, undefined);
+});
