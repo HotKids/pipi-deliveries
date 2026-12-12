@@ -67,7 +67,7 @@ public class ExpressWidgetBadgeContrastTest {
                         ExpressStatusColors.widgetBadgeFill(context, item), fill);
                 assertEquals("The badge fill is the capsule base colour at 12% (day) / 22% (night)",
                         (ExpressStatusColors.capsule(semantic, "", night) & 0xffffff) | expectedAlpha, fill);
-                assertEquals("Keep the existing sender-badge radius", 3f,
+                assertEquals("Match the sender-badge radius", 6f,
                         badge.getCornerRadius(), 0f);
                 for (int brand : BADGE_ACCENTS) {
                     assertEquals("The 2x2 headline shows the shared pair as it is", foreground,

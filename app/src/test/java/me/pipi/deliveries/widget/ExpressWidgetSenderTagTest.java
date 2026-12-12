@@ -45,8 +45,8 @@ import org.robolectric.util.ReflectionHelpers;
  * Owner 2026-11-21 ("Lite 也加寄标签"): the Lite widgets carry Pipi's small 寄 tag, shown only for an
  * outgoing parcel. Owner 2026-12-08 (「差不多样式就是 4*2 小组件前后对调 保持跟状态词一模一样的框跟圆角
  * 然后寄的圆角始终保留 即使状态词没外框」「颜色也跟随」「那就按照 11-27 定的」): it follows the status
- * capsule on every 4×2 row and the status word on the 2×2 card, keeps its 3dp corners and 2026-11-27
- * size, and takes the status capsule's fill and text colour.
+ * capsule on every 4×2 row and the status word on the 2×2 card. Wide rows share the status
+ * capsule's height and type. Both sizes keep the status colours and 6dp corners.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, manifest = Config.NONE, application = Application.class)
@@ -104,6 +104,12 @@ public final class ExpressWidgetSenderTagTest {
             TextView tag = wide.findViewById(WIDE_SENDER_IDS[0]);
             TextView status = wide.findViewById(WIDE_STATUS_IDS[0]);
             assertEquals(label, View.VISIBLE, tag.getVisibility());
+            wide.measure(View.MeasureSpec.makeMeasureSpec(dp(context, 360), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(dp(context, 220), View.MeasureSpec.EXACTLY));
+            wide.layout(0, 0, wide.getMeasuredWidth(), wide.getMeasuredHeight());
+            TextView identity = wide.findViewById(WIDE_COMPANY_IDS[0]);
+            CapsuleInkAssertions.aligned(identity, status);
+            CapsuleInkAssertions.aligned(identity, tag);
             int statusFill = fill(status);
             assertEquals(label + " 4×2 fill", statusFill, fill(tag));
             assertEquals(label + " 4×2 fill is the status tint",
@@ -111,7 +117,7 @@ public final class ExpressWidgetSenderTagTest {
                     statusFill);
             assertEquals(label + " 4×2 text", status.getCurrentTextColor(), tag.getCurrentTextColor());
             assertEquals(label + " the capsule's corners", corner(status), corner(tag), 0.01f);
-            assertEquals(label, dp(context, 3f), corner(tag), 0.01f);
+            assertEquals(label, dp(context, 6f), corner(tag), 0.01f);
 
             View compact = render(context, "updateCompact", R.layout.express_widget_2x2,
                     List.of(item), 180, 189).apply(context, new FrameLayout(context));
@@ -120,7 +126,7 @@ public final class ExpressWidgetSenderTagTest {
             assertEquals(label + " 2×2 fill", statusFill, fill(compactTag));
             assertEquals(label + " 2×2 text", status.getCurrentTextColor(),
                     compactTag.getCurrentTextColor());
-            assertEquals(label, dp(context, 3f), corner(compactTag), 0.01f);
+            assertEquals(label, dp(context, 6f), corner(compactTag), 0.01f);
         }
     }
 
@@ -177,7 +183,13 @@ public final class ExpressWidgetSenderTagTest {
                     TextView identity = root.findViewById(WIDE_COMPANY_IDS[index]);
                     TextView status = root.findViewById(WIDE_STATUS_IDS[index]);
                     View line = (View) identity.getParent();
-                    for (TextView kept : new TextView[] {root.findViewById(WIDE_SENDER_IDS[index]), status}) {
+                    TextView tag = root.findViewById(WIDE_SENDER_IDS[index]);
+                    if (tag.getVisibility() == View.VISIBLE) {
+                        assertEquals(label + " top", status.getTop(), tag.getTop());
+                        assertEquals(label + " bottom", status.getBottom(), tag.getBottom());
+                        assertEquals(label + " type", status.getTextSize(), tag.getTextSize(), 0.01f);
+                    }
+                    for (TextView kept : new TextView[] {tag, status}) {
                         if (kept.getVisibility() == View.GONE) continue;
                         int laidOut = kept.getWidth();
                         kept.measure(unspecified, unspecified);
@@ -209,6 +221,10 @@ public final class ExpressWidgetSenderTagTest {
             TextView company = root.findViewById(R.id.widget_compact_company);
             assertEquals(label, View.VISIBLE, tag.getVisibility());
             assertEquals(label, 12f, company.getTextSize() / scaled, 0.01f);
+            root.measure(View.MeasureSpec.makeMeasureSpec(dp(context, size[0]), View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(dp(context, size[1]), View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, root.getMeasuredWidth(), root.getMeasuredHeight());
+            CapsuleInkAssertions.aligned(status, tag);
             assertEquals(label, 11f, tag.getTextSize() / scaled, 0.01f);
             ExpressWidgetLayout.Compact layout = ExpressWidgetLayout.compact(size[0], size[1]);
             assertEquals(label + " the status word steps down only for the tag",
@@ -285,15 +301,12 @@ public final class ExpressWidgetSenderTagTest {
         ViewGroup line = (ViewGroup) status.getParent();
         assertEquals(line.indexOfChild(status) + 1, line.indexOfChild(tag));
         assertSame(root.findViewById(R.id.widget_compact_identity), line.getParent());
-        assertEquals(dp(context, 3f), corner(tag), 0.01f);
+        assertEquals(dp(context, 6f), corner(tag), 0.01f);
         int horizontal = context.getResources().getDimensionPixelSize(
                 R.dimen.express_widget_sender_tag_padding_horizontal);
         assertEquals(horizontal, tag.getPaddingStart());
         assertEquals(horizontal, tag.getPaddingEnd());
-        int vertical = context.getResources().getDimensionPixelSize(
-                R.dimen.express_widget_sender_tag_padding_vertical);
-        assertEquals(vertical, tag.getPaddingTop());
-        assertEquals(vertical, tag.getPaddingBottom());
+        assertEquals(android.view.Gravity.CENTER, tag.getGravity());
         assertEquals(context.getResources().getDimensionPixelSize(
                         R.dimen.express_widget_sender_tag_gap),
                 ((ViewGroup.MarginLayoutParams) tag.getLayoutParams()).getMarginStart());
@@ -320,7 +333,7 @@ public final class ExpressWidgetSenderTagTest {
             assertEquals(label, View.GONE, tag.getVisibility());
             assertEquals("寄", tag.getText().toString());
             assertEquals("寄件", tag.getContentDescription().toString());
-            assertEquals(dp(context, 3f), corner(tag), 0.01f);
+            assertEquals(dp(context, 6f), corner(tag), 0.01f);
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) tag.getLayoutParams();
             assertEquals(context.getResources().getDimensionPixelSize(
                     R.dimen.express_widget_sender_tag_gap), params.getMarginStart());
@@ -329,11 +342,11 @@ public final class ExpressWidgetSenderTagTest {
                     R.dimen.express_widget_sender_tag_padding_horizontal);
             assertEquals(horizontal, tag.getPaddingStart());
             assertEquals(horizontal, tag.getPaddingEnd());
-            // Stepped down one notch (16dp / 10dp) below the 18dp / 11dp status capsule.
-            assertEquals(dp(context, 16f), params.height);
-            assertEquals(dp(context, 18f), status.getLayoutParams().height);
-            assertEquals(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 10f,
-                    context.getResources().getDisplayMetrics()), tag.getTextSize(), 0.01f);
+            assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, status.getLayoutParams().height);
+            assertEquals(status.getLayoutParams().height, params.height);
+            assertEquals(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 11f,
+                    context.getResources().getDisplayMetrics()), status.getTextSize(), 0.01f);
+            assertEquals(status.getTextSize(), tag.getTextSize(), 0.01f);
             assertEquals("The tag shares the capsule's medium weight",
                     status.getTypeface().getWeight(), tag.getTypeface().getWeight());
             assertEquals(1, tag.getMaxLines());

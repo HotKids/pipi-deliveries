@@ -80,7 +80,7 @@ public final class ExpressWidgetHeaderGeometryTest {
                 assertEquals(dp(context, 40f), logo.getWidth());
                 assertEquals(dp(context, 40f), logo.getHeight());
                 assertArtworkUncropped(row, logo);
-                assertEquals(dp(context, 18f), status.getHeight());
+                CapsuleInkAssertions.aligned(company, status);
                 assertEquals(dp(context, 6f),
                         ((ViewGroup.MarginLayoutParams) status.getLayoutParams()).getMarginStart());
                 View column = (View) company.getParent().getParent();

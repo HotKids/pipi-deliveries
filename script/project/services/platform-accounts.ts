@@ -57,12 +57,16 @@ export type PlatformAccount = PlatformSession | AccountBase & Readonly<{
 
 export type AccountStatus = AccountBase & Readonly<{ state: PlatformAccount["state"] }>;
 
-export function platformAccountSubtitle({ state, label, syncedAtMs }: AccountStatus): string {
+export function platformRecoveryAction(platform?: ExpressPlatform): string {
+  return platform === "fengchao" ? "重新验证" : "重新登录";
+}
+
+export function platformAccountSubtitle({ state, label, syncedAtMs }: AccountStatus, platform?: ExpressPlatform): string {
   if (state === "offline") return "尚未登录";
   // Older logins stored the generic prefix with the already-masked account.
   const savedLabel = cleanString(label);
   const name = savedLabel === "已登录账号" ? "" : savedLabel.replace(/^账号 (?=\*{4}.{4}$)/u, "");
-  let detail = state === "expired" ? "请重新登录" : "尚未同步";
+  let detail = state === "expired" ? "请" + platformRecoveryAction(platform) : "尚未同步";
   if (state === "active" && syncedAtMs) {
     const time = new Date(syncedAtMs);
     if (Number.isFinite(time.getTime())) {

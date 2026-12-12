@@ -376,9 +376,9 @@ const managerHandlers = managerSource.slice(
   managerSource.indexOf("export function PhoneManagerPage("),
   managerSource.indexOf("  return (\n    <List"),
 );
-const managerExports = "setVisible, syncNow, syncingPlatforms, cloudSyncAvailable, notice, busy";
+const managerExports = "setVisible, syncNow, syncingPlatforms, cloudSyncAvailable, notice, busy, platformAccounts, managePlatform";
 
-function manager(options: { cloud: boolean; activeCainiao: boolean; cloudRefresh?: () => Promise<void> }) {
+function manager(options: { cloud: boolean; activeCainiao: boolean; failStatus?: boolean; cloudRefresh?: () => Promise<void> }) {
   const timers: Array<() => void> = [];
   const platformCalls: Array<{ platform: string | undefined; progress: (...args: any[]) => void; finish: (value: string) => void }> = [];
   let cloudCalls = 0;
@@ -393,8 +393,11 @@ function manager(options: { cloud: boolean; activeCainiao: boolean; cloudRefresh
     clearTimeout: () => {},
     SCRIPT_BINDING_SOURCE: "interface5",
     PLATFORM_SOURCES: ["cainiao", "pinduoduo", "jingdong", "fengchao"],
-    accountStatus: (platform: string) => ({ generation: platform, label: "", syncedAtMs: 0,
-      state: platform === "cainiao" && options.activeCainiao ? "active" : "offline" }),
+    accountStatus: (platform: string) => {
+      if (options.failStatus && platform === "cainiao") throw new Error("Synthetic read failure");
+      return { generation: platform, label: "", syncedAtMs: 0,
+        state: platform === "cainiao" && options.activeCainiao ? "active" : "offline" };
+    },
     onPlatformAccountsChanged: () => () => {},
     cloudRecordsAvailable: () => options.cloud,
     existingEnhancementIdentity: () => null,
@@ -412,6 +415,20 @@ function manager(options: { cloud: boolean; activeCainiao: boolean; cloudRefresh
   while (timers.length) timers.shift()!();
   return { mounted, platformCalls, cloudCalls: () => cloudCalls };
 }
+
+test("a failed status read offers a retry without starting login or sync", async () => {
+  const options = { cloud: false, activeCainiao: true, failStatus: true };
+  const { mounted, platformCalls } = manager(options);
+  assert.equal(mounted.render().platformAccounts.cainiao, null);
+  assert.match(managerSource, /account === null \? "读取失败，点按重试"/);
+  assert.equal(mounted.render().platformAccounts.jingdong.state, "offline");
+  options.failStatus = false;
+  await mounted.render().managePlatform("cainiao");
+  assert.equal(mounted.render().platformAccounts.cainiao.state, "active");
+  assert.equal(mounted.render().notice, "");
+  assert.equal(platformCalls.length, 0);
+  mounted.unmount();
+});
 
 test("立即同步 starts the cloud record pull with the platform sync and frees the page after the platforms", async () => {
   let finishCloud!: () => void;

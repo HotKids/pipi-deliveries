@@ -219,20 +219,29 @@ function PickupCardRow({ card, animate, tabVisible, isTabVisible, spaceAfter, wi
     if (editing.current || !onSaveWindow) return;
     editing.current = true;
     try {
-      const value = await Dialog.prompt({
-        title: "编辑上门时间", message: "清空可移除上门时间", defaultValue: card.location.replace(/ 上门$/, ""),
-        placeholder: "如 11-19 15:00–17:00", cancelLabel: "取消", confirmLabel: "保存",
-      });
-      if (value == null) return;
-      const text = value.trim();
-      const now = Date.now();
-      const window = text ? parseHandoffWindow(text, now, true) : undefined;
-      if (text && (!window || window[1] + 3_600_000 <= now)) {
-        showNotice(PICKUP_TOAST_COPY.handoffWindowInvalid);
+      let draft = card.location.replace(/ 上门$/, "");
+      const example = "如 11-19 15:00–17:00";
+      let message = "清空可移除上门时间";
+      while (true) {
+        const value = await Dialog.prompt({
+          title: "编辑上门时间", message, defaultValue: draft, selectAll: false,
+          placeholder: example, cancelLabel: "取消", confirmLabel: "保存",
+        });
+        if (value == null) return;
+        const text = value.trim();
+        const now = Date.now();
+        const window = text ? parseHandoffWindow(text, now, true) : undefined;
+        if (text && (!window || window[1] + 3_600_000 <= now)) {
+          if (isTabVisible?.() === false) return;
+          draft = value;
+          const reason = window ? PICKUP_TOAST_COPY.handoffWindowExpired : PICKUP_TOAST_COPY.handoffWindowInvalid;
+          message = reason + "，" + example;
+          continue;
+        }
+        onSaveWindow(window);
+        showNotice(PICKUP_TOAST_COPY.handoffWindowSaved);
         return;
       }
-      onSaveWindow(window);
-      showNotice(PICKUP_TOAST_COPY.handoffWindowSaved);
     } catch (error) {
       // A record that changed after the prompt opened is not a failed save (G-LOW-04), as on Pipi's pickup card.
       showNotice(error instanceof ShipmentLifecycleChangedError ? PICKUP_TOAST_COPY.pickupCardChanged : SAVE_FAILED_TOAST);

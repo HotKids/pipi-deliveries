@@ -2313,6 +2313,12 @@ function sampleCabinet(): CabinetParcel {
   }] }, "13000000000")[0];
 }
 
+test("expired source rows retain the masked name and distinguish SMS verification from sign-in", () => {
+  const expired = { state: "expired", generation: "synthetic", label: "****1234" } as const;
+  assert.equal(platformAccountSubtitle(expired, "fengchao"), "****1234 · 请重新验证");
+  assert.equal(platformAccountSubtitle(expired, "pinduoduo"), "****1234 · 请重新登录");
+});
+
 test("Fengchao expiry retains the login form phone and explicit logout removes it", () => {
   memory.clear();
   const mobile = "13000000000";
@@ -2346,6 +2352,17 @@ function prepareCabinetOpening() {
 }
 
 const feedback = JSON.parse(readFixture(new URL("./fixtures/express-feedback.v1.json", import.meta.url), "utf8"));
+
+test("a combined sync keeps SMS verification separate from login recovery", () => {
+  const expired = { platform: "fengchao", reason: "expired" } as const;
+  assert.equal(platformRefreshMessage({ succeeded: 0, failed: 1, added: 0, issues: [expired] }),
+    feedback.fengchaoSyncExpired);
+  assert.equal(platformRefreshMessage({ succeeded: 1, failed: 1, added: 0, issues: [expired] }),
+    "部分同步完成 · " + feedback.fengchaoSyncExpired);
+  assert.equal(platformRefreshMessage({ succeeded: 1, failed: 2, added: 3, issues: [
+    expired, { platform: "jingdong", reason: "expired" },
+  ] }), "已新增 3 件快递 · 京东需重新登录 · " + feedback.fengchaoSyncExpired);
+});
 
 test("expired Fengchao sync and cabinet opening require different recovery", async (t) => {
   assert.equal(platformRefreshMessage({

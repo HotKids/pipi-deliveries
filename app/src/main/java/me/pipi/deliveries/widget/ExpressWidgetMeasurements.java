@@ -1,11 +1,7 @@
 package me.pipi.deliveries.widget;
 
 import android.content.Context;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Rect;
-import android.graphics.drawable.Drawable;
 import android.util.TypedValue;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -19,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import me.pipi.deliveries.feature.express.ExpressCapsule;
 import me.pipi.deliveries.R;
 
 /** Measures the express header and rows with the host's actual fonts. */
@@ -92,33 +89,11 @@ final class ExpressWidgetMeasurements {
             Rect cached = GLYPH_BOUNDS_CACHE.get(cacheKey);
             if (cached != null) return new Rect(cached);
         }
-        // CJK fallback fonts and the chevron have different ink bounds inside centered line boxes.
-        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        Drawable background = text.getBackground();
-        try {
-            text.setBackground(null);
-            text.setTextColor(Color.BLACK);
-            text.draw(new Canvas(bitmap));
-            int top = height, bottom = -1;
-            int[] pixels = new int[width * height];
-            bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
-            for (int y = 0; y < height; y++) {
-                for (int x = 0; x < width; x++) {
-                    if (Color.alpha(pixels[y * width + x]) < 16) continue;
-                    top = Math.min(top, y);
-                    bottom = Math.max(bottom, y);
-                }
-            }
-            Rect computed = new Rect(0, bottom < top ? 0 : top, width,
-                    bottom < top ? height : bottom + 1);
-            synchronized (GLYPH_BOUNDS_CACHE_LOCK) {
-                GLYPH_BOUNDS_CACHE.put(cacheKey, new Rect(computed));
-            }
-            return computed;
-        } finally {
-            text.setBackground(background);
-            bitmap.recycle();
+        Rect computed = ExpressCapsule.inkBounds(text);
+        synchronized (GLYPH_BOUNDS_CACHE_LOCK) {
+            GLYPH_BOUNDS_CACHE.put(cacheKey, new Rect(computed));
         }
+        return computed;
     }
 
     static void centerWideRowGlyphs(Context context, RemoteViews views,

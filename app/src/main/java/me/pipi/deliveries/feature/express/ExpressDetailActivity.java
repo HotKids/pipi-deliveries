@@ -1923,7 +1923,7 @@ public final class ExpressDetailActivity extends AppCompatActivity {
         statusView.setText(CjkSpacing.format(status));
         statusView.setTextColor(ExpressStatusColors.accent(semantic, status,
                 ExpressStatusColors.isNight(statusView.getContext())));
-        ExpressSenderBadge.apply(findViewById(R.id.detail_sender),
+        ExpressSenderBadge.apply(findViewById(R.id.detail_sender), statusView,
                 item != null && item.sender, semantic, status);
         // 跨端对齐裁决 #35：承运商为空时统一写「快递」；热线仍按原来的承运商名查。
         waybillView.setText(CjkSpacing.format(getString(R.string.express_company_waybill,

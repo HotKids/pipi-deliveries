@@ -149,6 +149,20 @@ test("a list union page cut off when the flow loses its lease ends its projectio
   assert.equal(ended[0]!.details.errorCategory, "cancelled");
 });
 
+test("an expired page budget alone stays a timeout while the refresh still owns its lease", async () => {
+  seed();
+  holdMount = true;
+  const refresh = refreshAllShipments();
+  await until(() => mountWaiting);
+  clock += 21_000;
+  releaseMount();
+  await refresh;
+  const ended = cancelledEnds("order.projection.failed", "webview");
+  assert.equal(ended.length, 1);
+  assert.equal(ended[0]!.details.errorCategory, "timeout");
+  assert.equal(loadedUrls.length, 0);
+});
+
 test("an account list request cut off by the parent refresh ends its stage as cancelled", async () => {
   seed();
   const controller = new AbortController();

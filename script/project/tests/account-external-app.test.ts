@@ -29,6 +29,26 @@ const taobaoOper = "tbopen://m.taobao.com/tbopen/index.html?action=ali.open.nav&
 assert.equal(parseAccountExternalAppRoute(response([app(taobaoOper)]), record), taobaoOper,
   "a source-issued Taobao fallback must remain available when Cainiao has no handler");
 
+const logisticPage = `pages/logistic/logistic?mailNo=${waybill}&cpCode=${cpCode}`;
+function taobaoPage(page: string, source = "from=xiaomi", extra = ""): string {
+  const miniapp = "https://m.duanqu.com?_ariver_appid=11509317"
+    + `&page=${encodeURIComponent(page)}&query=${encodeURIComponent(source)}${extra}`;
+  return "tbopen://m.taobao.com/tbopen/index.html?action=ali.open.nav&module=h5&h5Url="
+    + encodeURIComponent(miniapp);
+}
+const pageLinks = [taobaoPage(logisticPage), taobaoPage(logisticPage, "from=xiaomifuyiping202409")];
+assert.deepEqual(parseAccountExternalAppRoutes(response(pageLinks.map(app)), record),
+  pageLinks.map(url => ({ kind: "taobao", url })));
+for (const invalid of [
+  taobaoPage(logisticPage.replace(waybill, "OTHER"), `from=xiaomi&mailNo=${waybill}`),
+  taobaoPage(logisticPage.replace("logistic/logistic", "home/home")),
+  taobaoPage(logisticPage.replace(cpCode, "OTHER")), taobaoPage(logisticPage + "&MailNo=OTHER"),
+  taobaoPage(logisticPage + "&secretKey=OTHER"), taobaoPage(logisticPage, "from=oppo"),
+  taobaoPage(logisticPage, "from=xiaomi&mailNo=OTHER"), taobaoPage(logisticPage, "from=xiaomi&from=xiaomi"),
+  taobaoPage(logisticPage, "from=xiaomi", "&cpCode=OTHER"),
+  taobaoPage(logisticPage, "from=xiaomi", "&page=" + encodeURIComponent(logisticPage)),
+]) assert.deepEqual(parseAccountExternalAppRoutes(response([app(invalid)]), record), []);
+
 assert.equal(parseAccountExternalAppRoute(response([app(link)]), record), link);
 assert.equal(parseAccountExternalAppRoute(response([
   { type: "h5", link: "https://page.cainiao.com/detail" },
@@ -90,6 +110,23 @@ assert.equal(accountExternalAppName({ ...shipment, accountRecord: { ...shipment.
 
 const initial = JSON.stringify(shipment);
 const original = AccountApi.prototype.sync;
+const sourceParcel = { ...response(pageLinks.map(app)).data, stateNum: 104, phone: "13800138000" };
+const sourceList = { code: 0, data: { expressList: [sourceParcel] } };
+const cainiaoShipment = parcelToShipment(parseAccountSyncResponse("interface5", sourceList)[0], ["13800138000"]);
+assert.ok(cainiaoShipment);
+try {
+  let listReads = 0;
+  AccountApi.prototype.sync = async () => {
+    listReads++;
+    return sourceList;
+  };
+  const targets = pageLinks.map(url => ({ kind: "taobao", url }));
+  assert.deepEqual(await fetchAccountExternalAppRoutes(cainiaoShipment, new AbortController().signal), targets);
+  assert.deepEqual(await fetchAccountExternalAppRoutes(cainiaoShipment, new AbortController().signal), targets);
+  assert.equal(listReads, 1, "the second detail action uses the validated source URLs from the cache");
+} finally {
+  AccountApi.prototype.sync = original;
+}
 let requests = 0;
 let abortDuringRequest: AbortController | null = null;
 try {

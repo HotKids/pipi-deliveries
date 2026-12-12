@@ -3,12 +3,15 @@ package me.pipi.deliveries.feature.express;
 import static org.junit.Assert.assertEquals;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.TimeUnit;
 import me.pipi.deliveries.background.ExpressScheduler;
+import me.pipi.deliveries.data.ExpressRepository;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -17,6 +20,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowToast;
 import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
@@ -36,6 +40,62 @@ public final class ColdHomeLoadTest {
         assertEquals("a later return still reloads persisted state", 2, reads.tasks.size());
         controller.stop().destroy();
         awaitPublications();
+    }
+
+    @Test @Config(shadows = FailedRows.class)
+    public void aFailedReadReplacesTheAccountPhaseResult() throws Exception {
+        checkPullResult(true);
+    }
+
+    @Test public void aNewerReadPresentsTheAccountResultOnceAndDoesNotWaitForDetails() throws Exception {
+        checkPullResult(false);
+    }
+
+    private void checkPullResult(boolean fail) throws Exception {
+        Application app = org.robolectric.RuntimeEnvironment.getApplication();
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(
+                app.getPackageName() + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION");
+        ActivityController<ExpressListActivity> controller = Robolectric.buildActivity(ExpressListActivity.class);
+        QueuedReads reads = new QueuedReads();
+        ExpressListActivity activity = controller.get();
+        ReflectionHelpers.setField(activity, "databaseWorker", reads);
+        controller.create().start();
+        try {
+            ShadowToast.reset();
+            ReflectionHelpers.setField(activity, "pullRefreshPending", true);
+            ReflectionHelpers.setField(activity, "pullRefreshWorkId", "pull-test");
+            BroadcastReceiver receiver = ReflectionHelpers.getField(activity, "changes");
+            Intent phase = new Intent(ExpressRepository.ACTION_SYNC_ACCOUNT_PHASE)
+                    .putExtra(ExpressRepository.EXTRA_SYNC_WORK_ID, "pull-test")
+                    .putExtra(ExpressRepository.EXTRA_SYNC_ATTEMPTED, 1)
+                    .putExtra(ExpressRepository.EXTRA_SYNC_SUCCEEDED, 1)
+                    .putExtra(ExpressRepository.EXTRA_SYNC_ACCOUNT_LIST_UPDATED, true);
+            receiver.onReceive(activity, phase);
+            assertEquals(0, ShadowToast.shownToastCount());
+            int phaseRead = reads.tasks.size() - 1;
+            receiver.onReceive(activity, new Intent(ExpressRepository.ACTION_CHANGED));
+            reads.tasks.get(phaseRead).run();
+            assertEquals("a superseded read cannot settle a pull", 0, ShadowToast.shownToastCount());
+            reads.tasks.get(phaseRead + 1).run();
+            assertEquals(fail ? ExpressToastCopy.STATE_LOAD_FAILED : ExpressToastCopy.LIST_UPDATED,
+                    ShadowToast.getTextOfLatestToast());
+            Intent complete = new Intent(phase).setAction(ExpressRepository.ACTION_SYNC_FINISHED);
+            receiver.onReceive(activity, complete);
+            if (fail) reads.tasks.get(phaseRead + 2).run();
+            else assertEquals("unchanged reads are skipped", phaseRead + 2, reads.tasks.size());
+            assertEquals(1, ShadowToast.shownToastCount());
+            assertEquals(false, ReflectionHelpers.<Boolean>getField(activity, "pullRefreshPending").booleanValue());
+        } finally {
+            controller.stop().destroy();
+            awaitPublications();
+        }
+    }
+
+    @Implements(value = ExpressRepository.class, isInAndroidSdk = false)
+    public static class FailedRows {
+        @Implementation public ExpressRepository.HomeRows homeRows(String bindingSource) {
+            throw new IllegalStateException("Synthetic read failure");
+        }
     }
 
     static void awaitPublications() throws Exception {

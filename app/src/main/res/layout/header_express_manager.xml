@@ -57,6 +57,7 @@
         android:layout_marginTop="20dp"
         android:minHeight="64dp"
         android:gravity="center"
+        android:visibility="gone"
         android:text="@string/no_bound_phone"
         android:textAppearance="@style/TextAppearance.Material3.BodyLarge"
         android:textColor="?attr/colorOnSurfaceVariant" />

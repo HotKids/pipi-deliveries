@@ -1020,9 +1020,13 @@ export function platformRefreshMessage(result: PlatformRefreshResult): string {
   const only = meta?.only ?? result.only;
   if (only) return singlePlatformRefreshMessage(only, result, meta);
   if (result.issues.length) {
+    const needsVerification = (issue: PlatformRefreshResult["issues"][number]) =>
+      issue.reason === "expired" && issue.platform === "fengchao";
     const affected = (reason: PlatformRefreshResult["issues"][number]["reason"]) => result.issues
-      .filter(issue => issue.reason === reason).map(issue => PLATFORM_NAMES[issue.platform]).join("、");
+      .filter(issue => issue.reason === reason && !needsVerification(issue))
+      .map(issue => PLATFORM_NAMES[issue.platform]).join("、");
     const expired = affected("expired");
+    const reverifyFengchao = result.issues.some(needsVerification);
     const partial = affected("partial");
     const failed = affected("failed");
     const prefix = result.added ? platformSyncAddedToast(result.added)
@@ -1030,6 +1034,7 @@ export function platformRefreshMessage(result: PlatformRefreshResult): string {
     return [
       prefix,
       expired && platformSyncReloginRequiredToast(expired),
+      reverifyFengchao && EXPRESS_TOAST_COPY.fengchaoReverifyRequired,
       partial && platformSyncIncompleteToast(partial),
       failed && platformSyncUnsuccessfulToast(failed),
     ].filter(Boolean).join(" · ");

@@ -14,6 +14,8 @@ import { widgetIdentityText } from "../services/carrier-presentation";
 import { EmptyDeliveryStateGroup } from "../components/EmptyDeliveryVehicle";
 import { mediumWidgetLayout, mediumWidgetPlacement } from "./layout";
 import { WidgetLineArt } from "./WidgetLineArt";
+import { ExpressCapsule } from "../components/ExpressCapsule";
+import { measureInk } from "../services/express-capsule";
 import { WidgetSenderTag } from "./WidgetSenderTag";
 import {
   carrierWidgetAccent,
@@ -22,6 +24,8 @@ import {
   mediumWidgetBackground,
   widgetStatusStyle,
 } from "./palette";
+
+const IDENTITY_FONT = 15;
 
 function Row(props: {
   row: WidgetRow;
@@ -33,6 +37,7 @@ function Row(props: {
   frameAlignment: "center" | "bottom";
   detailLineLimit: number | null;
 }) {
+  const reference = measureInk(widgetIdentityText(props.row), IDENTITY_FONT);
   const statusStyle = widgetStatusStyle(props.row.semantic, props.brandAccent, props.row.statusLabel);
   const note = String(props.row.note || "").trim();
   return (
@@ -55,34 +60,15 @@ function Row(props: {
         />
         <VStack alignment="leading" spacing={1} frame={{ maxWidth: "infinity" }}>
           <HStack spacing={0} frame={{ maxWidth: "infinity" }}>
-            {/* Owner 2026-12-08 (「差不多样式就是 4*2 小组件前后对调」「颜色也跟随」「备注放在 寄 后面」
-                「全都改」): an outgoing parcel's 寄 tag follows the status capsule 4 points after it, in the
-                capsule's own fill, text colour and corners at the 2026-11-27 size (「那就按照 11-27 定的」),
-                never compressed. The note leaves the capsule and follows the tag (or the capsule) as
-                status-coloured text at the identity's size; it gives way first, then the identity and the
-                capsule keep sharing the row width as on every other row. */}
+            {/* The note yields first. Both capsules follow the complete identity. */}
             <HStack spacing={6}>
-              <Text font={15} fontWeight="semibold" monospacedDigit lineLimit={1}>
+              <Text font={IDENTITY_FONT} fontWeight="semibold" monospacedDigit lineLimit={1}>
                 {widgetIdentityText(props.row)}
               </Text>
               <HStack spacing={4}>
-                <Text
-                  font={11}
-                  fontWeight="medium"
-                  foregroundStyle={statusStyle.foreground}
-                  padding={{ horizontal: 5, vertical: 2 }}
-                  background={statusStyle.background}
-                  clipShape={{
-                    type: "rect",
-                    cornerRadius: 3,
-                    style: "continuous",
-                  }}
-                  lineLimit={1}
-                >
-                  {props.row.statusLabel}
-                </Text>
+                <ExpressCapsule reference={reference} colors={statusStyle} status={props.row.statusLabel} horizontal={5} />
                 {props.row.sender === true ? (
-                  <WidgetSenderTag font={10} verticalPadding={1.5} colors={statusStyle} />
+                  <WidgetSenderTag reference={reference} colors={statusStyle} />
                 ) : null}
               </HStack>
             </HStack>

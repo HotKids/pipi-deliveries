@@ -104,7 +104,7 @@
                             android:includeFontPadding="false"
                             android:maxLines="1"
                             android:paddingHorizontal="@dimen/express_widget_sender_tag_padding_horizontal"
-                            android:paddingVertical="@dimen/express_widget_sender_tag_padding_vertical"
+                            android:gravity="center"
                             android:text="@string/express_sender"
                             android:textSize="11sp"
                             android:visibility="gone" />

@@ -56,7 +56,8 @@ public final class ExpressCompatibilityContractTest {
         assertTrue(styles.contains("<item name=\"android:layout_marginStart\">12dp</item>"));
         assertTrue(styles.contains("<item name=\"android:textSize\">16sp</item>"));
         assertTrue(styles.contains("<item name=\"android:textSize\">13sp</item>"));
-        assertTrue(styles.contains("<item name=\"android:layout_height\">18dp</item>"));
+        assertTrue(provider.contains("ExpressCapsule.widgetHeight(context, views, WIDE_COMPANY_IDS[index]"));
+        assertTrue(provider.contains("ExpressCapsule.bind(context, views, WIDE_STATUS_IDS[index]"));
         assertTrue(styles.contains("<item name=\"android:textSize\">11dp</item>"));
         assertTrue(provider.contains("bindWideRow("));
         assertTrue(provider.contains("setBackgroundResource"));

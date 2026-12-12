@@ -1176,7 +1176,7 @@ export function DetailPage(props: {
                 {formatCjkSpacing(statusText)}
               </Text>
               {shipment.identity.sender === true ? (
-                <SenderBadge semantic={presentationStatus.semantic} label={presentationStatus.text} />
+                <SenderBadge semantic={presentationStatus.semantic} label={presentationStatus.text} displayed={statusText} />
               ) : null}
             </HStack>
             {phoneTail ? (

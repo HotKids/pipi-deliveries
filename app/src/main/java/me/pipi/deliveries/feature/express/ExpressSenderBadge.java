@@ -14,7 +14,7 @@ import me.pipi.deliveries.model.StatusSemantic;
 final class ExpressSenderBadge {
     private ExpressSenderBadge() {}
 
-    static void apply(TextView view, boolean sender, StatusSemantic semantic, String label) {
+    static void apply(TextView view, TextView reference, boolean sender, StatusSemantic semantic, String label) {
         if (view == null) return;
         view.setVisibility(sender ? View.VISIBLE : View.GONE);
         if (!sender) return;
@@ -25,12 +25,11 @@ final class ExpressSenderBadge {
         boolean dark = ExpressStatusColors.isNight(view.getContext());
         view.setTextColor(ExpressStatusColors.accent(semantic, label, dark));
         view.setIncludeFontPadding(false);
-        view.setSingleLine(true);
-        view.setPadding(Math.round(6 * density), Math.round(2 * density),
-                Math.round(6 * density), Math.round(2 * density));
+        view.setMaxLines(1);
+        ExpressCapsule.align(reference, view, Math.round(6 * density));
         GradientDrawable background = new GradientDrawable();
         background.setColor(ExpressStatusColors.badgeFill(semantic, label, dark));
-        background.setCornerRadius(6 * density);
+        background.setCornerRadius(ExpressCapsule.RADIUS_DP * density);
         view.setBackground(background);
     }
 }

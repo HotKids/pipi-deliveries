@@ -61,6 +61,13 @@ function attribution(fields: Map<string, string> | null, waybill: string, cp: st
     get(fields, "cpCode") === cp;
 }
 
+function matchesLogisticPage(page: string, waybill: string, cp: string): boolean {
+  const separator = page.indexOf("?");
+  if (separator < 0 || page.slice(0, separator) !== "pages/logistic/logistic") return false;
+  const detail = query(page.slice(separator + 1));
+  return get(detail, "mailNo") === waybill && matchesTuple(detail, waybill, cp);
+}
+
 // Match Pipi's v5 CainiaoAppLinks boundary: every nested capability belongs to this packet.
 function matchesSecret(value: string, secret: string): boolean {
   for (let depth = 0; depth < 5; depth++) {
@@ -97,17 +104,21 @@ function cainiaoTarget(link: string, waybill: string, cp: string, secret: string
     if (inner.hostname !== "m.duanqu.com" || inner.pathname !== "/" ||
       get(direct, "_ariver_appid") !== "11509317") return null;
     const nested = query(get(direct, "query"));
+    if (direct?.has("page")) {
+      // A matching outer ticket cannot override the destination selected by the miniapp.
+      const from = get(nested, "from");
+      return (from === "xiaomi" || from === "xiaomifuyiping202409") &&
+        (!direct.has("from") || get(direct, "from") === from) &&
+        matchesTuple(direct, waybill, cp) && matchesTuple(nested, waybill, cp) &&
+        matchesLogisticPage(get(direct, "page"), waybill, cp) ? "taobao" : null;
+    }
     return attribution(direct, waybill, cp) && attribution(nested, waybill, cp) ? "taobao" : null;
   }
   if (outer.protocol === "alipays:" && outer.hostname === "platformapi" && outer.pathname === "/startapp") {
     if (get(fields, "appId") !== "2021001141626787") return null;
     const nested = query(get(fields, "query"));
     if (fields.has("page")) {
-      const page = get(fields, "page");
-      const separator = page.indexOf("?");
-      if (separator < 0 || page.slice(0, separator) !== "pages/logistic/logistic") return null;
-      const detail = query(page.slice(separator + 1));
-      return get(detail, "mailNo") === waybill && matchesTuple(detail, waybill, cp) &&
+      return matchesLogisticPage(get(fields, "page"), waybill, cp) &&
         get(nested, "from") === "xiaomifuyiping202409" && matchesTuple(nested, waybill, cp)
         ? "alipay" : null;
     }

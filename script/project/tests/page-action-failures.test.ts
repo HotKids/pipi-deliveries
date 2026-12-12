@@ -129,6 +129,52 @@ test("Live Activity settings map host errors to a controlled message and stop af
     "an unmounted page receives no notice, status or busy update");
 });
 
+test("a handoff window retry keeps the invalid draft and cancellation does not save", async () => {
+  const { PICKUP_TOAST_COPY } = await import("../services/express-toast-copy");
+  const prompts: Array<{ defaultValue: string; message: string }> = [];
+  const saved: unknown[] = [];
+  const notices: string[] = [];
+  const edit = action("../pages/PickupPage.tsx", "async function editWindow()", "async function complete()", {
+    editing: { current: false },
+    isTabVisible: () => true, onSaveWindow: (value: unknown) => saved.push(value),
+    Dialog: { prompt: async (value: typeof prompts[number]) => {
+      prompts.push(value);
+      return prompts.length === 1 ? "11-16 26:00" : null;
+    } },
+    card: { location: "11-16 12:30-14:30 上门" }, parseHandoffWindow: () => undefined,
+    showNotice: (value: string) => notices.push(value),
+    ShipmentLifecycleChangedError, PICKUP_TOAST_COPY, SAVE_FAILED_TOAST: "failed",
+  });
+  await edit();
+  assert.deepEqual(prompts.map(p => p.defaultValue), ["11-16 12:30-14:30", "11-16 26:00"]);
+  assert.ok(prompts[1].message.includes(PICKUP_TOAST_COPY.handoffWindowInvalid));
+  assert.deepEqual(saved, []);
+  assert.deepEqual(notices, []);
+});
+
+test("a past appointment keeps its draft with a specific reason and accepts a correction", async () => {
+  const { PICKUP_TOAST_COPY } = await import("../services/express-toast-copy");
+  const prompts: Array<{ defaultValue: string; message: string }> = [];
+  const saved: unknown[] = [];
+  const notices: string[] = [];
+  const expired = "2001-11-16 12:30-14:30";
+  const edit = action("../pages/PickupPage.tsx", "async function editWindow()", "async function complete()", {
+    editing: { current: false }, isTabVisible: () => true, onSaveWindow: (value: unknown) => saved.push(value),
+    Dialog: { prompt: async (value: typeof prompts[number]) => {
+      prompts.push(value);
+      return [expired, "", null][prompts.length - 1];
+    } },
+    card: { location: "" }, parseHandoffWindow: () => [1, 2],
+    showNotice: (value: string) => notices.push(value),
+    ShipmentLifecycleChangedError, PICKUP_TOAST_COPY, SAVE_FAILED_TOAST: "failed",
+  });
+  await edit();
+  assert.equal(prompts[1].defaultValue, expired);
+  assert.match(prompts[1].message, /上门时间已过期，请重新输入/);
+  assert.deepEqual(saved, [undefined]);
+  assert.deepEqual(notices, [PICKUP_TOAST_COPY.handoffWindowSaved]);
+});
+
 // G-LOW-04 (2026-11-20 review): editing a handoff window tells a changed card from a failed save, as Pipi's pickup
 // card does ('changed' → 卡片已更新，请重试, otherwise 保存失败，请稍后重试).
 test("a handoff window edit distinguishes a changed card from a failed save", async () => {

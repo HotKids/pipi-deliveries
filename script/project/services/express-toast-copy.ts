@@ -150,6 +150,7 @@ export function platformSyncUnsuccessfulToast(names: string): string {
  */
 export const PICKUP_TOAST_COPY = Object.freeze({
   handoffWindowInvalid: "请输入有效的上门时间",
+  handoffWindowExpired: "上门时间已过期，请重新输入",
   handoffWindowSaved: "已保存",
   /** The record changed after the prompt opened (ShipmentLifecycleChangedError). */
   pickupCardChanged: "卡片已更新，请重试",

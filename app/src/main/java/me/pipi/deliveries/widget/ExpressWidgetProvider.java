@@ -1,5 +1,6 @@
 package me.pipi.deliveries.widget;
 
+import me.pipi.deliveries.feature.express.ExpressCapsule;
 import me.pipi.deliveries.model.ExpressTimeline;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
@@ -136,9 +137,16 @@ public class ExpressWidgetProvider extends AppWidgetProvider {
                 // its rounded light capsule, tinted and inked like the 4×2 status capsule of this status.
                 views.setViewVisibility(R.id.widget_compact_sender,
                         item.sender ? View.VISIBLE : View.GONE);
-                views.setTextViewTextSize(R.id.widget_priority_status, TypedValue.COMPLEX_UNIT_SP,
-                        compactStatusTextSp(context, status, item.sender,
-                                widthDp * hostRatio, layout));
+                float statusSp = compactStatusTextSp(context, status, item.sender, widthDp * hostRatio, layout);
+                views.setTextViewTextSize(R.id.widget_priority_status, TypedValue.COMPLEX_UNIT_SP, statusSp);
+                if (item.sender) {
+                    int height = ExpressCapsule.widgetHeight(context, views, R.id.widget_priority_status, status, statusSp);
+                    ExpressCapsule.bind(context, views, R.id.widget_compact_sender, context.getString(R.string.express_sender),
+                            height, TypedValue.COMPLEX_UNIT_SP, compactSenderTextSp(layout),
+                            context.getResources().getDimensionPixelSize(R.dimen.express_widget_sender_tag_padding_horizontal));
+                } else {
+                    views.setViewPadding(R.id.widget_priority_status, 0, 0, 0, 0);
+                }
                 applyStatusTextColor(context, views, R.id.widget_priority_status, item, accent, false);
                 if (item.sender) applySenderTagColors(context, views, R.id.widget_compact_sender, item, accent);
                 views.setImageViewResource(R.id.widget_compact_courier_logo,
@@ -272,12 +280,16 @@ public class ExpressWidgetProvider extends AppWidgetProvider {
         views.setImageViewResource(WIDE_LOGO_IDS[index], item.displayIconResource());
         views.setTextViewTextSize(WIDE_COMPANY_IDS[index], TypedValue.COMPLEX_UNIT_SP,
                 typography.textSize(WidgetTypographyProfile.Token.PRIMARY_TITLE));
-        views.setTextViewText(WIDE_COMPANY_IDS[index],
-                ExpressWidgetPresentation.rowIdentity(item));
+        String identity = ExpressWidgetPresentation.rowIdentity(item);
+        String status = ExpressWidgetPresentation.statusText(item);
+        views.setTextViewText(WIDE_COMPANY_IDS[index], identity);
+        int capsuleHeight = ExpressCapsule.widgetHeight(context, views, WIDE_COMPANY_IDS[index], identity,
+                typography.textSize(WidgetTypographyProfile.Token.PRIMARY_TITLE));
+        ExpressCapsule.bind(context, views, WIDE_STATUS_IDS[index], status, capsuleHeight,
+                TypedValue.COMPLEX_UNIT_DIP, 11f, Math.round(5 * context.getResources().getDisplayMetrics().density));
         // Cleared on every bind; ExpressWidgetMeasurements.centerWideRowGlyphs caps it again.
         views.setInt(WIDE_COMPANY_IDS[index], "setMaxWidth", Integer.MAX_VALUE);
-        views.setTextViewText(WIDE_STATUS_IDS[index],
-                ExpressWidgetPresentation.statusText(item));
+        views.setTextViewText(WIDE_STATUS_IDS[index], status);
         views.setInt(WIDE_STATUS_IDS[index],
                 "setBackgroundResource", ExpressStatusColors.widgetBadgeBackground(item));
         applyStatusTextColor(context, views, WIDE_STATUS_IDS[index], item,
@@ -286,6 +298,9 @@ public class ExpressWidgetProvider extends AppWidgetProvider {
         // follows the status capsule in the capsule's own fill and text colour.
         views.setViewVisibility(WIDE_SENDER_IDS[index], item.sender ? View.VISIBLE : View.GONE);
         if (item.sender) {
+            ExpressCapsule.bind(context, views, WIDE_SENDER_IDS[index], context.getString(R.string.express_sender),
+                    capsuleHeight, TypedValue.COMPLEX_UNIT_DIP, 11f,
+                    context.getResources().getDimensionPixelSize(R.dimen.express_widget_sender_tag_padding_horizontal));
             applySenderTagColors(context, views, WIDE_SENDER_IDS[index], item,
                     ExpressWidgetPalette.accent(context, items.get(0)));
         }

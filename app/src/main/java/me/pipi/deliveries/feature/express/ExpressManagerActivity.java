@@ -111,6 +111,7 @@ public final class ExpressManagerActivity extends AppCompatActivity {
 
     private void reloadPhones() {
         int generation = ++reloadGeneration;
+        phoneEmpty.setVisibility(View.GONE);
         String bindingSource = ExpressAccountSource.bindingSource(this);
         worker.execute(() -> {
             try {
@@ -120,12 +121,20 @@ public final class ExpressManagerActivity extends AppCompatActivity {
                             || !bindingSource.equals(ExpressAccountSource.bindingSource(this))) return;
                     phones.clear();
                     phones.addAll(fresh);
+                    phoneEmpty.setOnClickListener(null);
+                    phoneEmpty.setClickable(false);
+                    phoneEmpty.setText(R.string.no_bound_phone);
                     phoneEmpty.setVisibility(phones.isEmpty() ? View.VISIBLE : View.GONE);
                     adapter.notifyDataSetChanged();
                 });
             } catch (RuntimeException failure) {
-                // 「本地快递数据读取失败，请稍后重试」只在列表加载失败时弹（审计 R8，用户 2026-09-25 默认 #13）：
-                // 绑定管理页读失败时保持原来的列表，不弹。
+                runOnUiThread(() -> {
+                    if (generation != reloadGeneration || isFinishing() || isDestroyed()
+                            || !bindingSource.equals(ExpressAccountSource.bindingSource(this))) return;
+                    phoneEmpty.setText(R.string.phone_list_read_failed);
+                    phoneEmpty.setOnClickListener(view -> reloadPhones());
+                    phoneEmpty.setVisibility(View.VISIBLE);
+                });
             }
         });
     }

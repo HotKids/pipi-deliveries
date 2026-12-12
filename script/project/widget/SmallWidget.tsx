@@ -17,7 +17,8 @@ import {
   smallWidgetLayout,
 } from "./layout";
 import { WidgetLineArt } from "./WidgetLineArt";
-import { WidgetSenderTag } from "./WidgetSenderTag";
+import { fitStatusInk, measureInk } from "../services/express-capsule";
+import { SENDER_INSET, WidgetSenderTag } from "./WidgetSenderTag";
 import {
   EMPTY_WIDGET_ACCENT,
   emptyWidgetBackground,
@@ -37,6 +38,11 @@ export function SmallWidget(props: {
   const { snapshot } = props;
   const row = snapshot.rows[0];
   const layout = smallWidgetLayout(props.displayWidth, props.displayHeight);
+  const senderReference = row?.sender === true ? fitStatusInk(
+    measureInk(row.statusLabel, layout.statusFont),
+    props.displayWidth - layout.outerPadding * 2 - layout.iconSize - layout.headerSpacing
+      - 4 - 2 * SENDER_INSET - measureInk("寄", 11).width,
+  ) : undefined;
   const emptyLayout = smallWidgetEmptyLayout(
     props.displayWidth,
     props.displayHeight,
@@ -90,11 +96,6 @@ export function SmallWidget(props: {
                     maxWidth: "infinity",
                   }}
                 >
-                  {/* The card is titled by its status, so an outgoing parcel's 寄 tag follows the status
-                      word, its text one point under the carrier line (owner 2026-11-20); the status may
-                      shrink a little more so the tag always fits. The word has no capsule, so the tag keeps
-                      its own rounded box in the word's tint (owner 2026-12-08: 「寄的圆角始终保留 即使状态词没外框」
-                      「颜色也跟随」). */}
                   <HStack alignment="center" spacing={4} frame={{ maxWidth: "infinity", alignment: "leading" }}>
                     <Text
                       font={layout.statusFont}
@@ -106,7 +107,7 @@ export function SmallWidget(props: {
                       frame={row.sender === true ? {
                         minHeight: layout.statusLineHeight,
                         maxHeight: layout.statusLineHeight,
-                        alignment: "topLeading",
+                        alignment: "leading",
                       } : {
                         minHeight: layout.statusLineHeight,
                         maxHeight: layout.statusLineHeight,
@@ -116,10 +117,9 @@ export function SmallWidget(props: {
                     >
                       {row.statusLabel}
                     </Text>
-                    {row.sender === true ? (
+                    {senderReference ? (
                       <WidgetSenderTag
-                        font={layout.companyFont - 1}
-                        verticalPadding={1}
+                        reference={senderReference}
                         colors={widgetStatusWordTagStyle(row.semantic, row.statusLabel)}
                       />
                     ) : null}

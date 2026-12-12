@@ -12,6 +12,7 @@ import { normalizeWaybill, normalizedProjectedWaybill, shipmentPresentationStatu
 import { acquireRenewingDurableRefreshLease, durableRefreshLeaseMaxRemainingMs, durableRefreshLeaseRemainingMs, type DurableRefreshLease } from "../refresh-runtime-state";
 import { requestWidgetReload } from "../widgets";
 import { deadlineAfter, deadlineExpired } from "../deadline";
+import type { FullRefreshLease } from "../refresh-coordination";
 import { ACCOUNT_ORDER_PROJECTION_BUDGET_MS, accountOrderPageConfirmedEmpty, accountOrderProjectionAttemptRemainingMs, accountOrderProjectionRouteHash, rotatingBatchIndices, activeAccountOrderProjectionAttempt, accountChildDeadline, nextEmptyShellStrikes, projectionRiskControlled, retainedEmptyShellStrikes, shouldRetryAccountOrderProjectionUnprompted, accountOrderProjectionRiskRemainingMs, unionPageOutcome } from "../account-sync-policy";
 import { accountParcelWithProjectionReference } from "../account-order-reference";
 import { enhancementPhone, withCurrentAccountEnhancement } from "../enhanced-account";
@@ -645,10 +646,10 @@ export async function projectAccountOrders(
   flowId: string,
   checkpoint: RefreshCheckpoint,
   projectionCheckpoint: ProjectionCheckpoint,
+  lease: FullRefreshLease,
   deadlineAtMs?: number,
   skipRefreshIds: ReadonlySet<string> = new Set(),
   enabled = true,
-  signal?: AbortSignal,
   // 用户定 2026-09-04：小组件/快捷指令那一轮该跳过的只有**开 WebView 抓 JD H5**，feed 文案里
   // 已经给了运单号的照常回填。原来 hostPolicy.accountOrderProjection 为假时整段都不调用，
   // 把这条零成本的回填一起跳掉了。
@@ -680,6 +681,7 @@ export async function projectAccountOrders(
   stateChanged: boolean;
   projectedOwnerIds: readonly string[];
 }> {
+  const { signal } = lease;
   assertRefreshSignal(signal);
   if (!enabled || deadlineExpired(deadlineAtMs)) {
     return {
@@ -917,12 +919,16 @@ export async function projectAccountOrders(
       );
       projectionFailed = !extracted;
     } catch (error) {
+      // A suspended host can resume the page timeout before the parent lease timer fires.
+      try { lease.assertCurrent(); } catch (cancelled) {
+        retainObservedProjectionRisk(
+          expectedId, routeHash, attemptId, "orderProjectionRetry", projectionDiagnostics);
+        pageCancelled.end();
+        throw cancelled;
+      }
       if (error instanceof UnionPageSkipped) {
         pageSkipped = error;
       } else {
-        if (signal?.aborted) retainObservedProjectionRisk(
-          expectedId, routeHash, attemptId, "orderProjectionRetry", projectionDiagnostics);
-        rethrowStageCancellation(signal, pageCancelled.end);
         projectionFailed = true;
         writeDiagnostic(
           "order.projection.failed",
@@ -1284,10 +1290,10 @@ async function runStoredOrderProjection(
           flowId,
           checkpoint,
           projectionCheckpoint,
+          lease,
           undefined,
           skipRefreshIds,
           true,
-          lease.signal,
           false,
           storedRowStructuredSemantic,
           includeCompleted,

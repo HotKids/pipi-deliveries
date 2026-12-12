@@ -50,7 +50,11 @@ public class ExpressManagerInteractionTest {
         static final List<String> phones = new CopyOnWriteArrayList<>();
         static final List<String> removed = new CopyOnWriteArrayList<>();
         static final AtomicInteger replays = new AtomicInteger();
-        @Implementation protected List<String> phones(String source) { return new ArrayList<>(phones); }
+        static volatile boolean rejectRead;
+        @Implementation protected List<String> phones(String source) {
+            if (rejectRead) throw new IllegalStateException("Synthetic local read failure");
+            return new ArrayList<>(phones);
+        }
         @Implementation protected void requestPendingNotificationReplay() { replays.incrementAndGet(); }
         @Implementation protected void unbindPhone(String phone, String source) {
             removed.add(phone);
@@ -69,6 +73,7 @@ public class ExpressManagerInteractionTest {
 
     @Before public void reset() {
         RuntimeEnvironment.setFontScale(1f);
+        Repository.rejectRead = false;
         Repository.phones.clear();
         Repository.removed.clear();
         Repository.replays.set(0);
@@ -76,6 +81,22 @@ public class ExpressManagerInteractionTest {
                 .edit().clear().commit();
         RuntimeEnvironment.getApplication().getSharedPreferences("express_account_source", Context.MODE_PRIVATE)
                 .edit().clear().commit();
+    }
+
+    @Test @Config(shadows = {Repository.class, Scheduler.class})
+    public void initialFailureOffersInlineRetryBeforeShowingAnEmptyList() throws Exception {
+        Repository.rejectRead = true;
+        try (ActivityController<ExpressManagerActivity> controller = open()) {
+            ExpressManagerActivity activity = controller.get();
+            layout(activity, 360, 640);
+            TextView empty = activity.findViewById(R.id.phone_empty);
+            await(empty::isClickable);
+            assertFalse(activity.getString(R.string.no_bound_phone).contentEquals(empty.getText()));
+            Repository.rejectRead = false;
+            assertTrue(empty.performClick());
+            await(() -> !empty.isClickable() && empty.getVisibility() == View.VISIBLE
+                    && activity.getString(R.string.no_bound_phone).contentEquals(empty.getText()));
+        }
     }
 
     @Test @Config(shadows = {Repository.class, Scheduler.class})

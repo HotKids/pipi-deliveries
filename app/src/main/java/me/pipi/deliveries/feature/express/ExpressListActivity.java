@@ -148,14 +148,15 @@ public final class ExpressListActivity extends AppCompatActivity {
     /** 下拉刷新的结果 toast 只在这次手势对应的同步结束时弹一次（AGENTS §11 统一表）。 */
     private boolean pullRefreshPending;
     private String pullRefreshWorkId;
+    private Intent pendingPullResult;
+    private boolean listReadFailureShown;
     // 15 秒只收起转圈，不下结论：一轮同步（列表 + 逐票详情 + 手动链）常常超过 15 秒，之前这里
     // 直接弹「刷新失败」，同步其实还在跑、最后还成功了（Fold7 2026-09-05 19:05 实测 25 秒）。
     // iOS / Pipi 都是等整轮跑完再按计数弹；真正的失败文案只在 60 秒都没等到结束广播时兜底。
     private final Runnable pullRefreshTimeout = () -> swipeRefresh.setRefreshing(false);
     private final Runnable pullRefreshHardTimeout = () -> {
-        swipeRefresh.setRefreshing(false);
         if (!pullRefreshPending) return;
-        pullRefreshPending = false;
+        finishPull();
         Toast.makeText(this, ExpressToastCopy.REFRESH_FAILED, Toast.LENGTH_SHORT).show();
     };
 
@@ -165,12 +166,13 @@ public final class ExpressListActivity extends AppCompatActivity {
                     && ExpressRepository.ACTION_SYNC_FINISHED.equals(intent.getAction())) {
                 if (orderProjectionCapture == null) attemptedOrderProjections.clear();
                 else resetOrderProjectionAttemptsAfterCapture = true;
-                announcePullRefreshOutcome(intent);
+                queuePullResult(intent);
                 String activeSource = ExpressAccountSource.bindingSource(ExpressListActivity.this);
                 if (renderedInvalidationVersion >= 0L
                         && activeSource.equals(renderedBindingSource)
                         && ExpressRepository.get(ExpressListActivity.this).invalidationVersion()
                                 == renderedInvalidationVersion) {
+                    listReadSucceeded();
                     startNextOrderProjectionCapture();
                     return;
                 }
@@ -178,7 +180,7 @@ public final class ExpressListActivity extends AppCompatActivity {
                     && ExpressRepository.ACTION_SYNC_ACCOUNT_PHASE.equals(intent.getAction())) {
                 // E1 (owner 2026-11-10): the pull ends once its account phase is stored; the round's
                 // per-parcel work goes on and the list follows it through ACTION_CHANGED.
-                announcePullRefreshOutcome(intent, true);
+                queuePullResult(intent);
             }
             reload();
         }
@@ -256,6 +258,8 @@ public final class ExpressListActivity extends AppCompatActivity {
         // 下拉刷新圈用 SwipeRefreshLayout 的默认样式（用户定 2026-09-05）：自定义的 24dp 停靠位
         // 压在第一行文字上，surfaceContainer 底色又跟页面几乎同色，看起来像一块糊住文字的污渍。
         swipeRefresh.setOnRefreshListener(() -> {
+            pendingPullResult = null;
+            listReadFailureShown = false;
             pullRefreshPending = true;
             pullRefreshWorkId = ExpressScheduler.requestPullRefresh(this).toString();
             swipeRefresh.removeCallbacks(pullRefreshTimeout);
@@ -321,11 +325,8 @@ public final class ExpressListActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         STARTED_HOMES.updateAndGet(count -> Math.max(0, count - 1));
-        pullRefreshPending = false;
-        if (swipeRefresh != null) {
-            swipeRefresh.removeCallbacks(pullRefreshTimeout);
-            swipeRefresh.removeCallbacks(pullRefreshHardTimeout);
-        }
+        finishPull();
+        listReadFailureShown = false;
         invalidateCarrierDetection();
         reloadGeneration++;
         renderedInvalidationVersion = -1L;
@@ -379,21 +380,46 @@ public final class ExpressListActivity extends AppCompatActivity {
     }
 
     /** 同步结束：按这轮的计数弹「刷新完成 / 当前已是最新 / 部分 / 失败」，与 iOS 同一套判据。 */
+    private boolean isCurrentPullResult(Intent intent) {
+        return pullRefreshPending && pullRefreshWorkId != null
+                && pullRefreshWorkId.equals(intent.getStringExtra(ExpressRepository.EXTRA_SYNC_WORK_ID))
+                && !intent.getBooleanExtra(ExpressRepository.EXTRA_SYNC_RETRYING, false);
+    }
+
+    // An intervening change may supersede the queued read. Only the latest accepted list can answer the pull.
+    private void queuePullResult(Intent intent) {
+        if (pendingPullResult == null && isCurrentPullResult(intent)) pendingPullResult = new Intent(intent);
+    }
+
+    private void listReadSucceeded() {
+        listReadFailureShown = false;
+        Intent result = pendingPullResult;
+        if (result == null) return;
+        if (ExpressRepository.ACTION_SYNC_ACCOUNT_PHASE.equals(result.getAction())) {
+            announcePullRefreshOutcome(result, true);
+        } else {
+            announcePullRefreshOutcome(result);
+        }
+    }
+
+    private void finishPull() {
+        pendingPullResult = null;
+        pullRefreshPending = false;
+        pullRefreshWorkId = null;
+        if (swipeRefresh == null) return;
+        swipeRefresh.removeCallbacks(pullRefreshTimeout);
+        swipeRefresh.removeCallbacks(pullRefreshHardTimeout);
+        swipeRefresh.setRefreshing(false);
+    }
+
     private void announcePullRefreshOutcome(Intent intent) {
         announcePullRefreshOutcome(intent, false);
     }
 
     /** {@code continuing}: answered at the account phase (E1); the counts are the account part's. */
     private void announcePullRefreshOutcome(Intent intent, boolean continuing) {
-        if (intent.getBooleanExtra(ExpressRepository.EXTRA_SYNC_RETRYING, false)) return;
-        if (!pullRefreshPending || pullRefreshWorkId == null
-                || !pullRefreshWorkId.equals(intent.getStringExtra(
-                        ExpressRepository.EXTRA_SYNC_WORK_ID))) return;
-        pullRefreshPending = false;
-        pullRefreshWorkId = null;
-        swipeRefresh.removeCallbacks(pullRefreshTimeout);
-        swipeRefresh.removeCallbacks(pullRefreshHardTimeout);
-        swipeRefresh.setRefreshing(false);
+        if (!isCurrentPullResult(intent)) return;
+        finishPull();
         Toast.makeText(this, ExpressToastCopy.refreshSummary(
                 intent.getIntExtra(ExpressRepository.EXTRA_SYNC_ATTEMPTED, 0),
                 intent.getIntExtra(ExpressRepository.EXTRA_SYNC_SUCCEEDED, 0),
@@ -430,12 +456,18 @@ public final class ExpressListActivity extends AppCompatActivity {
                     list.setVisibility(isEmpty ? View.GONE : View.VISIBLE);
                     retentionNotice.setVisibility(isEmpty ? View.GONE : View.VISIBLE);
                     swipeRefresh.setRefreshing(false);
+                    listReadSucceeded();
                     startNextOrderProjectionCapture();
                 });
             } catch (RuntimeException failure) {
                 runOnUiThread(() -> {
-                    if (generation != reloadGeneration || isFinishing() || isDestroyed()) return;
+                    if (generation != reloadGeneration || isFinishing() || isDestroyed()
+                            || !bindingSource.equals(ExpressAccountSource.bindingSource(this))) return;
                     swipeRefresh.setRefreshing(false);
+                    if (pullRefreshPending && pendingPullResult == null) return;
+                    if (pendingPullResult != null) finishPull();
+                    if (listReadFailureShown) return;
+                    listReadFailureShown = true;
                     Toast.makeText(this, ExpressToastCopy.STATE_LOAD_FAILED, Toast.LENGTH_SHORT).show();
                 });
             }
@@ -1097,7 +1129,7 @@ public final class ExpressListActivity extends AppCompatActivity {
             holder.icon.setImageResource(item.displayIconResource());
             holder.title.setText(CjkSpacing.format(item.displayStatus()));
             holder.title.setTextColor(ExpressStatusColors.accent(holder.title.getContext(), item));
-            ExpressSenderBadge.apply(holder.sender, item.sender, item.semantic, item.displayStatus());
+            ExpressSenderBadge.apply(holder.sender, holder.title, item.sender, item.semantic, item.displayStatus());
             holder.time.setText(CjkSpacing.format(
                     me.pipi.deliveries.model.ExpressTimeCodec.formatListTime(item.latestTime)));
             holder.time.setVisibility(item.latestTime.isEmpty() ? View.GONE : View.VISIBLE);

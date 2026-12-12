@@ -32,7 +32,7 @@ import { PlatformIcon, presentPlatformLogin } from "./PlatformAccountPages";
 import { SamsungAssistantPage } from "./SamsungAssistantPage";
 import { StationIdentityMark } from "./StationIdentityPage";
 import {
-  accountStatus, clearPlatformLogin, onPlatformAccountsChanged, platformAccountSubtitle, PLATFORM_NAMES, PLATFORM_SOURCES,
+  accountStatus, clearPlatformLogin, onPlatformAccountsChanged, platformAccountSubtitle, platformRecoveryAction, PLATFORM_NAMES, PLATFORM_SOURCES,
   type AccountStatus, type ExpressPlatform, type IdentityPlatform,
 } from "../services/platform-accounts";
 import {
@@ -82,7 +82,7 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
   const [bindingDestination, setBindingDestination] = useState<"phone" | "samsung" | undefined>(undefined);
   const [bindingTarget, setBindingTarget] = useState<AccountBinding | undefined>(undefined);
   const [visible, setVisible] = useState(false);
-  const [platformAccounts, setPlatformAccounts] = useState<Partial<Record<ExpressPlatform, AccountStatus>>>({});
+  const [platformAccounts, setPlatformAccounts] = useState<Partial<Record<ExpressPlatform, AccountStatus | null>>>({});
   const [syncingPlatforms, setSyncingPlatforms] = useState<readonly ExpressPlatform[]>([]);
   const [cloudSyncAvailable, setCloudSyncAvailable] = useState(false);
   const [stationIdentity, setStationIdentity] = useState(readStationIdentitySettings);
@@ -111,6 +111,21 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
     }
   }, [visible, props.stateRevision, hasEnhancement]);
 
+  function readPlatformStatuses(sources: Iterable<ExpressPlatform>) {
+    // An absent entry is still loading. A failed read needs a retry before any login action.
+    const accounts: Partial<Record<ExpressPlatform, AccountStatus | null>> = {};
+    for (const platform of sources) {
+      try {
+        accounts[platform] = accountStatus(platform);
+      } catch {
+        accounts[platform] = null;
+        writeDiagnostic("manager.platform_status.unavailable", { sourceProvider: platform }, "warning");
+      }
+    }
+    setPlatformAccounts(previous => ({ ...previous, ...accounts }));
+    setCloudSyncAvailable(cloudRecordsAvailable());
+  }
+
   useEffect(() => {
     if (!visible) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -120,16 +135,8 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
       if (timer !== undefined) return;
       timer = setTimeout(() => {
         timer = undefined;
-        const accounts: Partial<Record<ExpressPlatform, AccountStatus>> = {};
-        for (const platform of pending) {
-          try { accounts[platform] = accountStatus(platform); } catch {
-            accounts[platform] = undefined;
-            writeDiagnostic("manager.platform_status.unavailable", { sourceProvider: platform }, "warning");
-          }
-        }
+        readPlatformStatuses(pending);
         pending.clear();
-        setPlatformAccounts(previous => ({ ...previous, ...accounts }));
-        setCloudSyncAvailable(cloudRecordsAvailable());
       }, 0);
     }
     scheduleAccounts();
@@ -294,6 +301,10 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
   }
 
   async function managePlatform(platform: ExpressPlatform) {
+    if (platformAccounts[platform] === null) {
+      readPlatformStatuses([platform]);
+      return;
+    }
     await runAction(async () => {
       const current = accountStatus(platform);
       const name = PLATFORM_NAMES[platform];
@@ -305,7 +316,7 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
         const choice = await Dialog.actionSheet({
           title: `${name}登录已失效`,
           actions: [
-            { label: "重新登录" },
+            { label: platformRecoveryAction(platform) },
             { label: "退出登录", destructive: true },
           ],
         });
@@ -459,10 +470,10 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
               key={platform}
               platform={platform}
               title={PLATFORM_NAMES[platform]}
-              subtitle={account ? platformAccountSubtitle(account) : ""}
+              subtitle={account === null ? "读取失败，点按重试" : account ? platformAccountSubtitle(account, platform) : ""}
               state={account?.state}
               syncing={syncingPlatforms.includes(platform)}
-              disabled={busy}
+              disabled={busy || account === undefined}
               onTap={() => void managePlatform(platform)}
             />
           );
@@ -513,7 +524,7 @@ function PlatformAccountRow({ platform, title, subtitle, state, syncing, disable
 }) {
   const copy = state ? {
     active: { status: "已登录", subtitle: "尚未同步" },
-    expired: { status: "已失效", subtitle: "请重新登录" },
+    expired: { status: "已失效", subtitle: platform === "samsung" ? "请重新登录" : "" },
     offline: { status: "未登录", subtitle: "" },
   }[state] : { status: "", subtitle: "" };
   return (
