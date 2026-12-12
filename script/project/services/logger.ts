@@ -49,6 +49,9 @@ export type DiagnosticDetails = WebTimelineProbe & Partial<RequestTimeoutDetails
   localOnly?: boolean;
   /** A flow's end line: whether it brought newer evidence or changed stored data. */
   changed?: boolean;
+  historyChanged?: boolean;
+  statusChanged?: boolean;
+  headlineChanged?: boolean;
   /** carrier.authority.refreshed: what happened to the meal rule pack offered in the same reply (D113). */
   mealRulesResult?: "accepted" | "rejected" | "absent";
   /**
@@ -640,7 +643,7 @@ for (const [absolute, relative] of Object.entries(RELATIVE_TIME_KEYS)) {
   DETAIL_KEYS.add(relative!.key);
 }
 for (const key of ["runtimeHost", "unfinishedEvent", "ageMs", "cancelReason", "lockScreenStyle", "pushOrigin",
-  "senderRole", "signedFrozen", "localOnly", "changed", "mealRulesResult",
+  "senderRole", "signedFrozen", "localOnly", "changed", "historyChanged", "statusChanged", "headlineChanged", "mealRulesResult",
   "preparationMs", "accountMs", "accountHttpMs", "queueMs", "retryMs", "firstUpdateMs",
   "enrichmentMs", "enrichmentAttempted", "enrichmentSucceeded", "enrichmentFailed",
   "finalizationMs", "accountContinued", "accountSucceeded", "appliedRevision",
@@ -826,7 +829,7 @@ for (const key of ["ageMs", "preparationMs", "accountMs", "accountHttpMs", "queu
   "alignmentAttempts", "nextAttemptInMs", "hiddenRecords", "removedRecords", "cloudPddRecords"] as const) {
   NUMBER_KEYS.add(key);
 }
-for (const key of ["senderRole", "signedFrozen", "localOnly", "changed", "accountContinued", "accountSucceeded",
+for (const key of ["senderRole", "signedFrozen", "localOnly", "changed", "historyChanged", "statusChanged", "headlineChanged", "accountContinued", "accountSucceeded",
   "snapshotReused", "attemptCounted", "cloudPddChanged"] as const) {
   BOOLEAN_KEYS.add(key);
 }

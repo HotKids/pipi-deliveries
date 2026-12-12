@@ -10,7 +10,7 @@ project=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 temp_root=$(python3 "$project/tools/package-files.py" --temp-root)
 mkdir -p "$temp_root"
 temp_dir=$(mktemp -d "$temp_root/pipi-deliveries-typecheck.XXXXXX")
-trap 'rm -f "$temp_dir/tsconfig.json"; rmdir "$temp_dir"' EXIT HUP INT TERM
+trap 'rm -f "$temp_dir/tsconfig.json" "$temp_dir/inputs"; rmdir "$temp_dir"' EXIT HUP INT TERM
 
 python3 - "$project" "$1" "$temp_dir/tsconfig.json" <<'PY'
 import json
@@ -32,4 +32,22 @@ config = {
 output.write_text(json.dumps(config), encoding="utf-8")
 PY
 
-"${TSC:-tsc}" --project "$temp_dir/tsconfig.json"
+if ! "${TSC:-tsc}" --project "$temp_dir/tsconfig.json" --listFiles >"$temp_dir/inputs"; then
+  grep 'error TS' "$temp_dir/inputs" >&2 || true
+  exit 1
+fi
+python3 - "$temp_dir/inputs" "$1" <<'PYTHON'
+import hashlib
+import sys
+from pathlib import Path
+
+files = Path(sys.argv[1]).read_text().splitlines()
+sdk = Path(sys.argv[2]).resolve().parent / "dts"
+declarations = [Path(line).resolve() for line in files if line.endswith((".d.ts", ".d.mts", ".d.cts"))]
+if sdk / "global.d.ts" not in declarations or sdk / "scripting.d.ts" not in declarations:
+    raise SystemExit("Scripting SDK declarations were not loaded")
+digest = hashlib.sha256()
+for name, sha in sorted((path.name, hashlib.sha256(path.read_bytes()).digest()) for path in declarations):
+    digest.update(name.encode() + bytes(1) + sha)
+print(f"ios-typecheck passed ({len(declarations)} declarations, SHA-256 {digest.hexdigest()})")
+PYTHON

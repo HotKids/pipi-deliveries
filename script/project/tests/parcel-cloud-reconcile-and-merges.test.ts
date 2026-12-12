@@ -1829,3 +1829,62 @@ test("parcel reactivation preserves the kind and cannot transfer a locker platfo
   assert.equal(rescan.record?.platform, "pinduoduo");
   assert.equal(rescan.record?.completedAtMs, undefined);
 });
+
+test("pending paid fallback requires the winning durable reservation after Moto", async () => {
+  const { fullRefreshCheckpoints } = await import("../services/sync/route-publications.ts");
+  const { createSyncRuntimeState } = await import("../services/sync/shared.ts");
+  const { refreshShipmentEnrichment } = await import("../services/sync/enrichment-scheduler.ts");
+  for (const event of ["unchanged", "delete", "reserve", "enrich", "replace", "deadline"]) {
+    resetEnv(clock + 120_000);
+    const row = makeManualShipment("ZTO7700000000671");
+    const pending = { ...row, timeline: { ...row.timeline, provider: "pending" as const, tracks: [],
+      latestTimeText: "", latestDetail: "", statusEventAtMs: null, semantic: "UNKNOWN" as const, structuredStatus: false } };
+    const initial = saveState({ ...emptyState(), shipments: [pending] }, clock);
+    const runtime = createSyncRuntimeState();
+    const controller = new AbortController();
+    const { checkpoint } = fullRefreshCheckpoints(runtime, "interface5", event, {
+      generation: 1, signal: controller.signal, isCurrent: () => true, assertCurrent() {},
+    }, initial, { previousById: new Map([[pending.identity.id, pending]]), batchId: event, orderMerges: new Map() });
+    const calls: string[] = [];
+    await refreshShipmentEnrichment(runtime, initial, "interface5", event, checkpoint, clock + 15_000,
+      new Set(), false, false, controller.signal, {
+        queryManualForSource: async (opts) => {
+          calls.push(opts.pickerOnly ? "online" : opts.motoOnly ? "moto" : "paid");
+          if (opts.motoOnly) {
+            const current = loadState(clock);
+            if (event === "delete") removeShipmentWithCleanup(row.identity.id, clock);
+            if (event === "reserve") saveState({ ...current, shipments: [{ ...pending, pendingKdniaoAttemptAtMs: clock - 1 }] }, clock);
+            if (event === "enrich") saveState({ ...current, shipments: [row] }, clock);
+            if (event === "replace") saveState({ ...current, shipments: [{ ...pending, waybillReuseAtMs: clock - 1 }] }, clock);
+            if (event === "deadline") clock += 20_000;
+          }
+          return { shipment: null, pending: null, routeUrl: "", result: "empty" };
+        },
+      }, false, new Set(), undefined, true);
+    assert.deepEqual(calls, event === "unchanged" ? ["online", "moto", "paid"] : ["online", "moto"], event);
+    const saved = loadState(clock).shipments[0];
+    if (event === "delete") assert.equal(saved, undefined);
+    else assert.equal(saved.pendingKdniaoAttemptAtMs, event === "reserve" ? clock - 1 :
+      event === "unchanged" ? clock : undefined, event);
+  }
+});
+
+test("an unrelated platform cannot hide a same-code Cainiao pickup at the same location", () => {
+  for (const platform of [undefined, "fengchao", "cainiao"] as const) {
+    resetEnv(clock + 1_000);
+    const waybill = "ZT8800000000876";
+    const row = waitingPickup(waybill, { pickup: {
+      platform, waybill, waybillGeneration: 0, capturedAtMs: clock - 1_000,
+      code: "5-2-1088", locationName: "Example Station",
+    } });
+    saveState({ ...emptyState(), shipments: [row] }, clock, { pickupCodeRecords: [{
+      kind: "pickup", id: randomUUID(), platform: "cainiao", code: "521088",
+      locationName: "Example Station", capturedAtMs: clock - 1,
+    }] });
+    const before = pickupCards();
+    const same = platform === "cainiao";
+    assert.equal(before.length, same ? 1 : 2);
+    completeCurrentParcelCard(before.find(c => c.target && "shipmentId" in c.target)!, ++clock);
+    assert.equal(pickupCards().length, same ? 0 : 1);
+  }
+});

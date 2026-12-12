@@ -3319,7 +3319,10 @@ public final class ExpressRepository {
             List<? extends ManualQuerySuccess> successes, String phone, String bindingSource,
             boolean ownerOnly, ManualTimelinePollClaim pollClaim,
             ExpressQueryCancellation cancellation) {
-        if (owner != null && ownerClaim == null) return null;
+        if (owner != null && ownerClaim == null) {
+            if (pollClaim != null) ExpressLog.write("manual.query.commit", "outcome", "stale");
+            return null;
+        }
         return commitManualQueryBatch(owner, ownerClaim, null, successes,
                 phone, bindingSource, ownerOnly, !ownerOnly, pollClaim, cancellation);
     }
@@ -3374,7 +3377,10 @@ public final class ExpressRepository {
             db.beginTransaction();
             try {
                 if (cancellation != null && cancellation.isCancelled()) return null;
-                if (pollClaim != null && !manualTimelinePollClaimMatches(db, pollClaim)) return null;
+                if (pollClaim != null && !manualTimelinePollClaimMatches(db, pollClaim)) {
+                    ExpressLog.write("manual.query.commit", "outcome", "stale");
+                    return null;
+                }
                 if (expectedPending != null
                         && !pendingManualClaimMatches(db, expectedPending)) {
                     return findRawByWaybill(db, writes.get(0).result.waybill,
@@ -3384,11 +3390,10 @@ public final class ExpressRepository {
                         ? findRawByWaybill(
                                 db, writes.get(0).result.waybill, selectedBindingSource)
                         : findManualOwner(db, expectedOwner.rowId);
-                if (expectedOwner != null && !sameOwnerIdentity(raw, expectedOwner)) {
-                    return raw;
-                }
-                if (expectedOwnerClaim != null
-                        && !manualQueryOwnerClaimMatches(db, raw, expectedOwnerClaim)) {
+                if ((expectedOwner != null && !sameOwnerIdentity(raw, expectedOwner))
+                        || (expectedOwnerClaim != null
+                                && !manualQueryOwnerClaimMatches(db, raw, expectedOwnerClaim))) {
+                    if (pollClaim != null) ExpressLog.write("manual.query.commit", "outcome", "stale");
                     return raw;
                 }
                 // A request that started without an owner may only create that first owner. If an
@@ -3538,11 +3543,27 @@ public final class ExpressRepository {
                 refreshCainiaoBaselineIfAligned(db, findManualOwner(db, ownerRowId));
                 current = find(ownerRowId);
                 current = stageNotification(db, previous, current, null, storedBefore, persistedBefore);
-                if (pollClaim != null && !manualTimelinePollClaimMatches(db, pollClaim)) return null;
+                if (pollClaim != null && !manualTimelinePollClaimMatches(db, pollClaim)) {
+                    ExpressLog.write("manual.query.commit", "outcome", "stale");
+                    return null;
+                }
                 if (cancellation == null) db.setTransactionSuccessful();
                 else if (!cancellation.commitIfActive(db::setTransactionSuccessful)) return null;
             } finally {
                 db.endTransaction();
+            }
+        }
+        if (pollClaim != null) {
+            if (previous == null || current == null) {
+                ExpressLog.write("manual.query.commit", "outcome", "stale");
+            } else {
+                boolean history = !previous.manualTimelineProvider.equals(current.manualTimelineProvider)
+                        || !previous.tracksJson.equals(current.tracksJson);
+                boolean status = !samePresentedStatus(previous, current);
+                boolean headline = !samePresentedHeadline(previous, current);
+                ExpressLog.write("manual.query.commit", "outcome",
+                        history || status || headline ? "applied" : "unchanged",
+                        "historyChanged", history, "statusChanged", status, "headlineChanged", headline);
             }
         }
         publishChange();
@@ -9887,11 +9908,17 @@ public final class ExpressRepository {
     }
 
     private static boolean samePresentation(ExpressItem left, ExpressItem right) {
-        return left != null && right != null && left.semantic == right.semantic
-                && left.statusEventTime == right.statusEventTime
-                && left.statusDescription.equals(right.statusDescription)
-                && left.latestDetail.equals(right.latestDetail)
-                && left.latestTime.equals(right.latestTime);
+        return left != null && right != null && samePresentedStatus(left, right)
+                && samePresentedHeadline(left, right);
+    }
+
+    private static boolean samePresentedStatus(ExpressItem left, ExpressItem right) {
+        return left.semantic == right.semantic && left.statusEventTime == right.statusEventTime
+                && left.statusDescription.equals(right.statusDescription);
+    }
+
+    private static boolean samePresentedHeadline(ExpressItem left, ExpressItem right) {
+        return left.latestDetail.equals(right.latestDetail) && left.latestTime.equals(right.latestTime);
     }
 
     private TimelineProjection projectFrozenTimelineAuthorities(

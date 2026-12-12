@@ -72,6 +72,19 @@ export function backgroundSfAlignmentTimes(input: Shipment, now: number): Status
   return alignmentAttemptDue(record, times, now, MANUAL_REFRESH_MIN_INTERVAL_MS) ? times : null;
 }
 
+function manualRowDue(
+  row: Shipment, now: number,
+  skipped?: (row: Shipment, reason: "not_due" | "lease_held") => void,
+): boolean {
+  if (unprojectedAccountOrder(row) || row.timeline.provider === "demo" ||
+      !shouldRefreshShipmentRow(row, now) ||
+      shipmentPresentationStatus(refreshGateView(row, now)).semantic === "CANCELLED") return false;
+  const effective = withRuntimeManualRefreshAttempt(row, now);
+  if (shouldScheduleManualRefresh(effective, now)) return true;
+  skipped?.(row, Number(effective.manualRefreshLease?.expiresAtMs || 0) > now ? "lease_held" : "not_due");
+  return false;
+}
+
 export function manualRefreshTasks(
   state: AppState, source: BindingSource, now: number,
   skipRefreshIds: ReadonlySet<string>, forceManualRefresh: boolean,
@@ -101,21 +114,7 @@ export function manualRefreshTasks(
     if (backgroundStatusAlignment && Boolean(backgroundSfAlignmentTimes(current, now))) {
       return true;
     }
-    if (
-      unprojectedAccountOrder(current) ||
-      current.timeline.provider === "demo" ||
-      !shouldRefreshShipmentRow(current, now) ||
-      shipmentPresentationStatus(refreshGateView(current, now)).semantic === "CANCELLED"
-    ) {
-      return false;
-    }
-    const effective = withRuntimeManualRefreshAttempt(current, now);
-    if (shouldScheduleManualRefresh(effective, now)) return true;
-    if (onManualAdmissionSkipped) {
-      const leaseHeld = Number(effective.manualRefreshLease?.expiresAtMs || 0) > now;
-      onManualAdmissionSkipped(current, leaseHeld ? "lease_held" : "not_due");
-    }
-    return false;
+    return manualRowDue(current, now, onManualAdmissionSkipped);
   }).map(current => {
     const effective = withRuntimeManualRefreshAttempt(current, now);
     return {
@@ -279,7 +278,7 @@ async function fallbackPendingCloudPddShipment(input: {
   signal: AbortSignal;
   runQuery: typeof queryManualForSource;
   primaryOutcome: Awaited<ReturnType<typeof queryManualForSource>>;
-  reservePendingKdniaoAttempt: (shipment: Shipment) => Promise<Shipment>;
+  reservePendingKdniaoAttempt: (shipment: Shipment) => Shipment | undefined;
 }): Promise<{
   outcome: Awaited<ReturnType<typeof queryManualForSource>>;
   reserved: Shipment;
@@ -355,7 +354,11 @@ async function fallbackPendingCloudPddShipment(input: {
   if (!refreshProviderDue(schedule.key, "kdniao", schedule.identityFingerprint)) {
     return { outcome: primaryOutcome, reserved };
   }
-  reserved = await reservePendingKdniaoAttempt(reserved);
+  assertRefreshSignal(signal);
+  const claimed = reservePendingKdniaoAttempt(reserved);
+  if (!claimed || deadlineExpired(taskDeadline)) return { outcome: primaryOutcome, reserved };
+  assertRefreshSignal(signal);
+  reserved = claimed;
   const kdniaoOutcome = await runQuery({
     ...common,
     currentShipment: reserved,
@@ -419,8 +422,8 @@ export async function refreshOnlineShipment(
   let attempted = 0, succeeded = 0, failed = 0;
   const summary = () => ({ state: currentState, attempted, succeeded, failed, promotedPendingShipmentIds: [] });
   let current = currentState.shipments.find(item => item.identity.id === task.id);
-  if (!current || !manualRefreshTasks(currentState, source, Date.now(), new Set(), forceManualRefresh)
-    .some(item => item.id === task.id) || deadlineExpired(deadlineAtMs)) return summary();
+  if (!current || current.identity.bindingSource !== source || deadlineExpired(deadlineAtMs) ||
+      !manualRowDue(current, Date.now())) return summary();
   let schedule = manualProviderSchedule({ source, waybill: displayWaybill(current),
     rawCourierCode: current.identity.rawCourierCode, phoneTail: current.identity.phoneTail,
     sourceProvider: current.identity.sourceProvider });
@@ -533,14 +536,29 @@ export async function refreshOnlineShipment(
       signal,
       runQuery: query,
       primaryOutcome: outcome,
-      reservePendingKdniaoAttempt: async (target) => {
-        const stamped: Shipment = {
-          ...target,
-          pendingKdniaoAttemptAtMs: Math.max(1, Date.now(), target.waybillReuseAtMs ?? 0),
-        };
-        await commitAsync(stamped, new Map(), "manual_refresh_kdniao_attempt");
-        return currentState.shipments.find((item) => item.identity.id === task.id) ?? stamped;
-      },
+      reservePendingKdniaoAttempt: (target) => withSharedFileTransaction(() => {
+        const now = Date.now();
+        const latest = loadState(now);
+        const row = latest.shipments.find(item => item.identity.id === task.id);
+        // A batch can commit while dropping this row. Only the winner may spend its paid attempt.
+        if (!row || !alignmentOwnerCurrent(currentState, target, latest) ||
+            row.timeline.provider !== "pending" || displayWaybill(row) !== displayWaybill(target) ||
+            row.identity.phoneTail !== target.identity.phoneTail ||
+            row.identity.rawCourierCode !== target.identity.rawCourierCode ||
+            row.identity.courierCode !== target.identity.courierCode ||
+            row.forcedCompletedAtMs || row.emptyTimelineHiddenAtMs ||
+            timedTracks(selectShipmentTimeline(row).tracks).length ||
+            (row.pendingKdniaoAttemptAtMs ?? 0) >= Math.max(1, row.waybillReuseAtMs ?? 0) ||
+            !(checkpoint.transientManualLease ? ownsRuntimeManualRefreshAttempt(task.id, attemptId, now)
+              : ownsManualRefreshLease(row, attemptId)) ||
+            !refreshProviderDue(schedule.key, "kdniao", schedule.identityFingerprint) ||
+            deadlineExpired(taskDeadline)) return;
+        assertRefreshSignal(signal);
+        const stamp = Math.max(1, now, row.waybillReuseAtMs ?? 0);
+        commit({ ...target, pendingKdniaoAttemptAtMs: stamp }, new Map(), "manual_refresh_kdniao_attempt");
+        const saved = currentState.shipments.find(item => item.identity.id === task.id);
+        return saved?.pendingKdniaoAttemptAtMs === stamp ? saved : undefined;
+      }),
     });
     outcome = fallbackResult.outcome;
     reserved = fallbackResult.reserved;
@@ -573,20 +591,29 @@ export async function refreshOnlineShipment(
     const beforePresentation = shipmentPresentationStatus(reserved);
     const merged = deferIncomingRoute(applyManualShipment(reserved, outcome.shipment, Date.now()),
       outcome.shipment, outcome.routeUrl, Date.now(), mutations);
-    const afterSelected = selectShipmentTimeline(merged);
-    const afterPresentation = shipmentPresentationStatus(merged);
-    const changed =
-      afterPresentation.semantic !== beforePresentation.semantic ||
-      afterSelected.latestTimeText !== beforeSelected.latestTimeText ||
-      afterSelected.latestDetail !== beforeSelected.latestDetail ||
-      afterSelected.tracks.length !== beforeSelected.tracks.length;
     await commitAsync({ ...releaseManualRefreshLease(merged, attemptId), manualRefreshAttemptAtMs: startedAt },
       mutations, "manual_refresh");
+    const persisted = currentState.shipments.find(row => row.identity.id === task.id);
+    const accepted = persisted?.manualRefreshAttemptAtMs === startedAt &&
+      alignmentOwnerCurrent(state, reserved, currentState);
+    const saved = accepted ? persisted : reserved;
+    const afterSelected = selectShipmentTimeline(saved);
+    const historyChanged = afterSelected.provider !== beforeSelected.provider ||
+      afterSelected.tracks.length !== beforeSelected.tracks.length ||
+      afterSelected.tracks.some((track, index) => {
+        const prior = beforeSelected.tracks[index];
+        return track.timeMs !== prior.timeMs || track.detail !== prior.detail;
+      });
+    const statusChanged = shipmentPresentationStatus(saved).semantic !== beforePresentation.semantic;
+    const headlineChanged = afterSelected.latestTimeText !== beforeSelected.latestTimeText ||
+      afterSelected.latestDetail !== beforeSelected.latestDetail;
+    const changed = historyChanged || statusChanged || headlineChanged;
     release();
     succeeded++;
-    writeDiagnostic("refresh.stage.succeeded", { flowId, source, stage: "manual_refresh",
-      ...shipmentDiagnosticDetails(merged, provider, outcome.shipment.timeline),
-      changed, result: changed ? "applied" : "unchanged",
+    writeDiagnostic(accepted ? "refresh.stage.succeeded" : "refresh.stage.skipped", { flowId, source, stage: "manual_refresh",
+      ...shipmentDiagnosticDetails(saved, provider, outcome.shipment.timeline),
+      ...(accepted ? { ...shipmentSelectionEvidence(saved), historyChanged, statusChanged, headlineChanged } : {}),
+      changed, result: !accepted ? "late_ignored" : changed ? "applied" : "unchanged",
       durationMs: Date.now() - startedAt });
   } else {
     if (outcome?.shipment && outcome.routeUrl && isShunFengSourceShipment(reserved)) {

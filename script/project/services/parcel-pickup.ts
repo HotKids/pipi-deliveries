@@ -290,6 +290,10 @@ export function pickupComparisonKey(code: string): string {
   return platformPickupCodeKey(code) || cleanString(code);
 }
 
+export function isCainiaoPickup(pickup: NonNullable<Shipment["pickup"]>): boolean {
+  return pickup.platform === "cainiao" || Boolean(pickup.cainiaoArrival);
+}
+
 export function activePickupCards(
   shipments: readonly Shipment[],
   independent: readonly PickupCodeRecord[] = [],
@@ -315,12 +319,12 @@ export function activePickupCards(
       const key = JSON.stringify([normalizeWaybill(card.target.waybill), codeKey]);
       covered.set(key, Math.max(covered.get(key) ?? 0, card.target.waybillGeneration));
     }
-    if (shipment.pickup) {
+    if (shipment.pickup && isCainiaoPickup(shipment.pickup)) {
       noteLocalCainiao(
         shipment.pickup.code,
         shipment.pickup.locationName,
         shipment.pickup.address,
-        shipment.pickup.platform === "cainiao" || Boolean(shipment.pickup.cainiaoArrival),
+        true,
       );
     }
   }

@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "kind": "flight",
+      "leadMinutes": 1500,
+      "localInterval": 30,
+      "delegatedInterval": 120,
+      "nextLocalMinutes": 60
+    },
+    {
+      "kind": "flight",
+      "leadMinutes": 121,
+      "localInterval": 30,
+      "delegatedInterval": 5,
+      "nextLocalMinutes": 1
+    },
+    {
+      "kind": "flight",
+      "leadMinutes": 120,
+      "localInterval": 5,
+      "delegatedInterval": 5,
+      "nextLocalMinutes": 5
+    },
+    {
+      "kind": "flight",
+      "leadMinutes": 60,
+      "localInterval": 5,
+      "delegatedInterval": 1,
+      "nextLocalMinutes": 5
+    },
+    {
+      "kind": "train",
+      "leadMinutes": 1500,
+      "localInterval": 30,
+      "delegatedInterval": 120,
+      "nextLocalMinutes": 60
+    },
+    {
+      "kind": "train",
+      "leadMinutes": 180,
+      "localInterval": 30,
+      "delegatedInterval": 10,
+      "nextLocalMinutes": 30
+    },
+    {
+      "kind": "train",
+      "leadMinutes": 31,
+      "localInterval": 30,
+      "delegatedInterval": 10,
+      "nextLocalMinutes": 11
+    },
+    {
+      "kind": "train",
+      "leadMinutes": 21,
+      "localInterval": 30,
+      "delegatedInterval": 1,
+      "nextLocalMinutes": 1
+    },
+    {
+      "kind": "train",
+      "leadMinutes": 20,
+      "localInterval": 3,
+      "delegatedInterval": 1,
+      "nextLocalMinutes": 3
+    }
+  ],
+  "durationMinutes": 180,
+  "parcels": [
+    {
+      "history": "v4_query",
+      "iosBackground": "v4_query",
+      "delegatedMinutes": 30
+    },
+    {
+      "history": "v6_query",
+      "iosBackground": "v6_query",
+      "delegatedMinutes": 30
+    },
+    {
+      "history": "k100_h5",
+      "iosBackground": "v6_query",
+      "delegatedMinutes": 30
+    },
+    {
+      "history": "kdniao",
+      "iosBackground": "kdniao",
+      "delegatedMinutes": 30
+    }
+  ]
+}

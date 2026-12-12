@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { manualBackgroundProvider } from "../services/sync/manual-chain-runner";
 import { memory, NOW } from "./state-storage-mock";
 import type { Shipment, TimelinePackage } from "../models";
 import { readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
@@ -24,7 +26,7 @@ const realNow = Date.now;
 Date.now = () => NOW;
 process.on("exit", () => { Date.now = realNow; });
 
-function manualRow(provider: "v4_query" | "k100_h5"): Shipment {
+function manualRow(provider: "v4_query" | "k100_h5" | "v6_query" | "kdniao"): Shipment {
   const tracks = [NOW - 3 * 3600000, NOW - 9 * 3600000].map((at, index) => ({
     timeMs: at, timeText: providerTime(at), detail: index ? "【杭州市】快件已揽收" : "【杭州市】快件运输中",
     statusCode: "", raw: {},
@@ -111,6 +113,11 @@ test("a manual row whose list shows v4_query is refreshed from v4_query in the b
   // D4: the stage writes no start line; its end line names the provider actually asked.
   assert.deepEqual(stageEvents("refresh.stage.started"), []);
   assert.equal(stageEvents("refresh.stage.succeeded")[0]?.details.requestProvider, "v4_query");
+  const end = stageEvents("refresh.stage.succeeded")[0].details;
+  assert.equal(end.result, "applied");
+  assert.equal(end.historyChanged, true);
+  assert.equal(end.headlineChanged, true);
+  assert.equal(end.statusChanged, true);
 });
 
 test("a manual row whose list shows k100_h5 still refreshes from Online", async () => {
@@ -558,4 +565,26 @@ test("explicit Home pull retains Online when timeline is from another source eve
   assert.equal(calls[0]?.pickerOnly, true, "Home pull must query Online when historyProvider is not kdniao");
   assert.equal(calls[0]?.includeKdniaoFallback, false);
   assert.ok(round.paths.length > 0 && round.paths.every((path) => path === ONLINE_PATH));
+});
+
+test("shared list histories select only the intended background source", () => {
+  const { parcels } = JSON.parse(readFileSync(new URL("./fixtures/refresh-decisions.v1.json", import.meta.url), "utf8"));
+  for (const { history, iosBackground } of parcels) {
+    const row = manualRow(history);
+    assert.equal(shipmentSelectionEvidence(row).historyProvider, history);
+    assert.equal(manualBackgroundProvider(row, true), iosBackground);
+  }
+});
+
+test("a successful source cannot report a deleted row as applied", async () => {
+  const round = await backgroundRound(manualRow("v4_query"), () => {
+    saveState({ ...loadState(NOW), shipments: [] }, NOW);
+    return signedMoto();
+  });
+  await round.run();
+  assert.deepEqual(round.paths, [MOTO_PATH]);
+  assert.equal(loadState(NOW).shipments.length, 0);
+  assert.equal(stageEvents("refresh.stage.succeeded").length, 0);
+  assert.ok(stageEvents("refresh.stage.skipped").some(entry =>
+    entry.details.result === "late_ignored" && entry.details.changed === false));
 });

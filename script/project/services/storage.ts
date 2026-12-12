@@ -32,7 +32,7 @@ import type {
   WidgetSnapshot,
 } from "../models";
 import { nextParcelHandoffDeadline, parcelHandoffDeadline } from "./parcel-handoff-expiry";
-import { activePickupCards, applyRecognizedPickup, matchesWaybillLessCainiaoDuplicate, nextPickupArtwork, normalizedPickupLocations, parcelActivityContent, parcelCardKey, pickupComparisonKey, type ParcelActivityContent } from "./parcel-pickup";
+import { activePickupCards, isCainiaoPickup, applyRecognizedPickup, matchesWaybillLessCainiaoDuplicate, nextPickupArtwork, normalizedPickupLocations, parcelActivityContent, parcelCardKey, pickupComparisonKey, type ParcelActivityContent } from "./parcel-pickup";
 import { attachCloudPickup, linkedHandoffIdentity, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
 import { isSmsPickup, matchesSmsPickup, rememberSmsLocation, trackedSmsPickup } from "./sms-pickup-identity";
 import type { PickupArtworkChoice, RawListStatusReading } from "../models";
@@ -5766,7 +5766,7 @@ export function forceCompleteShipment(
           waybill: current.pickup.waybill || canonical,
           waybillGeneration: current.waybillReuseAtMs ?? 0,
           code: current.pickup.code,
-          isCainiao: current.pickup.platform === "cainiao" || Boolean(current.pickup.cainiaoArrival),
+          isCainiao: isCainiaoPickup(current.pickup),
           locationName: current.pickup.locationName,
           address: current.pickup.address,
         })

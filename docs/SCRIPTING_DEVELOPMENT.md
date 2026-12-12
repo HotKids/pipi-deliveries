@@ -52,6 +52,8 @@ Open **拼多多同步诊断** to observe the order page and its pagination cont
 
 For an authorized mirror publication, run `python3 tools/verify_deliveries_mirror.py --prepare` from the canonical Pipi Assistant root before committing. It advances the patch component for changes to the delivered iOS runtime payload and regenerates the package. Commit the reviewed result to local main, then run the same tool with `--publish` immediately before exporting. Running it without flags checks the protocol offline.
 
+When the iOS payload changes, the publication check type-checks the verified archive against the local Scripting SDK and reports the commit, declaration count and SHA-256 digest. Set `PIPI_SCRIPTING_TSCONFIG` to the synced SDK configuration if it is outside the project data directory. Missing SDK configuration blocks iOS publication. Local Android release validation reports the skipped iOS check and continues.
+
 When the owner selects a version for that publication, pass the same three-component `--set-version VERSION` to both commands. The 2026-10-26 restoration to `0.9.2` with client build `36` applied to that publication alone.
 
 This version step does not create a GitHub Release or change the gateway track, protocol or client build. The GitHub main download serves the latest mirrored archive; automatic installation on a user's device remains controlled by the Scripting host and its configuration.

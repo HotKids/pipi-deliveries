@@ -1308,6 +1308,12 @@ public final class ExpressRepositoryDatabaseTest {
         assertNotNull(repository.claimForegroundManualTimelinePoll(owner, now + 30_000L, false));
     }
 
+    private static String latestManualCommit() {
+        return org.robolectric.shadows.ShadowLog.getLogsForTag(me.pipi.deliveries.network.ExpressLog.TAG)
+                .stream().filter(value -> value.msg.contains("manual.query.commit"))
+                .reduce((first, last) -> last).get().msg;
+    }
+
     @Test
     public void successfulForegroundCommitRetainsLeaseAndShortCadenceAcrossRecreation() {
         ExpressQueryResult initial = timedResult("SFLEASESUCCESS", "2026-09-10 09:00:00", "运输中", "v4");
@@ -1322,6 +1328,10 @@ public final class ExpressRepositoryDatabaseTest {
         assertNotNull(repository.saveClaimedManualQueryBatch(owner, claim,
                 List.of(new ManualQuerySuccess("v4", result, now, false)), owner.phone,
                 "interface5", true, poll, new ExpressQueryCancellation(10_000L)));
+        String outcome = latestManualCommit();
+        assertTrue(outcome.contains("outcome=applied"));
+        assertTrue(outcome.contains("historyChanged=true"));
+        assertFalse(outcome.contains(owner.waybill));
         assertNull(repository.claimForegroundManualTimelinePoll(owner, now + 1L, true));
         assertNull(repository.claimManualTimelinePoll(owner, now + 1L));
         repository.releaseManualTimelinePoll(poll);
@@ -1348,6 +1358,7 @@ public final class ExpressRepositoryDatabaseTest {
         assertNull(repository.saveClaimedManualQueryBatch(owner, repository.captureManualQueryOwner(owner),
                 List.of(new ManualQuerySuccess("v4", result, now, false)), owner.phone,
                 "interface5", true, stale, new ExpressQueryCancellation(10_000L)));
+        assertTrue(latestManualCommit().contains("outcome=stale"));
         assertEquals("2026-09-10 09:00:00",
                 repository.manualTimelineCandidate(owner, "v4").result.latestTime);
         repository.releaseManualTimelinePoll(stale);
