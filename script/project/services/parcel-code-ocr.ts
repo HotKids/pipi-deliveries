@@ -67,10 +67,12 @@ function adjacentPickupCode(text: string, waybill: string): string {
   return normalizeRecognizedPickupCode(text);
 }
 
-// The two doorstep templates and appointment grammar come from ParcelHandoffExtractor.
+// Keep doorstep templates and appointment grammar aligned with ParcelHandoffExtractor.
 const DATE = "(?:今天|明天|(?:\\d{4}年)?\\d{1,2}月\\d{1,2}日|\\d{4}-\\d{1,2}-\\d{1,2})";
 const WINDOW = new RegExp("(" + DATE + ")?\\s*(\\d{1,2})[:：](\\d{2})\\s*[–—~～至-]\\s*(" +
   DATE + ")?\\s*(\\d{1,2})[:：](\\d{2})");
+const RETURN_SLOT = new RegExp("(" + WINDOW.source + ")" +
+  "\\s*(?:[（(]\\s*\\d{1,2}月\\d{1,2}日\\s*[）)])?\\s*([\\u4e00-\\u9fff]{2,12}?)?\\s*上门取件(?!码)", "g");
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 
@@ -97,18 +99,19 @@ function appointmentDate(value: string | undefined, capturedAtMs: number): strin
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === day ? day : "";
 }
 
-function recognizeHandoff(lines: readonly string[], capturedAtMs: number, waybill: string, carrierCode?: string):
+function recognizeHandoff(lines: readonly string[], capturedAtMs: number, waybill: string,
+  carrierCode: string | undefined, returnWindows?: Set<string>):
   Omit<ParcelHandoffRecord, "id"> | null | undefined {
   const text = lines.join("\n");
   const pinduoduo = /换货详情|退货详情/.test(text) && text.includes("待快递员取件") && text.includes("请在快递员上门后出示");
   const cainiao = text.includes("菜鸟") && text.includes("待上门取件") && text.includes("寄件码");
   const neutral = lines.some(line => line.trim() === "寄件详情") && text.includes("待上门取件");
-  if (!pinduoduo && !cainiao && !neutral) return undefined;
-  if (pinduoduo && cainiao) return null;
+  if (!pinduoduo && !cainiao && !neutral && !returnWindows) return undefined;
+  if ((pinduoduo || returnWindows) && cainiao) return null;
   const pickup = labeledCodes(lines, "取件码"), sending = labeledCodes(lines, "寄件码");
   const codes = new Set([...pickup, ...sending]);
-  if (codes.size !== 1 || cainiao && !sending.size || pinduoduo && !pickup.size) return null;
-  const windows = new Set(lines.filter((line) => line.includes("上门取件"))
+  if (codes.size !== 1 || cainiao && !sending.size || (pinduoduo || returnWindows) && !pickup.size) return null;
+  const windows = returnWindows ?? new Set(lines.filter((line) => line.includes("上门取件"))
     .map((line) => line.match(WINDOW)?.[0]).filter(Boolean));
   if (windows.size > 1) return null;
   const record: Omit<ParcelHandoffRecord, "id"> = {
@@ -145,6 +148,17 @@ export function recognizeParcelCodes(rows: readonly ParcelRow[], capturedAtMs: n
   const onlinePickup = online?.waybill === waybill ? online.pickup : undefined;
   const lines = rows.map((row) => row.text);
   const carriers = new Set<string>();
+  let returnWindows: Set<string> | undefined;
+  if (lines.some(line => line.includes("退货详情")) && lines.some(line => line.includes("上门取件码"))) {
+    // Vision may separate the code, time, carrier and action into independent rows.
+    returnWindows = new Set();
+    for (const slot of lines.join(" ").matchAll(RETURN_SLOT)) {
+      returnWindows.add(slot[1].trim());
+      const carrier = slot[8] && resolveCarrierName(slot[8]);
+      if (carrier) carriers.add(carrier.standardCode);
+    }
+    for (const [i, line] of lines.entries()) lines[i] = line.replace(/^\s*上门取件码/, "取件码");
+  }
   const handoffWaybills = new Set([localWaybill, online?.waybill].filter((value): value is string => !!value).map(value => value.toUpperCase()));
   for (const [i, line] of lines.entries()) {
     // Shipping attribution can wrap the carrier in brackets and append a service name after 承运.
@@ -161,7 +175,7 @@ export function recognizeParcelCodes(rows: readonly ParcelRow[], capturedAtMs: n
   const recognizedCarrier = (reference: string) => carriers.size > 1 ? undefined :
     resolveParcelCodeCarrier(carriers.values().next().value, reference)?.standardCode;
   const handoffWaybill = candidateCount < 2 && handoffWaybills.size === 1 ? [...handoffWaybills][0] : "";
-  const handoff = recognizeHandoff(lines, capturedAtMs, handoffWaybill, recognizedCarrier(handoffWaybill));
+  const handoff = recognizeHandoff(lines, capturedAtMs, handoffWaybill, recognizedCarrier(handoffWaybill), returnWindows);
   if (handoff) return { independent: handoff };
   if (handoff === null) return handoffWaybill ? { lookup: { waybill: handoffWaybill, capturedAtMs } } : {};
 

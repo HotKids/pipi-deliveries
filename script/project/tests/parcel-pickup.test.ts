@@ -342,6 +342,22 @@ assert.deepEqual(handoffParsed.independent, {
   kind: "handoff", platform: "cainiao", code: "9326", capturedAtMs: capture,
   windowText: "09:00–10:00", windowStartAtMs: Date.UTC(2026, 10, 18, 1), windowEndAtMs: Date.UTC(2026, 10, 18, 2),
 });
+const doorstepReturn = "退货详情\n闪电退货\n上门取件码 4836\n请将取件码报给上门快递员\n" +
+  "今天 19:00-21:00（11月17日）顺丰速运 上门取件\n寄件人：测试用户\n顺丰速运快递员 测试";
+for (const page of [doorstepReturn, doorstepReturn.replace("码 4836", "码\n4836")
+  .replace("今天 ", "今天\n").replace("）顺丰速运 ", ")\n顺丰速运\n")]) {
+  const result = parse(page);
+  const item = result.independent;
+  assert.ok(item && item.kind === "handoff");
+  assert.equal(item.code, "4836");
+  assert.equal(item.carrierCode, "SF");
+  assert.equal(item.windowStartAtMs, Date.UTC(2026, 10, 17, 11));
+  assert.equal(item.windowEndAtMs, Date.UTC(2026, 10, 17, 13));
+  assert.equal(item.waybill, undefined);
+  assert.equal(result.lookup, undefined);
+}
+assert.equal(parse(doorstepReturn + "\n上门取件码 9721").independent, undefined);
+assert.equal(parse(doorstepReturn + "\n明天 10:00-11:00 顺丰速运上门取件").independent, undefined);
 const pdd = "退货详情\n待快递员取件\n取件码 6821\n请在快递员上门后出示";
 const handoffAndWaybill = parse(pdd + "\n09:00–10:00上门取件\n运单号：" + number);
 assert.equal(handoffAndWaybill.lookup, undefined);

@@ -233,6 +233,9 @@ function recognitionRetryAt(responseText: string): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
+// The Worker identifies a guest during the normal key check or the first denied cloud call.
+let guestGeneration: number | undefined;
+
 export async function postGateway<T extends Record<string, unknown>>(
   routeInput: string,
   payload: Record<string, unknown>,
@@ -257,6 +260,10 @@ export async function postGateway<T extends Record<string, unknown>>(
   }
   const credentialObservation = beginGatewayCredentialObservation();
   const route = validateRoute(routeInput);
+  const cloudRoute = route.startsWith("/api/cloud-records/");
+  if (cloudRoute && credentialObservation.generation === guestGeneration) {
+    throw new GatewayError(failureMessage(403), 403, "cloud_sync_disabled");
+  }
   // The activation identity is saved before any request carries it; if it cannot be saved nothing
   // is sent, so a key can never bind to an identity that is lost right after.
   let activation: string;
@@ -434,6 +441,10 @@ export async function postGateway<T extends Record<string, unknown>>(
   const root = value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
   recordGatewayCredentialOutcome(credentialObservation, response.status, responseCode, Boolean(root));
+  if (root?.guest === true && (route === "/api/express/carriers" && response.ok
+      || cloudRoute && response.status === 403 && responseCode === "cloud_metadata_not_granted")) {
+    guestGeneration = Math.max(guestGeneration ?? 0, credentialObservation.generation);
+  }
   const normalized = root?.normalizedError as { version?: unknown; code?: unknown } | undefined;
   if (normalized?.version === 1 && typeof normalized.code === "string") {
     const code = SAFE_GATEWAY_ERROR_CODES.has(normalized.code)

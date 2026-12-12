@@ -507,6 +507,34 @@ if (SCRIPT_BUILD_TRACK === "formal" && SCRIPTING_GATEWAY_PROTOCOL_VERSION === "2
   fetchHandler = async () => ok({ ok: true });
 }
 
+// The verified guest restriction follows this credential generation, including a first cloud refusal.
+{
+  device({ synced: "a".repeat(64) });
+  saveGatewayToken("SyntheticGuest01");
+  fetchHandler = async () => ok({ guest: true });
+  await postGateway("/api/express/carriers", {});
+  const isDisabled = (error: unknown) => error instanceof GatewayError && error.gatewayCode === "cloud_sync_disabled";
+  await assert.rejects(postGateway("/api/cloud-records/scripting-parcels/session", {}), isDisabled);
+  assert.equal(fetchCalls.length, 1);
+  await postGateway("/api/express/classify", {});
+  saveGatewayToken("SyntheticKey0001");
+  fetchHandler = async () => ok({ ok: true });
+  await postGateway("/api/cloud-records/scripting-meals/session", {});
+  assert.equal(fetchCalls.length, 3);
+  saveGatewayToken("SyntheticGuest02");
+  fetchHandler = async () => ({ ...refused(403, "cloud_metadata_not_granted"),
+    text: async () => JSON.stringify({ error: "cloud_metadata_not_granted", guest: true }) });
+  await assert.rejects(postGateway("/api/cloud-records/parcel-metadata", {}), GatewayError);
+  await assert.rejects(postGateway("/api/cloud-records/international-shipments", {}), isDisabled);
+  assert.equal(fetchCalls.length, 4);
+  saveGatewayToken("SyntheticKey0002");
+  fetchHandler = async () => refused(403, "cloud_metadata_not_granted");
+  await assert.rejects(postGateway("/api/cloud-records/pdd-shipments", {}), GatewayError);
+  fetchHandler = async () => ok({ ok: true });
+  await postGateway("/api/cloud-records/pdd-shipments", {});
+  assert.equal(fetchCalls.length, 6);
+}
+
 assert.equal(secretReads, 0, "legacy secrets are removed without reading them");
 assert.equal(secretWrites, 0, "no plaintext credential or activation copies are created");
 setDiagnosticsEnabled(false);
