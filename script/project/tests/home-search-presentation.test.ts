@@ -147,9 +147,11 @@ assert.doesNotMatch(
 );
 assert.match(
   homeSource,
-  /const phoneTailValidation = validationNotice\.includes\("手机尾号"\)/,
+  /const phoneTailValidation = validation\?\.field === "phone_tail"/,
   "phone-tail validation must be rendered by the phone-tail input",
 );
+assert.match(homeSource, /const feedback = manualQueryFeedback\(error\)[\s\S]*?setValidation\(feedback\)/);
+assert.doesNotMatch(homeSource, /(?:message|validationNotice)\.includes\("手机尾号"\)/);
 assert.match(
   homeSource,
   /validationNotice && !phoneTailValidation/,

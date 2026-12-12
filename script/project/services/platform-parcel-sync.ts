@@ -1000,7 +1000,7 @@ function singlePlatformRefreshMessage(
       if (meta?.wireReason === "no_order_data") return EXPRESS_TOAST_COPY.jdOrderReadFailed;
       return EXPRESS_TOAST_COPY.jdSyncFailed;
     }
-    if (issue.reason === "expired") return EXPRESS_TOAST_COPY.fengchaoLoginExpired;
+    if (issue.reason === "expired") return EXPRESS_TOAST_COPY.fengchaoReverifyRequired;
     return EXPRESS_TOAST_COPY.platformSyncFailed;
   }
   if (!result.succeeded) return EXPRESS_TOAST_COPY.platformSyncNoAccounts;
@@ -1116,7 +1116,7 @@ export async function performPickupAction(card: ParcelActivityContent, openCabin
     }
     if (outcome === "expired") {
       finish("expired", {}, "warning");
-      return "丰巢登录已失效，请重新登录";
+      return EXPRESS_TOAST_COPY.fengchaoLoginExpired;
     }
     if (outcome === "unconfirmed") {
       finish("unconfirmed", {}, "warning");

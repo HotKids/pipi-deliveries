@@ -33,7 +33,9 @@ export class WebTimelinePhoneError extends Error {
 }
 
 export function needsManualPhoneTail(error: unknown): boolean {
-  return Boolean(error && typeof error === "object" && "needsPhoneTail" in error && error.needsPhoneTail === true);
+  if (!error || typeof error !== "object") return false;
+  return ("needsPhoneTail" in error && error.needsPhoneTail === true) ||
+    ("code" in error && error.code === "phone_tail");
 }
 
 /** The official input event runs JT's own verification; no signing or request replay is used. */

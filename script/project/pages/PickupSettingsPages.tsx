@@ -23,7 +23,7 @@ export function ParcelShortcutPage() {
         header={<Text>截屏识别</Text>}
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            {`运单在后台查询，通知显示最新轨迹。需验证时，在通知中输入手机尾号。取餐码存入「${PICKUP_TAB_TITLE}」。`}
+            {`运单在后台查询，通知显示最新轨迹。需验证时，在通知中输入手机尾号。没有运单号也能识别驿站、丰巢取件码和退换货寄件码。寄件卡可记录上门时间和承运商。取件码、寄件码和取餐码存入「${PICKUP_TAB_TITLE}」。`}
           </Text>
         }
       >
@@ -31,7 +31,7 @@ export function ParcelShortcutPage() {
           <Text>添加 Pipi 快捷指令</Text>
         </Link>
         <VStack alignment="leading" spacing={8}>
-          <Text font="subheadline" lineSpacing={3}>查看物流或取餐订单时，可通过控制中心、操作按钮或轻点背面运行 Pipi。</Text>
+          <Text font="subheadline" lineSpacing={3}>查看物流、退换货或取餐订单时，可通过控制中心、操作按钮或轻点背面运行 Pipi。</Text>
           <Text font="subheadline" lineSpacing={3}>如需补扫二维码，请在提示后 3 秒内打开取餐码。</Text>
         </VStack>
       </Section>

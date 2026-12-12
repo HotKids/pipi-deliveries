@@ -155,6 +155,9 @@ assert.ok(manager.includes(
 ));
 
 assert.ok(privacy.includes('navigationTitle="隐私政策"'));
+assert.doesNotMatch(privacy, /Worker 按当前设计不持久化保存业务数据/);
+assert.match(privacy, /临时中转[\s\S]*保存在本机[\s\S]*云端还会加密保存同步的业务记录及其变更/);
+assert.match(privacy, /本地识别在设备上处理截图。使用在线识别时，截图会从本机直接发送至你配置的模型服务/);
 const privacyHeadings = ["隐私声明", "免责声明", "传播限制", "诊断日志"];
 let previousHeadingIndex = -1;
 for (const heading of privacyHeadings) {

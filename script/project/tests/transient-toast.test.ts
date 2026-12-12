@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   detailPullToast,
   errorMessage,
-  isManualQueryValidationMessage,
+  manualQueryFeedback,
   manualDetailRefreshToast,
   manualQueryFailureToast,
   noteSavedToast,
@@ -50,10 +50,33 @@ assert.equal(
   "查询失败，请稍后重试",
   "upstream text never reaches the page; only the unified copy does",
 );
-assert.equal(isManualQueryValidationMessage("请输入 4 位手机尾号"), true);
-assert.equal(isManualQueryValidationMessage("请输入手机尾号"), true);
-assert.equal(isManualQueryValidationMessage("请输入有效的快递单号"), true);
-assert.equal(isManualQueryValidationMessage("查询失败，请稍后重试"), false);
+for (const [message, field] of [
+  ["请输入 4 位手机尾号", "phone_tail"],
+  ["请输入手机尾号", "phone_tail"],
+  ["手机尾号不正确，请重新输入", "phone_tail"],
+  ["请输入有效的快递单号", "waybill"],
+  ["查询失败，请稍后重试", null],
+] as const) {
+  assert.deepEqual(manualQueryFeedback(new Error(message)), { field, message });
+}
+const revisedPrompt = "请重新输入";
+for (const [code, field] of [["phone_tail", "phone_tail"], ["invalid_waybill", "waybill"]] as const) {
+  assert.deepEqual(manualQueryFeedback(Object.assign(new Error(revisedPrompt), { code })),
+    { field, message: revisedPrompt });
+}
+assert.equal(manualQueryFeedback(Object.assign(new Error(revisedPrompt), { needsPhoneTail: true })).field, "phone_tail");
+for (const [code, fallback] of [["phone_tail", "请输入手机尾号"], ["invalid_waybill", "请输入有效的快递单号"]] as const) {
+  const raw = Object.assign(new Error("TypeError: 无效输入"), { code });
+  assert.equal(manualQueryFeedback(raw).message, errorMessage(raw, fallback));
+  assert.equal(manualQueryFeedback(raw).message, fallback);
+}
+assert.equal(manualQueryFeedback(new Error("快递单号查询服务暂不可用")).field, null);
+assert.equal(manualQueryFeedback(Object.assign(new Error("请输入手机尾号"), { code: "network" })).field, null);
+assert.equal(manualQueryFeedback(new OperationTimeoutError("请输入手机尾号")).field, null);
+assert.equal(manualQueryFailureToast(Object.assign(new Error("超时"), { code: "network" })),
+  EXPRESS_TOAST_COPY.manualQueryFailed);
+assert.equal(manualQueryFailureToast(Object.assign(new Error(revisedPrompt), { code: "timeout" })),
+  EXPRESS_TOAST_COPY.manualQueryTimeout);
 assert.equal(detailPullToast(true, true), "轨迹加载成功");
 assert.equal(detailPullToast(false, true), "当前轨迹已是最新");
 assert.equal(detailPullToast(false, false), "暂未查询到或未揽收");
@@ -146,12 +169,13 @@ for (const file of transientPages) {
 // gesture answer 刷新失败 on one path and 查询失败 on the other.
 for (const file of ["HomePage.tsx", "PhoneBindingPage.tsx", "PhoneManagerPage.tsx"]) {
   const source = await readFile(resolve(projectDir, "pages", file), "utf8");
+  const helper = file === "HomePage.tsx" ? "manualQueryFeedback" : "errorMessage";
   assert.match(
     source,
     new RegExp(
-      `import\\s*\\{[\\s\\S]*?errorMessage[\\s\\S]*?\\}\\s*from "\\.\\.\\/services\\/ui-feedback";`,
+      `import\\s*\\{[\\s\\S]*?${helper}[\\s\\S]*?\\}\\s*from "\\.\\.\\/services\\/ui-feedback";`,
     ),
-    `${file} must take its failure copy from the shared errorMessage helper`,
+    `${file} must take its failure copy from the shared ${helper} helper`,
   );
   assert.doesNotMatch(
     source,

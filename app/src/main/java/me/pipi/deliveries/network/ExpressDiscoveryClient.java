@@ -701,11 +701,7 @@ public final class ExpressDiscoveryClient {
     }
 
     static String normalizedPhone(String phone) {
-        String value = phone == null ? "" : phone.replaceAll("\\D", "");
-        if (!value.matches("^1[3-9]\\d{9}$")) {
-            throw new IllegalArgumentException("请输入正确的手机号");
-        }
-        return value;
+        return ExpressPhoneBindingPolicy.requirePhone(phone);
     }
 
     static ArrayList<String> normalizedPhones(List<String> phones) {

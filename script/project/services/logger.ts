@@ -1,3 +1,4 @@
+import type { WebTimelineProbe } from "./web-timeline";
 import type { AbortSignal } from "scripting";
 import { RefreshInvalidatedError } from "./refresh-coordination";
 import type { AppState, BindingSource } from "../models";
@@ -16,7 +17,7 @@ import {
 
 export type DiagnosticLevel = "info" | "warning" | "error";
 
-export type DiagnosticDetails = Partial<RequestTimeoutDetails & WaitTimeoutDetails> & {
+export type DiagnosticDetails = WebTimelineProbe & Partial<RequestTimeoutDetails & WaitTimeoutDetails> & {
   cooldownRemainingMs?: number;
   projectionComplete?: boolean;
   commitProtocol?: "immutable_link";
@@ -280,27 +281,6 @@ export type DiagnosticDetails = Partial<RequestTimeoutDetails & WaitTimeoutDetai
   providerFailures?: number;
   loadSettled?: boolean;
   loadCompleted?: boolean;
-  mainPresent?: boolean;
-  parsedScriptCount?: number;
-  lastParsedScript?: string;
-  vuePresent?: boolean;
-  jqueryPresent?: boolean;
-  phoneChallengeVisible?: boolean;
-  locationNuMatches?: boolean;
-  vmNumMatches?: boolean;
-  lastQueriedNumMatches?: boolean;
-  vmLoading?: boolean;
-  carrierSelected?: boolean;
-  carrierCandidateCount?: number;
-  allListsCount?: number;
-  listsCount?: number;
-  queryErrorType?: string;
-  rawExtractedCount?: number;
-  firstTimePresent?: boolean;
-  firstFtimePresent?: boolean;
-  firstContextPresent?: boolean;
-  firstRowOutcome?: string;
-  startupRecovery?: string;
   phoneVerificationAttempted?: boolean;
   timedTrackCount?: number;
   captureSeen?: boolean;

@@ -1346,6 +1346,7 @@ assert.match(tabCardSource, /background=\{containerWidth === undefined \? \(\s*<
 assert.match(tabCardSource, /artwork=\{art \? <PickupTabArtwork\b/,
   "meals, parcels and previews share the same app artwork loader");
 assert.match(activitySettingsSource, /<Text>锁屏预览<\/Text>[\s\S]*?"stop\.circle" : "play\.circle"[\s\S]*?disabled=\{busy\}/);
+assert.match(activitySettingsSource, /截屏识别[\s\S]*没有运单号也能识别驿站、丰巢取件码和退换货寄件码。寄件卡可记录上门时间和承运商。[\s\S]*短信识别/);
 assert.match(activitySettingsSource, /<Text>截屏识别<\/Text>[\s\S]*?<Link url=\{SCREEN_SHORTCUT_INSTALL_URL\}>\s*<Text>添加 Pipi 快捷指令<\/Text>/);
 assert.match(activitySettingsSource, /<Text>短信识别<\/Text>[\s\S]*?<Link url=\{SMS_SHORTCUT_INSTALL_URL\}>\s*<Text>添加 Pipi SMS 快捷指令<\/Text>/);
 assert.match(activitySettingsSource, /「运行快捷指令」[\s\S]*?Pipi SMS[\s\S]*?「内容」/);

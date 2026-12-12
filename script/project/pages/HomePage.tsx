@@ -60,9 +60,8 @@ import {
   performShipmentDeletion,
 } from "../services/shipment-actions";
 import {
-  errorMessage,
-  isManualQueryValidationMessage,
-  manualQueryFailureToast,
+  manualQueryFeedback,
+  type ManualQueryFeedback,
   refreshSummaryToast,
   transientToast,
   withWatchPullOutcome,
@@ -681,7 +680,7 @@ function HomeSearchBar(props: {
     ManualCarrierDetection | null
   >(null);
   const [querying, setQuerying] = useState(false);
-  const [validationNotice, setValidationNotice] = useState("");
+  const [validation, setValidation] = useState<ManualQueryFeedback | null>(null);
   const waybillRef = useRef(props.shortcutLookup?.waybill ?? "");
   const shortcutGenerationRef = useRef(props.shortcutGeneration);
   const phoneTailRef = useRef("");
@@ -707,7 +706,8 @@ function HomeSearchBar(props: {
     }
     return index;
   }, [props.open, Boolean(props.shortcutLookup), props.state.shipments]);
-  const phoneTailValidation = validationNotice.includes("手机尾号");
+  const phoneTailValidation = validation?.field === "phone_tail";
+  const validationNotice = validation?.message ?? "";
 
   function cancelCarrierDetection(keepWaybill?: string) {
     carrierDetectionSequenceRef.current += 1;
@@ -736,7 +736,7 @@ function HomeSearchBar(props: {
     setPhoneTail("");
     setNeedsPhoneTail(false);
     setDetectedCarrier(null);
-    setValidationNotice("");
+    setValidation(null);
   }, [props.shortcutGeneration, props.shortcutLookup]);
 
   function scheduleCarrierDetection(value: string) {
@@ -795,7 +795,7 @@ function HomeSearchBar(props: {
     const lookup = props.shortcutLookup && normalizeWaybill(props.shortcutLookup.waybill) === submittedNormalized
       ? props.shortcutLookup : undefined;
     if (submittedNormalized.length < 6) {
-      setValidationNotice("请输入有效的快递单号");
+      setValidation({ field: "waybill", message: "请输入有效的快递单号" });
       return;
     }
     // D110: the Home add flow ends with one line: already listed, a pickup code that could not be saved, a phone tail
@@ -820,7 +820,7 @@ function HomeSearchBar(props: {
         }
       }
       finish("already_listed");
-      setValidationNotice("");
+      setValidation(null);
       setNotice(EXPRESS_TOAST_COPY.alreadyInList);
       // 用户定 2026-09-05：提示「已在列表」的同时打开那一票的详情（三端同）。
       openShipment(alreadyListed);
@@ -837,9 +837,10 @@ function HomeSearchBar(props: {
       setNeedsPhoneTail(true);
       // 一个字都没填就是「请输入手机尾号」（与 Lite 的尾号对话框标题同字，用户定 2026-09-08）；
       // 填了但不满四位才提示位数。
-      setValidationNotice(
-        submittedPhoneTail ? "请输入 4 位手机尾号" : "请输入手机尾号",
-      );
+      setValidation({
+        field: "phone_tail",
+        message: submittedPhoneTail ? "请输入 4 位手机尾号" : "请输入手机尾号",
+      });
       finish("awaiting_phone_tail");
       return;
     }
@@ -851,7 +852,7 @@ function HomeSearchBar(props: {
     setDetectedCarrier(null);
     // 统一 toast（AGENTS §11）：提交即短弹一次「正在查询」，不再常驻到查完。
     setNotice(EXPRESS_TOAST_COPY.manualQuerying);
-    setValidationNotice("");
+    setValidation(null);
     try {
       let submittedCarrier: ManualCarrierDetection | null = null;
       try {
@@ -871,9 +872,10 @@ function HomeSearchBar(props: {
         submittedPhoneTail.length !== 4
       ) {
         setNeedsPhoneTail(true);
-        setValidationNotice(
-          submittedPhoneTail ? "请输入 4 位手机尾号" : "请输入手机尾号",
-        );
+        setValidation({
+          field: "phone_tail",
+          message: submittedPhoneTail ? "请输入 4 位手机尾号" : "请输入手机尾号",
+        });
         finish("awaiting_phone_tail");
         return;
       }
@@ -894,20 +896,16 @@ function HomeSearchBar(props: {
       );
       if (resolvedLookup) clearQueryInputs();
     } catch (error) {
-      const message = errorMessage(error, "");
-      // The end function writes once: a commit that already ended keeps its result.
-      finish(message.includes("手机尾号") ? "awaiting_phone_tail"
-        : isManualQueryValidationMessage(message) ? "invalid_input" : "failed",
-        diagnosticErrorDetails(error), isManualQueryValidationMessage(message) ? "info" : "warning");
+      const feedback = manualQueryFeedback(error);
+      finish(feedback.field === "phone_tail" ? "awaiting_phone_tail" : feedback.field ? "invalid_input" : "failed",
+        diagnosticErrorDetails(error), feedback.field ? "info" : "warning");
       if (shortcutGeneration !== shortcutGenerationRef.current) return;
-      // 校验类文案内联显示；其余一律走统一的失败 / 超时 toast，上游文案不外露。
-      const value = message;
-      if (isManualQueryValidationMessage(value)) {
-        setValidationNotice(value);
+      if (feedback.field) {
+        setValidation(feedback);
+        if (feedback.field === "phone_tail") setNeedsPhoneTail(true);
       } else {
-        setNotice(manualQueryFailureToast(error));
+        setNotice(feedback.message);
       }
-      if (value.includes("手机尾号")) setNeedsPhoneTail(true);
       scheduleCarrierDetection(submittedWaybill);
     } finally {
       queryingRef.current = false;
@@ -943,7 +941,7 @@ function HomeSearchBar(props: {
             phoneTailRef.current = "";
             setPhoneTail("");
             setNeedsPhoneTail(false);
-            setValidationNotice("");
+            setValidation(null);
             scheduleCarrierDetection(value);
           }}
           prompt="请输入运单号"
@@ -1006,7 +1004,7 @@ function HomeSearchBar(props: {
                 const next = value.replace(/\D/g, "").slice(0, 4);
                 phoneTailRef.current = next;
                 setPhoneTail(next);
-                setValidationNotice("");
+                setValidation(null);
               }}
               prompt={phoneTailValidation
                 ? validationNotice

@@ -26,6 +26,7 @@ import {
   OperationTimeoutError,
   pauseWhileActive,
   remainingTimeoutMs,
+  waitForRefresh,
 } from "./deadline";
 import { httpsRequest } from "./cainiao-h5";
 
@@ -477,39 +478,6 @@ function requestKey(value: CapturedRequest): string {
 
 function assertProjectionActive(signal?: AbortSignal): void {
   if (signal?.aborted) throw new OperationTimeoutError();
-}
-
-function timeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new OperationTimeoutError());
-      return;
-    }
-    let settled = false;
-    const finish = (settle: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-      settle();
-    };
-    const abort = () => finish(() => reject(new OperationTimeoutError()));
-    const timer = setTimeout(
-      () => finish(() =>
-        reject(new OperationTimeoutError("提取运单号超时，请稍后重试"))
-      ),
-      timeoutMs,
-    );
-    signal?.addEventListener("abort", abort);
-    promise.then(
-      (value) => finish(() => resolve(value)),
-      (error) => finish(() => reject(error)),
-    );
-  });
 }
 
 function extractionJavaScript(
@@ -1246,10 +1214,11 @@ export async function projectAccountOrder(
     assertProjectionActive(signal);
     // The viewport must exist before the first paint: the union page mounts its floors by
     // intersection, so a page attached after loadURL would not re-run that mount.
-    viewportHosted = await timeout(
+    viewportHosted = await waitForRefresh(
       acquireProjectionViewport(controller),
-      projectionDeadlineAtMs - Date.now(),
+      projectionDeadlineAtMs,
       signal,
+      "提取运单号超时，请稍后重试",
     );
     assertProjectionActive(signal);
     // The wait for the viewport can outlast the caller's reasons to load (a refresh flow suspended
@@ -1311,12 +1280,13 @@ export async function projectAccountOrder(
       let raw: unknown;
       try {
         evaluationAttempts++;
-        raw = await timeout(
+        raw = await waitForRefresh(
           controller.evaluateJavaScript<unknown>(
             extractionJavaScript(parcel.ownerId, request),
           ),
-          remaining,
+          projectionDeadlineAtMs,
           signal,
+          "提取运单号超时，请稍后重试",
         );
       } catch (error) {
         assertProjectionActive(signal);
@@ -1459,7 +1429,7 @@ export async function projectAccountOrder(
     }
     assertProjectionActive(signal);
     if (bestProjection) {
-            return {
+      return {
         ...parcel,
         waybill: bestProjection.waybill,
         courierCode: bestProjection.courierCode,

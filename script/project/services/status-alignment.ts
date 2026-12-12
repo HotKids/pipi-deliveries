@@ -1,3 +1,5 @@
+import { watchForegroundRevision, type ForegroundController, type RevisionWatch } from "./foreground-revision";
+export type { ScenePhase } from "./foreground-revision";
 import type { AppState, BindingSource, Shipment } from "../models";
 import { beginDiagnosticFlow, createDiagnosticFlowId, diagnosticErrorDetails, writeDiagnostic, type DiagnosticDetails } from "./logger";
 import { projectionViewportHostAvailable } from "./projection-viewport";
@@ -28,7 +30,6 @@ import {
   refreshShipmentById,
   statusAlignmentHasSource,
   subscribeFullRefreshOutcome,
-  type FullRefreshOutcome,
 } from "./sync";
 
 /**
@@ -322,28 +323,15 @@ export async function runStatusAlignmentPass(
         ? { ...shipment, timeline: selectShipmentTimeline(shipment) } : shipment) } };
 }
 
-export type ScenePhase = "active" | "inactive" | "background";
-
-/** How often, while on screen, the persisted revision is read (the foreground order projection's interval). */
-const STATUS_ALIGNMENT_WATCH_INTERVAL_MS = 3_000;
-
-export type StatusAlignmentControllerDependencies = Readonly<{
+export type StatusAlignmentControllerDependencies = RevisionWatch & Readonly<{
   runPass: (options: Readonly<{
     isActive: () => boolean;
     excludeIds: ReadonlySet<string>;
   }>) => Promise<StatusAlignmentPassResult>;
-  subscribeRefreshOutcome: (listener: (outcome: FullRefreshOutcome) => void) => () => void;
-  peekRevision: () => number;
   applyState: (state: AppState) => void;
-  setTimer: (callback: () => void, delayMs: number) => unknown;
-  clearTimer: (handle: unknown) => void;
-  watchIntervalMs?: number;
 }>;
 
-export type StatusAlignmentController = Readonly<{
-  scenePhaseChanged: (phase: ScenePhase) => void;
-  stop: () => void;
-}>;
+export type StatusAlignmentController = ForegroundController;
 
 /**
  * The app root's check: after this runtime's sync round ends, on return to the foreground, and when the persisted
@@ -354,36 +342,8 @@ export type StatusAlignmentController = Readonly<{
 export function createStatusAlignment(
   dependencies: StatusAlignmentControllerDependencies,
 ): StatusAlignmentController {
-  const watchIntervalMs = dependencies.watchIntervalMs ?? STATUS_ALIGNMENT_WATCH_INTERVAL_MS;
-  let active = true;
-  let stopped = false;
-  let scheduled = false;
-  let running = false;
-  let rerun = false;
   let retryWhenSettled = false;
-  let watchTimer: unknown = null;
-  const onScreen = () => active && !stopped;
-  const peek = () => {
-    try { return dependencies.peekRevision(); } catch { return 0; }
-  };
-  let seenRevision = peek();
-
-  function request(): void {
-    if (!onScreen() || scheduled) return;
-    if (running) {
-      rerun = true;
-      return;
-    }
-    scheduled = true;
-    // Never inside the caller's stack: a refresh publishing its outcome finishes first.
-    dependencies.setTimer(() => {
-      scheduled = false;
-      running = true;
-      void runChain();
-    }, 0);
-  }
-
-  async function runChain(): Promise<void> {
+  return watchForegroundRevision(dependencies, async (onScreen) => {
     const forced = new Set<string>();
     try {
       while (onScreen()) {
@@ -399,63 +359,10 @@ export function createStatusAlignment(
     } catch {
       // Storage recovery must re-read the durable allowance even when no business revision changes.
       retryWhenSettled = true;
-    } finally {
-      running = false;
-      seenRevision = peek();
-      if (rerun) {
-        rerun = false;
-        request();
-      }
     }
-  }
-
-  function watch(): void {
-    watchTimer = null;
-    if (!onScreen()) return;
-    if (!running && !scheduled) {
-      const revision = peek();
-      if (revision > seenRevision || retryWhenSettled) {
-        seenRevision = Math.max(seenRevision, revision);
-        request();
-      } else if (revision > 0 && revision < seenRevision) {
-        seenRevision = revision;
-      }
-    }
-    watchTimer = dependencies.setTimer(watch, watchIntervalMs);
-  }
-
-  function startWatching(): void {
-    if (watchTimer == null && onScreen()) {
-      watchTimer = dependencies.setTimer(watch, watchIntervalMs);
-    }
-  }
-
-  function stopWatching(): void {
-    if (watchTimer == null) return;
-    dependencies.clearTimer(watchTimer);
-    watchTimer = null;
-  }
-
-  const unsubscribe = dependencies.subscribeRefreshOutcome(() => request());
-  startWatching();
-
-  return {
-    scenePhaseChanged(phase) {
-      if (stopped) return;
-      active = phase === "active";
-      if (!active) {
-        stopWatching();
-        return;
-      }
-      startWatching();
-      request();
-    },
-    stop() {
-      stopped = true;
-      stopWatching();
-      unsubscribe();
-    },
-  };
+  }, {
+    retryPending: () => retryWhenSettled,
+  });
 }
 
 /** The app root's wiring; widget and App Intent entry points never import this module. */

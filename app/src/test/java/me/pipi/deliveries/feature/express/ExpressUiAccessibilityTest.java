@@ -50,6 +50,42 @@ import org.robolectric.util.ReflectionHelpers;
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public final class ExpressUiAccessibilityTest {
     @Test
+    public void resendBelongsToTheNormalizedPhoneAcrossRotationAndEditing() {
+        ActivityController<ExpressLoginActivity> controller = login();
+        ExpressLoginActivity activity = controller.get();
+        invoke(activity, "startResendCountdown", new Class<?>[] {long.class}, 30_000L);
+        controller.recreate();
+        activity = controller.get();
+        TextView phone = activity.findViewById(R.id.phone_input);
+        TextView code = activity.findViewById(R.id.code_input);
+        TextView send = activity.findViewById(R.id.send_code_button);
+        phone.setText("138 0000 0000");
+        assertFalse(send.isEnabled());
+        assertEquals("123456", code.getText().toString());
+        phone.setText("13800000001");
+        assertEquals("", code.getText().toString());
+        assertTrue(send.isEnabled());
+        assertEquals(activity.getString(R.string.send_code), send.getText().toString());
+        controller.pause().stop().destroy();
+    }
+
+    @Test
+    public void locallyInvalidPhoneCannotStartSending() {
+        ActivityController<ExpressLoginActivity> controller = login();
+        ExpressLoginActivity activity = controller.get();
+        TextView phone = activity.findViewById(R.id.phone_input);
+        TextView send = activity.findViewById(R.id.send_code_button);
+        phone.setText("12");
+        assertFalse(send.isEnabled());
+        send.performClick();
+        assertTrue(phone.isEnabled());
+        assertEquals(activity.getString(R.string.send_code), send.getText().toString());
+        phone.setText("13800000000");
+        assertTrue(send.isEnabled());
+        controller.pause().stop().destroy();
+    }
+
+    @Test
     public void sendingCodeKeepsItsOwnProgressAndDisablesBothActions() {
         ActivityController<ExpressLoginActivity> controller = login();
         ExpressLoginActivity activity = controller.get();
@@ -71,7 +107,7 @@ public final class ExpressUiAccessibilityTest {
         String countdown = ((TextView) activity.findViewById(R.id.send_code_button))
                 .getText().toString();
         activity.findViewById(R.id.btn_bind_phone).performClick();
-        assertEquals("绑定中…", ((TextView) activity.findViewById(R.id.btn_bind_phone))
+        assertEquals("正在绑定…", ((TextView) activity.findViewById(R.id.btn_bind_phone))
                 .getText().toString());
         assertEquals(countdown, ((TextView) activity.findViewById(R.id.send_code_button))
                 .getText().toString());

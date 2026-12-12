@@ -90,6 +90,7 @@ function harness(results: StoredOrderProjectionResult[] = []) {
     settle,
     tick,
     watchPending,
+    pendingCount: () => timers.size,
     publish: (outcome: FullRefreshOutcome) => listener?.(outcome),
     subscribed: () => listener != null,
     setRevision: (value: number) => { revision = value; },
@@ -201,6 +202,16 @@ const stateAt = (revision: number) => ({ ...emptyState(), revision }) as AppStat
   await h.tick();
   assert.equal(h.passes.length, 2, "the next foreign commit is noticed again");
   h.controller.stop();
+}
+
+{
+  const h = harness();
+  h.controller.scenePhaseChanged("active");
+  assert.equal(h.pendingCount(), 2);
+  h.controller.stop();
+  assert.equal(h.pendingCount(), 0, "stop cancels both the watch and the queued pass");
+  await h.settle();
+  assert.deepEqual(h.passes, []);
 }
 
 // Triggers that arrive while a chain runs collapse into one more pass afterwards.

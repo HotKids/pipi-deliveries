@@ -66,7 +66,12 @@ export function assertWithinDeadline(
 }
 
 /** Waiting consumers can leave without cancelling work still owned by another consumer. */
-export function waitForRefresh<T>(work: Promise<T>, deadlineAtMs: number, signal?: AbortSignal): Promise<T> {
+export function waitForRefresh<T>(
+  work: Promise<T>,
+  deadlineAtMs: number,
+  signal?: AbortSignal,
+  timeoutMessage?: string,
+): Promise<T> {
   const startedAtMs = Date.now();
   const waitBudgetMs = Math.max(0, deadlineAtMs - startedAtMs);
   return new Promise((resolve, reject) => {
@@ -80,7 +85,7 @@ export function waitForRefresh<T>(work: Promise<T>, deadlineAtMs: number, signal
     };
     const expire = (waitTimeoutOrigin: WaitTimeoutDetails["waitTimeoutOrigin"]) => {
       const now = Date.now();
-      finish(() => reject(new OperationTimeoutError(undefined, undefined, {
+      finish(() => reject(new OperationTimeoutError(waitTimeoutOrigin === "deadline" ? timeoutMessage : undefined, undefined, {
         waitTimeoutOrigin,
         waitBudgetMs,
         waitElapsedMs: Math.max(0, now - startedAtMs),

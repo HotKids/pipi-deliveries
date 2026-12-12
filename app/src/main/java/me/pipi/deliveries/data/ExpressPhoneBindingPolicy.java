@@ -5,6 +5,20 @@ public final class ExpressPhoneBindingPolicy {
 
     private ExpressPhoneBindingPolicy() {}
 
+    public static String digits(String phone) {
+        return phone == null ? "" : phone.replaceAll("\\D", "");
+    }
+
+    public static boolean isValid(String digits) {
+        return digits.matches("^1[3-9]\\d{9}$");
+    }
+
+    public static String requirePhone(String phone) {
+        String number = digits(phone);
+        if (!isValid(number)) throw new IllegalArgumentException("请输入有效的手机号");
+        return number;
+    }
+
     public static boolean hasCapacity(int currentCount) {
         return currentCount < MAX_BOUND_PHONE_COUNT;
     }

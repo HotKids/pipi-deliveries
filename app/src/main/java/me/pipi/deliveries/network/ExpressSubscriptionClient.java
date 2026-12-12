@@ -1,5 +1,6 @@
 package me.pipi.deliveries.network;
 
+import me.pipi.deliveries.data.ExpressPhoneBindingPolicy;
 import me.pipi.deliveries.data.TimelineSlot;
 import android.content.Context;
 import android.util.Log;
@@ -338,11 +339,7 @@ public final class ExpressSubscriptionClient {
     }
 
     private static String normalizedPhone(String phone) {
-        String value = phone == null ? "" : phone.replaceAll("\\D", "");
-        if (!value.matches("^1[3-9]\\d{9}$")) {
-            throw new IllegalArgumentException("请输入有效的手机号");
-        }
-        return value;
+        return ExpressPhoneBindingPolicy.requirePhone(phone);
     }
 
     private static JSONArray findExpressArray(Object node) {

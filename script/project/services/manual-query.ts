@@ -7,6 +7,7 @@
  * - **跨端对等文件**：Pipi `ExpressPoller.java`、Lite `ExpressManualChain.java`、Bot `pipi-bot/bot/express.py`。
  */
 import type { AbortSignal } from "scripting";
+import { needsManualPhoneTail } from "./jt-h5";
 import { TIMELINE_SLOT } from "./timeline-slot";
 import type {
   AccountBinding,
@@ -88,10 +89,6 @@ class ManualQueryError extends Error {
     super(message);
     this.name = "ManualQueryError";
   }
-}
-
-function phoneTailFailure(error: unknown): error is ManualQueryError {
-  return error instanceof ManualQueryError && error.needsPhoneTail;
 }
 
 function decodedJsonObject(value: unknown): JsonObject {
@@ -472,7 +469,7 @@ async function queryCarrierCandidate(
         dependencies,
       );
     } catch (error) {
-      if (!phoneTailFailure(error)) throw error;
+      if (!needsManualPhoneTail(error)) throw error;
       lastError = error;
     }
   }
@@ -520,17 +517,17 @@ export async function queryKuaidi100Shipment(input: {
   dependencies?: ManualSourceDependencies;
 }): Promise<Shipment> {
   const waybill = normalizeWaybill(input.waybill);
-  if (waybill.length < 6) throw new Error("请输入有效的快递单号");
+  if (waybill.length < 6) throw new ManualQueryError("请输入有效的快递单号", false, "invalid_waybill");
   const explicitTail = String(input.phoneTail || "").trim();
   const boundTails: string[] = [];
   for (const candidate of input.phoneTails || []) {
     const tail = String(candidate || "").trim();
     if (!tail) continue;
-    if (!/^\d{4}$/.test(tail)) throw new Error("请输入 4 位手机尾号");
+    if (!/^\d{4}$/.test(tail)) throw new ManualQueryError("请输入 4 位手机尾号", true, "phone_tail");
     if (!boundTails.includes(tail)) boundTails.push(tail);
   }
   if (explicitTail && !/^\d{4}$/.test(explicitTail)) {
-    throw new Error("请输入 4 位手机尾号");
+    throw new ManualQueryError("请输入 4 位手机尾号", true, "phone_tail");
   }
   // Carrier recognition is display-only. Only a raw carrier supplied by the
   // shipment/source may become an upstream timeline query parameter.
@@ -994,17 +991,17 @@ export async function queryManualForSource(input: {
   requireScriptSource(input.source);
   const waybill = normalizeWaybill(input.waybill);
   // D109: a query refused before its source chain still ends with its own line (no waybill or tail is written).
-  const rejectInput = (message: string) => {
+  const rejectInput = (code: "invalid_waybill" | "phone_tail", message: string) => {
     writeDiagnostic("manual.query.completed", {
       flowId: input.diagnosticFlowId, source: input.source, stage: input.diagnosticStage || "manual_query",
       result: "invalid_input", failureCode: "invalid_input",
     });
-    return new Error(message);
+    return new ManualQueryError(message, code === "phone_tail", code);
   };
-  if (waybill.length < 6) throw rejectInput("请输入有效的快递单号");
+  if (waybill.length < 6) throw rejectInput("invalid_waybill", "请输入有效的快递单号");
   const phoneTail = String(input.phoneTail || "").trim();
   if (phoneTail && !/^\d{4}$/.test(phoneTail)) {
-    throw rejectInput("请输入 4 位手机尾号");
+    throw rejectInput("phone_tail", "请输入 4 位手机尾号");
   }
 
   const phoneTails = input.bindings.map((binding) => binding.phone.slice(-4));
@@ -1240,10 +1237,7 @@ export async function queryManualForSource(input: {
   const selectedStatusOnly = !selectedTrackCount && selected?.timeline.structuredStatus === true &&
     selected.timeline.semantic !== "UNKNOWN";
   const phoneError = !selected
-    ? Object.values(errors).find(
-        (error) =>
-          error instanceof Error && error.message.includes("手机尾号"),
-      )
+    ? Object.values(errors).find(needsManualPhoneTail)
     : null;
   writeDiagnostic("manual.query.completed", {
     flowId: diagnosticFlowId,

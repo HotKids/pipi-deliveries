@@ -2,6 +2,8 @@ package me.pipi.deliveries.feature.express;
 
 import android.os.Bundle;
 import android.os.CountDownTimer;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.TextView;
@@ -52,6 +54,30 @@ public final class ExpressLoginActivity extends AppCompatActivity {
         bind = findViewById(R.id.btn_bind_phone);
         sendCode.setOnClickListener(view -> sendVerificationCode());
         bind.setOnClickListener(view -> bind());
+    }
+
+    @Override protected void onPostCreate(Bundle state) {
+        super.onPostCreate(state);
+        // Android restores the form before onPostCreate. Installing the watcher earlier would
+        // treat rotation as a new recipient and discard a valid verification attempt.
+        phone.addTextChangedListener(new TextWatcher() {
+            private String previous = number();
+
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable text) {
+                String current = number();
+                if (previous.equals(current)) return;
+                previous = current;
+                if (resendTimer != null) resendTimer.cancel();
+                resendTimer = null;
+                resendAvailableAt = 0;
+                code.setText("");
+                error.setVisibility(View.INVISIBLE);
+                setBusy(busy);
+            }
+        });
+        setBusy(false);
         if (state != null) {
             resendAvailableAt = state.getLong(STATE_RESEND_AT, 0L);
             long remaining = resendAvailableAt - System.currentTimeMillis();
@@ -73,8 +99,13 @@ public final class ExpressLoginActivity extends AppCompatActivity {
         super.onDestroy();
     }
 
+    private String number() {
+        return ExpressPhoneBindingPolicy.digits(phone.getText().toString());
+    }
+
     private void sendVerificationCode() {
-        String number = phone.getText().toString();
+        String number = number();
+        if (busy || resendTimer != null || !ExpressPhoneBindingPolicy.isValid(number)) return;
         binding = false;
         setBusy(true);
         activeTask = worker.submit(() -> {
@@ -100,9 +131,9 @@ public final class ExpressLoginActivity extends AppCompatActivity {
     }
 
     private void bind() {
-        String number = phone.getText().toString().replaceAll("\\D", "");
+        String number = number();
         String verification = code.getText().toString().trim();
-        if (!number.matches("^1[3-9]\\d{9}$")) {
+        if (!ExpressPhoneBindingPolicy.isValid(number)) {
             showError(getString(R.string.invalid_phone));
             return;
         }
@@ -153,7 +184,7 @@ public final class ExpressLoginActivity extends AppCompatActivity {
         boolean coolingDown = resendTimer != null;
         phone.setEnabled(!busy);
         code.setEnabled(!busy);
-        sendCode.setEnabled(!busy && !coolingDown);
+        sendCode.setEnabled(!busy && !coolingDown && ExpressPhoneBindingPolicy.isValid(number()));
         bind.setEnabled(!busy);
         bind.setText(busy && binding ? R.string.binding_phone : R.string.card_sub_btn_bind_txt);
         if (busy && !binding) {
@@ -166,11 +197,11 @@ public final class ExpressLoginActivity extends AppCompatActivity {
     }
 
     private void startResendCountdown() {
-        resendAvailableAt = System.currentTimeMillis() + 60_000L;
         startResendCountdown(60_000L);
     }
 
     private void startResendCountdown(long durationMillis) {
+        resendAvailableAt = System.currentTimeMillis() + durationMillis;
         if (resendTimer != null) resendTimer.cancel();
         resendTimer = new CountDownTimer(durationMillis, 1_000L) {
             @Override public void onTick(long millisUntilFinished) {
@@ -183,7 +214,7 @@ public final class ExpressLoginActivity extends AppCompatActivity {
                 resendTimer = null;
                 resendAvailableAt = 0L;
                 sendCode.setText(R.string.send_code);
-                sendCode.setEnabled(!busy);
+                sendCode.setEnabled(!busy && ExpressPhoneBindingPolicy.isValid(number()));
             }
         };
         resendTimer.start();

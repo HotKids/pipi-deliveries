@@ -5,6 +5,7 @@ import {
   OperationTimeoutError,
   pauseWhileActive,
   remainingTimeoutMs,
+  waitForRefresh,
 } from "./deadline";
 import {
   packageSemantic,
@@ -682,39 +683,6 @@ function assertCainiaoH5Active(signal?: AbortSignal): void {
   if (signal?.aborted) throw new OperationTimeoutError();
 }
 
-function timeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new OperationTimeoutError());
-      return;
-    }
-    let settled = false;
-    const finish = (settle: () => void) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-      settle();
-    };
-    const abort = () => finish(() => reject(new OperationTimeoutError()));
-    const timer = setTimeout(
-      () => finish(() =>
-        reject(new OperationTimeoutError("读取菜鸟物流超时，请稍后重试"))
-      ),
-      Math.max(1, timeoutMs),
-    );
-    signal?.addEventListener("abort", abort);
-    promise.then(
-      (value) => finish(() => resolve(value)),
-      (error) => finish(() => reject(error)),
-    );
-  });
-}
-
 function normalizedTimeText(value: unknown): string {
   const clean = text(value, 64)
     .replace(/[./]/g, "-")
@@ -898,17 +866,18 @@ export async function scrapeCainiaoH5Timeline(
       typeof supported.addUserScript === "function" &&
       isJtFamilyCainiaoBrand(input.courierCode, input.routeUrl)
     ) {
-      const hookRemaining = deadlineAtMs - Date.now();
-      if (hookRemaining > 0) {
+      const evaluationDeadline = Math.min(deadlineAtMs, Date.now() + CAINIAO_H5_EVALUATION_TIMEOUT_MS);
+      if (Date.now() < evaluationDeadline) {
         try {
-          await timeout(
+          await waitForRefresh(
             supported.addUserScript({
               source: brandChainJavaScript(rememberedCainiaoH5BrandCode(input.waybill)),
               injectionTime: "documentStart",
               forMainFrameOnly: true,
             }),
-            Math.min(CAINIAO_H5_EVALUATION_TIMEOUT_MS, hookRemaining),
+            evaluationDeadline,
             input.signal,
+            "读取菜鸟物流超时，请稍后重试",
           );
         } catch {
           if (input.signal?.aborted) throw new OperationTimeoutError();
@@ -916,6 +885,10 @@ export async function scrapeCainiaoH5Timeline(
       }
     }
     assertCainiaoH5Active(input.signal);
+    if (Date.now() >= deadlineAtMs) {
+      exitReason = "deadline_exhausted";
+      return null;
+    }
     try {
       requestStarted = true;
       void controller.loadURL(input.routeUrl).then(
@@ -941,14 +914,15 @@ export async function scrapeCainiaoH5Timeline(
         exitReason = "load_failed";
         return null;
       }
-      const remaining = deadlineAtMs - Date.now();
-      if (remaining <= 0) break;
+      const evaluationDeadline = Math.min(deadlineAtMs, Date.now() + CAINIAO_H5_EVALUATION_TIMEOUT_MS);
+      if (Date.now() >= evaluationDeadline) break;
       try {
         evaluationAttempts++;
-        const raw = await timeout(
+        const raw = await waitForRefresh(
           controller.evaluateJavaScript<unknown>(extractionJavaScript()),
-          Math.min(CAINIAO_H5_EVALUATION_TIMEOUT_MS, remaining),
+          evaluationDeadline,
           input.signal,
+          "读取菜鸟物流超时，请稍后重试",
         );
         assertCainiaoH5Active(input.signal);
         const extracted = timelineFromExtraction(raw, input, successAtMs);

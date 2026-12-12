@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { manualQueryFeedback } from "../services/ui-feedback";
 import {
   allowsLocalCapabilityForSourceProvider,
   allowsRouteCapabilityForSourceProvider,
@@ -26,6 +27,20 @@ assert.equal(allowsRouteCapabilityForSourceProvider("ShunFeng"), true);
 assert.equal(allowsRouteCapabilityForSourceProvider("CaiNiao"), false);
 assert.equal(allowsRouteCapabilityForSourceProvider("JingDong"), false);
 assert.equal(allowsRouteCapabilityForSourceProvider(""), true);
+
+for (const [waybill, phoneTail, code, needsPhoneTail] of [
+  ["TEST", "", "invalid_waybill", false],
+  ["TESTPKG001", "12", "phone_tail", true],
+] as const) {
+  await assert.rejects(queryManualForSource({ source: "interface5", bindings: [], waybill, phoneTail }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error && "code" in error && "needsPhoneTail" in error);
+      assert.equal(error.code, code);
+      assert.equal(error.needsPhoneTail, needsPhoneTail);
+      assert.equal(manualQueryFeedback(error).field, needsPhoneTail ? "phone_tail" : "waybill");
+      return true;
+    });
+}
 
 let localPayload: Record<string, unknown> | null = null;
 const local = await queryMotoShipment({

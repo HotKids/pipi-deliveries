@@ -1,3 +1,4 @@
+import { needsManualPhoneTail } from "./jt-h5";
 import { formatCjkSpacing } from "./cjk-spacing";
 import { EXPRESS_TOAST_COPY } from "./express-toast-copy";
 import { OperationTimeoutError } from "./deadline";
@@ -107,19 +108,30 @@ export function detailPullToast(
     : EXPRESS_TOAST_COPY.detailNoTrack;
 }
 
-/**
- * 手动查件失败的 toast：超时一种、其余一种，上游文案不外露（表格 2026-09-05）。校验类的
- * 「请输入有效的快递单号 / 请输入 4 位手机尾号 / 手机尾号不正确」不是 toast，由页面内联显示，
- * 调用方先用 isManualQueryValidationMessage 分流。
- */
-export function manualQueryFailureToast(error: unknown): string {
-  const message = error instanceof Error ? error.message : "";
-  if (error instanceof OperationTimeoutError || message.includes("超时")) {
-    return EXPRESS_TOAST_COPY.manualQueryTimeout;
+export type ManualQueryFeedback = Readonly<{
+  field: "phone_tail" | "waybill" | null;
+  message: string;
+}>;
+
+export function manualQueryFeedback(error: unknown): ManualQueryFeedback {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  const untyped = error instanceof Error && !("code" in error) && !("needsPhoneTail" in error);
+  // Only older replies lack a reason. Restrict their field prompts to known messages.
+  const legacy = untyped ? error.message.trim() : "";
+  if (error instanceof OperationTimeoutError || code === "timeout" || legacy.includes("超时")) {
+    return { field: null, message: EXPRESS_TOAST_COPY.manualQueryTimeout };
   }
-  return EXPRESS_TOAST_COPY.manualQueryFailed;
+  if (needsManualPhoneTail(error) || legacy === "请输入手机尾号" ||
+      legacy === "请输入 4 位手机尾号" || legacy === "手机尾号不正确，请重新输入") {
+    return { field: "phone_tail", message: errorMessage(error, "请输入手机尾号") };
+  }
+  if (code === "invalid_waybill" || legacy === "请输入有效的快递单号") {
+    return { field: "waybill", message: errorMessage(error, "请输入有效的快递单号") };
+  }
+  return { field: null, message: EXPRESS_TOAST_COPY.manualQueryFailed };
 }
 
-export function isManualQueryValidationMessage(message: string): boolean {
-  return message.includes("快递单号") || message.includes("手机尾号");
+export function manualQueryFailureToast(error: unknown): string {
+  const feedback = manualQueryFeedback(error);
+  return feedback.field ? EXPRESS_TOAST_COPY.manualQueryFailed : feedback.message;
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync as readFixture } from "node:fs";
 import { createHash, generateKeyPairSync, privateDecrypt, randomBytes, randomUUID, constants } from "node:crypto";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
@@ -2329,19 +2330,42 @@ test("Fengchao expiry retains the login form phone and explicit logout removes i
   assert.equal(cleared.fengchaoMobile, undefined);
 });
 
-test("cabinet opening requires a live association after confirmation and submits one request", async (t) => {
-  t.mock.method(Date, "now", () => NOW + 2);
+function prepareCabinetOpening() {
   memory.clear();
   const seed = saveState({ ...emptyState(), shipments: [shipment()] }, NOW);
-  const parcel = sampleCabinet();
   const credentials = { kind: "cabinet", token: "fixture", flag: "", userAuth: "", mobile: "13000000000", clientIp: "" } as const;
   savePlatformLogin("fengchao", "", credentials, credentials.mobile);
   const session = platformSession("fengchao")!;
+  const parcel = sampleCabinet();
   const committed = savePlatformParcelData({ observed: seed, owner: session.ownerKey, current: () => true,
     parcels: [], cabinets: [parcel] }, NOW + 1);
   assert.equal(committed.state.shipments[0].pickup?.code, "9246");
   notePlatformSync("fengchao", session.generation, NOW + 1, { cabinetLinks: committed.cabinetLinks });
   const [card] = activePickupCards(visibleShipments(committed.state), committed.state.pickupCodeRecords);
+  return { card, session };
+}
+
+const feedback = JSON.parse(readFixture(new URL("./fixtures/express-feedback.v1.json", import.meta.url), "utf8"));
+
+test("expired Fengchao sync and cabinet opening require different recovery", async (t) => {
+  assert.equal(platformRefreshMessage({
+    only: "fengchao", succeeded: 0, failed: 1, added: 0, issues: [{ platform: "fengchao", reason: "expired" }],
+  }), feedback.fengchaoSyncExpired);
+  t.mock.method(Date, "now", () => NOW + 2);
+  const { card } = prepareCabinetOpening();
+  const previousDialog = globalThis.Dialog;
+  Object.assign(globalThis, { Dialog: { confirm: async () => true } });
+  t.mock.method(globalThis, "fetch", async () => new Response('{"code":401}', { status: 401 }));
+  try {
+    assert.equal(await performPickupAction(card, true, () => {}), feedback.fengchaoCabinetExpired);
+  } finally {
+    Object.assign(globalThis, { Dialog: previousDialog });
+  }
+});
+
+test("cabinet opening requires a live association after confirmation and submits one request", async (t) => {
+  t.mock.method(Date, "now", () => NOW + 2);
+  const { card, session } = prepareCabinetOpening();
   const readAccount = t.mock.method(Keychain, "get", Keychain.get);
   assert.deepEqual([...pickupCabinetActions([card, { ...card, code: "123456" }])], [card]);
   assert.equal(readAccount.mock.callCount(), 1, "pickup rendering reads one session for multiple cabinet cards");

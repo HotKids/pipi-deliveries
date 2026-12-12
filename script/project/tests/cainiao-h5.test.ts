@@ -367,7 +367,6 @@ class BlockingCainiaoWebView {
     const startedAt = Date.now();
     while (Date.now() - startedAt < 40) {
       // Simulate a native bridge that blocks JS timers past the parent deadline.
-      // A timeline already parsed after that deadline is kept.
     }
     return Promise.resolve({
       extractionSource: "dom",
@@ -400,13 +399,12 @@ const blockedCainiaoTimeline = await scrapeCainiaoH5Timeline({
 }, () => {
   blockedEvaluationDiagnostics++;
 });
-assert.equal(blockedCainiaoTimeline?.latestDetail, "快件运输中");
-assert.equal(blockedCainiaoTimeline?.tracks.length, 1);
+assert.equal(blockedCainiaoTimeline, null);
 await new Promise<void>((resolve) => setTimeout(resolve, 0));
 clearTimeout(blockedCainiaoAbort);
 assert.equal(blockedCainiaoController.signal.aborted, true);
 assert.equal(blockedEvaluationDisposed, 1);
-assert.equal(blockedEvaluationDiagnostics, 1);
+assert.equal(blockedEvaluationDiagnostics, 0, "expired signal-bound reads publish no timeline diagnostics");
 
 // Owner 2026-12-02: Cainiao H5 documentStart mtop.request brandCode chain (JT -> HTKY -> JTSD -> fallback, J-3 / J-4 / J-8 / J-10 / J-11)
 {

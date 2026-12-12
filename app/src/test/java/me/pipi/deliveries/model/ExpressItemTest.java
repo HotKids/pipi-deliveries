@@ -11,6 +11,27 @@ import me.pipi.deliveries.network.ManualQueryRoutingPolicy;
 import org.junit.Test;
 
 public final class ExpressItemTest {
+    @Test public void copyingPresentationPreservesSourceFieldsAndClearsOnlyStaleHints() {
+        ExpressItem source = new ExpressItem(8L, "", "SYNTHETIC", "SF", "SF", StatusSemantic.TRANSIT,
+                "Moving", "raw", "12:00", "[]", "note", "manual", "")
+                .withSourceStatusStructured(true).withHeadlineDisplay("short");
+        ExpressItem displayed = source.withAccountListMetadata("13800000000", 321L, true)
+                .withSignedRetainedAt(123L).withDisplayStatus(StatusSemantic.DELIVERY, 678L);
+        assertEquals("short", displayed.headlineDisplay());
+        assertEquals(StatusSemantic.TRANSIT, displayed.sourceSemantic);
+        assertFalse(displayed.statusStructured);
+        ExpressItem changed = displayed.withStatusStructured(true).withHeadline("new", "13:00");
+        assertEquals(null, changed.headlineDisplay());
+        assertTrue(changed.statusStructured);
+        assertTrue(changed.sourceStatusStructured);
+        assertTrue(changed.sender);
+        assertEquals(321L, changed.listOriginAtMs);
+        assertEquals(123L, changed.signedRetainedAt);
+        assertEquals("note", changed.remark);
+        assertEquals("raw", source.latestDetail);
+        assertEquals("short", source.headlineDisplay());
+    }
+
     @Test public void rejectedPlatformCodeStillAllowsTheValidCarrierName() {
         ExpressItem item = new ExpressItem(
                 14L, "", "SF1234567890123", "JDKD", "顺丰速运",

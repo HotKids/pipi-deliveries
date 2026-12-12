@@ -472,17 +472,37 @@ public final class ExpressItem {
         this.manualTimelineSuccessAt = Math.max(0L, manualTimelineSuccessAt);
     }
 
+    // Only projection fields can vary on a copy. Source, route and ownership data travel together.
+    private final class Projection {
+        StatusSemantic semantic = ExpressItem.this.semantic;
+        String statusDescription = ExpressItem.this.statusDescription;
+        String latestDetail = ExpressItem.this.latestDetail;
+        String latestTime = ExpressItem.this.latestTime;
+        long statusEventTime = ExpressItem.this.statusEventTime;
+        long signedRetainedAt = ExpressItem.this.signedRetainedAt;
+        String senderPhone = ExpressItem.this.senderPhone;
+        long listOriginAtMs = ExpressItem.this.listOriginAtMs;
+        boolean sender = ExpressItem.this.sender;
+        boolean sourceStatusStructured = ExpressItem.this.sourceStatusStructured;
+        boolean statusStructured = ExpressItem.this.statusStructured;
+        HeadlineDisplay headlineDisplay = ExpressItem.this.headlineDisplay;
+
+        ExpressItem item() {
+            return new ExpressItem(rowId, phone, waybill, courierCode, companyName, semantic,
+                    statusDescription, latestDetail, latestTime, tracksJson, remark, source,
+                    detailUrl, statusEventTime, updatedAt, stateOwner, routeOwner, routeInterface,
+                    routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
+                    projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
+                    manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
+                    senderPhone, listOriginAtMs, sender, sourceStatusStructured, statusStructured, headlineDisplay);
+        }
+    }
+
     public ExpressItem withSignedRetainedAt(long value) {
         if (signedRetainedAt == value) return this;
-        return new ExpressItem(rowId, phone, waybill, courierCode, companyName, semantic,
-                statusDescription, latestDetail, latestTime, tracksJson, remark,
-                source, detailUrl, statusEventTime, updatedAt, stateOwner, routeOwner,
-                routeInterface, routeCredential, routeCredentialAvailable, projectedWaybill,
-                projectedCompanyName, projectedTracksJson, sourceProvider,
-                manuallyAdded, manualTimelineProvider, manualTimelineSuccessAt,
-                sourceSemantic, carrierNormalization, value,
-                senderPhone, listOriginAtMs, sender, sourceStatusStructured, statusStructured,
-                headlineDisplay);
+        Projection copy = new Projection();
+        copy.signedRetainedAt = value;
+        return copy.item();
     }
 
     /**
@@ -605,13 +625,9 @@ public final class ExpressItem {
     }
 
     private ExpressItem withDisplayHint(HeadlineDisplay hint) {
-        return new ExpressItem(rowId, phone, waybill, courierCode, companyName, semantic,
-                statusDescription, latestDetail, latestTime, tracksJson, remark, source,
-                detailUrl, statusEventTime, updatedAt, stateOwner, routeOwner, routeInterface,
-                routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
-                projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
-                manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, listOriginAtMs, sender, sourceStatusStructured, statusStructured, hint);
+        Projection copy = new Projection();
+        copy.headlineDisplay = hint;
+        return copy.item();
     }
 
     public String headlineDisplay() {
@@ -622,25 +638,21 @@ public final class ExpressItem {
 
     /** Replaces only the headline text and clock; all source fields and history stay unchanged. */
     public ExpressItem withHeadline(String detail, String time) {
-        return new ExpressItem(rowId, phone, waybill, courierCode, companyName, semantic,
-                statusDescription, detail, time, tracksJson, remark, source,
-                detailUrl, statusEventTime, updatedAt, stateOwner, routeOwner, routeInterface,
-                routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
-                projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
-                manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, listOriginAtMs, sender, sourceStatusStructured, statusStructured, null);
+        Projection copy = new Projection();
+        copy.latestDetail = detail;
+        copy.latestTime = time;
+        copy.headlineDisplay = null;
+        return copy.item();
     }
 
     /** Display projection only; persisted status and completion evidence stay in the owning row. */
     public ExpressItem withDisplayStatus(StatusSemantic displayStatus, long displayStatusAt) {
-        return new ExpressItem(rowId, phone, waybill, courierCode, companyName, displayStatus,
-                displayStatus.label, latestDetail, latestTime, tracksJson, remark, source,
-                detailUrl, displayStatusAt, updatedAt, stateOwner, routeOwner, routeInterface,
-                routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
-                projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
-                manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, listOriginAtMs, sender, sourceStatusStructured,
-                sourceStatusStructured && displayStatus == sourceSemantic, headlineDisplay);
+        Projection copy = new Projection();
+        copy.semantic = displayStatus;
+        copy.statusDescription = displayStatus.label;
+        copy.statusEventTime = displayStatusAt;
+        copy.statusStructured = sourceStatusStructured && displayStatus == sourceSemantic;
+        return copy.item();
     }
 
     public ExpressItem withAccountListMetadata(String senderPhone, long originAtMs) {
@@ -648,38 +660,29 @@ public final class ExpressItem {
     }
 
     public ExpressItem withAccountListMetadata(String senderPhone, long originAtMs, boolean sender) {
-        return new ExpressItem(rowId, phone, waybill, courierCode, companyName, semantic,
-                statusDescription, latestDetail, latestTime, tracksJson, remark, source,
-                detailUrl, statusEventTime, updatedAt, stateOwner, routeOwner, routeInterface,
-                routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
-                projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
-                manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, originAtMs, sender, sourceStatusStructured, statusStructured, headlineDisplay);
+        Projection copy = new Projection();
+        copy.senderPhone = senderPhone;
+        copy.sender = sender;
+        copy.listOriginAtMs = originAtMs;
+        return copy.item();
     }
 
     /** Carries the feed's own structured status flag onto a projected copy (audit L8). */
     public ExpressItem withSourceStatusStructured(boolean value) {
         boolean nextStatusStructured = statusStructured || (value && semantic == sourceSemantic);
         if (sourceStatusStructured == value && statusStructured == nextStatusStructured) return this;
-        return new ExpressItem(rowId, phone, waybill, courierCode, companyName, semantic,
-                statusDescription, latestDetail, latestTime, tracksJson, remark, source,
-                detailUrl, statusEventTime, updatedAt, stateOwner, routeOwner, routeInterface,
-                routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
-                projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
-                manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, listOriginAtMs, sender, value, nextStatusStructured, headlineDisplay);
+        Projection copy = new Projection();
+        copy.sourceStatusStructured = value;
+        copy.statusStructured = nextStatusStructured;
+        return copy.item();
     }
 
     /** Marks whether the presented {@link #semantic} is backed by structured status evidence (L10-1). */
     public ExpressItem withStatusStructured(boolean value) {
         if (statusStructured == value) return this;
-        return new ExpressItem(rowId, phone, waybill, courierCode, companyName, semantic,
-                statusDescription, latestDetail, latestTime, tracksJson, remark, source,
-                detailUrl, statusEventTime, updatedAt, stateOwner, routeOwner, routeInterface,
-                routeCredential, routeCredentialAvailable, projectedWaybill, projectedCompanyName,
-                projectedTracksJson, sourceProvider, manuallyAdded, manualTimelineProvider,
-                manualTimelineSuccessAt, sourceSemantic, carrierNormalization, signedRetainedAt,
-                senderPhone, listOriginAtMs, sender, sourceStatusStructured, value, headlineDisplay);
+        Projection copy = new Projection();
+        copy.statusStructured = value;
+        return copy.item();
     }
 
     public String displayWaybill() {

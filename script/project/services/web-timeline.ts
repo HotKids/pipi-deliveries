@@ -28,14 +28,7 @@ const MAX_ATTEMPTS = 40;
 const MAX_TRACKS = 100;
 const SCRIPT_MARKERS = ["baidinet", "jquery", "app_base", "promotion", "appGuide", "vue", "result", "inline", "other"];
 
-export type WebTimelineDiagnostics = Readonly<{
-  routePresent: boolean;
-  routeTrusted: boolean;
-  loadSettled: boolean;
-  loadCompleted: boolean;
-  evaluationAttempts: number;
-  evaluationFailures: number;
-  trackCount: number;
+export type WebTimelineProbe = {
   mainPresent?: boolean;
   parsedScriptCount?: number;
   lastParsedScript?: string;
@@ -57,6 +50,16 @@ export type WebTimelineDiagnostics = Readonly<{
   firstContextPresent?: boolean;
   firstRowOutcome?: string;
   startupRecovery?: string;
+};
+
+export type WebTimelineDiagnostics = Readonly<WebTimelineProbe & {
+  routePresent: boolean;
+  routeTrusted: boolean;
+  loadSettled: boolean;
+  loadCompleted: boolean;
+  evaluationAttempts: number;
+  evaluationFailures: number;
+  trackCount: number;
   phoneVerificationAttempted: boolean;
   readyState?: string;
   timedTrackCount: number;
