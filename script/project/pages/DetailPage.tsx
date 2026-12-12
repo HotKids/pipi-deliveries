@@ -28,10 +28,10 @@ import { bundledImage } from "../components/bundled-image";
 import { iconTileShape } from "../components/icon-tile";
 import {
   cachedProductImage,
-  cainiaoImageCacheKey,
+  currentCainiaoImageCacheKey,
   cloudProductImageCacheKey,
   pddImageCacheKey,
-  productImageCacheKey,
+  sourceProductImageCacheKey,
 } from "../services/product-image-cache";
 import { warmCachedProductImage } from "../services/product-images";
 import { SenderBadge } from "../components/SenderBadge";
@@ -211,10 +211,8 @@ export function prefetchShipmentDetailEntry(
       atMs: Date.now(),
     };
     rememberWarmDetailEntry(prefetchedDetailEntry);
-    const directKey = shipment.identity.enhancedMode || shipment.identity.productImageURL
-      ? productImageCacheKey(shipment.identity) : "";
-    const cainiaoKey = !directKey && shipment.platformFields?.cainiaoImage?.url
-      ? cainiaoImageCacheKey(shipment) : "";
+    const directKey = sourceProductImageCacheKey(shipment);
+    const cainiaoKey = !directKey ? currentCainiaoImageCacheKey(shipment) : "";
     const pddKey = !directKey && !cainiaoKey && shipment.platformFields?.pddImage
       ? pddImageCacheKey(shipment) : "";
     const cloudImageURL = metadata?.productImageURL || "";
@@ -1148,8 +1146,7 @@ export function DetailPage(props: {
         <HStack spacing={14} padding={{ vertical: 12 }} listRowSeparator="hidden">
           <ProductThumbnail
             shipment={shipment}
-            cacheKey={shipment.identity.enhancedMode || shipment.identity.productImageURL
-              ? productImageCacheKey(shipment.identity) : ""}
+            cacheKey={sourceProductImageCacheKey(shipment)}
             courierCode={shipment.identity.courierCode}
             companyName={shipment.identity.companyName}
             accountOrder={Boolean(

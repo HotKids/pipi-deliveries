@@ -1,8 +1,9 @@
 import { AbortController, Image, VStack, useEffect, useState } from "scripting";
 import { initialProductImage, loadProductImage, warmCachedProductImage } from "../services/product-images";
-import { cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, pddImageCacheKey, productImageCacheKey } from "../services/product-image-cache";
+import { cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, currentCainiaoImageCacheKey,
+  pddImageCacheKey, productImageCacheKey } from "../services/product-image-cache";
 import { pddParcelProductImage } from "../services/platform-parcel-merge";
-import { currentPlatformSessionInTurn } from "../services/platform-accounts";
+import { onPlatformAccountsChanged } from "../services/platform-accounts";
 import { gatewayCredentialForLocalCache } from "../services/credentials";
 import { isStoredShipmentRetained, readAppStateSnapshot } from "../services/storage";
 import type { Shipment } from "../models";
@@ -62,14 +63,12 @@ export function ProductThumbnail(props: {
   imageDiagnostics?: DiagnosticDetails;
   size: number;
 }) {
+  const [unavailableGeneration, setUnavailableGeneration] = useState("");
   const cainiao = !props.cacheKey ? props.shipment.platformFields?.cainiaoImage : undefined;
   const deferDisk = props.deferDiskDecode === true;
   const postPaintReady = props.postPaintReady !== false;
-  const cainiaoCurrent = () => {
-    try { return !!cainiao && !!currentPlatformSessionInTurn("cainiao", cainiao.generation, true); }
-    catch { return false; }
-  };
-  const useCainiao = deferDisk ? Boolean(cainiao?.url) : cainiaoCurrent();
+  const cainiaoCurrent = () => !!cainiao && !!currentCainiaoImageCacheKey(props.shipment);
+  const useCainiao = deferDisk ? Boolean(cainiao?.url && cainiao.generation !== unavailableGeneration) : cainiaoCurrent();
   const pdd = !props.cacheKey && !useCainiao && props.shipment.platformFields?.pddImage
     ? pddParcelProductImage(props.shipment) : "";
   const cloud = !props.cacheKey && !useCainiao && !pdd ? props.cloudImage : undefined;
@@ -103,7 +102,20 @@ export function ProductThumbnail(props: {
   });
 
   useEffect(() => {
+    if (!deferDisk || !postPaintReady || !cainiao?.url) return;
+    return onPlatformAccountsChanged(platform => {
+      if (platform === "cainiao") setUnavailableGeneration(cainiaoCurrent() ? "" : cainiao.generation);
+    });
+  }, [deferDisk, postPaintReady, cainiao?.generation, cainiao?.url]);
+
+  useEffect(() => {
     if (deferDisk && !postPaintReady) return;
+    // Resolve account ownership after first paint. A previous login must not shadow PDD or cloud images.
+    if (deferDisk && useCainiao && cainiao && !cainiaoCurrent()) {
+      setUnavailableGeneration(cainiao.generation);
+      setLoaded(null);
+      return;
+    }
     try {
       const remembered = cacheKey ? cachedProductImage(cacheKey) : null;
       if (remembered && isRetained()) {
@@ -162,11 +174,13 @@ export function ProductThumbnail(props: {
       if (image) setLoaded({ key: cacheKey, lifecycle, isRetained, verified: true, image });
     }).catch(() => { /* Keep an already successful image during an optional refresh failure. */ });
     return () => controller.abort();
-  }, [cacheKey, deferDisk, imageURL, lifecycle, postPaintReady, props.allowDownload]);
+  }, [cacheKey, deferDisk, imageURL, lifecycle, postPaintReady, props.allowDownload, useCainiao]);
 
   let image: Awaited<ReturnType<typeof loadProductImage>> = null;
   try {
-    if (deferDisk) {
+    if (deferDisk && useCainiao) {
+      image = loaded?.verified && loaded.key === cacheKey && loaded.lifecycle === lifecycle ? loaded.image : null;
+    } else if (deferDisk) {
       image = loaded?.key === cacheKey && loaded.lifecycle === lifecycle
         ? (loaded.image ?? (cacheKey ? cachedProductImage(cacheKey) : null))
         : (cacheKey ? cachedProductImage(cacheKey) : null);

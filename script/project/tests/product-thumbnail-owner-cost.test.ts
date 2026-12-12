@@ -3,13 +3,14 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import { memory, NOW } from "./state-storage-mock";
+import * as imageCache from "../services/product-image-cache";
 import type { Shipment } from "../models";
 import { emptyState, isStoredShipmentRetained, loadState, readAppStateSnapshot, removeShipment, saveState } from "../services/storage";
 import { cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, pddImageCacheKey, productImageCacheKey,
   rememberProductImage } from "../services/product-image-cache";
 import { initialProductImage, loadProductImage } from "../services/product-images";
 import { pddParcelProductImage } from "../services/platform-parcel-merge";
-import { accountStatus, clearPlatformLogin, currentPlatformSession, currentPlatformSessionInTurn, notePlatformSync,
+import { accountStatus, clearPlatformLogin, currentPlatformSession, currentPlatformSessionInTurn, notePlatformSync, onPlatformAccountsChanged,
   platformSession, replacePlatformCookies, saveCainiaoNickname, savePlatformLogin } from "../services/platform-accounts";
 import { beginGatewayCredentialObservation, gatewayCredentialForLocalCache, recordGatewayCredentialOutcome,
   removeGatewayToken, saveGatewayToken } from "../services/credentials";
@@ -20,6 +21,7 @@ type View = { type: "CourierIcon" } | { type: "Image"; image: UIImage };
 type Props = {
   shipment: Shipment; cacheKey: string; imageURL?: string; cloudImage?: { url: string; scope: string };
   courierCode: string; companyName: string; size: number; allowDownload?: boolean;
+  deferDiskDecode?: boolean; postPaintReady?: boolean;
 };
 
 const DAY = 86_400_000;
@@ -35,14 +37,15 @@ const thumbnailModule = stripTypeScriptTypes(thumbnail.replace(/^import[\s\S]*?;
 
 const services = {
   cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, pddImageCacheKey, productImageCacheKey,
-  initialProductImage, loadProductImage, pddParcelProductImage, currentPlatformSessionInTurn,
+  initialProductImage, loadProductImage, pddParcelProductImage, onPlatformAccountsChanged,
+  currentCainiaoImageCacheKey: imageCache.currentCainiaoImageCacheKey,
   gatewayCredentialForLocalCache, isStoredShipmentRetained, readAppStateSnapshot, shipmentLifecycleKey,
   sharedData, withSharedFileTransaction,
 };
 
 // One module evaluation serves every mounted thumbnail, as one Scripting runtime does. Only the hooks and
-// the two native view trees are substituted; effects are optional downloads and are not run.
-function loadThumbnails(scope: Partial<typeof services> = {}) {
+// the two native view trees are substituted. The caller may flush deferred effects after first paint.
+function loadThumbnails(scope: Partial<typeof services> = {}, effects?: Array<() => void | (() => void)>) {
   let current: { values: unknown[]; hook: number } | undefined;
   const { ProductThumbnail } = runInNewContext(`${thumbnailModule}\n({ ProductThumbnail });`, {
     AbortController, ...services, ...scope,
@@ -54,7 +57,7 @@ function loadThumbnails(scope: Partial<typeof services> = {}) {
         instance.values[at] = typeof value === "function" ? (value as (old: unknown) => unknown)(instance.values[at]) : value;
       }];
     },
-    useEffect() {},
+    useEffect(effect: () => void | (() => void)) { effects?.push(effect); },
   }) as { ProductThumbnail: (props: Props) => View };
   return (props: () => Props) => {
     const instance = { values: [] as unknown[], hook: 0 };
@@ -138,14 +141,70 @@ try {
   for (const render of cainiaoViews) assert.ok(shown(render()));
   assert.equal(accountReads, 2, "the next turn reads the saved account again");
 
+  // Exercise both detail entry points with the same enhanced waybill and the real thumbnail hooks.
+  const page = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
+  const prefetch = page.slice(page.indexOf("    const directKey ="), page.indexOf("    if (imageKey &&"));
+  const display = page.match(/<ProductThumbnail\s+shipment=\{shipment\}\s+cacheKey=\{([^}]+)\}/)![1];
+  const prefetchedKey = Function("scope", `with(scope) { ${stripTypeScriptTypes(prefetch)}; return imageKey; }`);
+  const displayedKey = Function("scope", `with(scope) { return (${display}); }`);
+  const enhanced: Shipment = { ...cainiaoRows[0], identity: {
+    ...cainiaoRows[0].identity, sourceProvider: "cainiao", enhancedMode: true,
+  } };
+  const withoutLocal = { ...enhanced, platformFields: undefined };
+  const jd: Shipment = { ...withoutLocal, identity: { ...enhanced.identity, sourceProvider: "JingDong", accountOrder: true } };
+  const direct: Shipment = { ...enhanced, identity: { ...enhanced.identity, productImageURL: "https://img.alicdn.com/own.jpg" } };
+  saveGatewayToken("SyntheticKey_308");
+  const cloud = { scope: gatewayCredentialForLocalCache()!.scope, url: "https://img.alicdn.com/cloud.jpg" };
+  const effects: Array<() => void | (() => void)> = [];
+  const deferred = loadThumbnails({}, effects);
+  function checkDetail(shipment: Shipment, expected: string) {
+    const scope = { ...imageCache, shipment, credential: cloud, metadata: { productImageURL: cloud.url } };
+    const bitmap = rememberProductImage(expected, image(expected));
+    let ready = false;
+    const render = deferred(() => ({ shipment, cacheKey: displayedKey(scope), deferDiskDecode: true,
+      postPaintReady: ready, allowDownload: false, imageURL: shipment.identity.productImageURL, cloudImage: cloud,
+      courierCode: "YTO", companyName: "YTO", size: 72 }));
+    const before = accountReads;
+    const first = render();
+    for (const effect of effects.splice(0)) effect()?.();
+    assert.equal(accountReads, before, "deferred first paint does not read the account");
+    if (shipment.platformFields?.cainiaoImage && !shipment.identity.productImageURL) {
+      assert.equal(shown(first), null, "a deferred Cainiao bitmap waits for its account check");
+    }
+    ready = true;
+    render();
+    const cleanups = effects.splice(0).map(effect => effect());
+    assert.equal(shown(render()), bitmap, "the rendered detail reads the current owner's image");
+    effects.length = 0;
+    assert.equal(prefetchedKey(scope), expected, "prefetch uses the same eligible image source");
+    return { render, dispose: () => cleanups.forEach(cleanup => cleanup?.()) };
+  }
+  for (const [shipment, expected] of [
+    [enhanced, cainiaoImageCacheKey(enhanced)],
+    [withoutLocal, cloudProductImageCacheKey(withoutLocal, cloud.scope, cloud.url)],
+    [jd, productImageCacheKey(jd.identity)],
+    [direct, productImageCacheKey(direct.identity)],
+  ] as const) {
+    checkDetail(shipment, expected).dispose();
+  }
+  assert.equal(displayedKey({ ...imageCache, shipment: withoutLocal }), "", "no empty URL download for an enhanced waybill");
+
   // C1: a saved account change is read by the same turn's next check.
   assert.ok(currentPlatformSessionInTurn("cainiao", generation));
+  const open = checkDetail(enhanced, cainiaoImageCacheKey(enhanced));
   clearPlatformLogin("cainiao", generation);
+  const cloudKey = cloudProductImageCacheKey(enhanced, cloud.scope, cloud.url);
+  assert.equal(shown(open.render()), cachedProductImage(cloudKey), "an open detail drops the removed login's image");
+  open.dispose();
+  effects.length = 0;
+  checkDetail(enhanced, cloudKey).dispose();
   for (const render of cainiaoViews) assert.equal(render().type, "CourierIcon", "a removed login hides its Cainiao images at once");
   assert.equal(currentPlatformSessionInTurn("cainiao", generation), null);
   savePlatformLogin("cainiao", accountStatus("cainiao").generation, { kind: "web", cookies: [cookie] }, "synthetic-cainiao-account");
   const rebound = platformSession("cainiao")!;
   assert.notEqual(rebound.generation, generation);
+  checkDetail(enhanced, cloudKey).dispose();
+  removeGatewayToken();
   assert.deepEqual(currentPlatformSessionInTurn("cainiao", rebound.generation), rebound, "a new login is read at once");
   for (const render of cainiaoViews) {
     assert.equal(render().type, "CourierIcon", "an image of the previous login generation stays hidden after rebinding");
@@ -264,7 +323,10 @@ try {
     current: Function("scope", `with(scope) { ${stripTypeScriptTypes(selection + owner)}; return isRetained; }`)(
       { ...services, storedImageOwner, props }) as () => boolean,
     previous: Function("scope", `with(scope) { ${stripTypeScriptTypes(selection + previous)}; return isRetained; }`)(
-      { ...services, currentPlatformSessionInTurn: currentPlatformSession, props }) as () => boolean,
+      { ...services, currentCainiaoImageCacheKey: (row: Shipment) => {
+        const item = row.platformFields?.cainiaoImage;
+        return item && currentPlatformSession("cainiao", item.generation, true) ? cainiaoImageCacheKey(row) : "";
+      }, props }) as () => boolean,
   });
   const decisionThumbnails = loadThumbnails();
 

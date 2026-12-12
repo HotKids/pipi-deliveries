@@ -34,7 +34,7 @@ export function needsParcelDetailFields(shipment: Shipment, refreshEstimate = fa
   if (shipment.pddImport?.orderId && shipment.pddImport.shippingId) {
     return !shipment.identity.productImageURL && !pddParcelProductImage(shipment);
   }
-  if (!isCainiaoParcel(shipment) || shipment.identity.productImageURL || shipment.identity.enhancedMode) return false;
+  if (!isCainiaoParcel(shipment) || shipment.identity.productImageURL) return false;
   try {
     const account = platformSession("cainiao");
     const active = account && platformFieldGeneration(account);

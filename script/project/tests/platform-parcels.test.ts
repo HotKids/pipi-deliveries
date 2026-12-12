@@ -31,7 +31,7 @@ import {
   isJdWaybillDiscoveryCoolingDown,
   resetJdEstimateCooldownsForTests,
 } from "../services/platform-web-parcels";
-import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
+import { needsParcelDetailFields, refreshParcelDetailFields } from "../services/parcel-detail-fields";
 
 const {
   completeCurrentParcelCard, emptyState, expireDueParcelHandoffs, loadState, saveCloudPddParcels, savePlatformParcelData,
@@ -987,6 +987,46 @@ test("opening a retained detail reads only its CaiNiao parcel and leaves the acc
   } finally {
     Object.assign(globalThis, { Crypto: previousCrypto });
   }
+});
+
+test("an enhanced Cainiao detail with a title still fetches its own missing image", async (t) => {
+  memory.clear();
+  t.mock.method(Date, "now", () => NOW);
+  const base = shipment();
+  const selected: Shipment = {
+    ...base,
+    identity: { ...base.identity, sourceProvider: "cainiao", enhancedMode: true },
+    platformFields: { waybill, waybillGeneration: 0, manualTitle: "Synthetic item", manualTitleEditedAtMs: NOW },
+  };
+  saveState({ ...emptyState(), shipments: [selected] }, NOW);
+  const row = visibleShipments(loadState())[0];
+  assert.equal(row.identity.enhancedMode, true);
+  assert.equal(needsParcelDetailFields(row, true), false, "no Cainiao login");
+  const cookie = { ...sessionCookie, name: "cookie2", domain: ".taobao.com", value: "synthetic-taobao-session" };
+  savePlatformLogin("cainiao", "", { kind: "web", cookies: [cookie] }, "synthetic-cainiao-account");
+  assert.equal(needsParcelDetailFields(row, true), true, "timeline enhancement does not supply a product image");
+  const url = "https://img.alicdn.com/synthetic-detail.jpg";
+  assert.equal(needsParcelDetailFields({ ...row, identity: { ...row.identity, productImageURL: url } }, true), false);
+  const previousCrypto = globalThis.Crypto;
+  t.after(() => { Object.assign(globalThis, { Crypto: previousCrypto }); });
+  Object.assign(globalThis, { Crypto: { ...previousCrypto,
+    md5: (data: string) => ({ toHexString: () => createHash("md5").update(data).digest("hex") }),
+  } });
+  const fetched = t.mock.method(globalThis, "fetch", async (input: string) => {
+    assert.deepEqual(JSON.parse(new URL(input).searchParams.get("data")!), { mailNo: waybill });
+    return new Response(JSON.stringify({ ret: ["SUCCESS"], data: { result: [
+      { mailNo: "OTHER000123", goodsList: [{ itemPic: "https://img.alicdn.com/other.jpg" }] },
+      { mailNo: waybill, goodsList: [{ itemPic: url }] },
+    ] } }));
+  });
+  const update = await refreshParcelDetailFields(row, () => true);
+  assert.ok(update);
+  assert.deepEqual(update.shipment.platformFields?.cainiaoImage, { url, generation: platformSession("cainiao")!.generation });
+  assert.equal(displayedPlatformFields(update.shipment, NOW).title, "Synthetic item");
+  assert.deepEqual(update.shipment.timeline, row.timeline);
+  assert.equal(needsParcelDetailFields(update.shipment, true), false);
+  assert.equal(await refreshParcelDetailFields(update.shipment, () => true), undefined);
+  assert.equal(fetched.mock.callCount(), 1);
 });
 
 test("an image-only PDD detail refresh captures the matching product thumbnail", async (t) => {

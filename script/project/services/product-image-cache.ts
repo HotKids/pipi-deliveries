@@ -3,8 +3,10 @@ import type { Shipment, ShipmentIdentity } from "../models";
 import { utf8Data } from "./scripting-data";
 import { writeDiagnostic } from "./logger";
 import { gatewayCredentialForLocalCache } from "./credentials";
+import { currentPlatformSessionInTurn } from "./platform-accounts";
 import { pddParcelProductImage } from "./platform-parcel-merge";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
+import { isJingDongSourceShipment } from "./shipment-policy";
 
 const images = new Map<string, { image: UIImage; isRetained?: () => boolean }>();
 const MEMORY_LIMIT = 32;
@@ -89,11 +91,28 @@ export function productImageCacheKey(identity: ShipmentIdentity, scope: readonly
   }
 }
 
+export function sourceProductImageCacheKey(shipment: Shipment): string {
+  const { identity } = shipment;
+  // Only enhanced JD orders can restore a source image without its URL. Cainiao enhancement supplies tracking only.
+  return identity.productImageURL || (identity.enhancedMode && identity.accountOrder && isJingDongSourceShipment(shipment))
+    ? productImageCacheKey(identity) : "";
+}
+
 export function cainiaoImageCacheKey(shipment: Shipment): string {
   const fields = shipment.platformFields;
   const image = fields?.cainiaoImage;
   if (!fields || !image) return "";
   return productImageCacheKey(shipment.identity, ["cainiao", fields.waybill, fields.waybillGeneration, image.generation, image.url]);
+}
+
+export function currentCainiaoImageCacheKey(shipment: Shipment): string {
+  const image = shipment.platformFields?.cainiaoImage;
+  if (!image?.url) return "";
+  try {
+    return currentPlatformSessionInTurn("cainiao", image.generation, true) ? cainiaoImageCacheKey(shipment) : "";
+  } catch {
+    return "";
+  }
 }
 
 /**

@@ -143,7 +143,7 @@ function mount(files = new Map<string, FakeData>(), options: {
     get bitmapReads() { return bitmapReads; },
     get thumbnailReads() { return thumbnailReads; },
     get stateLoads() { return stateLoads; },
-    get loadedImage() { return values[0]?.image || null; },
+    get loadedImage() { return values.find(value => value?.isRetained)?.image || null; },
     failStateReadAfter(count: number) { stateReadsUntilFailure = count; },
     replaceShipments(next: typeof shipments) { shipments = next; stateRef += "-next"; },
     expireWithoutCommit() { expired = true; },
