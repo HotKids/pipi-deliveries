@@ -130,6 +130,7 @@ function recognizeHandoff(lines: readonly string[], capturedAtMs: number, waybil
   if (!first || !last) return { ...record, windowText };
   const windowStartAtMs = Date.parse(first + "T" + from + ":00+08:00");
   let windowEndAtMs = Date.parse(last + "T" + to + ":00+08:00");
+  if (windowEndAtMs < windowStartAtMs && !range[4]) windowEndAtMs += DAY_MS;
   if (windowEndAtMs < windowStartAtMs && range[4] && !/\d{4}/.test(range[4])) {
     const rolledDay = [String(Number(last.slice(0, 4)) + 1), last.slice(5)].join("-");
     const rolledMs = Date.parse(rolledDay + "T" + to + ":00+08:00");

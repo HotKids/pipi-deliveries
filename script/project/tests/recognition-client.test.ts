@@ -135,6 +135,7 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
   assert.equal(failure, "prompt", "a gateway prompt failure is not the provider key's fault");
   assert.equal(requests[0].url, PROMPT_URL);
   assert.equal(requests[0].init.method, "GET");
+  assert.equal(requests[0].init.headers["X-Pipi-Parcel-Codes"], "1");
   assert.equal(requests[0].init.headers["X-Pipi-Meal-Order-Metadata"], "1");
   assert.equal(started.details.trigger, "connection_test");
   assert.ok(Number(started.details.budgetMs) > 0 && Number(started.details.budgetMs) <= CONNECTION_TEST_BUDGET_MS);
@@ -189,7 +190,7 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
   assert.equal(completed.details.httpStatus, 200);
   assert.equal(completed.details.requestPhase, "response_complete");
   assert.equal(completed.details.stage, undefined);
-  assert.equal(memory.get("file:/group/pipi-deliveries/recognition-prompt-meal-metadata-v1.json"), promptPayload(),
+  assert.equal(memory.get("file:/group/pipi-deliveries/recognition-prompt-parcel-codes-v1.json"), promptPayload(),
     "the validated prompt is kept for the next process");
 }
 

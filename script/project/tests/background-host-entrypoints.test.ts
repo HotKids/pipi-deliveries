@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { parseRecognitionResult } from "../services/recognition/wire";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { posix as Path } from "node:path";
@@ -352,6 +353,47 @@ for (const [intent, expected, fileRead, record, failedSave] of [
   else if (activityRecords.length) assert.equal(result, "已添加 丰巢 · 1-23-456");
   else if (expected || record) assert.match(String(result), /已识别快递信息/);
   else assert.match(String(result), /未识别|无法读取|请传入|请运行/);
+}
+
+const parcelCases = JSON.parse(readFileSync(new URL("./fixtures/parcel-code-recognition.v1.json", import.meta.url), "utf8"));
+for (const sample of parcelCases.cases) {
+  const saved: any[] = [], calls: string[] = [];
+  const captured = Date.parse(parcelCases.capturedAt + ":00+08:00");
+  const local = recognizeParcelCodes(parcelTextRows(sample.lines.join("\n")), captured).independent;
+  assert.equal(local?.kind ?? null, sample.kind, sample.id);
+  const provider = parseRecognitionResult(JSON.stringify({
+    express: { waybill: null, pickupCode: sample.code, pickupLocation: null, parcelCodeText: sample.lines.join("\n") },
+    pickup: null, movie: null, train: null, flight: null,
+  }));
+  await runShortcut({
+    Date: class extends Date { static now() { return captured; } },
+    Intent: { ...file("/synthetic/parcel.png"), text: (value: string) => value },
+    UIImage: { fromFile: () => ({ width: 800, height: 1200, scale: 1 }) },
+    Script: { exit() {} }, UUID: { string: () => "synthetic-parcel" },
+    recognitionOperation: () => ({ mode: "online", config: {}, isCurrent: () => true }), ONLINE_BUDGET_MS: 25000,
+    mealCredentialScope: () => "", requestOnlineRecognition: async () => { calls.push("provider"); return provider; },
+    Vision: { recognizeText: async () => { calls.push("ocr"); return { candidates: [] }; } },
+    normalizeWaybill, isParcelWaybill, normalizeRecognizedPickupCode, parcelImageRows, parcelTextRows, recognizeParcelCodes,
+    independentPickupContent, parcelCardArtwork, PLATFORM_ACCOUNT_NAMES,
+    PARCEL_SHORTCUT_RECORD_PARAMETER: "parcelCodeRecord",
+    insertRecognizedParcelCode(record: unknown) { saved.push(record); return { added: true, record }; },
+    submitScreenShortcut: async () => { calls.push("query"); },
+    notifyScreenShortcutStatus: async () => "", notifyScreenPickupSaved: async () => "Saved",
+    scheduleScreenShortcutStatus: async () => { calls.push("fallback"); },
+    showShortcutPickupActivities: async () => true,
+  });
+  assert.equal(saved.length, sample.kind ? 1 : 0, sample.id);
+  assert.ok(!calls.includes("query"));
+  if (!sample.kind) continue;
+  assert.deepEqual(calls, ["provider"], sample.id);
+  const { id, ...card } = saved[0];
+  assert.deepEqual(card, local, sample.id);
+  assert.equal(card.code, sample.code);
+  assert.equal(card.carrierCode, sample.carrier);
+  if (sample.start) {
+    assert.equal(card.windowStartAtMs, Date.parse(sample.start + ":00+08:00"));
+    assert.equal(card.windowEndAtMs, Date.parse(sample.end + ":00+08:00"));
+  }
 }
 
 for (const conflicting of [false, true]) {

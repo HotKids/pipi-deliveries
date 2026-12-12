@@ -138,6 +138,16 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
       if (!isCurrent()) return { ...none, cancelled: true };
       if (result?.family === "express" && Date.now() < onlineDeadline) {
         onlineParcel = modelParcel(result.fields, capturedAtMs);
+        const evidence = result.fields.parcelCodeText;
+        if (typeof evidence === "string" && (!result.fields.waybill || onlineParcel)) {
+          const parcel = recognizeParcelCodes(parcelTextRows(evidence), capturedAtMs, onlineParcel);
+          const code = normalizeRecognizedPickupCode(String(result.fields.pickupCode ?? ""));
+          if (code && parcel.independent?.code === code && parcel.independent.waybill === onlineParcel?.waybill) {
+            return { parcel };
+          }
+          // Mismatched evidence cannot turn a sender code into a recipient lookup.
+          if (parcel.lookup?.pickup?.code !== code || !onlineParcel) onlineParcel = undefined;
+        }
       }
       if (result?.family === "pickup" && scope && mealCredentialScope() === scope) {
         const rules = await ensureMealRules();

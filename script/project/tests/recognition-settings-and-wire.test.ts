@@ -35,6 +35,22 @@ assert.equal(prepareRecognitionConfig(online, "").baseUrl, online.baseUrl);
 const pickup = { brand: "Synthetic", pickupCode: "0123", productName: null, merchantName: null, itemCount: 2, totalAmount: "00.50" };
 const result = { pickup, express: null, train: null, flight: null, movie: null };
 const extraction = JSON.stringify(result);
+const credential = (family: string, fields: object) => parseRecognitionResult(JSON.stringify({
+  ...result, pickup: null, [family]: fields,
+}));
+for (const trainNo of ["S4836", "X1", "6063", "v25"]) {
+  assert.equal(credential("train", { trainNo, depStation: "甲站", arrStation: "乙站", dateRaw: "12-12", seat: null })?.fields.trainNo, trainNo);
+}
+for (const trainNo of ["0123", "9001", "D12345"]) {
+  assert.throws(() => credential("train", { trainNo, depStation: "甲站", arrStation: "乙站", dateRaw: "12-12", seat: null }));
+}
+assert.equal(credential("flight", { flightNo: "3U1234", dateRaw: "12-12" })?.fields.flightNo, "3U1234");
+assert.throws(() => credential("flight", { flightNo: "PNR123456", dateRaw: "12-12" }));
+for (const fields of [{ waybill: null, pickupCode: "0023" },
+  { waybill: null, pickupCode: null, parcelCodeText: "丰巢" },
+  { waybill: null, pickupCode: "0023", parcelCodeText: "a".repeat(1025) }]) {
+  assert.throws(() => credential("express", fields));
+}
 assert.deepEqual(parseRecognitionResult(extraction), { family: "pickup", fields: pickup });
 // I-10 / Popup 3 A2: brandContext is wired in the pickup schema and optional in json_object responses.
 const pickupWithContext = { ...pickup, brandContext: "喜茶GO\n订单详情" };

@@ -8,7 +8,7 @@ import type { RecognitionConfig } from "./settings";
 import { parseRecognitionResult, providerRecognitionText, recognitionRequest } from "./wire";
 
 const PROMPT_URL = `${GATEWAY_ORIGIN}/api/recognition/prompt`;
-const PROMPT_FILE = "recognition-prompt-meal-metadata-v1.json";
+const PROMPT_FILE = "recognition-prompt-parcel-codes-v1.json";
 const PROMPT_LIMIT = 64 * 1024;
 const RESPONSE_LIMIT = 4 * 1024 * 1024;
 const REQUEST_LIMIT = 20_000_000;
@@ -144,7 +144,7 @@ function fetchPrompt(deadline: number, facts?: ExchangeFacts): Promise<string> {
   if (refreshing) return refreshing;
   const promise = (async () => {
     const { status, text } = await responseText(PROMPT_URL, "GET",
-      { "X-Pipi-Meal-Order-Metadata": "1", Accept: "application/json" }, undefined, PROMPT_LIMIT, deadline,
+      { "X-Pipi-Meal-Order-Metadata": "1", "X-Pipi-Parcel-Codes": "1", Accept: "application/json" }, undefined, PROMPT_LIMIT, deadline,
       undefined, facts);
     const prompt = status === 200 ? promptText(text) : "";
     if (!prompt) {

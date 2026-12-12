@@ -3,16 +3,16 @@ import type { RecognitionConfig, Protocol } from "./settings";
 
 const FAMILIES = {
   pickup: ["brand", "brandContext", "pickupCode", "productName", "merchantName", "productSpec", "waitTime", "itemCount", "totalAmount"],
-  express: ["waybill", "pickupCode", "pickupLocation"],
+  express: ["waybill", "pickupCode", "pickupLocation", "parcelCodeText"],
   movie: ["showName", "showDate", "showStartTime", "showEndTime", "showAddress", "hallName",
     "seatInfo", "ticketCount", "ticketCode", "reservationNo", "price", "ticketStatus"],
   train: ["dateRaw", "trainNo", "depStation", "arrStation", "seat"],
   flight: ["dateRaw", "flightNo"],
 } as const;
 type Family = keyof typeof FAMILIES;
-const OPTIONAL = { pickup: ["brandContext", "productSpec", "waitTime", "itemCount", "totalAmount"], express: ["pickupLocation"],
+const OPTIONAL = { pickup: ["brandContext", "productSpec", "waitTime", "itemCount", "totalAmount"], express: ["pickupLocation", "parcelCodeText"],
   movie: [], train: [], flight: [] };
-const REQUIRED = { pickup: [], express: ["waybill"], movie: ["showName"],
+const REQUIRED = { pickup: [], express: [], movie: ["showName"],
   train: ["dateRaw", "trainNo", "depStation", "arrStation"], flight: ["dateRaw", "flightNo"] };
 const SCHEMA_NAME = "pipi_credential";
 
@@ -163,13 +163,18 @@ export function parseRecognitionResult(text: string): { family: Family; fields: 
   }
   for (const field of REQUIRED[family]) if (!string(fields[field]).trim()) invalid();
   if (family === "pickup" && ["brand", "productName", "merchantName", "pickupCode"].every(key => fields[key] === null)) invalid();
-  if (family === "express" && /^1[3-9]\d{9}$/u.test(string(fields.waybill).trim())) invalid();
+  if (family === "express") {
+    if (fields.waybill !== null && /^1[3-9]\d{9}$/u.test(string(fields.waybill).trim())) invalid();
+    if (fields.waybill === null && (!fields.pickupCode || !fields.parcelCodeText)) invalid();
+    if (fields.parcelCodeText && (string(fields.parcelCodeText).length > 1024 ||
+        !fields.pickupCode || /^1[3-9]\d{9}$/.test(string(fields.pickupCode).replace(/\s+/g, "")))) invalid();
+  }
   if (family === "movie") {
     const seats = list(fields.seatInfo);
     if (seats.length === 0 && fields.showStartTime === null) invalid();
     if (fields.ticketCount !== null && seats.length > 0 && fields.ticketCount !== seats.length) invalid();
   }
-  if (family === "train" && !/^[GDCZTKY]\d{1,4}$/u.test(string(fields.trainNo).trim())) invalid();
+  if (family === "train" && !/^(?:[A-Z]\d{1,4}|[1-8]\d{3})$/iu.test(string(fields.trainNo).trim())) invalid();
   if (family === "flight" && !/^[A-Za-z0-9][A-Za-z]{1,2}\d{3,4}$/u.test(string(fields.flightNo).trim())) invalid();
   return { family, fields };
 }
