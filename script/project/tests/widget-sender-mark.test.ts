@@ -20,18 +20,25 @@ assert.ok(tagSource.includes("reference={props.reference} colors={props.colors} 
 assert.ok(tagSource.includes("SENDER_INSET = 3.5"));
 for (const marker of [
   'const label = props.status ?? "寄"', 'font={11}', 'fontWeight={props.bold ? "bold" : "medium"}',
-  'foregroundStyle={props.colors.foreground}', 'background={props.colors.background}',
+  'foregroundStyle={props.colors.foreground}', 'style: props.colors.background',
   'height: props.reference.height, alignment: "center"', 'cornerRadius: 6, style: "continuous"',
-  'offset={{ x: 0, y: props.reference.offset }}', 'offset={{ x: 0, y: -ink.offset }}',
+  '<ZStack', 'alignment="center"', 'shape: { type: "rect"',
   'fixedSize={{ horizontal: sender, vertical: true }}', 'layoutPriority={sender ? 1 : 0}', 'lineLimit={1}',
 ]) assert.ok(shared.includes(marker), marker);
+assert.doesNotMatch(shared, /\b(?:offset|clipShape)\s*=/, "the rounded background must not move or clip the label");
 const { capsuleInk, fitStatusInk } = await import("../services/express-capsule");
-const word = capsuleInk({ width: 60, actualBoundingBoxAscent: 13, actualBoundingBoxDescent: 3,
-  fontBoundingBoxAscent: 19, fontBoundingBoxDescent: 5 });
-assert.deepEqual(word, { height: 16, offset: 2, width: 60 });
+const metrics = { width: 60, actualBoundingBoxAscent: 13, actualBoundingBoxDescent: 3,
+  fontBoundingBoxAscent: 19, fontBoundingBoxDescent: 5 };
+const word = capsuleInk(metrics, 17);
+assert.deepEqual(word, { height: 16, width: 60 });
 assert.deepEqual(fitStatusInk(word, 90), word);
-assert.deepEqual(fitStatusInk(word, 48), { height: 12.8, offset: 1.6, width: 48 });
-assert.deepEqual(fitStatusInk(word, 12), { height: 12, offset: 1.5, width: 45 });
+assert.deepEqual(fitStatusInk(word, 48), { height: 12.8, width: 48 });
+assert.deepEqual(fitStatusInk(word, 12), { height: 12, width: 45 });
+// A host's font baseline may lie outside the painted line. It must not displace either layer.
+assert.deepEqual(capsuleInk({ ...metrics, fontBoundingBoxAscent: 55, fontBoundingBoxDescent: -7 }, 17), word);
+assert.deepEqual(capsuleInk({ ...metrics, actualBoundingBoxAscent: Infinity, width: NaN }, 15),
+  { height: 15, width: 0 });
+assert.deepEqual(capsuleInk({ ...metrics, actualBoundingBoxAscent: 41 }, 15), { height: 15, width: 60 });
 assert.doesNotMatch(shared, /117, 117, 117|#616161|#BDBDBD/i, "the neutral gray tag is gone");
 const palette = source("../widget/palette.ts");
 assert.doesNotMatch(palette, /widgetSenderTagStyle|SENDER_TAG_|senderInkWithGradientFloor/);

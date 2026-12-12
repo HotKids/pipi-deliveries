@@ -1,8 +1,8 @@
 import { Text, ZStack } from "scripting";
 import type { ColorStringHex, ColorStringRGBA } from "scripting";
-import { measureInk } from "../services/express-capsule";
+import type { measureInk } from "../services/express-capsule";
 
-export type CapsuleReference = Pick<ReturnType<typeof measureInk>, "height" | "offset">;
+export type CapsuleReference = Pick<ReturnType<typeof measureInk>, "height">;
 export type CapsuleColors = {
   background: { light: ColorStringRGBA; dark: ColorStringRGBA };
   foreground: { light: ColorStringHex; dark: ColorStringHex };
@@ -17,14 +17,15 @@ export function ExpressCapsule(props: {
 }) {
   const sender = props.status == null;
   const label = props.status ?? "寄";
-  const ink = measureInk(label, 11);
   return (
     <ZStack
+      alignment="center"
       frame={{ height: props.reference.height, alignment: "center" }}
       padding={{ horizontal: props.horizontal }}
-      background={props.colors.background}
-      clipShape={{ type: "rect", cornerRadius: 6, style: "continuous" }}
-      offset={{ x: 0, y: props.reference.offset }}
+      background={{
+        style: props.colors.background,
+        shape: { type: "rect", cornerRadius: 6, style: "continuous" },
+      }}
       fixedSize={{ horizontal: sender, vertical: true }}
       layoutPriority={sender ? 1 : 0}
     >
@@ -34,7 +35,6 @@ export function ExpressCapsule(props: {
         foregroundStyle={props.colors.foreground}
         lineLimit={1}
         fixedSize={{ horizontal: sender, vertical: true }}
-        offset={{ x: 0, y: -ink.offset }}
       >
         {label}
       </Text>
