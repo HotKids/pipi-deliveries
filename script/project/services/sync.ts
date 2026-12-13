@@ -31,7 +31,7 @@ import { shipmentPresentationStatus } from "./status";
 import { acquireRenewingDurableRefreshLease, durableRefreshLeaseDiagnostics, recordNetworkRefreshSuccess } from "./refresh-runtime-state";
 import { requestWidgetReload } from "./widgets";
 import { refreshCarrierAuthorityIfNeeded } from "./carrier-authority";
-import { assertWithinDeadline, deadlineAfter, deadlineExpired } from "./deadline";
+import { assertWithinDeadline, deadlineAfter, deadlineExpired, pauseWhileActive } from "./deadline";
 import {
   beginDiagnosticFlow, beginDiagnosticOperation, changedSinceLastLogged, classifyDiagnosticError, createDiagnosticFlowId,
   diagnosticAppliedRevision, diagnosticErrorDetails, diagnosticRuntimeHost, diagnosticState, writeDiagnostic,
@@ -43,7 +43,7 @@ import { gatewayCredentialGeneration, onGatewayCredentialChanged } from "./crede
 import { readCloudPddParcels } from "./pdd-cloud-records";
 import { CarrierRecognitionBudget } from "./carrier-recognition";
 import type { FullRefreshLease } from "./refresh-coordination";
-import { FULL_REFRESH_FINALIZATION_RESERVE_MS, fullRefreshHostPolicy } from "./refresh-mode";
+import { FULL_REFRESH_FINALIZATION_RESERVE_MS, WIDGET_FINALIZATION_RESERVE_MS, fullRefreshHostPolicy } from "./refresh-mode";
 import { onProjectionSceneChange, projectionSceneActive, projectionViewportHostAvailable } from "./projection-viewport";
 import {
   cainiaoListHasUpdate,
@@ -213,6 +213,7 @@ async function runFullRefresh(
   phases: RefreshPhases = {},
   options: Readonly<{
     fullRefreshStartedAt?: number;
+    widgetTimeline?: boolean;
     queueOffsetMs?: number;
     onAccountCheckpoint?: (summary: RefreshSummary) => void;
     onBackgroundMetric?: (patch: Partial<BackgroundRefreshMetrics>) => void;
@@ -230,6 +231,8 @@ async function runFullRefresh(
     accountOrderProjection,
     backgroundHostSafe,
   });
+  const finalizationReserveMs = backgroundHostSafe && options.widgetTimeline
+    ? WIDGET_FINALIZATION_RESERVE_MS : FULL_REFRESH_FINALIZATION_RESERVE_MS;
   const startedAt = Date.now();
   const initial = loadStateSnapshot(startedAt, before).state;
   phases.preparationMs = Date.now() - preparationStartedAt;
@@ -313,7 +316,7 @@ async function runFullRefresh(
       ? undefined
       : Math.max(
           startedAt + 1,
-          deadlineAtMs - FULL_REFRESH_FINALIZATION_RESERVE_MS,
+          deadlineAtMs - finalizationReserveMs,
         );
     const accountStartedAt = Date.now();
     const account = await synchronizeAccountList(
@@ -355,19 +358,6 @@ async function runFullRefresh(
       };
     }
     if (account.succeeded > 0) {
-      const previousById = new Map(initial.shipments.map(shipment => [shipment.identity.id, shipment]));
-      for (const shipment of account.state.shipments) {
-        if (cainiaoListHasUpdate(previousById.get(shipment.identity.id), shipment)) {
-          const samsungAligned = isCainiaoEnhancementActive(shipment) &&
-            resolveCainiaoStatusAuthority(shipment).owner === "samsung" &&
-            !cainiaoHasTrajectoryGap(shipment, startedAt) &&
-            hasRealShipmentHeadline(shipment);
-          if (!samsungAligned) {
-            cainiaoListUpdatedIds.add(shipment.identity.id);
-            cainiaoFollowupIds.add(shipment.identity.id);
-          }
-        }
-      }
       currentState = checkpoint(account.state, accountMutations, "account_list");
       accountListUpdated = true;
       if (options.onAccountCheckpoint) {
@@ -403,6 +393,24 @@ async function runFullRefresh(
         source,
         flowId,
       );
+      // Let the host render the durable list and its links before scanning rows for follow-up work.
+      if (!backgroundHostSafe && currentState.revision > initial.revision &&
+          (options.onAccountCheckpoint || runtimeState.refreshStateListeners.size)) {
+        await pauseWhileActive(0, lease.signal);
+        lease.assertCurrent();
+      }
+      for (const shipment of account.state.shipments) {
+        if (cainiaoListHasUpdate(notificationContext.previousById.get(shipment.identity.id), shipment)) {
+          const samsungAligned = isCainiaoEnhancementActive(shipment) &&
+            resolveCainiaoStatusAuthority(shipment).owner === "samsung" &&
+            !cainiaoHasTrajectoryGap(shipment, startedAt) &&
+            hasRealShipmentHeadline(shipment);
+          if (!samsungAligned) {
+            cainiaoListUpdatedIds.add(shipment.identity.id);
+            cainiaoFollowupIds.add(shipment.identity.id);
+          }
+        }
+      }
     }
     if (!accountListOnly) {
       const planned = planCainiaoFollowupIds({
@@ -470,7 +478,7 @@ async function runFullRefresh(
 
     const enrichmentDeadlineAtMs = deadlineAtMs == null
       ? undefined
-      : deadlineAtMs - FULL_REFRESH_FINALIZATION_RESERVE_MS;
+      : deadlineAtMs - finalizationReserveMs;
     if (!accountListOnly && !deadlineExpired(enrichmentDeadlineAtMs)) {
       // 用户 2026-09-25 同意：刷新流程只在前台开京粉页；已过期限或租约的流程一页都不开，照旧失败收尾。
       const unionPageGate = () => {
@@ -584,7 +592,7 @@ async function runFullRefresh(
       const finalizationStartedAt = Date.now();
       // Keep the existing finalization reserve for durable ACKs and lease release.
       const notificationDeadlineAtMs = deadlineAtMs == null
-        ? undefined : deadlineAtMs - FULL_REFRESH_FINALIZATION_RESERVE_MS;
+        ? undefined : deadlineAtMs - finalizationReserveMs;
       // 4039 (owner 2026-12-08, `后台按 3 轮兜底`): a widget or App Intent round counts once for each held signing,
       // without asking any source.
       const finalized = await replayPendingShipmentNotifications(lease.isCurrent, {
@@ -804,6 +812,7 @@ async function startFullRefresh(
     budgetMs?: number;
     accountOrderProjection?: boolean;
     backgroundHostSafe?: boolean;
+    widgetTimeline?: boolean;
     forceManualRefresh?: boolean;
     accountListOnly?: boolean;
     /** Legacy caller hint; all non-list-only refreshes now share the account follow-up policy. */
@@ -921,8 +930,8 @@ async function startFullRefresh(
     : Math.min(deadlineAtMs, coordinationDeadlineAtMs);
   let before: LoadedStateSnapshot;
   try {
-    before = projectionViewportHostAvailable() && !options.backgroundHostSafe
-      ? readAppStateSnapshot(startedAt) : loadStateSnapshot(startedAt);
+    const reuseSnapshot = options.backgroundHostSafe ? options.widgetTimeline : projectionViewportHostAvailable();
+    before = reuseSnapshot ? readAppStateSnapshot(startedAt) : loadStateSnapshot(startedAt);
     beginDiagnosticFlow("refresh.started", {
       flowId,
       source,
@@ -967,6 +976,7 @@ async function startFullRefresh(
         phases,
         {
           fullRefreshStartedAt: startedAt,
+          widgetTimeline: options.widgetTimeline,
           queueOffsetMs: blockedMs,
           onAccountCheckpoint: options.onAccountCheckpoint,
           onBackgroundMetric: updateBackgroundMetric,

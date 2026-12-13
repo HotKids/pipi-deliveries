@@ -135,7 +135,7 @@ export function ProductThumbnail(props: {
       setLoaded(null);
       return;
     }
-    if (props.allowDownload === false) {
+    if (props.allowDownload === false || !imageURL) {
       if (!cacheKey || typeof warmCachedProductImage !== "function") return;
       const controller = new AbortController();
       void warmCachedProductImage(cacheKey, controller.signal, isRetained).then((image) => {
@@ -153,7 +153,6 @@ export function ProductThumbnail(props: {
       }).catch(() => {});
       return () => controller.abort();
     }
-    if (!imageURL && !cacheKey) return;
     const controller = new AbortController();
     void loadProductImage(
       imageURL,

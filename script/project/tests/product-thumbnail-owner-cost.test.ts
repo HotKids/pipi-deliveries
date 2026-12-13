@@ -150,6 +150,28 @@ try {
   const enhanced: Shipment = { ...cainiaoRows[0], identity: {
     ...cainiaoRows[0].identity, sourceProvider: "cainiao", enhancedMode: true,
   } };
+  // Use the real page gate while the metadata request has not yet completed.
+  const canDownload = Function("detailPostPaintReady", "imageDownloadScope", "imageScope",
+    `return (${page.match(/allowDownload=\{([^}]+)\}/)![1]});`);
+  const requests: Array<{ url: string; signal?: AbortSignal }> = [];
+  const pendingEffects: Array<() => void | (() => void)> = [];
+  const mount = loadThumbnails({
+    cachedProductImage: () => null,
+    loadProductImage: async (url, signal) => { requests.push({ url, signal }); return null; },
+  }, pendingEffects);
+  let painted = false;
+  const entry = mount(() => ({ shipment: enhanced, cacheKey: "", courierCode: "YTO", companyName: "YTO",
+    size: 72, deferDiskDecode: true, postPaintReady: painted, allowDownload: canDownload(painted, "", "detail") }));
+  entry();
+  for (const run of pendingEffects.splice(0)) run()?.();
+  assert.equal(requests.length, 0);
+  painted = true;
+  entry();
+  const dispose = pendingEffects.splice(0).map(run => run());
+  assert.deepEqual(requests.map(item => item.url), [enhanced.platformFields!.cainiaoImage!.url]);
+  for (const stop of dispose) stop?.();
+  assert.equal(requests[0].signal?.aborted, true);
+
   const withoutLocal = { ...enhanced, platformFields: undefined };
   const jd: Shipment = { ...withoutLocal, identity: { ...enhanced.identity, sourceProvider: "JingDong", accountOrder: true } };
   const direct: Shipment = { ...enhanced, identity: { ...enhanced.identity, productImageURL: "https://img.alicdn.com/own.jpg" } };

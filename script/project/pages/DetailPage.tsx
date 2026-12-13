@@ -67,7 +67,7 @@ import {
   timelineLatestTrackAt,
   waybillSuffix,
 } from "../services/status";
-import { loadState, readAppStateSnapshot, recordShipmentDetailSelection, saveCloudPddParcelSource, setShipmentNote, setShipmentProductName, visibleShipments } from "../services/storage";
+import { readAppStateSnapshot, recordShipmentDetailSelection, saveCloudPddParcelSource, setShipmentNote, setShipmentProductName, visibleShipments } from "../services/storage";
 import { ShipmentLifecycleChangedError, shipmentLifecycleKey } from "../services/shipment-lifecycle";
 import { requestWidgetReload } from "../services/widgets";
 import { cloudPddParcelAppURL, displayedPlatformFields, hasPddParcelSource, samePlatformTarget } from "../services/platform-parcel-merge";
@@ -979,7 +979,7 @@ export function DetailPage(props: {
     setOpeningExternalApp(true);
     function currentPddParcel() {
       if (controller.signal.aborted) return;
-      const current = loadState().shipments.find((row) => row.identity.id === shipment.identity.id);
+      const current = readOwnerState().shipments.find((row) => row.identity.id === shipment.identity.id);
       if (!current || !samePlatformTarget(shipment, current) ||
           current.pddImport?.ownerKey !== shipment.pddImport?.ownerKey ||
           current.pddImport?.orderId !== shipment.pddImport?.orderId) return;
@@ -989,7 +989,7 @@ export function DetailPage(props: {
       return currentURL === pddExternalAppURL ? current : undefined;
     }
     try {
-      const sfBinding = externalAppName === "顺丰" ? loadState().bindings.find((binding) =>
+      const sfBinding = externalAppName === "顺丰" ? readOwnerState().bindings.find((binding) =>
         binding.source === shipment.identity.bindingSource && binding.phone === shipment.accountRecord?.phone) : undefined;
       let directURL = "";
       let directKind = "kuaidi100";
@@ -1014,7 +1014,7 @@ export function DetailPage(props: {
           directURL = pddExternalAppURL;
         }
       } else if (externalAppName === "快递 100") {
-        const currentState = loadState();
+        const currentState = readOwnerState();
         const current = currentState.shipments.find((item) => item.identity.id === shipment.identity.id);
         directURL = shipment.identity.manuallyAdded
           ? current?.identity.manuallyAdded ? kuaidi100MiniProgramURL(displayWaybill(current)) : ""
@@ -1029,7 +1029,7 @@ export function DetailPage(props: {
       }
       const targets = [...(directURL
         ? [{ kind: directKind, url: directURL }]
-        : await fetchAccountExternalAppRoutes(shipment, controller.signal, accountBindingRef.current, loadState))];
+        : await fetchAccountExternalAppRoutes(shipment, controller.signal, accountBindingRef.current, readOwnerState))];
       if (controller.signal.aborted) return;
       if (!targets.length) {
         setNotice(`来源暂未提供可用的${externalAppName}应用链接`);
@@ -1078,7 +1078,7 @@ export function DetailPage(props: {
         }
       }
       if (externalAppName === "顺丰" && sfBinding && targets.every((target) => target.kind === "sf")) {
-        const currentState = loadState();
+        const currentState = readOwnerState();
         const current = currentState.shipments.find((item) => item.identity.id === shipment.identity.id);
         const currentBinding = currentState.bindings.find((binding) =>
           binding.source === sfBinding.source && binding.phone === sfBinding.phone);
@@ -1155,7 +1155,7 @@ export function DetailPage(props: {
             size={72}
             deferDiskDecode={true}
             postPaintReady={detailPostPaintReady}
-            allowDownload={detailPostPaintReady && imageDownloadScope === imageScope}
+            allowDownload={detailPostPaintReady}
             imageDiagnostics={imageDiagnostics}
             imageURL={shipment.identity.productImageURL}
             cloudImage={cloudImageProp}

@@ -4902,20 +4902,22 @@ export function refreshValueFingerprint(value: unknown): string {
   return stableJson(withoutRefreshVolatility(value));
 }
 
-function refreshContentFingerprint(state: AppState): string {
-  return refreshValueFingerprint({
-    version: state.version,
-    activeSource: state.activeSource,
-    bindings: [...state.bindings].sort((left, right) =>
-      `${left.source}:${left.phone}`.localeCompare(`${right.source}:${right.phone}`)
-    ),
-    pendingQueries: [...state.pendingQueries].sort((left, right) =>
-      left.id.localeCompare(right.id)
-    ),
-    shipments: [...state.shipments].sort((left, right) =>
-      left.identity.id.localeCompare(right.identity.id)
-    ),
+// Refresh merges inherit the current bindings and metadata. Only these two collections can change.
+// Row order and observation clocks do not change content. Conflict checks still compare every field.
+function sameRefreshRows<T>(current: readonly T[], next: readonly T[], id: (item: T) => string): boolean {
+  if (current === next) return true;
+  if (current.length !== next.length) return false;
+  const byId = new Map(current.map(row => [id(row), row]));
+  return next.every(row => {
+    const previous = byId.get(id(row));
+    return previous === row || (previous !== undefined &&
+      refreshValueFingerprint(previous) === refreshValueFingerprint(row));
   });
+}
+
+function sameRefreshContent(latest: AppState, merged: AppState): boolean {
+  return sameRefreshRows(latest.shipments, merged.shipments, row => row.identity.id) &&
+    sameRefreshRows(latest.pendingQueries, merged.pendingQueries, row => row.id);
 }
 
 export function commitRefreshState(
@@ -4931,7 +4933,7 @@ export function commitRefreshState(
     if (fence && !fence.isCurrent()) {
       return { state: loadState(now), applied: false };
     }
-    const latest = loadState(now);
+    const latest = readAppStateSnapshot(now).state;
     if (fence?.acceptsState && !fence.acceptsState(latest)) {
       return { state: latest, applied: false };
     }
@@ -4953,7 +4955,7 @@ export function commitRefreshState(
       const current = shipmentsById.get(id);
       if (before && !current) continue;
       let incoming = candidateIncoming;
-      if (before && current && stableJson(current) !== stableJson(before)) {
+      if (before && current && current !== before && stableJson(current) !== stableJson(before)) {
         const rebased = rebaseNewAccountProjection(before, current, incoming) ||
           rebaseIndependentTimelines(before, current, incoming, now);
         if (!rebased) continue;
@@ -5012,7 +5014,7 @@ export function commitRefreshState(
     for (const [id, before] of baseShipments) {
       if (candidateShipments.has(id)) continue;
       const current = shipmentsById.get(id);
-      if (current && stableJson(current) === stableJson(before)) {
+      if (current && (current === before || stableJson(current) === stableJson(before))) {
         shipmentsById.delete(id);
       }
     }
@@ -5054,9 +5056,7 @@ export function commitRefreshState(
       return { state: latest, applied: false };
     }
     const merged = { ...latest, shipments: [...shipmentsById.values()], pendingQueries: [...pendingById.values()] };
-    if (
-      refreshContentFingerprint(merged) === refreshContentFingerprint(latest)
-    ) {
+    if (sameRefreshContent(latest, merged)) {
       return { state: latest, applied: true, acceptedShipmentIds };
     }
     return {
@@ -5339,9 +5339,7 @@ export function commitTargetShipmentRefresh(
       shipments: replaceShipment(
         latest.shipments, preserveSettledShipment(current, incoming)),
     };
-    if (
-      refreshContentFingerprint(merged) === refreshContentFingerprint(latest)
-    ) {
+    if (sameRefreshContent(latest, merged)) {
       return { state: latest, applied: true };
     }
     return { state: saveState(merged, now, { notifyChanges: true }, latest), applied: true };
@@ -5364,7 +5362,7 @@ export function commitRoutePointers(
   now = Date.now(),
 ): AppState {
   return withSharedFileTransaction(() => {
-    const latest = loadState(now);
+    const latest = readAppStateSnapshot(now).state;
     const uniqueTargets = new Map(
       targets.map((target) => [`${target.owner}:${target.targetId}`, target]),
     );
@@ -5380,7 +5378,7 @@ export function commitRoutePointers(
         const after = candidate.shipments.find(
           (item) => item.identity.id === target.targetId,
         );
-        if (!before || !current || !after || stableJson(before) !== stableJson(current)) {
+        if (!before || !current || !after || (before !== current && stableJson(before) !== stableJson(current))) {
           throw new Error("快递状态已更新，请稍后重试");
         }
         continue;
@@ -5388,7 +5386,7 @@ export function commitRoutePointers(
       const before = base.pendingQueries.find((item) => item.id === target.targetId);
       const current = latest.pendingQueries.find((item) => item.id === target.targetId);
       const after = candidate.pendingQueries.find((item) => item.id === target.targetId);
-      if (!before || !current || !after || stableJson(before) !== stableJson(current)) {
+      if (!before || !current || !after || (before !== current && stableJson(before) !== stableJson(current))) {
         throw new Error("快递状态已更新，请稍后重试");
       }
     }
@@ -5408,7 +5406,7 @@ export function commitRoutePointers(
     return after ? { ...current, route: after.route || null } : current;
   });
   const merged = { ...latest, shipments, pendingQueries };
-  if (refreshContentFingerprint(merged) === refreshContentFingerprint(latest)) {
+  if (sameRefreshContent(latest, merged)) {
     return latest;
   }
   return saveState(merged, now, {}, latest);

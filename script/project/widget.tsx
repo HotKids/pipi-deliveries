@@ -1,7 +1,7 @@
 import { Script, Widget } from "scripting";
 import type { AppState, WidgetSnapshot } from "./models";
 import { formatCjkSpacing } from "./services/cjk-spacing";
-import { loadState, loadWidgetSnapshot, peekStateRevision, refreshDueWatchShipments, visibleShipments } from "./services/storage";
+import { readAppStateSnapshot, loadWidgetSnapshot, peekStateRevision, refreshDueWatchShipments, visibleShipments } from "./services/storage";
 import { retireCompletedParcelActivities, retireExpiredMealActivities } from "./services/parcel-live-activity";
 import { buildWidgetSnapshot } from "./services/status";
 import {
@@ -164,9 +164,9 @@ async function run() {
   }
   let initialState: AppState | undefined;
   let preparedSnapshot: WidgetSnapshot | undefined;
-  if (bootstrapReady && typeof loadState === "function") {
+  if (bootstrapReady && typeof readAppStateSnapshot === "function") {
     try {
-      initialState = loadState();
+      initialState = readAppStateSnapshot().state;
       if (
         initialState &&
         typeof buildWidgetSnapshot === "function" &&
@@ -233,11 +233,11 @@ async function run() {
           /* Best-effort cloud meal sync never blocks domestic or Watch widget refresh. */
         }
       };
-      if (!initialState && typeof loadState === "function") {
-        try { initialState = loadState(); } catch { /* Domestic refresh still runs with its own state load. */ }
+      if (!initialState && typeof readAppStateSnapshot === "function") {
+        try { initialState = readAppStateSnapshot().state; } catch { /* Domestic refresh still runs with its own state load. */ }
       }
       const [summary, watch] = await Promise.all([
-        refreshAllShipments(undefined, backgroundRefreshOptions(budget)),
+        refreshAllShipments(undefined, { ...backgroundRefreshOptions(budget), widgetTimeline: true }),
         initialState ? refreshDueWatchShipments(initialState, budget) : Promise.resolve(undefined),
         syncWidgetMeals(budget),
       ]);
@@ -271,7 +271,7 @@ async function run() {
       } catch {
         /* Best-effort cloud parcel sync and pending cloud-parcel track supplement never block widget presentation. */
       }
-      if (typeof loadState === "function") {
+      if (typeof readAppStateSnapshot === "function") {
         const shouldReloadAfterCloud =
           ranCloudSync ||
           !domestic ||
@@ -283,7 +283,7 @@ async function run() {
             : false);
         if (shouldReloadAfterCloud) {
           try {
-            const latestAfterCloud = loadState();
+            const latestAfterCloud = readAppStateSnapshot().state;
             if (latestAfterCloud && (!domestic || latestAfterCloud.revision > domestic.revision)) {
               domestic = latestAfterCloud;
             }
@@ -309,9 +309,9 @@ async function run() {
               return rev === 0 || rev > initialState.revision;
             })()
           : true);
-      if (shouldReadDiskState && typeof loadState === "function") {
+      if (shouldReadDiskState && typeof readAppStateSnapshot === "function") {
         try {
-          const latestPersisted = loadState();
+          const latestPersisted = readAppStateSnapshot().state;
           if (latestPersisted && (!initialState || latestPersisted.revision > initialState.revision)) {
             checkpointState = latestPersisted;
           }

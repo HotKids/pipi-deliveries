@@ -17,7 +17,7 @@ assert.doesNotMatch(page.slice(end), /在拼多多 App 中打开/);
 const action = new Function(
   "externalAppAbortRef", "externalAppName", "setOpeningExternalApp",
   "fetchAccountExternalAppRoutes", "shipment", "setNotice", "Safari", "writeDiagnostic",
-  "displayWaybill", "waybillSuffix", "props", "loadState", "kuaidi100MiniProgramURL", "normalizeWaybill",
+  "displayWaybill", "waybillSuffix", "props", "readOwnerState", "kuaidi100MiniProgramURL", "normalizeWaybill",
   "shunfengKuaidi100FallbackURL", "accountExternalAppName", "accountKuaidi100URL", "accountBindingRef",
   "pddExternalAppURL", "samePlatformTarget", "pddParcelAppURL", "gatewayCredentialGeneration", "cloudGeneration",
   "ownsCloudWaybill", "cloudPddParcelAppURL", "cloudDetails",
@@ -42,7 +42,15 @@ function scenario(openResult: boolean | Error | (boolean | Error)[] = true, requ
   let pddLogin = options.pddLogin;
   let requests = 0;
   let stateReads = 0;
-  const run = action(ref, appName, (value: boolean) => busy.push(value), async () => {
+  const readOwnerState = () => {
+    if (options.loadFailure) throw new Error("synthetic state failure");
+    const state = options.states?.[Math.min(stateReads, options.states.length - 1)];
+    stateReads++;
+    return state || { shipments: options.current || [], bindings: options.binding ? [options.binding] : [] };
+  };
+  let ownerReader: unknown;
+  const run = action(ref, appName, (value: boolean) => busy.push(value), async (...args: unknown[]) => {
+    ownerReader = args[3];
     requests++;
     if (requestFailure) throw new Error("synthetic request failure");
     if (options.shipment?.identity.manuallyAdded) return [];
@@ -57,12 +65,7 @@ function scenario(openResult: boolean | Error | (boolean | Error)[] = true, requ
       return result;
     },
   }, (event: string, details: unknown) => diagnostics.push({ event, details }), displayWaybill, waybillSuffix,
-  { persistedShipment: options.persisted }, () => {
-    if (options.loadFailure) throw new Error("synthetic state failure");
-    const state = options.states?.[Math.min(stateReads, options.states.length - 1)];
-    stateReads++;
-    return state || { shipments: options.current || [], bindings: options.binding ? [options.binding] : [] };
-  }, kuaidi100MiniProgramURL, normalizeWaybill, shunfengKuaidi100FallbackURL,
+  { persistedShipment: options.persisted }, readOwnerState, kuaidi100MiniProgramURL, normalizeWaybill, shunfengKuaidi100FallbackURL,
   () => options.currentAppName ?? "顺丰", accountKuaidi100URL, { current: options.binding }, options.pddURL ?? "",
   samePlatformTarget, pddParcelAppURL, () => options.credentialChanged ? "updated" : "original", "original",
   () => options.ownsCloudWaybill !== false, cloudPddParcelAppURL, { pddLink: options.pddLink },
@@ -72,7 +75,15 @@ function scenario(openResult: boolean | Error | (boolean | Error)[] = true, requ
     if (pddLogin === "expired") { pddLogin = undefined; return false; }
     return true;
   }, hasPddParcelSource) as () => Promise<void>;
-  return { run, resolveRoute, resolveTargets, diagnostics, ref, busy, notices, opened, h5, requestCount: () => requests };
+  return { run, usesOwnerSnapshot: () => ownerReader === readOwnerState, resolveRoute, resolveTargets, diagnostics, ref, busy, notices, opened, h5, requestCount: () => requests };
+}
+
+{
+  const jd = scenario(true, false, "京东");
+  jd.resolveTargets([{ kind: "jd", url: "openapp.jdmobile://virtual?params=synthetic" }]);
+  await jd.run();
+  assert.equal(jd.usesOwnerSnapshot(), true, "JD must revalidate the current owner through the shared snapshot reader");
+  assert.equal(jd.opened.length, 1);
 }
 
 const uri = "cainiao://startapp/logistic?fixture=synthetic";

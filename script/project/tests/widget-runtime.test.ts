@@ -18,6 +18,7 @@ import {
 } from "../widget/runtime";
 import {
   FULL_REFRESH_FINALIZATION_RESERVE_MS,
+  WIDGET_FINALIZATION_RESERVE_MS,
   fullRefreshHostPolicy,
 } from "../services/refresh-mode";
 import {
@@ -122,9 +123,11 @@ assert.deepEqual(
   },
 );
 
+assert.equal(FULL_REFRESH_FINALIZATION_RESERVE_MS, 3_000);
+assert.equal(WIDGET_FINALIZATION_RESERVE_MS, 2_500);
 const widgetRefreshStartedAt = 1_000_000;
 const widgetAccountParentDeadline = widgetRefreshStartedAt +
-  WIDGET_REFRESH_BUDGET_MS - FULL_REFRESH_FINALIZATION_RESERVE_MS;
+  WIDGET_REFRESH_BUDGET_MS - WIDGET_FINALIZATION_RESERVE_MS;
 const widgetAccountListDeadline = accountChildDeadline(
   widgetAccountParentDeadline,
   ACCOUNT_LIST_BUDGET_MS,
@@ -133,7 +136,7 @@ const widgetAccountListDeadline = accountChildDeadline(
 );
 assert.equal(
   widgetAccountListDeadline - widgetRefreshStartedAt,
-  Math.min(ACCOUNT_LIST_BUDGET_MS, WIDGET_REFRESH_BUDGET_MS - FULL_REFRESH_FINALIZATION_RESERVE_MS),
+  Math.min(ACCOUNT_LIST_BUDGET_MS, WIDGET_REFRESH_BUDGET_MS - WIDGET_FINALIZATION_RESERVE_MS),
 );
 assert.ok(widgetAccountListDeadline > widgetRefreshStartedAt);
 
@@ -182,7 +185,7 @@ assert.match(
 // Watch rows run concurrently beside the domestic pass inside the same budget and never discard its result (§8.4 #6).
 assert.match(
   widgetSource,
-  /Promise\.all\(\[\s*refreshAllShipments\(undefined, backgroundRefreshOptions\(budget\)\),\s*initialState \? refreshDueWatchShipments\(initialState, budget\)/,
+  /Promise\.all\(\[\s*refreshAllShipments\(undefined, \{ \.\.\.backgroundRefreshOptions\(budget\), widgetTimeline: true \}\),\s*initialState \? refreshDueWatchShipments\(initialState, budget\)/,
   "the widget runs Watch reads concurrently with the domestic pass while isolating failures",
 );
 assert.deepEqual(backgroundRefreshOptions(WIDGET_REFRESH_BUDGET_MS), {

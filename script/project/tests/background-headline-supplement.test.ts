@@ -873,7 +873,7 @@ test("3.1 #2 & 3.5: Widget pending-cloud supplement disables BOTH paid AI carrie
     backgroundHostBootstrap() {},
     loadWidgetSnapshot: () => ({ headline: null, rows: [] }),
     safelyLoadWidgetSnapshot: (fn: () => unknown) => ({ ok: true, value: fn() }),
-    loadState: () => loadState(clock),
+    readAppStateSnapshot: () => ({ state: loadState(clock) }),
     peekStateRevision: () => loadState(clock).revision,
     refreshAllShipments: async () => ({ attempted: 0, succeeded: 0, failed: 0, state: loadState(clock) }),
     refreshDueWatchShipments: async () => undefined,

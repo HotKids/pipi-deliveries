@@ -1098,7 +1098,7 @@ test("G6: widget.tsx re-reads post-cloud-sync AppState across all branches and r
     lastNetworkRefreshSuccessAtMs: () => 0,
     lastWidgetNetworkFailure: () => ({ failedAtMs: 0, stateRevision: 0 }),
     backgroundRefreshOptions: (budgetMs: number) => ({ budgetMs }),
-    loadState: () => diskState,
+    readAppStateSnapshot: () => ({ state: diskState }),
     peekStateRevision: () => diskState.revision,
     visibleShipments: () => [],
     buildWidgetSnapshot: () => ({ headline: "1 件待取", activeCount: 1, rows: [] }),

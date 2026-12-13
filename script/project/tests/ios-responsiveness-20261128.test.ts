@@ -397,9 +397,9 @@ installSharedFileMock(memory);
         ownerWaitMs: 12,
         checkpointMs: 18,
       }),
-      loadState: () => {
+      readAppStateSnapshot: () => {
         loadStateCalls += 1;
-        return { revision: 7, shipments: [] };
+        return { state: { revision: 7, shipments: [] } };
       },
       peekStateRevision: () => 7,
       visibleShipments: () => [],
