@@ -53,6 +53,15 @@ try {
   current = { bindings, shipments: [shipment] };
   pruneAccountAppRoutes([]);
 
+  const currentNative = "cainiao://startapp/logistic?from=xiaomi&mailNo=" + mailNo;
+  rows = [{ ...row, jumpList: [{ ...entry, link: currentNative }] }];
+  assert.deepEqual(await open(), [{ kind: "cainiao", url: currentNative }]);
+  assert.deepEqual(loadAccountAppRoutes(shipment.accountRecord!), [{ kind: "cainiao", url: currentNative }]);
+  pruneAccountAppRoutes([]);
+  rows = [{ ...row, phone: other.phone, jumpList: [{ ...entry, link: currentNative }] }];
+  assert.deepEqual(await open(), [], "an omitted link carrier does not permit a different binding");
+  assert.equal(log()?.result, "binding_mismatch");
+
   const jdLink = "openapp.jdmobile://virtual?params=synthetic";
   const jdRow = { ...row, mailNo: "9876543210987654", cpCode: "JDKD", provider: "JingDong",
     jumpList: [{ type: "app", link: jdLink }] };

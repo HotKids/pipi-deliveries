@@ -167,6 +167,28 @@ const alipay = "alipays://platformapi/startapp?appId=2021001141626787&query=" + 
 const alipayPage = "alipays://platformapi/startapp?appId=2021001141626787&page="
   + encodeURIComponent(`pages/logistic/logistic?appName=GUOGUO&mailNo=${waybill}`)
   + "&query=from%3Dxiaomifuyiping202409";
+const currentNative = `cainiao://startapp/logistic?from=xiaomi&mailNo=${waybill}`;
+const currentPage = `pages/logistic/logistic?mailNo=${waybill}`;
+const currentTaobao = taobaoPage(currentPage, "from=xiaomifuyiping");
+const currentAlipay = alipayPage.replace("xiaomifuyiping202409", "xiaomifuyiping");
+assert.deepEqual(parseAccountExternalAppRoutes(response([currentAlipay, currentTaobao, currentNative].map(app)), record), [
+  { kind: "cainiao", url: currentNative },
+  { kind: "taobao", url: currentTaobao },
+  { kind: "alipay", url: currentAlipay },
+]);
+for (const invalid of [
+  currentNative.replace(waybill, "OTHER"), currentNative.replace("from=xiaomi", "from=oppo"),
+  currentNative + "&cpCode=OTHER", currentNative + "&comefrom=other", currentNative + "&cpCode=",
+  currentNative + "&from=xiaomi", currentNative + "&secretKey=OTHER", currentNative.replace("from=", "comefrom="),
+  taobaoPage(currentPage, "from=xiaomifuyiping-extra"), taobaoPage(currentPage, "from=xiaomifuyiping&cpCode=OTHER"),
+  taobaoPage(currentPage.replace(waybill, "OTHER"), "from=xiaomifuyiping"),
+  currentAlipay.replace(waybill, "OTHER"), currentAlipay + "&secretKey=OTHER",
+  currentAlipay.replace("xiaomifuyiping", "xiaomifuyiping-extra"),
+]) assert.deepEqual(parseAccountExternalAppRoutes(response([app(invalid)]), record), []);
+for (const fields of [{ cpCode: "" }, { cpCode: "OTHER" }, { mailNo: "OTHER" }]) {
+  assert.deepEqual(parseAccountExternalAppRoutes(response([app(currentNative)], fields), record), []);
+}
+
 const sourceLinks = [alipay, taobaoOper, link, taobao, alipayPage, link];
 const expectedLinks = [link, link, taobaoOper, taobao, alipay, alipayPage];
 const packet = response(sourceLinks.map(app));

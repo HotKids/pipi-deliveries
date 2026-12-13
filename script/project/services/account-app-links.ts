@@ -101,6 +101,10 @@ function credentialFailure(value: string, secret: string): AppCheck | null {
   return null;
 }
 
+function xiaomiPageSource(value: string): boolean {
+  return value === "xiaomifuyiping" || value === "xiaomifuyiping202409";
+}
+
 function cainiaoTarget(
   link: string, waybill: string, cp: string, secret: string, reject: (reason: AppCheck) => null,
 ): AccountAppTarget["kind"] | null {
@@ -112,7 +116,12 @@ function cainiaoTarget(
   if (!fields) return reject("fields");
   if (!matchesTuple(fields, waybill, cp)) return reject("tuple");
   if (outer.protocol === "cainiao:" && outer.hostname === "startapp" && outer.pathname === "/logistic") {
-    if (get(fields, "mailNo") !== waybill || get(fields, "cpCode") !== cp) return reject("tuple");
+    if (get(fields, "mailNo") !== waybill) return reject("tuple");
+    // The new Xiaomi URI carries only the waybill. Its owner packet still has to match the carrier.
+    if (!fields.has("cpcode") && !fields.has("comefrom")) {
+      return get(fields, "from") === "xiaomi" ? "cainiao" : reject("source");
+    }
+    if (get(fields, "cpCode") !== cp) return reject("tuple");
     return get(fields, "comefrom") === "xiaomi" ? "cainiao" : reject("source");
   }
   if (outer.protocol === "tbopen:" && outer.hostname === "m.taobao.com" && outer.pathname === "/tbopen/index.html") {
@@ -135,7 +144,7 @@ function cainiaoTarget(
     if (direct.has("page")) {
       // A matching outer ticket cannot override the destination selected by the miniapp.
       const from = get(nested, "from");
-      if ((from !== "xiaomi" && from !== "xiaomifuyiping202409") ||
+      if ((from !== "xiaomi" && !xiaomiPageSource(from)) ||
         (direct.has("from") && get(direct, "from") !== from)) return reject("source");
       if (!matchesTuple(direct, waybill, cp) || !matchesTuple(nested, waybill, cp)) return reject("tuple");
       return matchesLogisticPage(get(direct, "page"), waybill, cp) ? "taobao" : reject("page");
@@ -148,7 +157,7 @@ function cainiaoTarget(
     if (!nested) return reject("nested");
     if (fields.has("page")) {
       if (!matchesLogisticPage(get(fields, "page"), waybill, cp)) return reject("page");
-      if (get(nested, "from") !== "xiaomifuyiping202409") return reject("source");
+      if (!xiaomiPageSource(get(nested, "from"))) return reject("source");
       return matchesTuple(nested, waybill, cp) ? "alipay" : reject("tuple");
     }
     return attribution(nested, waybill, cp) ? "alipay" : reject("flags");
