@@ -73,6 +73,40 @@ try {
   assert.deepEqual(await fetchAccountExternalAppRoutes(jd, controller.signal, owner, () => current),
     [{ kind: "jd", url: jdLink }], "match the original JD record instead of its projected carrier");
   assert.deepEqual(loadAccountAppRoutes(shipment.accountRecord!), [], "restoring JD must not cache unrelated rows");
+  pruneAccountAppRoutes([]);
+  const openJd = () => fetchAccountExternalAppRoutes(jd, controller.signal, owner, () => current);
+  rows = [row];
+  const [tracking] = await openJd();
+  assert.equal(tracking?.kind, "jd", "an older JD order may have fallen out of the Xiaomi list");
+  assert.ok(tracking.url.startsWith("openapp.jdmobile://virtual?params="));
+  const params = JSON.parse(new URL(tracking.url).searchParams.get("params")!);
+  const page = new URL(params.url);
+  assert.equal(params.category, "jump");
+  assert.equal(params.des, "m");
+  assert.equal(page.origin + page.pathname, "https://trade.m.jd.com/order/deal_wuliu_jdm.shtml");
+  assert.deepEqual(page.searchParams.getAll("dealId"), [jdRow.mailNo]);
+  assert.ok(!params.url.includes(jd.identity.projectedWaybill));
+  assert.deepEqual(loadAccountAppRoutes(jd.accountRecord!), [], "a computed link is not a source credential");
+  assert.ok(!JSON.stringify(log()).includes(jdRow.mailNo));
+  rows = [{ ...jdRow, jumpList: [] }];
+  assert.deepEqual(await openJd(), [tracking], "the same order may omit jumpList");
+  for (const conflict of [{ phone: other.phone }, { cpCode: "ZTO" }, { provider: "CaiNiao" },
+    { jumpList: [{ type: "app", link: "https://example.invalid/" }] }]) {
+    rows = [{ ...jdRow, ...conflict }];
+    assert.deepEqual(await openJd(), [], "a conflicting or rejected source must not trigger order navigation");
+  }
+  rows = [];
+  duringRead = () => { current = { bindings: [other], shipments: [jd] }; };
+  assert.deepEqual(await openJd(), [], "unbinding during the list read cancels JD navigation");
+  current = { bindings, shipments: [jd] };
+  duringRead = () => { current = { bindings, shipments: [{ ...jd, identity: { ...jd.identity, orderId: "9876543210987655" } }] }; };
+  assert.deepEqual(await openJd(), [], "a changed order must not inherit the previous target");
+  duringRead = () => {};
+  const numeric = { ...jdRow, mailNo: "350000000001", name: "JD Express", jumpList: [] };
+  const parcel = parcelToShipment(parseAccountSyncResponse("interface5", feed([numeric]))[0], [owner.phone])!;
+  current = { bindings, shipments: [parcel] };
+  assert.deepEqual(await fetchAccountExternalAppRoutes(parcel, controller.signal, owner, () => current), [],
+    "a numeric carrier waybill is not a shopping order");
   current = { bindings, shipments: [shipment] };
 
   for (const [input, result] of [

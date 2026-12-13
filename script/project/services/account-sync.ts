@@ -1,6 +1,6 @@
 import type { AbortSignal } from "scripting";
 import { statusProjectionFields } from "./worker-status";
-import type { AccountAppTarget } from "./account-app-links";
+import { jdOrderTrackingTarget, type AccountAppTarget } from "./account-app-links";
 import { loadAccountAppRoutes, saveAccountAppRoutes } from "./routes";
 import { diagnosticErrorDetails, writeDiagnostic, type DiagnosticDetails } from "./logger";
 import type {
@@ -21,6 +21,7 @@ import type { AccountParcelDto } from "./account-parser";
 import {
   JING_DONG_ACCOUNT_CP_CODE,
   JING_DONG_ACCOUNT_NAME,
+  isJingDongAccountOrder,
   matchBoundPhone,
   normalizePhoneEvidence,
   parseAccountSyncResult,
@@ -693,6 +694,10 @@ export async function fetchAccountExternalAppRoutes(
     const current = shipments.find(item => item.identity.id === shipment.identity.id);
     if (!current || current.identity.manuallyAdded || current.identity.bindingSource !== SCRIPT_BINDING_SOURCE ||
         current.identity.sourceOwner !== shipment.identity.sourceOwner ||
+        current.identity.sourceId !== shipment.identity.sourceId ||
+        current.identity.accountOrder !== shipment.identity.accountOrder ||
+        current.identity.orderId !== shipment.identity.orderId ||
+        current.identity.phone !== shipment.identity.phone ||
         current.identity.sourceProvider?.toLowerCase() !== context.sourceProvider ||
         current.accountRecord?.provider.toLowerCase() !== context.sourceProvider ||
         current.accountRecord.waybill !== record.waybill || current.accountRecord.companyCode !== record.companyCode ||
@@ -726,8 +731,15 @@ export async function fetchAccountExternalAppRoutes(
       ? "stale_target" : parcel ? accountLinkMismatch(parcel, record, boundPhones) : "record_missing";
     const route = mismatch ? undefined : parcel?.appRoute;
     const targets = route ? [...route.targets] : [];
+    // Completed orders can leave getList while their original JD order is still in local history.
+    const orderPage = !targets.length && (mismatch === "record_missing" ||
+      (!mismatch && parcel?.accountOrder && !parcel.appLinksRejected)) &&
+      shipment.identity.accountOrder && shipment.identity.orderId === record.waybill &&
+      shipment.identity.phone === record.phone &&
+      isJingDongAccountOrder(record.waybill, record.provider, "", record.companyCode, record.name);
+    if (orderPage) targets.push(jdOrderTrackingTarget(record.waybill));
     writeDiagnostic("detail.external.routes", {
-      ...request, result: mismatch ?? (targets.length ? "ready" : parcel?.appLinksRejected ? "links_rejected" : "links_missing"),
+      ...request, result: orderPage ? "jd_order_page" : mismatch ?? (targets.length ? "ready" : parcel?.appLinksRejected ? "links_rejected" : "links_missing"),
       appLinkFailures: mismatch ? undefined : parcel?.appLinkFailures,
       records: targets.length, rawRecords: parsed.rawRecords, durationMs: Date.now() - startedAt,
     });

@@ -9,6 +9,7 @@ import {
   deliveryForecast, jsForecastMatchesFunction, normalizeParcelDeliveryEstimate, objectList, pddParcelDetailPath, productTitle, uniqueDeliveryForecast,
   type PddTrace, type PlatformParcel,
 } from "./platform-parcel-data";
+import { jdParcelURL } from "./account-app-links";
 import { capturedJdOrder, deliveryEstimateApplies, displayedPlatformFields, mayDiscoverJdOrder } from "./platform-parcel-merge";
 import {
   JD_ORDERS_PAGE, JD_ORDER_LIST_URL, jdLoginProof, jdSyncView, openProviderController, PlatformWireError, verifiedJdCookies,
@@ -439,12 +440,6 @@ function readJdParcel(order: string) {
     return waybills.size === 1 && (structured || title || forecast || estimates.size > 0 || codes.size === 1) ?
       { waybill: [...waybills][0], title, forecast, forecasts: [...estimates], code: codes.size === 1 ? [...codes][0] : '' } : null;
   `;
-}
-
-function jdParcelURL(order: string, skuId?: unknown, shopId?: unknown): string {
-  const digits = (value: unknown) => /^\d{1,32}$/.test(cleanScalarText(value)) ? cleanScalarText(value) : "";
-  return "https://trade.m.jd.com/order/deal_wuliu_jdm.shtml?from=orderdetail&dealState=7&dealId=" + order +
-    "&orderType=22&skuid=" + digits(skuId) + "&shopid=" + digits(shopId) + "&source=m_inner_orderList.track_orderTrack";
 }
 
 const PDD_WAYBILL_FIELDS = ["tracking_number", "trackingNumber", "tracking_no", "mailNo", "mail_no",

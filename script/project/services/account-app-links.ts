@@ -1,3 +1,5 @@
+import { cleanScalarText } from "./value-guards";
+
 export type AccountAppTarget = Readonly<{
   kind: "jd" | "cainiao" | "taobao" | "alipay" | "sf";
   url: string;
@@ -8,6 +10,19 @@ export type AccountAppRoute = Readonly<{
   targets: readonly AccountAppTarget[];
   secretKey: string;
 }>;
+
+export function jdParcelURL(order: string, skuId?: unknown, shopId?: unknown): string {
+  const digits = (value: unknown) => /^\d{1,32}$/.test(cleanScalarText(value)) ? cleanScalarText(value) : "";
+  return "https://trade.m.jd.com/order/deal_wuliu_jdm.shtml?from=orderdetail&dealState=7&dealId=" + order +
+    "&orderType=22&skuid=" + digits(skuId) + "&shopid=" + digits(shopId) + "&source=m_inner_orderList.track_orderTrack";
+}
+
+const JD_APP_PREFIX = "openapp.jdmobile://virtual?params=";
+
+export function jdOrderTrackingTarget(orderId: string): AccountAppTarget {
+  const params = { category: "jump", des: "m", url: jdParcelURL(orderId) };
+  return { kind: "jd", url: JD_APP_PREFIX + encodeURIComponent(JSON.stringify(params)) };
+}
 
 const PARCEL_FIELDS = ["from", "showcard", "insertPackage", "cpCode", "mailNo"];
 
@@ -193,8 +208,7 @@ export function accountAppTargets(
       continue;
     }
     if (provider === "jingdong") {
-      const prefix = "openapp.jdmobile://virtual?params=";
-      if (link.toLowerCase().startsWith(prefix) && link.length > prefix.length) {
+      if (link.toLowerCase().startsWith(JD_APP_PREFIX) && link.length > JD_APP_PREFIX.length) {
         targets.push({ kind: "jd", url: link });
       } else reject("scheme");
     } else if (provider === "cainiao" && waybill && cp) {
