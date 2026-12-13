@@ -220,3 +220,15 @@ for (const text of ["提取行 1", "首行时间缺失", "首行 ftime 存在", 
     /已恢复原记录|原记录未能恢复/);
 }
 console.log("online recognition and Access Key log presentation passed");
+
+for (const [result, label] of [
+  ["links_missing", "来源未提供应用链接"],
+  ["links_rejected", "应用链接未通过校验"],
+  ["record_missing", "列表中未找到该运单"],
+  ["ready", "已获取应用链接"],
+]) {
+  const details = renderDetails({ event: "detail.external.routes", details: { stage: "v5_list", result, v5Bindings: 2 } });
+  assert.ok(details.includes("缓存未命中") && details.includes(label), details);
+}
+const hit = renderDetails({ event: "detail.external.routes", details: { result: "cached" } });
+assert.ok(hit.includes("缓存命中") && !hit.includes("缓存未命中"));

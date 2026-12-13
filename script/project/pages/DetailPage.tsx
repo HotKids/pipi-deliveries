@@ -1029,7 +1029,7 @@ export function DetailPage(props: {
       }
       const targets = [...(directURL
         ? [{ kind: directKind, url: directURL }]
-        : await fetchAccountExternalAppRoutes(shipment, controller.signal))];
+        : await fetchAccountExternalAppRoutes(shipment, controller.signal, accountBindingRef.current, loadState))];
       if (controller.signal.aborted) return;
       if (!targets.length) {
         setNotice(`来源暂未提供可用的${externalAppName}应用链接`);

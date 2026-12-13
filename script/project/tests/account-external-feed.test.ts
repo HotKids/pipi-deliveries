@@ -25,6 +25,7 @@ shipment.identity.courierCode = "SF";
 memory.set("keychain:pipi_deliveries_account_v5_identity_v1", JSON.stringify({
   userId: "1234567890", oaid: "0011223344556677", vaid: "8899aabbccddeeff",
 }));
+const origin = { source: "interface5" as const, phone: phone, boundAtMs: 1 };
 const originalSync = AccountApi.prototype.sync;
 const originalTimeline = AccountApi.prototype.timeline;
 let syncs = 0;
@@ -42,12 +43,14 @@ try {
     return { code: 0, data: { ...row, jumpList: [] } };
   };
   const before = JSON.stringify(shipment);
-  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, new AbortController().signal),
+  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, new AbortController().signal, origin,
+    () => ({ bindings: [origin], shipments: [shipment] })),
     [{ kind: "jd", url: jd }], "restore source-issued App links from getList, not the timeline query");
   assert.equal(syncs, 1);
   assert.equal(queries, 0);
   AccountApi.prototype.sync = async () => { throw new Error("network unavailable"); };
-  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, new AbortController().signal),
+  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, new AbortController().signal, origin,
+    () => ({ bindings: [origin], shipments: [shipment] })),
     [{ kind: "jd", url: jd }], "cached source links must open without a network request");
   assert.equal(JSON.stringify(shipment), before, "navigation cannot alter shipment business state");
   assert.ok(!before.includes(jd), "source capabilities cannot enter business snapshots");
@@ -65,7 +68,8 @@ try {
   const cnParcel = parseAccountSyncResponse("interface5", { code: 0, data: { expressList: [cn] } })[0];
   const cnShipment = parcelToShipment(cnParcel, [phone])!;
   saveAccountAppRoutes([{ record: cnShipment.accountRecord!, route: cnParcel.appRoute! }]);
-  assert.deepEqual(await fetchAccountExternalAppRoutes(cnShipment, new AbortController().signal),
+  assert.deepEqual(await fetchAccountExternalAppRoutes(cnShipment, new AbortController().signal, origin,
+    () => ({ bindings: [origin], shipments: [cnShipment] })),
     [{ kind: "cainiao", url: cnLink }], "a cached Cainiao source link must bypass the failing network");
 
   // Fold7 v5 evidence: ShunFeng returns app / hap / HTTPS entries. Only the original native App entry is eligible.
@@ -79,7 +83,8 @@ try {
   assert.deepEqual(sfParcel.appRoute?.targets, [{ kind: "sf", url: sfLink }]);
   assert.equal(saveAccountAppRoutes([{ record: sfShipment.accountRecord!, route: sfParcel.appRoute! }]), 1);
   assert.equal(accountExternalAppName(sfShipment), "顺丰");
-  assert.deepEqual(await fetchAccountExternalAppRoutes(sfShipment, new AbortController().signal),
+  assert.deepEqual(await fetchAccountExternalAppRoutes(sfShipment, new AbortController().signal, origin,
+    () => ({ bindings: [origin], shipments: [sfShipment] })),
     [{ kind: "sf", url: sfLink }], "the original SF URI must open from cache, without an account request");
   let sfOwner = applyAccountShipment(undefined, sfShipment, Date.now());
   const preserveSfRoute = () => {

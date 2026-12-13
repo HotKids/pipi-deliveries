@@ -128,7 +128,7 @@ const EVENT_TITLES: Record<string, string> = {
   "detail.timeline.selected": "详情显示轨迹",
   "detail.timeline.candidate": "详情候选轨迹",
   "detail.selection.record_failed": "详情选包记录失败",
-  "detail.external.routes": "外跳入口已就绪",
+  "detail.external.routes": "应用链接检查",
   "detail.external.request_failed": "外跳入口请求失败",
   "detail.external.cache_failed": "外跳入口缓存失败",
   "detail.pdd_source.save_failed": "拼多多来源保存失败",
@@ -1042,6 +1042,15 @@ function candidateParts(map: string | undefined): string[] {
  * save results name the restore only for that event: refresh.stage.failed also writes `write_failed`.
  */
 function resultText(item: DiagnosticEntry, result: string): string {
+  if (item.event === "detail.external.routes") {
+    const label = ({
+      cached: "缓存命中", ready: "已获取应用链接", links_missing: "来源未提供应用链接",
+      links_rejected: "应用链接未通过校验", record_missing: "列表中未找到该运单",
+      provider_mismatch: "来源不匹配", carrier_mismatch: "承运商不匹配",
+      binding_mismatch: "绑定号码不匹配", stale_target: "运单或绑定已变更",
+    } as Record<string, string>)[result];
+    if (label) return label;
+  }
   if (result === "empty" && item.event.startsWith("recognition.online.")) return "未识别到有效信息";
   if (item.event === "settings.changed" && (result === "online" || result === "local")) {
     return result === "online" ? "在线识别" : "本地识别";
@@ -1178,6 +1187,8 @@ function detailsText(item: DiagnosticEntry): string {
     details.captureComplete != null ? `来源标记${details.captureComplete ? "完整" : "不完整"}` : null,
     details.detailComplete != null ? `详情${details.detailComplete ? "完整" : "不完整"}` : null,
     details.incompleteReason ? `不完整原因 ${reasonText(details.incompleteReason)}` : null,
+    (item.event === "detail.external.routes" || item.event === "detail.external.request_failed") &&
+      (details.stage === "v5_list" || details.stage === "account_list") ? "缓存未命中" : null,
     details.rawRecords != null ? `原始记录 ${details.rawRecords}` : null,
     details.records != null ? `有效记录 ${details.records}` : null,
     details.rejectedRecords != null ? `拒绝记录 ${details.rejectedRecords}` : null,

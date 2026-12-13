@@ -61,6 +61,7 @@ export type AccountParcelDto = Readonly<{
   projectionUrl: string;
   /** Navigation only; never copied into Shipment or a timeline package. */
   appRoute?: AccountAppRoute;
+  appLinksRejected?: true;
   /** Same-source timeline extracted from this order's JD H5 page. */
   projectionTimeline?: TimelinePackage | null;
   textIdentity?: AccountOrderTextIdentity | null;
@@ -393,12 +394,13 @@ function parseParcel(
     : carrierNormalization?.isBuiltIn
     ? resolveCarrierQuery(carrierNormalization.standardCode)?.displayName || carrierNormalization.displayName
     : rawCompanyName || text(defaults.companyName);
+  let appLinksRejected = false;
   const appTargets = source === "interface5"
     ? parseAccountExternalAppRoutes({ code: 0, data: value }, {
         waybill: identity,
         provider: first(value, "provider", "providerName"),
         companyCode: first(value, "cpCode"),
-      })
+      }, (details) => { appLinksRejected = details.result === "links_rejected"; })
     : [];
   return {
     source,
@@ -432,6 +434,7 @@ function parseParcel(
     tracks: parsedTracks,
     routeUrl: isOrder ? "" : routeUrl(value),
     projectionUrl: isOrder ? orderProjectionUrl(value) : "",
+    ...(appLinksRejected ? { appLinksRejected: true } : {}),
     ...(appTargets.length ? { appRoute: { targets: appTargets, secretKey: text(value.secretKey) } } : {}),
     textIdentity: isOrder ? accountOrderTextIdentity(parsedTracks) : null,
   };
@@ -621,7 +624,7 @@ export function parseAccountExternalAppRoutes(
   else if ((provider === "cainiao" || provider === "shunfeng") &&
     (!expected.companyCode || first(record, "cpCode") !== expected.companyCode)) {
     result = "carrier_mismatch";
-  } else if (links.length) {
+  } else if (links.some(entry => text(object(entry).type).toLowerCase() === "app")) {
     targets = accountAppTargets(links, provider, expected.waybill, expected.companyCode || "", text(record.secretKey));
     result = targets.length ? "ready" : "links_rejected";
   }

@@ -13,6 +13,7 @@ import type { AppState, BindingSource, RefreshSummary, Shipment } from "../model
 import { replayPendingShipmentNotifications } from "./notifications";
 import { replayEnhancementUnsubscribes } from "./enhancement-unsubscribe";
 import { saveAccountAppRoutes } from "./routes";
+import { accountListAppRoutes } from "./account-sync";
 import {
   automaticBindingIdentityOf,
   cainiaoHasTrajectoryGap,
@@ -386,15 +387,7 @@ async function runFullRefresh(
       }
       logJingDongListRecords(account.parcels, initial, account.state, currentState, flowId, startedAt);
       recordNetworkRefreshSuccess("account");
-      const appRoutes = account.parcels.flatMap((parcel) => {
-        if (!parcel.appRoute) return [];
-        const owner = currentState.shipments.find((item) =>
-          item.identity.bindingSource === source && !item.identity.manuallyAdded &&
-          item.accountRecord?.waybill === parcel.ownerId &&
-          item.identity.sourceProvider?.toLowerCase() === parcel.sourceProvider.toLowerCase() &&
-          item.accountRecord.companyCode === parcel.rawCourierCode);
-        return owner?.accountRecord ? [{ record: owner.accountRecord, route: parcel.appRoute }] : [];
-      });
+      const appRoutes = accountListAppRoutes(account.parcels, currentState);
       try {
         const saved = saveAccountAppRoutes(appRoutes);
         // D167: written when the number of cached source-app entries changes, not on every successful round.

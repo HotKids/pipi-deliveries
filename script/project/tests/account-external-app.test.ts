@@ -109,6 +109,7 @@ assert.equal(accountExternalAppName({ ...shipment, identity: { ...shipment.ident
 assert.equal(accountExternalAppName({ ...shipment, accountRecord: { ...shipment.accountRecord!, waybill: "OTHER" } }), "");
 
 const initial = JSON.stringify(shipment);
+const origin = { source: "interface5" as const, phone: shipment.accountRecord!.phone, boundAtMs: 1 };
 const original = AccountApi.prototype.sync;
 const sourceParcel = { ...response(pageLinks.map(app)).data, stateNum: 104, phone: "13800138000" };
 const sourceList = { code: 0, data: { expressList: [sourceParcel] } };
@@ -121,8 +122,10 @@ try {
     return sourceList;
   };
   const targets = pageLinks.map(url => ({ kind: "taobao", url }));
-  assert.deepEqual(await fetchAccountExternalAppRoutes(cainiaoShipment, new AbortController().signal), targets);
-  assert.deepEqual(await fetchAccountExternalAppRoutes(cainiaoShipment, new AbortController().signal), targets);
+  assert.deepEqual(await fetchAccountExternalAppRoutes(cainiaoShipment, new AbortController().signal, origin,
+    () => ({ bindings: [origin], shipments: [cainiaoShipment] })), targets);
+  assert.deepEqual(await fetchAccountExternalAppRoutes(cainiaoShipment, new AbortController().signal, origin,
+    () => ({ bindings: [origin], shipments: [cainiaoShipment] })), targets);
   assert.equal(listReads, 1, "the second detail action uses the validated source URLs from the cache");
 } finally {
   AccountApi.prototype.sync = original;
@@ -138,16 +141,19 @@ try {
     abortDuringRequest?.abort();
     return { code: 0, data: { expressList: [jdResponse(jd).data] } };
   };
-  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, new AbortController().signal), [{ kind: "jd", url: jd }]);
+  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, new AbortController().signal, origin,
+    () => ({ bindings: [origin], shipments: [shipment] })), [{ kind: "jd", url: jd }]);
   assert.equal(requests, 1);
   assert.equal(JSON.stringify(shipment), initial, "navigation must not publish business state");
   const cancelled = new AbortController();
   cancelled.abort();
-  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, cancelled.signal), []);
+  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, cancelled.signal, origin,
+    () => ({ bindings: [origin], shipments: [shipment] })), []);
   assert.equal(requests, 1, "already-cancelled navigation must not query");
   memory.delete("keychain:pipi_deliveries_account_app_routes_v1");
   abortDuringRequest = new AbortController();
-  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, abortDuringRequest.signal), []);
+  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, abortDuringRequest.signal, origin,
+    () => ({ bindings: [origin], shipments: [shipment] })), []);
   assert.equal(requests, 2, "a result arriving after detail closes must not launch an App");
 } finally {
   AccountApi.prototype.sync = original;

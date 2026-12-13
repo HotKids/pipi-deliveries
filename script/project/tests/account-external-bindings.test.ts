@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { memory } from "./state-storage-mock";
+import { AccountApi } from "../services/account-api";
+import { parseAccountSyncResponse } from "../services/account-parser";
+import { accountListAppRoutes, fetchAccountExternalAppRoutes, parcelToShipment } from "../services/account-sync";
+import { loadAccountAppRoutes, pruneAccountAppRoutes } from "../services/routes";
+import { emptyState } from "../services/storage";
+import { readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
+import type { AccountBinding } from "../models";
+
+const owner: AccountBinding = { source: "interface5", phone: "13800000000", boundAtMs: 1 };
+const other: AccountBinding = { ...owner, phone: "13900000001" };
+const bindings: AccountBinding[] = [other, { ...other, source: "interface6" }, owner];
+const mailNo = "CN_SYNTHETIC_1348";
+const link = "cainiao://startapp/logistic?comefrom=xiaomi&mailNo=" + mailNo + "&cpCode=ZTO";
+const entry = { type: "app", link };
+const row = { mailNo, phone: owner.phone, cpCode: "ZTO", provider: "CaiNiao", stateNum: 104, jumpList: [entry] };
+const feed = (rows: object[]) => ({ code: 0, data: { expressList: rows } });
+const shipment = parcelToShipment(parseAccountSyncResponse("interface5", feed([row]))[0], [other.phone, owner.phone])!;
+const original = AccountApi.prototype.sync;
+const controller = new AbortController();
+const expected = [{ kind: "cainiao", url: link }];
+const log = () => readDiagnostics().find(e => e.event === "detail.external.routes")?.details;
+let current = { bindings, shipments: [shipment] };
+let rows: object[] = [row];
+let duringRead = () => {};
+let calls = 0;
+const open = () => fetchAccountExternalAppRoutes(shipment, controller.signal, owner, () => current);
+memory.set("keychain:pipi_deliveries_account_v5_identity_v1", JSON.stringify({
+  userId: "1234567890", oaid: "0011223344556677", vaid: "8899aabbccddeeff",
+}));
+setDiagnosticsEnabled(true);
+try {
+  AccountApi.prototype.sync = async request => {
+    calls++;
+    duringRead();
+    return feed(request.phones?.length === 2 && request.phones[0] === current.bindings[0].phone &&
+      request.phones[1] === owner.phone ? rows : []);
+  };
+  const cacheInputs = (phone: string) => accountListAppRoutes(
+    parseAccountSyncResponse("interface5", feed([{ ...row, phone }])), { ...emptyState(), ...current });
+  assert.equal(cacheInputs(owner.phone).length, 1);
+  assert.deepEqual(cacheInputs(other.phone), [], "home must not cache another binding's link under this owner");
+  assert.deepEqual(await open(), expected, "a single binding returns an empty list while home returns this shipment");
+  assert.equal(log()?.v5Bindings, 2);
+  assert.equal(log()?.result, "ready");
+  assert.deepEqual(await open(), expected);
+  assert.equal(log()?.result, "cached");
+  assert.equal(calls, 1, "one list request, then cache only");
+  current = { bindings: [other], shipments: [shipment] };
+  assert.deepEqual(await open(), [], "do not use a cached capability after the binding is removed");
+  assert.equal(calls, 1);
+  current = { bindings, shipments: [shipment] };
+  pruneAccountAppRoutes([]);
+
+  const jdLink = "openapp.jdmobile://virtual?params=synthetic";
+  const jdRow = { ...row, mailNo: "9876543210987654", cpCode: "JDKD", provider: "JingDong",
+    jumpList: [{ type: "app", link: jdLink }] };
+  const jd = parcelToShipment(parseAccountSyncResponse("interface5", feed([jdRow]))[0], [other.phone, owner.phone])!;
+  jd.identity.projectedWaybill = "SF_SYNTHETIC_0020";
+  jd.identity.courierCode = "SF";
+  rows = [row, jdRow];
+  current = { bindings, shipments: [shipment, jd] };
+  assert.deepEqual(await fetchAccountExternalAppRoutes(jd, controller.signal, owner, () => current),
+    [{ kind: "jd", url: jdLink }], "match the original JD record instead of its projected carrier");
+  assert.deepEqual(loadAccountAppRoutes(shipment.accountRecord!), [], "restoring JD must not cache unrelated rows");
+  current = { bindings, shipments: [shipment] };
+
+  for (const [input, result] of [
+    [[], "record_missing"],
+    [[{ ...row, phone: other.phone }], "binding_mismatch"],
+    [[{ ...row, phone: "" }], "binding_mismatch"],
+    [[{ ...row, provider: "ShunFeng" }], "provider_mismatch"],
+    [[{ ...row, cpCode: "YTO" }], "carrier_mismatch"],
+    [[{ ...row, jumpList: [{ type: "h5", link: "https://example.invalid" }] }], "links_missing"],
+    [[{ ...row, jumpList: [{ ...entry, link: link.replace(mailNo, "OTHER") }] }], "links_rejected"],
+  ] as [object[], string][]) {
+    rows = input;
+    const before = calls;
+    assert.deepEqual(await open(), []);
+    assert.equal(calls, before + 1);
+    assert.equal(log()?.result, result);
+    assert.deepEqual(loadAccountAppRoutes(shipment.accountRecord!), []);
+    const text = JSON.stringify(log());
+    for (const privateValue of [link, mailNo, owner.phone, other.phone]) assert.ok(!text.includes(privateValue));
+  }
+  current = { bindings: [{ ...other, phone: "13900000000" }, owner], shipments: [shipment] };
+  rows = [{ ...row, phone: "****0000" }];
+  assert.deepEqual(await open(), [], "a masked suffix must not select either of two possible owners");
+  assert.equal(log()?.result, "binding_mismatch");
+  rows = [row];
+  for (const after of [
+    { bindings: [other, { ...owner, boundAtMs: 2 }], shipments: [shipment] },
+    { bindings, shipments: [] },
+    { bindings, shipments: [{ ...shipment, accountRecord: { ...shipment.accountRecord!, companyCode: "YTO" } }] },
+  ]) {
+    current = { bindings, shipments: [shipment] };
+    duringRead = () => { current = after; };
+    assert.deepEqual(await open(), []);
+    assert.equal(log()?.result, "stale_target");
+    assert.deepEqual(loadAccountAppRoutes(shipment.accountRecord!), []);
+  }
+} finally {
+  AccountApi.prototype.sync = original;
+  setDiagnosticsEnabled(false);
+}

@@ -5,6 +5,7 @@ import { loadAccountAppRoutes, saveAccountAppRoutes } from "./routes";
 import { diagnosticErrorDetails, writeDiagnostic, type DiagnosticDetails } from "./logger";
 import type {
   AccountBinding,
+  AppState,
   AccountDetailRecord,
   BindingSource,
   Shipment,
@@ -649,42 +650,84 @@ export function accountExternalAppName(shipment: Shipment): string {
   return provider === "jingdong" ? "京东" : provider === "cainiao" ? "菜鸟" : "";
 }
 
+function accountLinkMismatch(parcel: AccountParcelDto, record: AccountDetailRecord, boundPhones: readonly string[]) {
+  if (parcel.ownerId !== record.waybill) return "record_missing";
+  if (parcel.sourceProvider.toLowerCase() !== record.provider.toLowerCase()) return "provider_mismatch";
+  if (parcel.rawCourierCode !== record.companyCode) return "carrier_mismatch";
+  if (!record.phone || fullPhone(parcel, boundPhones) !== record.phone) return "binding_mismatch";
+  return null;
+}
+
+export function accountListAppRoutes(parcels: readonly AccountParcelDto[], state: AppState) {
+  const boundPhones = phones(state.bindings, SCRIPT_BINDING_SOURCE);
+  return parcels.flatMap(parcel => {
+    if (!parcel.appRoute) return [];
+    const owner = state.shipments.find(item =>
+      item.identity.bindingSource === SCRIPT_BINDING_SOURCE && !item.identity.manuallyAdded &&
+      item.identity.sourceProvider?.toLowerCase() === parcel.sourceProvider.toLowerCase() &&
+      item.accountRecord && !accountLinkMismatch(parcel, item.accountRecord, boundPhones));
+    return owner?.accountRecord ? [{ record: owner.accountRecord, route: parcel.appRoute }] : [];
+  });
+}
+
 /** App links belong to getList entries; /query may return tracks without their jumpList. */
 export async function fetchAccountExternalAppRoutes(
   shipment: Shipment,
   signal: AbortSignal,
+  binding: AccountBinding | undefined,
+  readState: () => Pick<AppState, "bindings" | "shipments">,
 ): Promise<AccountAppTarget[]> {
   if (signal.aborted || !accountExternalAppName(shipment) || !shipment.accountRecord) return [];
   const startedAt = Date.now();
+  const record = shipment.accountRecord;
   const context = {
     source: SCRIPT_BINDING_SOURCE,
-    sourceProvider: String(shipment.accountRecord.provider || "").toLowerCase(),
+    sourceProvider: record.provider.toLowerCase(),
     waybillTail: displayWaybill(shipment).slice(-4),
     carrierCode: shipment.identity.courierCode,
   } satisfies DiagnosticDetails;
-  const cached = loadAccountAppRoutes(shipment.accountRecord);
+  function currentPhones() {
+    const { bindings, shipments } = readState();
+    if (!binding || binding.source !== SCRIPT_BINDING_SOURCE || binding.phone !== record.phone ||
+        !bindings.some(b => b.source === binding.source && b.phone === binding.phone && b.boundAtMs === binding.boundAtMs)) return [];
+    const current = shipments.find(item => item.identity.id === shipment.identity.id);
+    if (!current || current.identity.manuallyAdded || current.identity.bindingSource !== SCRIPT_BINDING_SOURCE ||
+        current.identity.sourceOwner !== shipment.identity.sourceOwner ||
+        current.identity.sourceProvider?.toLowerCase() !== context.sourceProvider ||
+        current.accountRecord?.provider.toLowerCase() !== context.sourceProvider ||
+        current.accountRecord.waybill !== record.waybill || current.accountRecord.companyCode !== record.companyCode ||
+        current.accountRecord.phone !== record.phone) return [];
+    return phones(bindings, SCRIPT_BINDING_SOURCE);
+  }
+  const boundPhones = currentPhones();
+  if (!boundPhones.length) {
+    writeDiagnostic("detail.external.routes", { ...context, result: "stale_target", records: 0 });
+    return [];
+  }
+  const cached = loadAccountAppRoutes(record);
   if (cached.length) {
     writeDiagnostic("detail.external.routes", { ...context, result: "cached", records: cached.length });
     return cached;
   }
-  const record = shipment.accountRecord;
-  if (!/^1[3-9]\d{9}$/.test(record.phone || "")) return [];
-  // D4: the request writes no start line; its end (detail.external.routes or request_failed) carries the duration.
+  if (!/^1[3-9]\d{9}$/.test(record.phone)) return [];
+  const request = { ...context, stage: "account_list", v5Bindings: boundPhones.length };
   try {
+    // The provider can return an empty single-phone list while the home list includes the same parcel.
     const response = await accountApi(Date.now() + 15_000, signal).sync({
       source: SCRIPT_BINDING_SOURCE,
       identity: loadAccountIdentity(SCRIPT_BINDING_SOURCE),
-      phones: [record.phone!],
+      phones: boundPhones,
     });
     if (signal.aborted) return [];
     const parsed = parseAccountSyncResult(SCRIPT_BINDING_SOURCE, response);
-    const parcel = parsed.parcels.find((item) => item.ownerId === record.waybill &&
-      item.sourceProvider.toLowerCase() === context.sourceProvider &&
-      item.rawCourierCode === record.companyCode && fullPhone(item, [record.phone!]) === record.phone);
-    const route = parcel?.appRoute;
+    const parcel = parsed.parcels.find(item => item.ownerId === record.waybill);
+    const latest = currentPhones();
+    const mismatch = latest.length !== boundPhones.length || latest.some(phone => !boundPhones.includes(phone))
+      ? "stale_target" : parcel ? accountLinkMismatch(parcel, record, boundPhones) : "record_missing";
+    const route = mismatch ? undefined : parcel?.appRoute;
     const targets = route ? [...route.targets] : [];
     writeDiagnostic("detail.external.routes", {
-      ...context, stage: "account_list", result: targets.length ? "ready" : parcel ? "links_missing" : "record_missing",
+      ...request, result: mismatch ?? (targets.length ? "ready" : parcel?.appLinksRejected ? "links_rejected" : "links_missing"),
       records: targets.length, rawRecords: parsed.rawRecords, durationMs: Date.now() - startedAt,
     });
     if (route) {
@@ -697,7 +740,7 @@ export async function fetchAccountExternalAppRoutes(
     return targets;
   } catch (error) {
     if (!signal.aborted) writeDiagnostic("detail.external.request_failed", {
-      ...context, ...diagnosticErrorDetails(error), durationMs: Date.now() - startedAt,
+      ...request, ...diagnosticErrorDetails(error), durationMs: Date.now() - startedAt,
     }, "warning");
     throw error;
   }
