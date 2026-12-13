@@ -1189,6 +1189,7 @@ function detailsText(item: DiagnosticEntry): string {
     details.incompleteReason ? `不完整原因 ${reasonText(details.incompleteReason)}` : null,
     (item.event === "detail.external.routes" || item.event === "detail.external.request_failed") &&
       (details.stage === "v5_list" || details.stage === "account_list") ? "缓存未命中" : null,
+    details.appLinkFailures ?? null,
     details.rawRecords != null ? `原始记录 ${details.rawRecords}` : null,
     details.records != null ? `有效记录 ${details.records}` : null,
     details.rejectedRecords != null ? `拒绝记录 ${details.rejectedRecords}` : null,

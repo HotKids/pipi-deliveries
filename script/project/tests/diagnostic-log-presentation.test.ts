@@ -232,3 +232,7 @@ for (const [result, label] of [
 }
 const hit = renderDetails({ event: "detail.external.routes", details: { result: "cached" } });
 assert.ok(hit.includes("缓存命中") && !hit.includes("缓存未命中"));
+const rejectedLink = renderDetails({ event: "detail.external.routes", details: {
+  result: "links_rejected", appLinkFailures: "cainiao.source,taobao.action,alipay.app",
+} });
+assert.ok(rejectedLink.includes("cainiao.source,taobao.action,alipay.app"), rejectedLink);

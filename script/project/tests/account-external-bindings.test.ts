@@ -5,7 +5,7 @@ import { parseAccountSyncResponse } from "../services/account-parser";
 import { accountListAppRoutes, fetchAccountExternalAppRoutes, parcelToShipment } from "../services/account-sync";
 import { loadAccountAppRoutes, pruneAccountAppRoutes } from "../services/routes";
 import { emptyState } from "../services/storage";
-import { readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
+import { readDiagnostics, setDiagnosticsEnabled, writeDiagnostic } from "../services/logger";
 import type { AccountBinding } from "../models";
 
 const owner: AccountBinding = { source: "interface5", phone: "13800000000", boundAtMs: 1 };
@@ -84,6 +84,19 @@ try {
     const text = JSON.stringify(log());
     for (const privateValue of [link, mailNo, owner.phone, other.phone]) assert.ok(!text.includes(privateValue));
   }
+  rows = [{ ...row, jumpList: [
+    { ...entry, link: link.replace("xiaomi", "synthetic") },
+    { ...entry, link: link.replace("xiaomi", "synthetic") },
+    { ...entry, link: "tbopen://m.taobao.com/tbopen/index.html?action=invalid" },
+    { ...entry, link: "alipays://platformapi/startapp?appId=invalid" },
+    { ...entry, link: "synthetic://private.invalid/?value=private" },
+  ] }];
+  assert.deepEqual(await open(), []);
+  assert.equal(log()?.appLinkFailures, "cainiao.source,taobao.action,alipay.app,other.scheme");
+  writeDiagnostic("detail.external.routes", { result: "links_rejected", appLinkFailures: "cainiao.source," + link });
+  assert.equal(log()?.appLinkFailures, undefined, "drop the entire field on an unknown code");
+  writeDiagnostic("detail.external.routes", { result: "ready", appLinkFailures: "cainiao.source" });
+  assert.equal(log()?.appLinkFailures, undefined, "keep failure evidence out of successful entries");
   current = { bindings: [{ ...other, phone: "13900000000" }, owner], shipments: [shipment] };
   rows = [{ ...row, phone: "****0000" }];
   assert.deepEqual(await open(), [], "a masked suffix must not select either of two possible owners");

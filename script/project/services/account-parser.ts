@@ -62,6 +62,7 @@ export type AccountParcelDto = Readonly<{
   /** Navigation only; never copied into Shipment or a timeline package. */
   appRoute?: AccountAppRoute;
   appLinksRejected?: true;
+  appLinkFailures?: string;
   /** Same-source timeline extracted from this order's JD H5 page. */
   projectionTimeline?: TimelinePackage | null;
   textIdentity?: AccountOrderTextIdentity | null;
@@ -395,12 +396,16 @@ function parseParcel(
     ? resolveCarrierQuery(carrierNormalization.standardCode)?.displayName || carrierNormalization.displayName
     : rawCompanyName || text(defaults.companyName);
   let appLinksRejected = false;
+  let appLinkFailures: string | undefined;
   const appTargets = source === "interface5"
     ? parseAccountExternalAppRoutes({ code: 0, data: value }, {
         waybill: identity,
         provider: first(value, "provider", "providerName"),
         companyCode: first(value, "cpCode"),
-      }, (details) => { appLinksRejected = details.result === "links_rejected"; })
+      }, (details) => {
+        appLinksRejected = details.result === "links_rejected";
+        appLinkFailures = details.appLinkFailures;
+      })
     : [];
   return {
     source,
@@ -435,6 +440,7 @@ function parseParcel(
     routeUrl: isOrder ? "" : routeUrl(value),
     projectionUrl: isOrder ? orderProjectionUrl(value) : "",
     ...(appLinksRejected ? { appLinksRejected: true } : {}),
+    ...(appLinkFailures ? { appLinkFailures } : {}),
     ...(appTargets.length ? { appRoute: { targets: appTargets, secretKey: text(value.secretKey) } } : {}),
     textIdentity: isOrder ? accountOrderTextIdentity(parsedTracks) : null,
   };
@@ -615,6 +621,7 @@ export function parseAccountExternalAppRoutes(
   const provider = String(expected.provider || "").toLowerCase();
   const record = findTimelineRecord(unwrap("interface5", input), [expected.waybill]);
   const links = record && Array.isArray(record.jumpList) ? record.jumpList : [];
+  const failures = new Set<string>();
   let result = "links_missing";
   let targets: AccountAppTarget[] = [];
   if (!["jingdong", "cainiao", "shunfeng"].includes(provider)) result = "provider_unsupported";
@@ -625,10 +632,13 @@ export function parseAccountExternalAppRoutes(
     (!expected.companyCode || first(record, "cpCode") !== expected.companyCode)) {
     result = "carrier_mismatch";
   } else if (links.some(entry => text(object(entry).type).toLowerCase() === "app")) {
-    targets = accountAppTargets(links, provider, expected.waybill, expected.companyCode || "", text(record.secretKey));
+    targets = accountAppTargets(links, provider, expected.waybill, expected.companyCode || "", text(record.secretKey), failures);
     result = targets.length ? "ready" : "links_rejected";
   }
-  observe?.({ result, rawRecords: links.length, records: targets.length });
+  observe?.({
+    result, rawRecords: links.length, records: targets.length,
+    ...(result === "links_rejected" && failures.size ? { appLinkFailures: [...failures].join(",") } : {}),
+  });
   return targets;
 }
 

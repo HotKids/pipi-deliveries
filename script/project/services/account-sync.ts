@@ -728,6 +728,7 @@ export async function fetchAccountExternalAppRoutes(
     const targets = route ? [...route.targets] : [];
     writeDiagnostic("detail.external.routes", {
       ...request, result: mismatch ?? (targets.length ? "ready" : parcel?.appLinksRejected ? "links_rejected" : "links_missing"),
+      appLinkFailures: mismatch ? undefined : parcel?.appLinkFailures,
       records: targets.length, rawRecords: parsed.rawRecords, durationMs: Date.now() - startedAt,
     });
     if (route) {

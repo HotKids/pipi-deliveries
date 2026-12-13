@@ -1,3 +1,4 @@
+import { isAppLinkFailures } from "./account-app-links";
 import type { WebTimelineProbe } from "./web-timeline";
 import type { AbortSignal } from "scripting";
 import { RefreshInvalidatedError } from "./refresh-coordination";
@@ -342,6 +343,7 @@ export type DiagnosticDetails = WebTimelineProbe & Partial<RequestTimeoutDetails
   automatic?: boolean;
   selected?: boolean;
   routePointerPresent?: boolean;
+  appLinkFailures?: string;
   routePresent?: boolean;
   routeTrusted?: boolean;
   routeCaptured?: boolean;
@@ -596,6 +598,7 @@ const DETAIL_KEYS = new Set<keyof DiagnosticDetails>([
   "automatic",
   "selected",
   "routePointerPresent",
+  "appLinkFailures",
   "routePresent",
   "routeTrusted",
   "routeCaptured",
@@ -1056,6 +1059,12 @@ function sanitizeDetails(value: DiagnosticDetails, event = ""): DiagnosticDetail
   for (const [rawKey, rawValue] of Object.entries(value)) {
     const key = rawKey as keyof DiagnosticDetails;
     if (!DETAIL_KEYS.has(key) || rawValue == null) continue;
+    if (key === "appLinkFailures") {
+      if (event === "detail.external.routes" && value.result === "links_rejected" && isAppLinkFailures(rawValue)) {
+        result.appLinkFailures = rawValue;
+      }
+      continue;
+    }
     if (key === "jdPage") {
       if (typeof rawValue === "string") {
         const separator = rawValue.indexOf(":");
