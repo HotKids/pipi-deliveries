@@ -3,7 +3,7 @@ import { memory } from "./state-storage-mock";
 import { AccountApi } from "../services/account-api";
 import { parseAccountSyncResponse } from "../services/account-parser";
 import { accountListAppRoutes, fetchAccountExternalAppRoutes, parcelToShipment } from "../services/account-sync";
-import { loadAccountAppRoutes, pruneAccountAppRoutes } from "../services/routes";
+import { loadAccountAppRoutes, pruneAccountAppRoutes, saveAccountAppRoutes } from "../services/routes";
 import { emptyState } from "../services/storage";
 import { readDiagnostics, setDiagnosticsEnabled, writeDiagnostic } from "../services/logger";
 import type { AccountBinding } from "../models";
@@ -68,15 +68,13 @@ try {
   const jd = parcelToShipment(parseAccountSyncResponse("interface5", feed([jdRow]))[0], [other.phone, owner.phone])!;
   jd.identity.projectedWaybill = "SF_SYNTHETIC_0020";
   jd.identity.courierCode = "SF";
-  rows = [row, jdRow];
   current = { bindings, shipments: [shipment, jd] };
-  assert.deepEqual(await fetchAccountExternalAppRoutes(jd, controller.signal, owner, () => current),
-    [{ kind: "jd", url: jdLink }], "match the original JD record instead of its projected carrier");
-  assert.deepEqual(loadAccountAppRoutes(shipment.accountRecord!), [], "restoring JD must not cache unrelated rows");
-  pruneAccountAppRoutes([]);
   const openJd = () => fetchAccountExternalAppRoutes(jd, controller.signal, owner, () => current);
+  const beforeJd = calls;
   rows = [row];
   const [tracking] = await openJd();
+  assert.equal(calls, beforeJd, "a confirmed JD order must open without waiting for getList");
+  assert.equal(log()?.result, "jd_order_page");
   assert.equal(tracking?.kind, "jd", "an older JD order may have fallen out of the Xiaomi list");
   assert.ok(tracking.url.startsWith("openapp.jdmobile://virtual?params="));
   const params = JSON.parse(new URL(tracking.url).searchParams.get("params")!);
@@ -90,18 +88,55 @@ try {
   assert.ok(!JSON.stringify(log()).includes(jdRow.mailNo));
   rows = [{ ...jdRow, jumpList: [] }];
   assert.deepEqual(await openJd(), [tracking], "the same order may omit jumpList");
+  const cacheFeed = (entry: object) => saveAccountAppRoutes(accountListAppRoutes(
+    parseAccountSyncResponse("interface5", feed([entry])), { ...emptyState(), ...current }));
+  assert.equal(cacheFeed(jdRow), 1);
+  assert.deepEqual(await openJd(), [{ kind: "jd", url: jdLink }],
+    "match the original JD record instead of its projected carrier");
+  const renewed = jdLink + "-renewed";
+  assert.equal(cacheFeed({ ...jdRow, jumpList: [{ type: "app", link: renewed }] }), 1);
+  assert.deepEqual(loadAccountAppRoutes(jd.accountRecord!), [{ kind: "jd", url: renewed }]);
+  for (const conflict of [{ phone: other.phone }, { cpCode: "ZTO" }, { provider: "CaiNiao" },
+    { mailNo: "9876543210987655" }, { jumpList: [] }, { jumpList: [{ type: "app", link: "https://example.invalid/" }] }]) {
+    assert.equal(cacheFeed({ ...jdRow, ...conflict }), 0);
+    assert.deepEqual(await openJd(), [{ kind: "jd", url: renewed }], "retain the latest valid original link");
+  }
+  assert.equal(log()?.result, "cached");
+  for (const after of [
+    { bindings: [other], shipments: [jd] },
+    { bindings: [{ ...owner, boundAtMs: 2 }], shipments: [jd] },
+    { bindings, shipments: [{ ...jd, identity: { ...jd.identity, orderId: "9876543210987655" } }] },
+  ]) {
+    current = after;
+    assert.deepEqual(await openJd(), [], "a stale detail must not open a cached JD link");
+  }
+  pruneAccountAppRoutes([]);
+  assert.deepEqual(await openJd(), [], "a changed order must not open the local tracking page");
+  assert.equal(calls, beforeJd);
+
+  const unconfirmed = { ...jd, identity: { ...jd.identity, orderId: "" } };
+  current = { bindings, shipments: [unconfirmed] };
+  const lookup = () => fetchAccountExternalAppRoutes(unconfirmed, controller.signal, owner, () => current);
   for (const conflict of [{ phone: other.phone }, { cpCode: "ZTO" }, { provider: "CaiNiao" },
     { jumpList: [{ type: "app", link: "https://example.invalid/" }] }]) {
     rows = [{ ...jdRow, ...conflict }];
-    assert.deepEqual(await openJd(), [], "a conflicting or rejected source must not trigger order navigation");
+    assert.deepEqual(await lookup(), [], "a conflicting or rejected source must not trigger order navigation");
   }
-  rows = [];
-  duringRead = () => { current = { bindings: [other], shipments: [jd] }; };
-  assert.deepEqual(await openJd(), [], "unbinding during the list read cancels JD navigation");
-  current = { bindings, shipments: [jd] };
+  rows = [row, jdRow];
+  duringRead = () => { current = { bindings: [other], shipments: [unconfirmed] }; };
+  assert.deepEqual(await lookup(), [], "unbinding during the list read cancels JD navigation");
+  current = { bindings, shipments: [unconfirmed] };
   duringRead = () => { current = { bindings, shipments: [{ ...jd, identity: { ...jd.identity, orderId: "9876543210987655" } }] }; };
-  assert.deepEqual(await openJd(), [], "a changed order must not inherit the previous target");
+  assert.deepEqual(await lookup(), [], "a changed order must not inherit the previous target");
   duringRead = () => {};
+  current = { bindings, shipments: [shipment, unconfirmed] };
+  assert.deepEqual(loadAccountAppRoutes(jd.accountRecord!), []);
+  assert.deepEqual(await lookup(), [{ kind: "jd", url: jdLink }]);
+  assert.deepEqual(loadAccountAppRoutes(shipment.accountRecord!), [], "restoring JD must not cache unrelated rows");
+  assert.deepEqual(await lookup(), [{ kind: "jd", url: jdLink }]);
+  assert.equal(log()?.result, "cached");
+  pruneAccountAppRoutes([]);
+  rows = [];
   const numeric = { ...jdRow, mailNo: "350000000001", name: "JD Express", jumpList: [] };
   const parcel = parcelToShipment(parseAccountSyncResponse("interface5", feed([numeric]))[0], [owner.phone])!;
   current = { bindings, shipments: [parcel] };

@@ -5,7 +5,7 @@ import { memory } from "./state-storage-mock";
 import { commitRefreshState, emptyState, loadState, saveState } from "../services/storage";
 import { refreshAllShipments } from "../services/sync";
 import { parseAccountSyncResult } from "../services/account-parser";
-import { parcelToShipment } from "../services/account-sync";
+import { fetchAccountExternalAppRoutes, parcelToShipment } from "../services/account-sync";
 import { activateCainiaoManualFallback, applyAccountShipment, FORCED_COMPLETION_REFRESH_WINDOW_MS,
   selectShipmentDetailTimeline, shipmentDetailComplete } from "../services/shipment-policy";
 import { saveGatewayToken } from "../services/credentials";
@@ -275,6 +275,26 @@ test("real full refresh keeps an activated Cainiao history when list returns the
   assert.equal(selectShipmentDetailTimeline(persisted).provider, "v4_query");
   assert.deepEqual(selectShipmentDetailTimeline(persisted).tracks, history.tracks);
   assert.equal(shipmentDetailComplete(persisted), true);
+});
+
+test("Home refresh replaces a JD link even when the order and its timeline are unchanged", async () => {
+  const record = { ...row("9876543210987654", "JingDong"), cpCode: "JDKD" };
+  seed([record]);
+  const { shipments: [detail], bindings: [binding] } = loadState(clock);
+  const open = () => fetchAccountExternalAppRoutes(detail, new AbortController().signal, binding, loadState);
+  const original = "openapp.jdmobile://virtual?params=synthetic";
+  const renewed = original + "-renewed";
+  globalThis.fetch = async () => assert.fail("local navigation must not contact the gateway");
+  const local = await open();
+  assert.equal(local[0]?.kind, "jd");
+  for (const [issued, expected] of [[original, original], [renewed, renewed], ["", renewed]]) {
+    const packet = { ...record, jumpList: issued ? [{ type: "app", link: issued }] : [] };
+    const { summary } = await round([packet], { forceManualRefresh: true, accountOrderProjection: false });
+    assert.equal(summary.succeeded, 1);
+    globalThis.fetch = async () => assert.fail("cached navigation must not contact the gateway");
+    assert.deepEqual(await open(), [{ kind: "jd", url: expected }]);
+    assert.ok(!JSON.stringify(loadState(clock)).includes("openapp.jdmobile"));
+  }
 });
 
 test("a full refresh appends its complete JD diagnostic batch with one log write", async () => {

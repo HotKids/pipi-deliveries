@@ -42,10 +42,13 @@ try {
     // Observed build 64 partition: query has tracks, but no jumpList.
     return { code: 0, data: { ...row, jumpList: [] } };
   };
+  const lookup = { ...shipment, identity: { ...shipment.identity, orderId: "" } };
   const before = JSON.stringify(shipment);
-  assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, new AbortController().signal, origin,
-    () => ({ bindings: [origin], shipments: [shipment] })),
+  const beforeLookup = JSON.stringify(lookup);
+  assert.deepEqual(await fetchAccountExternalAppRoutes(lookup, new AbortController().signal, origin,
+    () => ({ bindings: [origin], shipments: [lookup] })),
     [{ kind: "jd", url: jd }], "restore source-issued App links from getList, not the timeline query");
+  assert.equal(JSON.stringify(lookup), beforeLookup);
   assert.equal(syncs, 1);
   assert.equal(queries, 0);
   AccountApi.prototype.sync = async () => { throw new Error("network unavailable"); };

@@ -705,16 +705,24 @@ export async function fetchAccountExternalAppRoutes(
     return phones(bindings, SCRIPT_BINDING_SOURCE);
   }
   const boundPhones = currentPhones();
-  if (!boundPhones.length) {
+  if (!boundPhones.length || (shipment.identity.phone && shipment.identity.phone !== record.phone) ||
+      (shipment.identity.accountOrder && shipment.identity.orderId && shipment.identity.orderId !== record.waybill)) {
     writeDiagnostic("detail.external.routes", { ...context, result: "stale_target", records: 0 });
     return [];
   }
   const cached = loadAccountAppRoutes(record);
   if (cached.length) {
-    writeDiagnostic("detail.external.routes", { ...context, result: "cached", records: cached.length });
+    writeDiagnostic("detail.external.routes", { ...context, result: "cached", records: cached.length, durationMs: Date.now() - startedAt });
     return cached;
   }
   if (!/^1[3-9]\d{9}$/.test(record.phone)) return [];
+  // Completed orders can outlive getList. Only a source-issued link belongs in the route cache.
+  if (shipment.identity.accountOrder && shipment.identity.orderId === record.waybill &&
+      shipment.identity.phone === record.phone &&
+      isJingDongAccountOrder(record.waybill, record.provider, "", record.companyCode, record.name)) {
+    writeDiagnostic("detail.external.routes", { ...context, result: "jd_order_page", records: 1, durationMs: Date.now() - startedAt });
+    return [jdOrderTrackingTarget(record.waybill)];
+  }
   const request = { ...context, stage: "account_list", v5Bindings: boundPhones.length };
   try {
     // The provider can return an empty single-phone list while the home list includes the same parcel.
@@ -731,15 +739,8 @@ export async function fetchAccountExternalAppRoutes(
       ? "stale_target" : parcel ? accountLinkMismatch(parcel, record, boundPhones) : "record_missing";
     const route = mismatch ? undefined : parcel?.appRoute;
     const targets = route ? [...route.targets] : [];
-    // Completed orders can leave getList while their original JD order is still in local history.
-    const orderPage = !targets.length && (mismatch === "record_missing" ||
-      (!mismatch && parcel?.accountOrder && !parcel.appLinksRejected)) &&
-      shipment.identity.accountOrder && shipment.identity.orderId === record.waybill &&
-      shipment.identity.phone === record.phone &&
-      isJingDongAccountOrder(record.waybill, record.provider, "", record.companyCode, record.name);
-    if (orderPage) targets.push(jdOrderTrackingTarget(record.waybill));
     writeDiagnostic("detail.external.routes", {
-      ...request, result: orderPage ? "jd_order_page" : mismatch ?? (targets.length ? "ready" : parcel?.appLinksRejected ? "links_rejected" : "links_missing"),
+      ...request, result: mismatch ?? (targets.length ? "ready" : parcel?.appLinksRejected ? "links_rejected" : "links_missing"),
       appLinkFailures: mismatch ? undefined : parcel?.appLinkFailures,
       records: targets.length, rawRecords: parsed.rawRecords, durationMs: Date.now() - startedAt,
     });
