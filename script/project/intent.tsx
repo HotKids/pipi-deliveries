@@ -219,6 +219,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
       usesLanguageCorrection: false,
     });
   } catch (error) {
+    if (!isCurrent()) return { ...none, cancelled: true };
     if (onlineParcel) return { parcel: { lookup: onlineParcel } };
     if (onlineRequiresLocalOcr || !onlineQR) throw error;
     recognized = { candidates: [] } as unknown as Awaited<ReturnType<typeof Vision.recognizeText>>;

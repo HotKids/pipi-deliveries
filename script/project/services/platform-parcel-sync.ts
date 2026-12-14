@@ -1,4 +1,6 @@
-import { AbortController } from "scripting";
+import { AbortController, type AbortSignal } from "scripting";
+import { linkedTimeoutSignal, waitForRefresh } from "./deadline";
+import type { PlatformBackgroundRun } from "./platform-web-parcels";
 import type { AppState, ParcelHandoffRecord, Shipment } from "../models";
 import { detectManualCarrier } from "./manual-query";
 import {
@@ -22,7 +24,8 @@ import {
   capturedJdOrder, deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel, hasPddParcelSource, mayDiscoverJdOrder,
 } from "./platform-parcel-merge";
 import { projectionSceneActive } from "./projection-viewport";
-import { displayWaybill, selectShipmentTimeline } from "./shipment-policy";
+import { needsParcelDetailFields } from "./parcel-detail-fields";
+import { displayWaybill, selectShipmentTimeline, shouldRefreshShipmentRow } from "./shipment-policy";
 import { mergeTimelineAuthorities, normalizeWaybill } from "./status";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
 import { ShipmentLifecycleChangedError, shipmentLifecycleKey } from "./shipment-lifecycle";
@@ -49,6 +52,28 @@ const CAINIAO_MANUAL_PAGES = 4;
 const OBSERVED_ROWS_KEY_PREFIX = "pipi.deliveries.platform.observed.v1.";
 const observedRows = new Map<ExpressPlatform, { generation: string; keys: Set<string> }>();
 const regularAttempts = new Map<ExpressPlatform, { generation: string; atMs: number }>();
+
+// A failed periodic job backs off across extension launches. New tickets and app reads stay eligible.
+const BACKGROUND_RETRIES_KEY = "pipi.deliveries.platform.periodic-retries.v1";
+type PeriodicRetry = { generation: string; failedAt: number; streak: number };
+type PeriodicRetries = Partial<Record<ExpressPlatform, PeriodicRetry>>;
+
+function retryDelay(platform: ExpressPlatform, streak: number): number {
+  // PDD order discovery has its own four-hour retry clock in Pipi.
+  return platform === "pinduoduo" ? DISCOVERY_INTERVAL :
+    Math.min(24 * 3_600_000, DISCOVERY_INTERVAL * 2 ** Math.max(0, streak - 1));
+}
+
+function readPeriodicRetries(): PeriodicRetries {
+  try {
+    const raw = Storage.get<string>(BACKGROUND_RETRIES_KEY, { shared: true });
+    const parsed = raw && JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {
+    writeDiagnostic("platform.sync.unavailable", { stage: "periodic_read" }, "warning");
+  }
+  return {};
+}
 
 function readObservedRows(platform: ExpressPlatform): { generation: string; keys: Set<string> } | undefined {
   if (typeof Storage !== "undefined" && typeof Storage.get === "function") {
@@ -109,6 +134,7 @@ type RefreshMode = "observe" | "pull" | "manual";
 type ReadScope = {
   recipients: boolean;
   regular: boolean;
+  periodic: boolean;
   jdEstimateShipments: readonly Shipment[];
   baseObservedKeys: ReadonlySet<string>;
   pickupKeys: readonly string[];
@@ -118,6 +144,7 @@ type ReadScope = {
 export type PlatformSyncProgress = (platform: ExpressPlatform, running: boolean, stage?: "sender") => void;
 type PlatformRefreshIssue = { platform: ExpressPlatform; reason: "expired" | "partial" | "failed" };
 type PlatformRefreshResult = {
+  changed?: boolean;
   succeeded: number;
   failed: number;
   added: number;
@@ -308,7 +335,9 @@ function scopeFor(
   mode: RefreshMode,
   records: AppState["pickupCodeRecords"],
   allShipments: readonly Shipment[] = visible,
+  retries?: PeriodicRetries,
 ): ReadScope {
+  const background = retries !== undefined;
   const now = Date.now();
   let last = readObservedRows(platform);
   if (platform === "jingdong" && last?.generation === session.generation) {
@@ -379,24 +408,33 @@ function scopeFor(
   }
   const newKeySet = new Set([...keys].filter((key) => !baseObservedKeys.has(key)));
   const newKeys = [...newKeySet];
-  const hour = new Date(now + 8 * 3_600_000).getUTCHours();
+  const hour = background ? new Date(now).getHours() : new Date(now + 8 * 3_600_000).getUTCHours();
   const attempt = regularAttempts.get(platform);
   const lastAt = platform === "pinduoduo" ? session.lastDiscoveryAtMs : session.syncedAtMs;
   const lastTry = attempt?.generation === session.generation ? attempt.atMs : 0;
-  const due = now - (lastAt || 0) >= DISCOVERY_INTERVAL && now - lastTry >= DISCOVERY_INTERVAL;
+  // Match Pipi's scheduled daytime window. A newly observed parcel can still request its own data.
+  const daytime = hour >= 7 && hour < 23;
+  const retry = retries?.[platform];
+  const backedOff = retry?.generation === session.generation && retry.failedAt > (lastAt || 0) &&
+    now >= retry.failedAt && now - retry.failedAt < retryDelay(platform, retry.streak);
+  const due = (!background || daytime) && !backedOff && now - (lastAt || 0) >= DISCOVERY_INTERVAL &&
+    now - lastTry >= DISCOVERY_INTERVAL;
+  const newActiveSource = background && (platform === "cainiao" || platform === "pinduoduo") && [...sourceKeysByShipment].some(([row, rowKeys]) =>
+    rowKeys.some(key => newKeySet.has(key)) && shouldRefreshShipmentRow(row, now));
   const standalone = platform === "cainiao" && records?.some((row) => row.kind === "pickup" && row.platform === "cainiao" &&
     (row.id.startsWith("cn-station:") || row.cainiaoStation?.owner === session.ownerKey) && !row.completedAtMs);
   const recipients = mode === "manual" || waiting && (mode === "pull" || newKeys.some((key) => key.startsWith("pickup:"))) ||
-    platform === "cainiao" && due || Boolean(standalone && mode === "pull");
+    platform === "cainiao" && (due || newActiveSource) || Boolean(standalone && mode === "pull");
   const hasReadyNewJdSource =
     platform === "jingdong" &&
     [...sourceKeysByShipment.entries()].some(
       ([shipment, shipmentKeys]) =>
+        (!background || shouldRefreshShipmentRow(shipment, now)) &&
         !coolingDownJdShipments.has(shipment) && shipmentKeys.some((key) => newKeySet.has(key)),
     );
   const regular =
     mode === "manual" ||
-    (due && (platform !== "pinduoduo" || (hour >= 7 && hour < 23))) ||
+    (due && (platform !== "pinduoduo" || daytime)) || newActiveSource ||
     (platform === "jingdong" && (hasReadyNewJdSource || (mode === "pull" && jdNeedsFields)));
   const jdEstimateShipments = platform !== "jingdong"
     ? []
@@ -410,16 +448,21 @@ function scopeFor(
             missingJdDeliveryEstimate(shipment, now),
           );
         });
-  if (regular) regularAttempts.set(platform, { generation: session.generation, atMs: now });
-  return { recipients, regular, jdEstimateShipments, baseObservedKeys, pickupKeys, sourceKeysByShipment };
+  if (regular && !background) regularAttempts.set(platform, { generation: session.generation, atMs: now });
+  return { recipients, regular, periodic: background && due, jdEstimateShipments, baseObservedKeys, pickupKeys, sourceKeysByShipment };
 }
 
 async function importPddParcels(session: PlatformSession, observations: readonly PlatformParcel[],
-  publish: (state: AppState) => void): Promise<number> {
-  const current = () => projectionSceneActive() && currentPlatformSession("pinduoduo", session.generation) != null;
+  publish: (state: AppState) => void, background?: PlatformBackgroundRun): Promise<{ added: number; deferred: boolean; lifecycles: Set<string> }> {
+  const current = () => (background ? background.isCurrent() : projectionSceneActive()) &&
+    currentPlatformSession("pinduoduo", session.generation) != null;
   const abort = new AbortController();
+  const cancel = () => abort.abort();
+  background?.signal.addEventListener("abort", cancel);
   const unsubscribe = onPlatformAccountsChanged(() => { if (!current()) abort.abort(); });
   let added = 0;
+  let deferred = false;
+  const imported = new Set<string>();
   let knownWaybills: Set<string> | undefined;
   let resolvedPhoneTails: string[] | undefined;
   try {
@@ -432,12 +475,19 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       if (knownWaybills.has(item.waybill)) continue;
       // A network wait can let another host add, remove or replace a waybill.
       knownWaybills = undefined;
-      const presentation = await detectManualCarrier(item.waybill, { signal: abort.signal }).catch(() => null);
-      if (!presentation || !current()) continue;
+      const presentation = await detectManualCarrier(item.waybill, { signal: abort.signal,
+        ...(background ? { deadlineAtMs: background.deadlineAtMs, allowPaidClassify: false } : {}),
+      }).catch(() => null);
+      if (!current()) throw new PlatformWireError("changed");
+      if (!presentation) {
+        if (background) deferred = true;
+        continue;
+      }
       let phoneTails: string[] = [];
       if (presentation.requiresPhoneTail) {
         if (!resolvedPhoneTails) {
           const fetched = await fetchPddBoundPhoneTails(session, abort.signal).catch(() => []);
+          if (!current()) throw new PlatformWireError("changed");
           if (fetched.length) savePddPhoneTails(session.generation, fetched);
           const live = currentPlatformSession("pinduoduo", session.generation);
           const cached = live?.credentials.kind === "web" ? live.credentials.pddPhoneTails || [] : [];
@@ -451,7 +501,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       let detailParcel: PlatformParcel | undefined;
       if (!item.traces?.length && item.shippingId && item.orderIds?.length === 1) {
         detailParcel = await fetchPddParcelDetails(
-          session, item.shippingId, item.waybill, !item.title, !item.estimate, true, current, abort.signal, true,
+          session, item.shippingId, item.waybill, !item.title, !item.estimate, true, current, abort.signal, true, background,
         ).catch(() => undefined);
       }
       if (!current()) break;
@@ -466,11 +516,17 @@ async function importPddParcels(session: PlatformSession, observations: readonly
           waybill: item.waybill,
           ...(candidateTail ? { phoneTail: candidateTail } : {}),
           presentation,
+          ...(background ? { deadlineAtMs: background.deadlineAtMs } : {}),
         }).catch(() => null);
         if (!current()) break;
         if (preview?.hasTimedResult) break;
       }
       if (!current()) break;
+      if (background && !preview?.hasTimedResult && !pddTimeline) {
+        // Keep the other orders eligible even if this one needs a paid continuation in the app.
+        deferred = true;
+        continue;
+      }
       if (!preview?.shipment && !pddTimeline) continue;
       if (!preview?.hasTimedResult && preview?.roundComplete !== false && !pddTimeline) continue;
       const pddImport = {
@@ -532,29 +588,37 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       try {
         const committed = commitManualShipmentPreview(tagged);
         publish(committed);
-        const final = preview && preview.roundComplete === false && !basePreview.hasTimedResult && !pddTimeline && current()
+        const final = !background && preview && preview.roundComplete === false && !basePreview.hasTimedResult && !pddTimeline && current()
           ? (await continueManualShipmentPreview(tagged, { signal: abort.signal })).state : committed;
         publish(final);
-        if (final.shipments.some((shipment) => displayWaybill(shipment) === item.waybill)) added++;
+        const saved = final.shipments.find(row => displayWaybill(row) === item.waybill);
+        if (saved) {
+          added++;
+          if (saved.pddImport?.ownerKey === session.ownerKey && saved.pddImport.orderId === pddImport.orderId) {
+            imported.add(shipmentLifecycleKey(saved));
+          }
+        }
       } catch {
         if (!current()) throw new PlatformWireError("changed");
+        if (background) deferred = true;
         writeDiagnostic("platform.pdd.import.unavailable", {}, "warning");
       }
     }
-    return added;
+    return { added, deferred, lifecycles: imported };
   } finally {
+    background?.signal.removeEventListener("abort", cancel);
     unsubscribe();
   }
 }
 
 async function readCainiaoStations(
-  session: PlatformSession, observed: AppState, now: number, current: () => boolean,
+  session: PlatformSession, observed: AppState, now: number, current: () => boolean, signal?: AbortSignal,
 ): Promise<CainiaoStationSnapshot> {
   async function readPackages(viaPhone: boolean, mobile?: string) {
     const data = await readCainiao(session, CAINIAO_STATION_PACKAGES, {
       source: "ST_SCAN", traceId: now + (viaPhone ? "-ph" : "-app"),
       ...(mobile ? { searchTypes: ["01"], searchValue: mobile, pageSize: 50, pageNum: 1 } : {}),
-    }).catch(() => undefined);
+    }, signal).catch(() => undefined);
     return data ? cainiaoStationArrivals(data, viaPhone, now) : undefined;
   }
   const base = await readPackages(false);
@@ -567,7 +631,7 @@ async function readCainiaoStations(
         address: row.address, stationArrivedAtMs: row.stationArrivedAtMs }))));
   const needsPhone = !base || base.empty || Boolean(unseenPhonePickup);
   if (!current()) throw new PlatformWireError("changed");
-  const user = needsPhone ? await readCainiao(session, CAINIAO_PICKUP_USER, {}).catch(() => undefined) : undefined;
+  const user = needsPhone ? await readCainiao(session, CAINIAO_PICKUP_USER, {}, signal).catch(() => undefined) : undefined;
   const bound = user ? cainiaoBoundMobile(user) : undefined;
   if (!current()) throw new PlatformWireError("changed");
   const phone = bound?.mobile ? await readPackages(true, bound.mobile) : undefined;
@@ -602,13 +666,17 @@ async function syncPlatform(
   platform: ExpressPlatform, session: PlatformSession, scope: ReadScope, publish: (state: AppState) => void,
   before: AppState, visible: readonly Shipment[], onSenderStage: () => void,
   note: PlatformSyncProgressNote,
-  mode: RefreshMode, cainiao?: CainiaoReadProgress,
+  mode: RefreshMode, cainiao?: CainiaoReadProgress, background?: PlatformBackgroundRun,
 ): Promise<PlatformSyncResult> {
-  const current = () => projectionSceneActive() && currentPlatformSession(platform, session.generation) != null;
+  const signal = background?.signal;
+  const current = () => (background ? background.isCurrent() : projectionSceneActive()) &&
+    currentPlatformSession(platform, session.generation) != null;
+  if (!current()) throw new PlatformWireError("changed");
   const now = Date.now();
   let changed = false;
   const persist = (value: Omit<Parameters<typeof savePlatformParcelData>[0], "observed" | "owner" | "current">,
     observed = before) => {
+    if (!current()) throw new PlatformWireError("changed");
     const saved = savePlatformParcelData({ ...value, observed, owner: session.ownerKey, current }, Date.now());
     changed ||= saved.changed;
     publish(saved.state);
@@ -646,7 +714,7 @@ async function syncPlatform(
             if (!current()) throw new PlatformWireError("changed");
             const page = nextPage;
             try {
-              const data = await readCainiao(session, CAINIAO_RECIPIENT_LIST, { ...CAINIAO_LIST_PARAMETERS, currentPage: page });
+              const data = await readCainiao(session, CAINIAO_RECIPIENT_LIST, { ...CAINIAO_LIST_PARAMETERS, currentPage: page }, signal);
               if (page > 1 && !cainiaoPackageRows(data)) throw new PlatformWireError("unavailable");
               recipients.push(...cainiaoRecipientParcels(data, now));
               nextPage = cainiaoRecipientPageHasMore(data, page, now) ? page + 1 : 0;
@@ -667,7 +735,7 @@ async function syncPlatform(
             const stationDispatches = new Set(recipients.filter((parcel) => parcel.stationDispatch).map((parcel) => parcel.waybill));
             const observed = readAppStateSnapshot().state;
             if (!current()) throw new PlatformWireError("changed");
-            const stations = await readCainiaoStations(session, observed, now, current);
+            const stations = await readCainiaoStations(session, observed, now, current, signal);
             if (stations.parcels.length || stations.accountComplete || stations.phoneComplete) {
               persist({ parcels: [], cainiaoStations: {
                 ...stations, parcels: stations.parcels.map((parcel) => stationDispatches.has(parcel.waybill)
@@ -683,7 +751,7 @@ async function syncPlatform(
             if (!known.length) return false;
             const observed = new Set(ids.map(id => cainiaoHandoffId(session.ownerKey, id)));
             return known.some(row => !observed.has(row.id));
-          });
+          }, signal);
           commitStarted = Date.now();
           persist({
             parcels: [], handoffs: cainiaoHandoffs(data, session.ownerKey, now, known),
@@ -692,7 +760,7 @@ async function syncPlatform(
           if (data.incomplete) throw new PlatformWireError("unavailable");
           progress.senderRead = true;
         }
-        if (!notePlatformSync(platform, session.generation, Date.now())) throw new PlatformWireError("changed");
+        if (!current() || !notePlatformSync(platform, session.generation, Date.now())) throw new PlatformWireError("changed");
         if (recipient) {
           commitObservedKeys(platform, session.generation, scope.baseObservedKeys, scope.pickupKeys);
         } else {
@@ -725,7 +793,7 @@ async function syncPlatform(
     }
   } else if (platform === "fengchao") {
     note.stage = "fengchao_cabinets";
-    const saved = persist({ parcels: [], cabinets: await fetchFengchaoCabinets(session) });
+    const saved = persist({ parcels: [], cabinets: await fetchFengchaoCabinets(session, signal) });
     if (!notePlatformSync(platform, session.generation, Date.now(), { cabinetLinks: saved.cabinetLinks })) {
       throw new PlatformWireError("changed");
     }
@@ -740,8 +808,10 @@ async function syncPlatform(
       allShipments: before.shipments,
       estimateShipments: scope.jdEstimateShipments,
       bypassEstimateCooldown: mode === "manual",
+      background,
     });
     try {
+      if (!current()) throw new PlatformWireError("changed");
       if (data.parcels.length) persist({ parcels: data.parcels });
       if (!notePlatformSync(platform, session.generation, Date.now())) {
         throw new PlatformWireError("changed");
@@ -764,29 +834,39 @@ async function syncPlatform(
   } else {
     let added = 0;
     let pddOrderCount: number | undefined;
-    if (scope.regular) await read("pdd_orders", async () => {
-      const captured = await fetchPddOrders(session);
+    const readOrders = () => read("pdd_orders", async () => {
+      const captured = await fetchPddOrders(session, undefined, background);
       const observedAt = Date.now();
       const orders = captured.filter((parcel) => recentPddDiscovery(parcel, observedAt));
-      added = await importPddParcels(session, orders, publish);
-      persist({ parcels: orders }, readAppStateSnapshot().state);
-      if (!notePlatformSync(platform, session.generation, Date.now(), { discovery: true })) {
+      const discover = !background || scope.periodic;
+      const imported = discover ? await importPddParcels(session, orders, publish, background) : undefined;
+      added = imported?.added ?? 0;
+      const saved = persist({ parcels: orders }, readAppStateSnapshot().state).state;
+      if (imported?.deferred) throw new PlatformWireError("unavailable");
+      if (!notePlatformSync(platform, session.generation, Date.now(), { discovery: discover })) {
         throw new PlatformWireError("changed");
       }
       pddOrderCount = orders.length;
-      commitObservedKeys(
-        platform,
-        session.generation,
-        scope.baseObservedKeys,
-        [...scope.sourceKeysByShipment.values()].flat(),
-      );
+      const completedKeys = [...scope.sourceKeysByShipment.values()].flat();
+      if (imported?.lifecycles.size) {
+        for (const row of saved.shipments) {
+          if (row.pddImport?.ownerKey === session.ownerKey && imported.lifecycles.has(shipmentLifecycleKey(row)) &&
+              !needsParcelDetailFields(row)) {
+            completedKeys.push(...sourceObservedKeysFor(platform, row, saved.shipments));
+          }
+        }
+      }
+      commitObservedKeys(platform, session.generation, scope.baseObservedKeys, completedKeys);
     });
+    // A slow order page must not consume the extension's entire budget ahead of a waiting parcel.
+    const pickupFirst = background && scope.regular && visible.some(eligiblePickup);
+    if (scope.regular && !pickupFirst) await readOrders();
     const observed = scope.regular ? readAppStateSnapshot().state : before;
     const waiting = visibleShipments(observed).filter(eligiblePickup);
     if (waiting.length) await read("pdd_pickup", async () => {
       const data = await readPdd(session, "/api/express_trackbox/station/package", {
         entry_source: "8", dynamic_qrcode: false, install_token: "", dp_source: "", redirect_app: false,
-      });
+      }, false, signal);
       const parcels = pddPickupParcels(data);
       const saved = persist({ parcels }, observed).state;
       const complete = new Set(parcels.filter((parcel) => parcel.code && parcel.address).map((parcel) => parcel.waybill));
@@ -795,10 +875,11 @@ async function syncPlatform(
         !(row.pickup?.code && row.pickup.address)).map(displayWaybill).filter((id) => id && !complete.has(id)));
       for (const waybill of [...cabinetWaybills].slice(0, PDD_CABINET_LOOKUP_LIMIT)) {
         if (!current()) throw new PlatformWireError("changed");
-        const cabinet = await readPddCabinet(session, waybill).catch(() => undefined);
+        const cabinet = await readPddCabinet(session, waybill, signal).catch(() => undefined);
         const details = cabinet ? pddCabinetParcels(cabinet, waybill) : [];
         if (details.length) persist({ parcels: details }, saved);
       }
+      if (!current()) throw new PlatformWireError("changed");
       if ((!scope.regular || pddOrderCount !== undefined) && !notePlatformSync(platform, session.generation, Date.now())) {
         throw new PlatformWireError("changed");
       }
@@ -809,6 +890,7 @@ async function syncPlatform(
         waiting.map((shipment) => "pickup:" + shipmentLifecycleKey(shipment)),
       );
     });
+    if (pickupFirst) await readOrders();
     if (!succeeded) throw (note.failure instanceof PlatformWireError ? note.failure : new PlatformWireError("unavailable"));
     return { added, partial: failed, changed, pddOrderCount, ...(note.failedStage ? { failedStage: note.failedStage } : {}) };
   }
@@ -822,23 +904,70 @@ async function syncPlatform(
   };
 }
 
+export async function refreshBackgroundPlatformParcels(
+  publish: (state: AppState) => void, deadlineAtMs: number, parent: AbortSignal, ownsLease: () => boolean,
+): Promise<PlatformRefreshResult | undefined> {
+  const remaining = deadlineAtMs - Date.now();
+  if (remaining <= 0 || parent.aborted || !ownsLease()) return;
+  const timeout = linkedTimeoutSignal(remaining, parent);
+  const isCurrent = () => !timeout.signal.aborted && Date.now() < deadlineAtMs && ownsLease();
+  try {
+    return await waitForRefresh(refreshPlatformParcels(publish, "observe", undefined, undefined,
+      { signal: timeout.signal, isCurrent, deadlineAtMs }), deadlineAtMs, timeout.signal);
+  } finally {
+    timeout.cancel();
+    timeout.dispose();
+  }
+}
+
+async function runBackgroundPlatform<T>(
+  parent: PlatformBackgroundRun, shareBrowser: boolean, run: (child: PlatformBackgroundRun) => Promise<T>,
+): Promise<T> {
+  const now = Date.now();
+  const remaining = parent.deadlineAtMs - now;
+  if (!parent.isCurrent() || remaining <= 0) throw new PlatformWireError("changed");
+  // Both pages use one H5 queue. JD starts first, and PDD may use all unused time.
+  // Leave a short margin for the round to commit retry state before its parent expires.
+  const available = remaining - Math.min(100, Math.floor(remaining / 10));
+  const budget = shareBrowser ? Math.floor(available / 2) : available;
+  const deadlineAtMs = now + budget;
+  const timeout = linkedTimeoutSignal(budget, parent.signal);
+  const isCurrent = () => parent.isCurrent() && !timeout.signal.aborted && Date.now() < deadlineAtMs;
+  try {
+    return await waitForRefresh(run({ signal: timeout.signal, deadlineAtMs, isCurrent }), deadlineAtMs, timeout.signal);
+  } finally {
+    timeout.cancel();
+    timeout.dispose();
+  }
+}
+
 export async function refreshPlatformParcels(
   publish: (state: AppState) => void, mode: RefreshMode, only?: ExpressPlatform,
-  onProgress?: PlatformSyncProgress,
+  onProgress?: PlatformSyncProgress, background?: PlatformBackgroundRun,
 ): Promise<PlatformRefreshResult> {
   const summary: PlatformRefreshResult = { succeeded: 0, failed: 0, added: 0, issues: [] };
   if (only) refreshResultMeta.set(summary, { only });
-  if (!projectionSceneActive()) return summary;
+  if (!(background ? background.isCurrent() : projectionSceneActive())) return summary;
   const sessions = (only ? [only] : PLATFORM_SOURCES).flatMap((platform) => {
-    const session = platformSession(platform);
-    return session ? [{ platform, session }] : [];
+    try {
+      const session = platformSession(platform);
+      return session ? [{ platform, session }] : [];
+    } catch (error) {
+      if (!background) throw error;
+      writeDiagnostic("platform.sync.unavailable", { sourceProvider: platform, stage: "account_read",
+        ...diagnosticErrorDetails(error) }, "warning");
+      return [];
+    }
   });
   if (!sessions.length) return summary;
+  const retries = background ? readPeriodicRetries() : undefined;
+  const periodic = new Map<ExpressPlatform, PlatformSession>();
   let snapshot: { state: AppState; visible: Shipment[] } | undefined;
   const readSnapshot = () => {
     const { state } = readAppStateSnapshot();
     return { state, visible: visibleShipments(state) };
   };
+  let pddPageDue = false;
   const tasks = sessions.flatMap(({ platform, session }) => {
     if (platform === "pinduoduo" && mode === "manual") void refreshPddNickname(session.generation);
     if (platform === "cainiao" && mode === "manual" && session.cainiaoLabelKind !== "nickname" &&
@@ -853,6 +982,7 @@ export async function refreshPlatformParcels(
     }
     const current = inFlight.get(platform);
     const running = current?.generation === session.generation ? current : undefined;
+    if (background && running) return [];
     const fullCainiao = platform === "cainiao" && mode === "manual" && !only;
     if (fullCainiao && running?.cainiao?.reading) {
       running.cainiao.limit = CAINIAO_MANUAL_PAGES;
@@ -864,12 +994,14 @@ export async function refreshPlatformParcels(
     }
     const initial = snapshot ??= readSnapshot();
     const plan = (active: PlatformSession, input: typeof initial) =>
-      scopeFor(platform, active, input.visible, mode, input.state.pickupCodeRecords, input.state.shipments);
+      scopeFor(platform, active, input.visible, mode, input.state.pickupCodeRecords, input.state.shipments, retries);
     const initialScope = running ? undefined : plan(session, initial);
+    if (initialScope?.periodic) periodic.set(platform, session);
+    if (platform === "pinduoduo" && initialScope?.regular) pddPageDue = true;
     if (initialScope && !initialScope.recipients && !initialScope.regular) return [];
     const userInitiated = mode !== "observe";
     const finish = beginDiagnosticOperation("platform.parcel_sync", {
-      sourceProvider: platform, trigger: mode, stage: "platform_parcel_sync",
+      sourceProvider: platform, trigger: background ? "background" : mode, stage: "platform_parcel_sync",
     });
     const note: PlatformSyncProgressNote = { stage: "platform_parcel_sync" };
     const sender: SenderStage = { started: false, listeners: new Set() };
@@ -881,7 +1013,7 @@ export async function refreshPlatformParcels(
       sender.started = true;
       for (const listener of sender.listeners) listener();
     };
-    const run = async () => {
+    const run = async (child?: PlatformBackgroundRun) => {
       let input = initial;
       let active = session;
       let previous: PlatformSyncResult | undefined;
@@ -893,10 +1025,14 @@ export async function refreshPlatformParcels(
         input = readSnapshot();
       }
       const result = await syncPlatform(platform, active, initialScope ?? plan(active, input), publish,
-        input.state, input.visible, onSenderStage, note, mode, cainiao);
+        input.state, input.visible, onSenderStage, note, mode, cainiao, child);
       return previous?.changed ? { ...result, changed: true } : result;
     };
-    const task = run().then(result => {
+    // Finish planning all eligible sessions before assigning the shared page budget.
+    const work = background
+      ? Promise.resolve().then(() => runBackgroundPlatform(background, platform === "jingdong" && pddPageDue, run))
+      : run();
+    const task = work.then(result => {
       // D116: an automatic round of any platform, Cainiao included, writes its end when it changed something or
       // failed in part; an unchanged automatic round closes without a line. A partial round names its failed stage.
       if (userInitiated || result.partial || result.changed || result.added > 0) {
@@ -946,6 +1082,7 @@ export async function refreshPlatformParcels(
     if (result.status === "fulfilled") {
       summary.succeeded++;
       summary.added += result.value.added;
+      if (result.value.changed || result.value.added) summary.changed = true;
       if (result.value.pddOrderCount === 0 && !result.value.partial) summary.pddOrdersEmpty = true;
       if (result.value.cainiaoSenderOnly) meta.cainiaoSenderOnly = true;
       if (result.value.partial) {
@@ -962,6 +1099,26 @@ export async function refreshPlatformParcels(
     }
   }
   summary.failed = summary.issues.length;
+  if (periodic.size && retries && background?.isCurrent()) {
+    const failed = new Set(summary.issues.map(issue => issue.platform));
+    const allFailed = tasks.every(task => failed.has(task.platform));
+    const failedAt = Date.now();
+    for (const [platform, session] of periodic) {
+      if (!currentPlatformSession(platform, session.generation)) continue;
+      const previous = retries[platform];
+      if (!failed.has(platform)) {
+        delete retries[platform];
+        continue;
+      }
+      const lastSuccess = platform === "pinduoduo" ? session.lastDiscoveryAtMs : session.syncedAtMs;
+      const prior = previous?.generation === session.generation && previous.failedAt > (lastSuccess || 0)
+        ? previous.streak : 0;
+      retries[platform] = { generation: session.generation, failedAt, streak: allFailed ? Math.min(4, prior + 1) : 0 };
+    }
+    if (Storage.set(BACKGROUND_RETRIES_KEY, JSON.stringify(retries), { shared: true }) === false) {
+      writeDiagnostic("platform.sync.unavailable", { stage: "periodic_write" }, "warning");
+    }
+  }
   if (only || meta.failedStage || meta.wireReason || meta.cainiaoSenderOnly) {
     refreshResultMeta.set(summary, meta);
   }

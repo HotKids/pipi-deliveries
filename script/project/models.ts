@@ -530,6 +530,7 @@ export type GatewayCredentials = {
 
 
 export type RefreshSummary = {
+  platformMessage?: string;
   attempted: number;
   succeeded: number;
   failed: number;

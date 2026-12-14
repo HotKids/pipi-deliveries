@@ -3,7 +3,7 @@ import { normalizedProductImageMetadataURL } from "./product-image-url";
 import type { AccountBinding, Shipment, TimelinePackage, TrackNode } from "../models";
 import type { AccountParcelDto } from "./account-parser";
 import { matchBoundPhone } from "./account-parser";
-import { postGateway } from "./gateway";
+import { postGateway, transientGatewayFailure } from "./gateway";
 import { remainingTimeoutMs } from "./deadline";
 import { beginDiagnosticOperation, diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { readDurableTextResult, writeDurableText } from "./durable-files";
@@ -186,12 +186,21 @@ export function withCurrentAccountEnhancement(parcel: AccountParcelDto, bindings
   };
 }
 
-function enhancementRequested(parcel: AccountParcelDto, purpose: "waybill" | "image"): boolean {
+export function enhancementRequested(parcel: AccountParcelDto, purpose: "waybill" | "image"): boolean {
   if (!parcel.enhancedMode) return false;
   if (purpose === "image") return !parcel.productImageURL;
   // Use the upstream list enum: an unprojected 103 is presented locally as ORDERED.
   return /^(10[2-9]|110)$/.test(parcel.sourceStateCode) && !parcel.enhancedWaybill &&
     normalizeWaybill(parcel.waybill) === normalizeWaybill(parcel.ownerId);
+}
+
+function withWaybillMiss(parcel: AccountParcelDto, bindings: readonly AccountBinding[]): AccountParcelDto {
+  const phone = enhancementPhone(parcel, bindings);
+  const binding = phone && bindings.find(item => item.source === parcel.source && item.phone === phone && item.enhancedMode);
+  if (!binding || !enhancementRequested(parcel, "waybill")) return parcel;
+  return { ...parcel, enhancedWaybillMiss: { phone, orderId: parcel.orderId || parcel.ownerId,
+    boundAtMs: binding.boundAtMs, enhancedAtMs: binding.enhancedAtMs,
+    enhancedIdentityFingerprint: binding.enhancedIdentityFingerprint } };
 }
 
 function validEnhancedCainiaoWaybill(value: string): string {
@@ -292,7 +301,10 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
     if (shipment.identity.manuallyAdded || !shipment.identity.bindingSource) continue;
     storedByOwnerId.set(`${shipment.identity.bindingSource}\0${normalizeWaybill(shipment.identity.sourceId)}`, shipment);
   }
-  const marked = parcels.map(parcel => withCurrentAccountEnhancement(parcel, bindings));
+  const marked = parcels.map(parcel => {
+    const current = withCurrentAccountEnhancement(parcel, bindings);
+    return current.enhancedWaybillMiss ? { ...current, enhancedWaybillMiss: undefined } : current;
+  });
   const orders = marked.flatMap(parcel => {
     const phone = enhancementPhone(parcel, bindings);
     return phone && enhancementRequested(parcel, purpose) ? [{ phone, orderId: parcel.orderId || parcel.ownerId }] : [];
@@ -349,6 +361,7 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
     });
     return marked;
   }
+  let requested = false;
   try {
     const request = options.request || (payload => postGateway(ENHANCEMENT_ROUTE, payload, {
       deadlineAtMs: options.deadlineAtMs, signal: options.signal,
@@ -356,6 +369,7 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
     }));
     const identity = options.identity || existingEnhancementIdentity();
     if (!identity) throw new EnhancementIdentityMissing();
+    requested = true;
     const response = await request({
       operation: "sync",
       identity,
@@ -397,8 +411,10 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
       const phone = enhancementPhone(parcel, bindings), orderId = parcel.orderId || parcel.ownerId;
       if (!phone || !enhancementRequested(parcel, purpose) || ambiguous.has(orderId)) return parcel;
       const uniqueOrder = distinctOrders.filter(order => order.orderId === orderId).length === 1;
-      const records = responseRecords.filter(record => record && typeof record === "object" &&
-        (record as Record<string, unknown>).orderId === orderId &&
+      const sameOrder = responseRecords.filter(record => record && typeof record === "object" &&
+        (record as Record<string, unknown>).orderId === orderId);
+      if (purpose === "waybill" && uniqueOrder && !sameOrder.length) return withWaybillMiss(parcel, bindings);
+      const records = sameOrder.filter(record =>
         ((record as Record<string, unknown>).phone === phone ||
           (uniqueOrder && (record as Record<string, unknown>).phone === ""))) as Record<string, unknown>[];
       if (records.length !== 1) return parcel;
@@ -411,6 +427,8 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
       const enhancedWaybill = purpose === "waybill" && waybill && waybill !== orderId &&
         waybill.length >= 6 && waybill.length <= 64 && !/[\u0000-\u0020\u007f]/.test(waybill) ? waybill : "";
       if (enhancedWaybill) waybills.add(pair);
+      if (purpose === "waybill" && uniqueOrder && sameOrder.length === 1 &&
+          (record.realWaybill == null || record.realWaybill === "")) return withWaybillMiss(parcel, bindings);
       return { ...parcel, ...(image ? { productImageURL: image } : {}),
         ...(enhancedWaybill ? { enhancedWaybill } : {}) };
     });
@@ -437,7 +455,11 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
         ? { ...parcel, enhancedMode: undefined, enhancedCainiaoTimeline: undefined }
         : parcel);
     }
-    // The base account remains usable; an enhancement failure never re-enables legacy number extraction.
+    // Authentication, malformed responses and skipped requests never authorize a page.
+    if (requested && purpose === "waybill" && transientGatewayFailure(error)) {
+      return marked.map(parcel => distinctOrders.filter(order => order.orderId === (parcel.orderId || parcel.ownerId)).length === 1
+        ? withWaybillMiss(parcel, bindings) : parcel);
+    }
     return marked;
   }
 }

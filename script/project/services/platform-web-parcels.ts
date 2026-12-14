@@ -817,8 +817,15 @@ const capturePddOrders = (accountId: string) => `(() => {
   };
 })();`;
 
-function assertCurrent(platform: WebPlatform, session: PlatformSession, signal?: AbortSignal) {
-  if (signal?.aborted || !projectionSceneActive() || !currentPlatformSession(platform, session.generation)) throw new PlatformWireError("changed");
+export type PlatformBackgroundRun = Readonly<{
+  signal: AbortSignal;
+  deadlineAtMs: number;
+  isCurrent: () => boolean;
+}>;
+
+function assertCurrent(platform: WebPlatform, session: PlatformSession, signal?: AbortSignal, background?: PlatformBackgroundRun) {
+  if (signal?.aborted || !(background ? background.isCurrent() : projectionSceneActive()) ||
+      !currentPlatformSession(platform, session.generation)) throw new PlatformWireError("changed");
 }
 
 const JD_ESTIMATE_ORDER_COOLDOWN_MS = 10 * 60_000;
@@ -964,6 +971,7 @@ async function readJdParcelPage(
   deadline: number,
   waitForForecast: boolean,
   signal?: AbortSignal,
+  background?: PlatformBackgroundRun,
 ): Promise<Record<string, unknown>> {
   await ensureJdForecastCapture(web, deadline, signal);
   const settleDeadline = Math.min(deadline, Date.now() + 12_000);
@@ -994,6 +1002,7 @@ async function readJdParcelPage(
           );
         }
       : undefined,
+    undefined, background,
   );
   return asPlainObject(raw);
 }
@@ -1025,10 +1034,11 @@ export function fetchJdParcelDetails(session: PlatformSession, order: string, wa
   }, signal);
 }
 
-async function saveJdCookies(web: WebViewController, generation: string, deadline: number): Promise<void> {
+async function saveJdCookies(web: WebViewController, generation: string, deadline: number, background?: PlatformBackgroundRun): Promise<void> {
   const current = currentPlatformSession("jingdong", generation);
   if (current?.credentials.kind !== "web") throw new PlatformWireError("changed");
-  const cookies = await verifiedJdCookies(web, current, deadline);
+  const cookies = await verifiedJdCookies(web, current, deadline, background?.signal);
+  if (background && !background.isCurrent()) throw new PlatformWireError("changed");
   replacePlatformCookies("jingdong", generation, current.credentials.cookies, cookies);
 }
 
@@ -1037,25 +1047,33 @@ async function withProviderPage<T>(
   read: (controller: WebViewController, deadline: number, reportStage: ReportStage) => Promise<T>,
   signal?: AbortSignal,
   viewport: ProjectionViewportHost = { mount: acquireProjectionViewport, unmount: releaseProjectionViewport },
+  background?: PlatformBackgroundRun,
 ): Promise<T> {
-  const deadline = Date.now() + 30_000;
+  const deadline = Math.min(Date.now() + 30_000, background?.deadlineAtMs ?? Infinity);
   let stage: JdSyncStage = "jd_sync_queue";
   let pageDetails: JdPageDetails | undefined;
   try {
     return await runParcelWebRead(async () => {
-      assertCurrent(platform, session, signal);
+      assertCurrent(platform, session, signal, background);
       if (session.credentials.kind !== "web") throw new PlatformWireError("changed");
       stage = "jd_sync_session";
-      const web = platform === "jingdong" ? await jdSyncView(session, deadline, signal)
-        : await openProviderController(platform, session.credentials.cookies, "default", deadline, signal);
+      // An extension owns and disposes its offscreen browser. It must never take over the app's login view.
+      const retained = platform === "jingdong" && !background;
+      const web = retained ? await jdSyncView(session, deadline, signal)
+        : await openProviderController(platform, session.credentials.cookies, background ? "background" : "default", deadline, signal);
       try {
-        stage = "jd_sync_viewport";
-        if (!await waitForRefresh(viewport.mount(web), deadline, signal)) throw new PlatformWireError("unavailable");
+        if (background) {
+          if (platform === "jingdong") await verifiedJdCookies(web, session, deadline, signal);
+          assertCurrent(platform, session, signal, background);
+        } else {
+          stage = "jd_sync_viewport";
+          if (!await waitForRefresh(viewport.mount(web), deadline, signal)) throw new PlatformWireError("unavailable");
+        }
         const capture = read(web, deadline, (next, page) => {
           stage = next;
           pageDetails = page;
         });
-        if (platform !== "jingdong") return await capture;
+        if (!retained) return await capture;
         return await capture.finally(async () => {
           // A failed order read can still renew cookies in the native browser.
           // Commit them before the isolated controller is lost at script exit.
@@ -1072,10 +1090,10 @@ async function withProviderPage<T>(
           }
         });
       } finally {
-        viewport.unmount();
-        if (platform !== "jingdong") web.dispose();
+        if (!background) viewport.unmount();
+        if (!retained) web.dispose();
       }
-    }, deadline, signal, signal ? "interactive" : "background");
+    }, deadline, signal, signal && !background ? "interactive" : "background");
   } catch (error) {
     if (platform === "jingdong" && !signal?.aborted) {
       writeDiagnostic("platform.jingdong.sync.failed", {
@@ -1093,8 +1111,9 @@ async function withProviderPage<T>(
 async function pageResult(platform: WebPlatform, session: PlatformSession, web: WebViewController,
   url: string, script: string, deadline: number, reportStage?: ReportStage,
   keepPartial?: (value: unknown) => boolean, signal?: AbortSignal,
-  settlePartial?: (value: unknown) => boolean, onPddControl?: (label: string) => void): Promise<unknown> {
-  assertCurrent(platform, session, signal);
+  settlePartial?: (value: unknown) => boolean, onPddControl?: (label: string) => void,
+  background?: PlatformBackgroundRun): Promise<unknown> {
+  assertCurrent(platform, session, signal, background);
   const pddOrders = platform === "pinduoduo" && url === PDD_ORDERS;
   const pageDeadline = pddOrders ? deadline : Math.min(deadline, Date.now() + 12_000);
   let nativeLoad: NonNullable<DiagnosticDetails["jdNativeLoad"]> = "pending";
@@ -1104,7 +1123,7 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
     // The same browser can still display the previous order page until navigation commits.
     await waitForRefresh(web.evaluateJavaScript("window.__pipiDeliveriesPreviousJDPage = true; return true;"),
       Math.min(pageDeadline, Date.now() + 1_000), signal).catch(() => undefined);
-    assertCurrent(platform, session, signal);
+    assertCurrent(platform, session, signal, background);
     script = "if (window.__pipiDeliveriesPreviousJDPage === true) return {state:'pending',stage:'jd_sync_document'};\n" + script;
     reportStage?.("jd_sync_document");
   }
@@ -1125,12 +1144,12 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
   const pddFailure = () => lastPddProgress ? pddOrderResponseError(lastPddProgress)
     : new PddOrderReadError(loadRejected() ? "pdd_order_navigation" : "pdd_capture_unavailable");
   while (Date.now() < pageDeadline) {
-    assertCurrent(platform, session, signal);
+    assertCurrent(platform, session, signal, background);
     let value: unknown;
     try {
       value = await waitForRefresh(web.evaluateJavaScript<unknown>(script), pageDeadline, signal);
     } catch (error) {
-      assertCurrent(platform, session, signal);
+      assertCurrent(platform, session, signal, background);
       if (platform === "jingdong") {
         reportStage?.(loadRejected() && !committedDocument ? "jd_sync_load_failed" : "jd_sync_script", { jdNativeLoad: nativeLoad });
       }
@@ -1142,7 +1161,7 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
       value = null;
     }
     if (value != null) {
-      assertCurrent(platform, session, signal);
+      assertCurrent(platform, session, signal, background);
       const page = asPlainObject(value);
       if (pddOrders && onPddControl && typeof page.selectedControl === "string" && PDD_ORDER_CONTROLS.includes(page.selectedControl)) {
         onPddControl(page.selectedControl);
@@ -1182,7 +1201,7 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
     await pauseWhileActive(250, signal);
   }
   if (partial !== undefined) {
-    assertCurrent(platform, session);
+    assertCurrent(platform, session, signal, background);
     return partial;
   }
   if (platform === "jingdong") {
@@ -1201,8 +1220,10 @@ export async function fetchJdParcels(
     allShipments?: readonly Shipment[];
     estimateShipments?: readonly Shipment[];
     bypassEstimateCooldown?: boolean;
+    background?: PlatformBackgroundRun;
   },
 ) {
+  const background = options?.background;
   const jdOrders = new Map<string, Shipment>();
   const allRows = options?.allShipments ?? shipments;
   for (const shipment of shipments) {
@@ -1231,7 +1252,7 @@ export async function fetchJdParcels(
         .filter(Boolean),
     );
     const active = currentPlatformSession("jingdong", session.generation);
-    if (active?.credentials.kind === "web" && needsJdNickname(active.label)) {
+    if (!background && active?.credentials.kind === "web" && needsJdNickname(active.label)) {
       // Pipi reads the nickname on the account page. Give it its own brief window
       // so an unavailable profile never sends the order read to a regional host.
       const profileDeadline = Math.min(deadline, now + 3_000);
@@ -1251,9 +1272,10 @@ export async function fetchJdParcels(
       }
     }
     reportStage("jd_sync_orders");
-    const result = asPlainObject(await pageResult("jingdong", session, web, JD_ORDER_LIST_URL, READ_JD_ORDERS, deadline, reportStage));
+    const result = asPlainObject(await pageResult("jingdong", session, web, JD_ORDER_LIST_URL, READ_JD_ORDERS, deadline,
+      reportStage, undefined, background?.signal, undefined, undefined, background));
     reportStage("jd_sync_session");
-    await saveJdCookies(web, session.generation, deadline);
+    await saveJdCookies(web, session.generation, deadline, background);
     const orders = objectList(result.orders).flatMap((row) => {
       const order = cleanScalarText(row.orderId);
       const listEstimate = normalizeParcelDeliveryEstimate(row.forecast, now);
@@ -1385,6 +1407,7 @@ export async function fetchJdParcels(
         order,
         deadline,
         Boolean(wantsEstimate || discover && [...discoveryTargets.values()].some((target) => deliveryEstimateApplies(target))),
+        background?.signal, background,
       ).catch((error) => {
         if (error instanceof PlatformWireError && error.reason !== "unavailable") throw error;
         readFailed = true;
@@ -1434,6 +1457,7 @@ export async function fetchJdParcels(
         discoveryStateDirty = true;
       }
     }
+    if (background) assertCurrent("jingdong", session, background.signal, background);
     if (discoveryStateDirty) writeJdDiscoveryState(discoveryState);
     const uncompletedShipments = new Set<Shipment>(unlisted.slice(discoveryLimit).map(([, shipment]) => shipment));
     for (const order of pendingDetailOrders) {
@@ -1443,7 +1467,7 @@ export async function fetchJdParcels(
       }
     }
     return { parcels, uncompletedShipments };
-  });
+  }, background?.signal, undefined, background);
 }
 
 async function addPddCapture(web: WebViewController, source: string, deadline: number, signal?: AbortSignal) {
@@ -1528,7 +1552,8 @@ function sanitizePddTraces(value: unknown): PddTrace[] | undefined {
 
 export function fetchPddParcelDetails(session: PlatformSession, shippingId: string, waybill: string,
   needsTitle: boolean, needsEstimate: boolean, needsImage: boolean,
-  eligible: () => boolean, signal?: AbortSignal, needsTraces = false): Promise<PlatformParcel | undefined> {
+  eligible: () => boolean, signal?: AbortSignal, needsTraces = false,
+  background?: PlatformBackgroundRun): Promise<PlatformParcel | undefined> {
   const detailPath = pddParcelDetailPath(shippingId, waybill);
   if (!detailPath) return Promise.resolve(undefined);
   const url = "https://mobile.yangkeduo.com" + detailPath;
@@ -1604,21 +1629,23 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
         (Boolean(productTitle(row.title) || pddProductImageURL(row.image)) ||
           Array.isArray(row.forecasts) && row.forecasts.length > 0 ||
           Array.isArray(row.traces) && row.traces.length > 0);
-    }, signal));
+    }, signal, undefined, undefined, background));
     if (row.waybill !== waybill || row.shippingId !== shippingId) return undefined;
     const estimate = uniqueDeliveryForecast(Array.isArray(row.forecasts) ? row.forecasts : [], Date.now());
     const traces = sanitizePddTraces(row.traces);
     return { source: "pinduoduo", waybill, shippingId, title: productTitle(row.title), estimate,
       productImageURL: pddProductImageURL(row.image), ...(traces ? { traces } : {}) };
-  }, signal);
+  }, signal, undefined, background);
 }
 
-export async function fetchPddOrders(session: PlatformSession, inspection?: PddOrderInspection): Promise<PlatformParcel[]> {
+export async function fetchPddOrders(session: PlatformSession, inspection?: PddOrderInspection,
+  background?: PlatformBackgroundRun): Promise<PlatformParcel[]> {
+  const signal = background?.signal ?? inspection?.signal;
   return withProviderPage("pinduoduo", session, async (web, deadline) => {
     const account = session.credentials.kind === "web"
       ? cookieValue(cookiesForURL(session.credentials.cookies, PDD_ORDERS), "pdd_user_id") : "";
-    await addPddCapture(web, capturePddOrders(account), deadline, inspection?.signal).catch(error => {
-      if (inspection?.signal.aborted) throw new PlatformWireError("changed");
+    await addPddCapture(web, capturePddOrders(account), deadline, signal).catch(error => {
+      if (signal?.aborted) throw new PlatformWireError("changed");
       if (error instanceof OperationTimeoutError) throw error;
       throw new PddOrderReadError("pdd_capture_unavailable");
     });
@@ -1631,7 +1658,7 @@ export async function fetchPddOrders(session: PlatformSession, inspection?: PddO
       const result = window.__pipiDeliveriesPddRead?.(label => { selectedControl = label; });
       return result && selectedControl ? { ...result, selectedControl } : result ?? null;
     ` : "return window.__pipiDeliveriesPddRead?.() ?? null;"),
-    deadline, undefined, (value) => Array.isArray(asPlainObject(value).orders), inspection?.signal, undefined, inspection?.onControl);
+    deadline, undefined, (value) => Array.isArray(asPlainObject(value).orders), signal, undefined, inspection?.onControl, background);
     const orders = new Map<string, PlatformParcel>();
     const conflicts = new Set<string>();
     const capture = asPlainObject(response);
@@ -1657,8 +1684,8 @@ export async function fetchPddOrders(session: PlatformSession, inspection?: PddO
     const matched = [...orders.values()].filter(({ waybill }) => !conflicts.has(waybill));
     if (!matched.length && capture.orderListRead !== true) throw pddOrderResponseError(capture);
     return matched;
-  }, inspection?.signal, inspection?.viewport).catch(error => {
-    if (inspection?.signal.aborted) throw new PlatformWireError("changed");
+  }, signal, inspection?.viewport, background).catch(error => {
+    if (signal?.aborted) throw new PlatformWireError("changed");
     if (error instanceof PlatformWireError && error.reason === "unavailable" && !(error instanceof PddOrderReadError)) {
       throw new PddOrderReadError("pdd_capture_unavailable");
     }

@@ -128,8 +128,28 @@ public final class ExpressScheduler {
             new java.util.concurrent.atomic.AtomicLong(0L);
 
     public static void requestForeground(Context context) {
-        if (!claimForegroundRefresh(android.os.SystemClock.elapsedRealtime())) return;
-        enqueueAutomatic(context, "foreground", false);
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!claimForegroundRefresh(now)) return;
+        long stamp = Math.max(1L, now);
+        try {
+            ListenableFuture<?> submitted = enqueueAutomatic(context, "foreground", false);
+            submitted.addListener(() -> {
+                try {
+                    submitted.get();
+                } catch (Exception failure) {
+                    if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                    releaseFailedForeground(stamp, failure);
+                }
+            }, Runnable::run);
+        } catch (RuntimeException failure) {
+            releaseFailedForeground(stamp, failure);
+        }
+    }
+
+    private static void releaseFailedForeground(long stamp, Exception failure) {
+        // An older WorkManager completion must not release a newer foreground claim.
+        LAST_FOREGROUND_REFRESH.compareAndSet(stamp, 0L);
+        Log.w("ExpressScheduler", "Foreground enqueue failed: " + failure.getClass().getSimpleName());
     }
 
     /** A sync round starts its work in this process; only the process's first round is kept. */

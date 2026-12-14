@@ -18,7 +18,7 @@ import { assertWithinDeadline, deadlineAfter, deadlineExpired, OperationTimeoutE
 import { ACCOUNT_DETAIL_BUDGET_MS, ACCOUNT_H5_BUDGET_MS, ACCOUNT_ORDER_PROJECTION_BUDGET_MS, accountOrderReadyForProjection, accountOrderPageConfirmedEmpty, accountChildDeadline, shouldRetryAccountOrderProjection, shouldRetryAccountOrderProjectionUnprompted, accountOrderProjectionRetryReason, accountOrderProjectionRiskRemainingMs } from "../account-sync-policy";
 import type { ExpressToastKey } from "../express-toast-copy";
 import { accountParcelWithProjectionReference } from "../account-order-reference";
-import { enhanceAccountParcels, enhancementPhone, withCurrentAccountEnhancement } from "../enhanced-account";
+import { enhanceAccountParcels, enhancementRequested, withCurrentAccountEnhancement } from "../enhanced-account";
 import { beginDiagnosticFlow, createDiagnosticFlowId, diagnosticErrorDetails, diagnosticState, writeDiagnostic } from "../logger";
 import { SCRIPT_BINDING_SOURCE, requireScriptSource } from "../script-source";
 import { SCRIPT_CLIENT_BUILD, SCRIPT_VERSION } from "../build-track";
@@ -71,6 +71,7 @@ import {
   heldCarrierSettleable,
   heldProjectionParcel,
   legacyOrderNumberGate,
+  orderNumberPageAllowed,
   orderProjectionFailureRetry,
   projectAccountOrderWithCarrier,
   projectionAttempt,
@@ -240,16 +241,32 @@ async function runShipmentRefreshFlow(
   // Old cached feed text can resolve identity without waiting for another provider response.
   // T23 (user 2026-09-26, 跨端对齐裁决 #28): its waybill — or a union-page waybill held for its carrier — is recognised
   // first and projected only with a matched carrier; otherwise the order stays as it is and no page is opened here.
+  let enhancedWaybillMiss: AccountParcelDto["enhancedWaybillMiss"];
+  let samsungNumberReceived = false;
   if (unprojectedAccountOrder(original)) {
-    const cachedReference = accountParcelWithProjectionReference(original, null, "");
+    // detail_open delegates unresolved identity to identity_projection after its Xiaomi query.
+    const foregroundNumberCheck = (trigger === "identity_projection" || trigger === "detail_pull") &&
+      projectionSceneActive();
+    const cachedReference = accountParcelWithProjectionReference(original, null, "", foregroundNumberCheck);
     const reference = cachedReference && withCurrentAccountEnhancement(cachedReference, base.bindings);
     const held = original.identity.pendingProjection;
     const recognitionDeadlineAtMs = accountChildDeadline(deadlineAtMs, ACCOUNT_DETAIL_BUDGET_MS);
     let parcel = reference;
-    if (reference && accountOrderTextWaybill(reference)) {
+    if (foregroundNumberCheck && reference && enhancementRequested(reference, "waybill")) {
+      const [metadata] = await enhanceAccountParcels([reference], bindingsForSource(base, source),
+        { purpose: "waybill", deadlineAtMs: recognitionDeadlineAtMs, signal, flowId, trigger });
+      assertRefreshSignal(signal);
+      if (!lease.isCurrent()) throw new OperationTimeoutError();
+      enhancedWaybillMiss = metadata.enhancedWaybillMiss;
+      samsungNumberReceived = Boolean(metadata.enhancedWaybill);
+      parcel = await withRecognizedAccountOrderTextWaybill(metadata,
+        { deadlineAtMs: recognitionDeadlineAtMs, signal, budget: operationRecognitionBudget(lease) });
+    } else if (reference && accountOrderTextWaybill(reference)) {
       parcel = await withRecognizedAccountOrderTextWaybill(reference,
         { deadlineAtMs: recognitionDeadlineAtMs, signal, budget: operationRecognitionBudget(lease) });
-    } else if (reference && !reference.enhancedMode && held?.waybill && heldCarrierSettleable(held.waybill, Date.now())) {
+    }
+    if (reference && (!reference.enhancedMode || enhancedWaybillMiss) && !accountOrderTextWaybill(reference) &&
+        held?.waybill && heldCarrierSettleable(held.waybill, Date.now())) {
       const candidate = releaseExhaustedProjection(
         await normalizeAccountParcelCarrierBestEffort(heldProjectionParcel(reference, held),
           { deadlineAtMs: recognitionDeadlineAtMs, signal, budget: operationRecognitionBudget(lease) }),
@@ -550,7 +567,7 @@ async function runShipmentRefreshFlow(
       // The owner's own pickup does not stop the alignment run; the per-order cooldown below still does.
       const unionPageAllowed = aligning || !isJingDongSourceShipment(original) ||
         forceAccountOrderProjection || !jingDongFeedReachedPickup(original) || signedHistoryGap;
-      if (original.accountRecord && isJingDongSourceShipment(original) && unionPageAllowed &&
+      if (!samsungNumberReceived && original.accountRecord && isJingDongSourceShipment(original) && unionPageAllowed &&
           (requestedJingDongDetailSupplement || forceAccountOrderProjection)) {
         stage = "cached_order_projection";
         try {
@@ -586,6 +603,9 @@ async function runShipmentRefreshFlow(
             null,
             savedProjectionUrl,
           );
+          if (parcel && enhancedWaybillMiss) {
+            parcel = { ...parcel, enhancedMode: true, enhancedWaybillMiss, textIdentity: null };
+          }
           // Signed parcels may repair incomplete detail on explicit pull. An old expanded
           // capture does not satisfy current history; the existing order cooldown still applies.
           const reopenForTimeline = Boolean(
@@ -606,8 +626,8 @@ async function runShipmentRefreshFlow(
               requestedJingDongDetailSupplement && parcel?.projectionUrl,
           );
           if (
-                        parcel?.accountOrder &&
-            (!enhancementPhone(parcel, base.bindings) || reopenForTimeline) &&
+            parcel?.accountOrder &&
+            (reopenForTimeline || orderNumberPageAllowed(parcel, base.bindings, original)) &&
             (parcel.projectionUrl || parcel.textIdentity?.waybill) &&
             (forceAccountOrderProjection || accountOrderReadyForProjection(
               parcel.normalizedStatusSemantic || parcel.semantic,
@@ -805,6 +825,7 @@ async function runShipmentRefreshFlow(
                     operationRecognitionBudget(lease),
                   );
                   assertRefreshSignal(signal);
+                  if (unresolvedParcel.enhancedWaybillMiss) legacyOrderNumberGate(unresolvedParcel);
                   projectionCaptured = true;
                   // Record the returned package before identity and cache guards can discard it.
                   const captured = parcel.projectionTimeline;

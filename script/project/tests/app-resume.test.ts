@@ -182,3 +182,37 @@ assert.match(
 );
 
 console.log("app resume reload and navigation tests passed");
+
+const startApply = indexSource.indexOf("applyPersisted: (persisted, shipmentId)");
+const applySource = indexSource.slice(startApply, indexSource.indexOf("refresh: () => refreshAllShipments()", startApply));
+for (const [details, tab, target, search] of [
+  [{ queryParameters: { shipment: "shipment-1" } }, "deliveries", "shipment-1", false],
+  [{ notificationInfo: { request: { content: { userInfo: { shipment: "shipment-2" } } } } }, "deliveries", "shipment-2", false],
+  [{ queryParameters: { focus: "search" } }, "deliveries", "", true],
+  [{ queryParameters: { parcelActivity: "active-meal" } }, "pickup", "", false],
+  [{}, "settings", "", false],
+] as const) {
+  let selected = "settings";
+  let navigation = { generation: 0, shipmentId: "", focusSearch: false };
+  const apply = runInNewContext(stripTypeScriptTypes(`({${applySource}}).applyPersisted`), {
+    details, request: 1, resumeGeneration: { current: 1 }, writeDiagnostic() {}, diagnosticState() {},
+    reloadMeals: () => meals, latestPickupView: { current: {} }, takeScreenShortcutLookup() {}, pickupNavigation,
+    nextShortcutLookup() {}, setStartup() {}, preferShortcutLookup() {},
+    setNavigationRequest: (next: Function) => { navigation = next(navigation); },
+    selection: { setValue: (value: string) => { selected = value; } },
+  });
+  apply(persisted, resumeShipmentId(details));
+  assert.deepEqual([selected, navigation.shipmentId, navigation.focusSearch], [tab, target, search]);
+}
+
+const refreshSource = indexSource.slice(indexSource.indexOf("function refreshPlatformList("),
+  indexSource.indexOf("// The app's one Watch page owner"));
+for (const changed of [false, true]) {
+  let syncs = 0;
+  const refresh = runInNewContext(stripTypeScriptTypes(refreshSource) + "\nrefreshPlatformList", {
+    refreshPlatformParcels: async () => ({ added: 0, succeeded: 2, changed }),
+    applyState() {}, refreshParcelCloud() { syncs++; }, writeDiagnostic() {},
+  });
+  await refresh("observe");
+  assert.equal(syncs, changed ? 1 : 0, "a platform check requests follow-up cloud sync only after a mutation");
+}

@@ -15,7 +15,7 @@ import { deadlineAfter, deadlineExpired } from "../deadline";
 import type { FullRefreshLease } from "../refresh-coordination";
 import { ACCOUNT_ORDER_PROJECTION_BUDGET_MS, accountOrderPageConfirmedEmpty, accountOrderProjectionAttemptRemainingMs, accountOrderProjectionRouteHash, rotatingBatchIndices, activeAccountOrderProjectionAttempt, accountChildDeadline, nextEmptyShellStrikes, projectionRiskControlled, retainedEmptyShellStrikes, shouldRetryAccountOrderProjectionUnprompted, accountOrderProjectionRiskRemainingMs, unionPageOutcome } from "../account-sync-policy";
 import { accountParcelWithProjectionReference } from "../account-order-reference";
-import { enhancementPhone, withCurrentAccountEnhancement } from "../enhanced-account";
+import { enhancementPhone, enhancementRequested, withCurrentAccountEnhancement } from "../enhanced-account";
 import { beginDiagnosticFlow, changedSinceLastLogged, createDiagnosticFlowId, diagnosticErrorDetails, openStageCancellationEnd, writeDiagnostic } from "../logger";
 import { SCRIPT_BINDING_SOURCE, requireScriptSource } from "../script-source";
 import { projectAccountOrder, type AccountOrderProjectionDiagnostics } from "../account-order-projection";
@@ -65,8 +65,25 @@ export function unionPageSceneGate(): void {
   if (!projectionSceneActive()) throw new UnionPageSkipped("not_foreground");
 }
 
+export function orderNumberPageAllowed(parcel: AccountParcelDto, bindings: readonly AccountBinding[],
+  owner: Shipment | undefined): boolean {
+  const phone = enhancementPhone(parcel, bindings);
+  const miss = parcel.enhancedWaybillMiss;
+  if (!miss) return !phone && !parcel.enhancedMode;
+  const binding = bindings.find(item => item.source === parcel.source && item.phone === phone);
+  return Boolean(owner && binding && phone === miss.phone && owner.identity.phone === phone &&
+    binding.boundAtMs === miss.boundAtMs && binding.enhancedAtMs === miss.enhancedAtMs &&
+    binding.enhancedIdentityFingerprint === miss.enhancedIdentityFingerprint &&
+    owner.identity.id === projectionOwnerId(parcel) && unprojectedAccountOrder(owner) &&
+    owner.identity.sourceId === miss.orderId && (parcel.orderId || parcel.ownerId) === miss.orderId &&
+    owner.accountRecord?.stateNumber === Number(parcel.sourceStateCode) && enhancementRequested(parcel, "waybill"));
+}
+
 export function legacyOrderNumberGate(parcel: AccountParcelDto): void {
-  if (enhancementPhone(parcel, loadState().bindings)) throw new UnionPageSkipped("enhancement_active");
+  const state = loadState();
+  if (!orderNumberPageAllowed(parcel, state.bindings, state.shipments.find(row => row.identity.id === projectionOwnerId(parcel)))) {
+    throw new UnionPageSkipped("enhancement_active");
+  }
 }
 
 /**
@@ -590,12 +607,14 @@ export function accountOrderProjectionDecision(
   includeCompleted = false,
   bindings: readonly AccountBinding[] = [],
 ): AccountOrderProjectionDecision {
-  if (!parcel.accountOrder || enhancementPhone(parcel, bindings)) return { due: false };
+  if (!parcel.accountOrder) return { due: false };
   const expectedId = projectionOwnerId(parcel);
   const existingOwner = shipments.find(
     (item) => item.identity.id === expectedId,
   );
   const heldWaybill = existingOwner?.identity.pendingProjection?.waybill || "";
+  if (parcel.enhancedWaybillMiss && textBackfillOnly) return { due: false };
+  if (!orderNumberPageAllowed(parcel, bindings, existingOwner)) return { due: false };
   if (!parcel.projectionUrl && !parcel.textIdentity?.waybill && !heldWaybill) return { due: false };
   if (skipRefreshIds.has(expectedId)) return { due: false };
   if (normalizedProjectedWaybill(existingOwner?.identity)) return { due: false };
@@ -616,8 +635,8 @@ export function accountOrderProjectionDecision(
   // 只做文案回填的那一轮到此为止：后面每条路都要开 WebView。
   if (textBackfillOnly) return { due: false };
   // 未投影订单行上的「已揽收」存盘时被压成了「已下单」，门要看列表这一行压之前的结构化状态。
-  if (!existingOwner ||
-      !jingDongOrderPastPickup(existingOwner, listStructuredSemantic(parcel, existingOwner), includeCompleted)) {
+  if (!existingOwner || (!parcel.enhancedWaybillMiss &&
+      !jingDongOrderPastPickup(existingOwner, listStructuredSemantic(parcel, existingOwner), includeCompleted))) {
     return { due: false, skipped: "before_pickup" };
   }
   const routeHash = projectionCooldownKey(parcel);
@@ -650,9 +669,7 @@ export async function projectAccountOrders(
   deadlineAtMs?: number,
   skipRefreshIds: ReadonlySet<string> = new Set(),
   enabled = true,
-  // 用户定 2026-09-04：小组件/快捷指令那一轮该跳过的只有**开 WebView 抓 JD H5**，feed 文案里
-  // 已经给了运单号的照常回填。原来 hostPolicy.accountOrderProjection 为假时整段都不调用，
-  // 把这条零成本的回填一起跳掉了。
+  // This gate covers JD union-page number extraction only. Signed-in account sync has its own host policy.
   textBackfillOnly = false,
   listStructuredSemantic: ProjectionListSemantic = listParcelStructuredSemantic,
   includeCompleted = false,
@@ -703,7 +720,13 @@ export async function projectAccountOrders(
   const boundPhones = bindingsForSource(state, source).map(
     (binding) => binding.phone,
   );
-  const candidates = parcels.map(parcel => withCurrentAccountEnhancement(parcel, state.bindings)).filter((parcel) => {
+  const candidates = parcels.map(input => {
+    const parcel = withCurrentAccountEnhancement(input, state.bindings);
+    if (!parcel.enhancedWaybillMiss || textBackfillOnly) return parcel;
+    // A cached order can be absent from Xiaomi's latest list. Never substitute feed text for its page.
+    return { ...parcel, textIdentity: null,
+      projectionUrl: parcel.projectionUrl || loadOrderProjectionReference(projectionOwnerId(parcel), source, now) };
+  }).filter((parcel) => {
     const decision = accountOrderProjectionDecision(
       runtimeState, parcel, shipments, now, skipRefreshIds, textBackfillOnly, listStructuredSemantic, includeCompleted, state.bindings,
     );
@@ -792,7 +815,7 @@ export async function projectAccountOrders(
     }
     if (freshOwner) shipments = replaceById(shipments, freshOwner);
     if (!freshOwner) continue;
-    if (enhancementPhone(parcel, freshState.bindings)) continue;
+    if (!orderNumberPageAllowed(parcel, freshState.bindings, freshOwner)) continue;
     // A feed-text waybill loads no page, so only a page load is gated.
     const pageGate = parcel.textIdentity?.waybill || heldProjection ? undefined : () => {
       legacyOrderNumberGate(parcel);
@@ -893,6 +916,7 @@ export async function projectAccountOrders(
             "background",
           );
       assertRefreshSignal(signal);
+      if (parcel.enhancedWaybillMiss) legacyOrderNumberGate(parcel);
       const extracted = normalizeWaybill(resolvedParcel.waybill) !==
         normalizeWaybill(parcel.ownerId);
       const safeDiagnostics = projectionDiagnostics || {

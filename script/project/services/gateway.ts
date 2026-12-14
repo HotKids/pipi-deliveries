@@ -108,6 +108,14 @@ export class GatewayError extends Error {
   }
 }
 
+/** Distinguish a failed network request from local signing or credential errors with no HTTP status. */
+export class GatewayTransportError extends GatewayError {}
+
+export function transientGatewayFailure(error: unknown): boolean {
+  return error instanceof OperationTimeoutError || error instanceof GatewayTransportError ||
+    (error instanceof GatewayError && (error.status === 408 || error.status >= 500));
+}
+
 export function hmacSha256Hex(key: string, value: string): string {
   return scriptingHmacSha256Hex(key, value);
 }
@@ -410,7 +418,7 @@ export async function postGateway<T extends Record<string, unknown>>(
     if (Date.now() >= lifecycleDeadlineAtMs) {
       throw timeoutError("deadline_after_error");
     }
-    throw new GatewayError("网络连接异常，请稍后重试");
+    throw new GatewayTransportError("网络连接异常，请稍后重试");
   } finally {
     callerSettledAfterMs = Date.now() - requestStartedAtMs;
     rejectLifecycle = undefined;

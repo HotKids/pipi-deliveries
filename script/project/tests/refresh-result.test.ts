@@ -19,3 +19,7 @@ assert.equal(
 );
 
 console.log("refresh result copy tests passed");
+
+assert.equal(refreshIntentMessage({ attempted: 0, succeeded: 0, failed: 0, platformMessage: "platform result" }), "platform result");
+assert.equal(refreshIntentMessage({ attempted: 1, succeeded: 1, failed: 0, platformMessage: "partial" }),
+  [refreshIntentMessage({ attempted: 1, succeeded: 1, failed: 0 }), "partial"].join(" · "));

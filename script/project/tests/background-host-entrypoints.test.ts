@@ -825,3 +825,22 @@ assert.equal(noTracks.banners[0].customUI, undefined);
 assert.ok(!noTracks.calls.includes("tracking notification"));
 
 console.log("background host entrypoint tests passed");
+
+for (const reason of ["current", "deadline", "settings_saved"]) {
+  const note: { cancelReason?: string } = {};
+  let now = 1, current = true;
+  const recognize = runInNewContext(source.replace(/void run\(\);\s*$/, "recognizeShortcutImage;"), {
+    Date: { now: () => now }, recognitionOperation: () => ({ mode: "online", config: {}, isCurrent: () => current }),
+    mealCredentialScope: () => "", normalizeWaybill, isParcelWaybill, ONLINE_BUDGET_MS: 15000,
+    requestOnlineRecognition: async () => ({ family: "express", fields: { waybill: "YT000000008125" } }),
+    Vision: { recognizeText: async () => {
+      if (reason === "deadline") now += 45000;
+      if (reason === "settings_saved") current = false;
+      throw new Error("synthetic OCR failure");
+    } },
+  });
+  const result = await recognize({}, now, false, note);
+  assert.equal(Boolean(result.cancelled), reason !== "current");
+  assert.equal(Boolean(result.parcel.lookup), reason === "current");
+  assert.equal(note.cancelReason, reason === "current" ? undefined : reason);
+}

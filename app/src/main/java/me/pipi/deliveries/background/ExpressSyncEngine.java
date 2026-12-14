@@ -383,7 +383,7 @@ final class ExpressSyncEngine {
         if (ownerClaim == null) return;
         var cached = repository.manualTimelineCandidate(owner, TimelineSlot.V6_QUERY);
         network[0]++;
-        requests.submit(() -> {
+        requests.submit(owner.displayWaybill(), () -> {
             try (me.pipi.deliveries.network.ExpressQueryCancellation stage =
                     new me.pipi.deliveries.network.ExpressQueryCancellation(15_000L)) {
                 ManualQueryCoordinator.Batch batch = ManualQueryCoordinator.queryOnlineFirst(

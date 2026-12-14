@@ -27,7 +27,7 @@ import {
   parseAccountSyncResult,
   parseAccountTimelineResponse,
 } from "./account-parser";
-import { GatewayError, postGateway } from "./gateway";
+import { GatewayError, postGateway, transientGatewayFailure } from "./gateway";
 import {
   incomingStatusAdvances,
   mergeTimelineAuthorities,
@@ -94,6 +94,7 @@ export type AccountParcelFetchResult = Readonly<{
   rawRecords: number;
   rejectedRecords: number;
   cachedEnhancements?: readonly AccountParcelDto[];
+  listFailure?: unknown;
   queueMs?: number;
   accountHttpMs?: number;
   retryMs?: number;
@@ -399,9 +400,9 @@ export async function fetchAccountParcels(
   const enteredAtMs = Date.now();
   const baseQueueMs = Math.max(0, Math.round(diagnosticContext.queueOffsetMs || 0));
   let httpStartedAtMs: number | undefined;
-  let response: Awaited<ReturnType<AccountApi["sync"]>>;
+  let outcome: { response: Awaited<ReturnType<AccountApi["sync"]>> } | { error: unknown };
   try {
-    response = await accountApi(
+    const response = await accountApi(
       requestDeadlineAtMs,
       signal,
       undefined,
@@ -416,17 +417,9 @@ export async function fetchAccountParcels(
       identity: loadAccountIdentity(SCRIPT_BINDING_SOURCE),
       phones: boundPhones,
     });
+    outcome = { response };
   } catch (error) {
-    const failedAtMs = Date.now();
-    const queueMs = baseQueueMs + Math.max(0, (httpStartedAtMs ?? failedAtMs) - enteredAtMs);
-    const accountHttpMs = httpStartedAtMs == null ? 0 : Math.max(0, failedAtMs - httpStartedAtMs);
-    if (diagnosticContext.timings) {
-      diagnosticContext.timings.queueMs = queueMs;
-      diagnosticContext.timings.accountHttpMs = accountHttpMs;
-      diagnosticContext.timings.retryMs = 0;
-    }
-    diagnosticContext.onAccountHttpTiming?.(accountHttpMs);
-    throw error;
+    outcome = { error };
   }
   const httpEndedAtMs = Date.now();
   const queueMs = baseQueueMs + Math.max(0, (httpStartedAtMs ?? httpEndedAtMs) - enteredAtMs);
@@ -434,12 +427,19 @@ export async function fetchAccountParcels(
   if (diagnosticContext.timings) {
     diagnosticContext.timings.queueMs = queueMs;
     diagnosticContext.timings.accountHttpMs = accountHttpMs;
+    diagnosticContext.timings.retryMs = 0;
   }
   diagnosticContext.onAccountHttpTiming?.(accountHttpMs);
+  if ("error" in outcome && (signal?.aborted || !transientGatewayFailure(outcome.error))) throw outcome.error;
+  const listFailure = "error" in outcome ? outcome.error : undefined;
   const recognitionBeforeMs = recognitionBudget.remainingAt(httpEndedAtMs);
-  const parsed = parseAccountSyncResult(SCRIPT_BINDING_SOURCE, response);
+  const parsed = "response" in outcome ? parseAccountSyncResult(SCRIPT_BINDING_SOURCE, outcome.response)
+    : { parcels: [], rawRecords: 0, rejectedRecords: 0 };
   const freshIds = new Set(parsed.parcels.map(parcel => parcel.ownerId));
-  const cachedOrders = cachedEnhancementParcels(cachedShipments, bindings, freshIds);
+  // A transient list failure authorizes only existing JD orders, with the same carrier checks as an omitted order.
+  const cachedOrders = cachedEnhancementParcels(cachedShipments, bindings, freshIds).filter(row =>
+    !listFailure || (row.source === source && row.accountOrder && row.sourceProvider.toLowerCase() === "jingdong"));
+  if (listFailure && !cachedOrders.length) throw listFailure;
   const references = [...parsed.parcels, ...cachedOrders].map(parcel => {
     const current = withCurrentAccountEnhancement(parcel, bindings);
     return current.enhancedMode ? accountParcelWithExistingProjection(current, cachedShipments) : current;
@@ -472,6 +472,7 @@ export async function fetchAccountParcels(
     rawRecords: parsed.rawRecords,
     rejectedRecords: parsed.rejectedRecords,
     cachedEnhancements: parcels.slice(parsed.parcels.length),
+    ...(listFailure ? { listFailure } : {}),
     queueMs,
     accountHttpMs,
     retryMs,

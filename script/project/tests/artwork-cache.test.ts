@@ -31,3 +31,13 @@ assert.ok(cachedArtworkAtlas("a.png"), "a recent use keeps an atlas");
 await loadArtworkAtlas("b.png");
 assert.deepEqual(reads, [...paths, "e.png", "b.png"]);
 console.log("bundled artwork loaders cache their decodes");
+
+let retries = 0;
+const retryAtlas = Function("FileManager", "UIImage", "Script", `${code}\nreturn loadArtworkAtlas;`)(
+  { readAsData: async () => { if (++retries === 1) throw new Error("temporary"); return "decoded"; } },
+  { fromData: (data: string) => data }, { directory: "/synthetic" },
+);
+assert.deepEqual(await Promise.all([retryAtlas("cup"), retryAtlas("cup")]), [null, null]);
+assert.equal(await retryAtlas("cup"), "decoded");
+assert.equal(await retryAtlas("cup"), "decoded");
+assert.equal(retries, 2, "concurrent readers share failures and a later playback can retry");

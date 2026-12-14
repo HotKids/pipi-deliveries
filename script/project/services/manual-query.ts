@@ -213,7 +213,7 @@ export type ManualCarrierDetector = (
 
 export async function detectManualCarrier(
   waybillInput: string,
-  options: Readonly<{ deadlineAtMs?: number; signal?: AbortSignal }> = {},
+  options: Readonly<{ deadlineAtMs?: number; signal?: AbortSignal; allowPaidClassify?: boolean }> = {},
 ): Promise<ManualCarrierDetection | null> {
   const waybill = normalizeWaybill(waybillInput);
   if (waybill.length < 6) return null;
@@ -221,6 +221,7 @@ export async function detectManualCarrier(
   const recognition = await recognizeNonSyncCarrier(waybill, {
     deadlineAtMs: options.deadlineAtMs,
     signal: options.signal,
+    allowPaidClassify: options.allowPaidClassify,
   });
   const carrier = recognition.normalization
     ? resolveCarrierQuery(recognition.normalization.standardCode)

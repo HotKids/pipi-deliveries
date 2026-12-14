@@ -747,6 +747,29 @@ export function DetailPage(props: {
 
   const imageScope = JSON.stringify([cloudLifecycle, waybill, cloudScope]);
   const [imageDownloadScope, setImageDownloadScope] = useState("");
+  const pendingProjection = useRef<{ lifecycle: string; original: string; resolved?: string } | null>(null);
+  useEffect(() => {
+    if (!detailPostPaintReady || !props.persistedShipment) {
+      pendingProjection.current = null;
+      return;
+    }
+    if (unprojectedAccountOrder(shipment)) {
+      pendingProjection.current = { lifecycle: cloudLifecycle, original: imageScope };
+      return;
+    }
+    const pending = pendingProjection.current;
+    if (!pending || pending.lifecycle !== cloudLifecycle) return;
+    // Projection preserves the page and its opening task. Only the new waybill needs hydration.
+    if (!pending.resolved) {
+      pending.resolved = imageScope;
+      if (cloudCredential && !cloudCredential.rejected) void refreshCloudMetadata();
+    }
+    if (pending.resolved !== imageScope || imageDownloadScope === imageScope) pendingProjection.current = null;
+    else if (imageDownloadScope === pending.original) {
+      pendingProjection.current = null;
+      setImageDownloadScope(imageScope);
+    }
+  }, [detailPostPaintReady, props.persistedShipment, cloudLifecycle, imageScope, imageDownloadScope]);
   useEffect(() => {
     if (detailPostPaintReady) return;
     const hydrateTimer = setTimeout(() => {

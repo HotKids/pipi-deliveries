@@ -244,6 +244,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
       }),
       pickupRecordId,
       activityMealQRCode,
+      focusSearch: parameters.focus === "search",
       shortcutLookup: takeScreenShortcutLookup(parameters) || (pickupRecordId ? undefined : nextShortcutLookup()),
       generation: 0,
     };
@@ -286,8 +287,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
   const mealObservation = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const handoffDeadline = useMemo(() => nextParcelHandoffDeadline(state?.pickupCodeRecords),
     [state?.pickupCodeRecords]);
-  const query = Script.queryParameters || {};
-  const focusSearch = String(query.focus || "") === "search";
+  const focusSearch = navigationRequest.focusSearch;
   const coalescedStateRef = useRef<{
     lastCommitAt: number;
     pending: AppState | null;
@@ -406,7 +406,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
   function refreshPlatformList(mode: "observe" | "pull") {
     return refreshPlatformParcels(applyState, mode).then((result) => {
       if (result.added) setPlatformNotice({ text: `已新增 ${result.added} 件快递` });
-      if (result.added || result.succeeded) void refreshParcelCloud();
+      if (result.changed) void refreshParcelCloud();
     }).catch(() => {
       writeDiagnostic("platform.sync.unavailable", {}, "warning");
     });
@@ -794,23 +794,26 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
           const resumed = presented ? preferNewerState(persisted, presented) : persisted;
           const screenLookup = takeScreenShortcutLookup(parameters);
           const { activityShipmentId, pickupRecordId, activityMealQRCode } = pickupNavigation(resumed, parameters, meals);
-          const pendingLookup = pickupRecordId ? undefined : nextShortcutLookup();
+          const nextShipmentId = activityShipmentId || shipmentId;
+          const focusSearch = parameters.focus === "search";
+          const pendingLookup = pickupRecordId || nextShipmentId || focusSearch ? undefined : nextShortcutLookup();
           setStartup(current => current.state && preferNewerState(resumed, current.state) === current.state
             ? current : { state: resumed });
           setNavigationRequest((current) => {
-            const nextShipmentId = activityShipmentId || shipmentId;
-            const nextShortcut = screenLookup || preferShortcutLookup(current.shortcutLookup, pendingLookup);
+            const nextShortcut = screenLookup || (nextShipmentId || focusSearch || pickupRecordId
+              ? undefined : preferShortcutLookup(current.shortcutLookup, pendingLookup));
             const hasRealTarget = Boolean(
               nextShipmentId ||
               pickupRecordId ||
               activityMealQRCode ||
-              String(parameters.focus || "") === "search" ||
+              focusSearch ||
               nextShortcut !== current.shortcutLookup,
             );
             return !hasRealTarget
               ? current
               : {
                   shipmentId: nextShipmentId,
+                  focusSearch,
                   pickupRecordId,
                   activityMealQRCode,
                   shortcutLookup: nextShortcut,
@@ -818,7 +821,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
                 };
           });
           if (pickupRecordId) selection.setValue("pickup");
-          else if (screenLookup || activityShipmentId) selection.setValue("deliveries");
+          else if (screenLookup || nextShipmentId || focusSearch) selection.setValue("deliveries");
         },
         refresh: () => refreshAllShipments(),
         applyRefreshed: (next) => {

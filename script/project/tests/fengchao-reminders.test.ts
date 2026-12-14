@@ -87,3 +87,37 @@ test("one native trigger is reconciled and removed when the parcel is picked up"
     Object.assign(globalThis, { Notification: originalNotify, TimeIntervalNotificationTrigger: originalTrigger });
   }
 });
+
+test("a first cabinet code arriving after background notification replay schedules in the same round", async t => {
+  const { randomUUID } = await import("node:crypto");
+  const { savePlatformLogin } = await import("../services/platform-accounts");
+  const { refreshAllShipments } = await import("../services/sync");
+  const now = ARRIVED + 17.5 * HOUR;
+  t.mock.method(Date, "now", () => now);
+  const saved = { UUID: globalThis.UUID, TimeIntervalNotificationTrigger: globalThis.TimeIntervalNotificationTrigger,
+    Notification: globalThis.Notification, fetch: globalThis.fetch };
+  let scheduled = 0;
+  memory.clear();
+  Object.assign(globalThis, {
+    UUID: { string: randomUUID }, TimeIntervalNotificationTrigger: class {},
+    Notification: {
+      schedule: async (n: any) => { if (n.userInfo?.fengchaoKey) scheduled++; return true; },
+      getAllPendingsOfCurrentScript: async () => [], removePendings: async () => {},
+    },
+    fetch: async (url: string) => String(url).includes("queryWaitPick") ? Response.json({ code: "0", data: {
+      cabinets: [{ cabinetCode: "TEST", cabinetName: "测试丰巢柜",
+        boxes: [{ boxId: "21", packages: [{ expressId: WAYBILL, code: "2557", postId: "123" }] }] }],
+    } }) : Response.json({}, { status: 503 }),
+  });
+  try {
+    saveState({ ...emptyState(), shipments: [{ ...shipment, pickup: undefined }] }, now);
+    const cabinet = { kind: "cabinet", token: "fixture", flag: "", userAuth: "", mobile: "13000000000", clientIp: "" } as const;
+    savePlatformLogin("fengchao", "", cabinet, cabinet.mobile);
+    const result = await refreshAllShipments("interface5", { backgroundHostSafe: true, widgetTimeline: true, budgetMs: 7000 });
+    assert.equal(result.state.shipments[0]?.pickup?.code, "2557");
+    assert.equal(scheduled, 1);
+  } finally {
+    Object.assign(globalThis, saved);
+    memory.clear();
+  }
+});

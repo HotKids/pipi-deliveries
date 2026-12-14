@@ -68,6 +68,10 @@ export type AccountParcelDto = Readonly<{
   textIdentity?: AccountOrderTextIdentity | null;
   enhancedMode?: true;
   enhancedWaybill?: string;
+  /** In-memory only. A foreground page may follow a miss for this exact order and subscription. */
+  enhancedWaybillMiss?: Readonly<{
+    phone: string; orderId: string; boundAtMs: number; enhancedAtMs?: number; enhancedIdentityFingerprint?: string;
+  }>;
   productImageURL?: string;
   enhancedCainiaoTimeline?: TimelinePackage;
   cachedEnhancementReference?: true;

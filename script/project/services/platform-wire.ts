@@ -327,10 +327,10 @@ function senderProviderTitle(rows: readonly JsonObject[], inferTaobao: boolean):
 }
 
 export async function readCainiaoSenderAppointments(session: PlatformSession,
-  shouldReadCompleted: (observedIds: readonly string[]) => boolean = () => false) {
+  shouldReadCompleted: (observedIds: readonly string[]) => boolean = () => false, signal?: AbortSignal) {
   const accessCode = CAINIAO_SENDER_CHANNEL;
   const listParams = { accessCode, pageSize: 199, pageNo: 0 };
-  const list = await readCainiao(session, CAINIAO_SENDER_LIST, listParams);
+  const list = await readCainiao(session, CAINIAO_SENDER_LIST, listParams, signal);
   const orders = asPlainObject(list.data ?? list).orderBriefList;
   if (!Array.isArray(orders)) throw new PlatformWireError("unavailable");
   const packages: JsonObject[] = [];
@@ -348,7 +348,7 @@ export async function readCainiaoSenderAppointments(session: PlatformSession,
   for (const [tdOrderId, brief] of waiting) {
     if (sentOrders.has(tdOrderId)) continue;
     try {
-      const response = await readCainiao(session, CAINIAO_SENDER_DETAIL, { accessCode, tdOrderId });
+      const response = await readCainiao(session, CAINIAO_SENDER_DETAIL, { accessCode, tdOrderId }, signal);
       const item = asPlainObject(response.data ?? response);
       const order = asPlainObject(item.orderInfo);
       const detail = asPlainObject(item.detail);
@@ -380,7 +380,7 @@ export async function readCainiaoSenderAppointments(session: PlatformSession,
   if (shouldReadCompleted([...waiting.keys(), ...sentOrders])) {
     try {
       // A completed appointment may disappear from the unfinished list.
-      const result = await readCainiao(session, CAINIAO_SENT_LIST, listParams);
+      const result = await readCainiao(session, CAINIAO_SENT_LIST, listParams, signal);
       const completed = asPlainObject(result.data ?? result).orderBriefList;
       if (!Array.isArray(completed)) incomplete = true;
       else for (const row of completed) {
@@ -513,7 +513,7 @@ export async function readPdd(session: PlatformSession, path: string, body: Json
   return result;
 }
 
-export async function readPddCabinet(session: PlatformSession, waybill: string): Promise<JsonObject | undefined> {
+export async function readPddCabinet(session: PlatformSession, waybill: string, signal?: AbortSignal): Promise<JsonObject | undefined> {
   const active = currentPlatformSession("pinduoduo", session.generation);
   if (active?.credentials.kind !== "web" || !/^[A-Z0-9]{6,64}$/.test(waybill) ||
     (pddVerifyUntil.get(session.generation) ?? 0) > Date.now()) return undefined;
@@ -526,8 +526,8 @@ export async function readPddCabinet(session: PlatformSession, waybill: string):
     Cookie: cookieHeader(attached), Referer: "https://mobile.yangkeduo.com/orders.html",
     "User-Agent": MOBILE_WEB_USER_AGENT, Accept: "application/json",
     ...(token ? { AccessToken: token } : {}),
-  }, undefined, 6);
-  if (!response.ok || !currentPlatformSession("pinduoduo", session.generation)) return undefined;
+  }, undefined, 6, signal);
+  if (signal?.aborted || !response.ok || !currentPlatformSession("pinduoduo", session.generation)) return undefined;
   return pddResponseObject(await response.text());
 }
 
@@ -681,13 +681,15 @@ export async function fetchStationIdentity(platform: IdentityPlatform, session: 
 export async function openProviderController(
   platform: WebPlatform,
   cookies: readonly PlatformCookie[] = [],
-  mode: "default" | "login" = "default",
+  mode: "default" | "login" | "background" = "default",
   deadline?: number,
   signal?: AbortSignal,
 ) {
   if (signal?.aborted) throw new PlatformWireError("changed");
   // Match Pipi Android's desktop user agent for the provider's QR sign-in.
-  const controller = new WebViewController({ ephemeral: true });
+  const controller = new WebViewController({ ephemeral: true,
+    ...(mode === "background" ? { settings: { inactiveSchedulingPolicy: "none" as const } } : {}),
+  });
   try {
     if (platform === "pinduoduo" && mode === "login") {
       const desktopUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +

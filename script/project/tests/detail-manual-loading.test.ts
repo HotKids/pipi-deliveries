@@ -512,3 +512,36 @@ for (const imageOutcome of ["timeout", "next-pull", "dismiss"] as const) {
 }
 
 console.log("manual detail loading lifecycle tests passed");
+
+{
+  const { readFileSync } = await import("node:fs");
+  const { stripTypeScriptTypes } = await import("node:module");
+  const { runInNewContext } = await import("node:vm");
+  const raw = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
+  const begin = raw.indexOf("  useEffect(() => {", raw.indexOf("const pendingProjection ="));
+  const body = raw.slice(begin, raw.indexOf("  useEffect(() => {", begin + 1));
+  const effect = stripTypeScriptTypes(body);
+  for (const openingFinished of [true, false]) {
+    const pendingProjection = { current: null };
+    let reads = 0, downloadScope = openingFinished ? "order" : "";
+    function render(projected: boolean, lifecycle = "A") {
+      runInNewContext(effect, {
+        useEffect: (f: Function) => f(), pendingProjection, detailPostPaintReady: true,
+        props: { persistedShipment: true }, shipment: {}, unprojectedAccountOrder: () => !projected,
+        cloudLifecycle: lifecycle, imageScope: projected ? "waybill" : "order",
+        imageDownloadScope: downloadScope, setImageDownloadScope: (s: string) => { downloadScope = s; },
+        cloudCredential: projected ? { rejected: false } : null, refreshCloudMetadata: () => { reads++; },
+      });
+    }
+    render(false);
+    render(true);
+    if (!openingFinished) downloadScope = "order";
+    render(true);
+    render(true);
+    assert.equal(reads, 1, "the new real waybill hydrates without a second opening operation");
+    assert.equal(downloadScope, "waybill");
+    render(false);
+    render(true, "reused");
+    assert.equal(reads, 1, "a reused number cannot inherit the pending projection");
+  }
+}

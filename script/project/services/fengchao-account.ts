@@ -1,3 +1,4 @@
+import type { AbortSignal } from "scripting";
 import {
   expirePlatformLogin, currentPlatformSession, type CabinetCredentials, type PlatformSession,
 } from "./platform-accounts";
@@ -182,7 +183,7 @@ export function cabinetParcels(data: JsonObject, mobile: string): CabinetParcel[
   return result;
 }
 
-async function cabinetRequest(session: PlatformSession, path: string, body?: JsonObject) {
+async function cabinetRequest(session: PlatformSession, path: string, body?: JsonObject, signal?: AbortSignal) {
   const live = currentPlatformSession("fengchao", session.generation);
   if (live?.credentials.kind !== "cabinet") throw new PlatformWireError("changed");
   const { token, clientIp, flag, userAuth } = live.credentials;
@@ -191,9 +192,9 @@ async function cabinetRequest(session: PlatformSession, path: string, body?: Jso
     "pinpoint-traceid": "ConsumerA0fc2d4fc6bfea8b^" + Date.now() + "^993",
     FLAG: flag, FC_USER_FLAG: flag, FC_USER_AUTH: userAuth,
   } : {};
-  const response = await providerRequest(FENGCHAO + path, { ...headers, ...openHeaders }, body);
+  const response = await providerRequest(FENGCHAO + path, { ...headers, ...openHeaders }, body, 10, signal);
   const payload = jsonObject(await response.text());
-  if (!currentPlatformSession("fengchao", session.generation)) throw new PlatformWireError("changed");
+  if (signal?.aborted || !currentPlatformSession("fengchao", session.generation)) throw new PlatformWireError("changed");
   if (response.status === 401 || cleanScalarText(payload?.code) === "401") {
     await expirePlatformLogin("fengchao", session.generation);
     throw new PlatformWireError("expired");
@@ -202,9 +203,9 @@ async function cabinetRequest(session: PlatformSession, path: string, body?: Jso
   return payload;
 }
 
-export async function fetchFengchaoCabinets(session: PlatformSession): Promise<CabinetParcel[]> {
+export async function fetchFengchaoCabinets(session: PlatformSession, signal?: AbortSignal): Promise<CabinetParcel[]> {
   if (session.credentials.kind !== "cabinet") throw new PlatformWireError("changed");
-  const response = await cabinetRequest(session, "/post/mobilePick/queryWaitPick?channelCode=ANDROID_FC_APP");
+  const response = await cabinetRequest(session, "/post/mobilePick/queryWaitPick?channelCode=ANDROID_FC_APP", undefined, signal);
   if (!success(response)) throw new PlatformWireError("unavailable");
   return cabinetParcels(asPlainObject(response.data), session.credentials.mobile);
 }

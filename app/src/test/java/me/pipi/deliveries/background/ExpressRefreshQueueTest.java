@@ -42,4 +42,30 @@ public class ExpressRefreshQueueTest {
         queue.close();
         assertTrue(cancelled.await(2, TimeUnit.SECONDS));
     }
+
+    @Test public void independentCompletionCanReleaseASlowerWaybillWithoutReorderingIt() {
+        CountDownLatch release = new CountDownLatch(1);
+        java.util.List<Integer> order = new java.util.ArrayList<>();
+        try (ExpressRefreshQueue queue = new ExpressRefreshQueue()) {
+            queue.submit("A", () -> {
+                assertTrue(release.await(3, TimeUnit.SECONDS));
+                return () -> order.add(1);
+            });
+            queue.submit("A", () -> () -> order.add(2));
+            queue.submit("B", () -> () -> { order.add(3); release.countDown(); });
+            queue.drain();
+        } finally { release.countDown(); }
+        assertEquals(java.util.List.of(3, 1, 2), order);
+    }
+
+    @Test public void oneProviderFailureLeavesOtherSuccessfulResultsUsable() {
+        AtomicInteger saved = new AtomicInteger();
+        try (ExpressRefreshQueue queue = new ExpressRefreshQueue()) {
+            queue.submit("A", () -> { throw new IllegalStateException("fixture"); });
+            queue.submit("B", () -> saved::incrementAndGet);
+            assertThrows(IllegalStateException.class, queue::drain);
+        }
+        assertEquals(1, saved.get());
+    }
+
 }

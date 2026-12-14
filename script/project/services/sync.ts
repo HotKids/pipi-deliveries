@@ -11,6 +11,8 @@
 import { AbortController, type AbortSignal } from "scripting";
 import type { AppState, BindingSource, RefreshSummary, Shipment } from "../models";
 import { replayPendingShipmentNotifications } from "./notifications";
+import { reconcileFengchaoReminders } from "./fengchao-reminders";
+import { EXPRESS_TOAST_COPY } from "./express-toast-copy";
 import { replayEnhancementUnsubscribes } from "./enhancement-unsubscribe";
 import { saveAccountAppRoutes } from "./routes";
 import { accountListAppRoutes } from "./account-sync";
@@ -357,6 +359,9 @@ async function runFullRefresh(
         promotedPendingShipmentIds,
       };
     }
+    if (!account.succeeded && account.state !== initial) {
+      currentState = checkpoint(account.state, accountMutations, "account_enhancement");
+    }
     if (account.succeeded > 0) {
       currentState = checkpoint(account.state, accountMutations, "account_list");
       accountListUpdated = true;
@@ -489,7 +494,8 @@ async function runFullRefresh(
       const projection = await projectAccountOrders(
       runtimeState,
       currentState,
-      account.parcels,
+      hostPolicy.accountOrderProjection && account.cachedWaybillMisses?.length
+        ? [...account.parcels, ...account.cachedWaybillMisses] : account.parcels,
       source,
       Date.now(),
       flowId,
@@ -610,6 +616,27 @@ async function runFullRefresh(
           if (summary && unsubscribed) summary.state = unsubscribed;
         }
       } catch { /* Optional unsubscribe replay cannot replace the committed refresh result. */ }
+      // Independent platform accounts can still answer an empty primary list. Preserve the outbox's priority.
+      const result = summary;
+      if (result && backgroundHostSafe && !accountListOnly && lease.isCurrent() && !deadlineExpired(notificationDeadlineAtMs)) {
+        try {
+          const { refreshBackgroundPlatformParcels, platformRefreshMessage } = await import("./platform-parcel-sync");
+          const platforms = await refreshBackgroundPlatformParcels(state => {
+            if (state.revision <= result.state.revision) return;
+            result.state = state;
+            runtimeState.publishRefreshState(state);
+          }, notificationDeadlineAtMs ?? deadlineAfter(120_000, fullRefreshStartedAt), lease.signal, lease.isCurrent);
+          if (platforms && (platforms.changed || platforms.failed)) result.platformMessage = platformRefreshMessage(platforms);
+        } catch (error) {
+          result.platformMessage = EXPRESS_TOAST_COPY.platformSyncFailed;
+          if (lease.isCurrent()) writeDiagnostic("platform.sync.unavailable", {
+            trigger: "background", flowId, ...diagnosticErrorDetails(error),
+          }, "warning");
+        }
+        if (lease.isCurrent() && result.state.revision !== finalized?.revision && !deadlineExpired(notificationDeadlineAtMs)) {
+          await reconcileFengchaoReminders(result.state, { deadline: notificationDeadlineAtMs });
+        }
+      }
       phases.finalizationMs = Date.now() - finalizationStartedAt;
     } else {
       writeDiagnostic("refresh.finalization.skipped", {

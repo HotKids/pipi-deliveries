@@ -2809,3 +2809,431 @@ test("6.2 #2, #6 & #8: JD discovery persists 60m waybill cooldown, skips duplica
     registerProjectionViewportHost(null);
   }
 });
+
+test("background platform refresh uses all four accounts without mounting a viewport", async t => {
+  const { refreshAllShipments } = await import("../services/sync");
+  const { setProjectionSceneActive } = await import("../services/projection-viewport");
+  const afternoon = new Date(2026, 8, 8, 14).getTime();
+  let clock = afternoon;
+  t.mock.method(Date, "now", () => clock);
+  t.mock.method(UUID, "string", randomUUID);
+  memory.clear();
+  saveState({ ...emptyState(), shipments: [shipment()] }, NOW);
+  const cabinet = { kind: "cabinet", token: "fixture", flag: "", userAuth: "", mobile: "13000000000", clientIp: "" } as const;
+  savePlatformLogin("fengchao", "", cabinet, cabinet.mobile);
+  savePlatformLogin("cainiao", "", { kind: "web", cookies: [
+    { ...sessionCookie, name: "cookie2", domain: ".taobao.com" },
+  ] }, "fixture-cn", "Fixture");
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "fixture-pdd");
+  savePlatformLogin("jingdong", "", { kind: "web", cookies: [
+    { ...sessionCookie, name: "pt_key", domain: ".jd.com" },
+  ] }, "fixture-jd", "Fixture");
+  const original = { WebViewController: globalThis.WebViewController, Crypto: globalThis.Crypto, fetch: globalThis.fetch };
+  const requests: string[] = [];
+  let mounts = 0, disposed = 0;
+  setProjectionSceneActive(false);
+  registerProjectionViewportHost({ mount: async () => { mounts++; return false; }, unmount() {} });
+  Object.assign(globalThis, {
+    Crypto: { ...original.Crypto, md5: (v: string) => ({ toHexString: () => createHash("md5").update(v).digest("hex") }) },
+    WebViewController: class {
+      cookies: Cookie[] = [];
+      address = "";
+      constructor(options: WebViewControllerOptions) {
+        if (!options.ephemeral || options.settings?.inactiveSchedulingPolicy !== "none") requests.push("invalid controller");
+      }
+      async setCookie(cookie: Cookie) { this.cookies.push(cookie); }
+      async getAllCookies() { return this.cookies; }
+      async addUserScript() { return "script"; }
+      async loadURL(address: string) {
+        this.address = address;
+        requests.push(new URL(address).hostname);
+        return true;
+      }
+      async evaluateJavaScript() { return { orders: [], orderListRead: true }; }
+      dispose() { disposed++; }
+    },
+    fetch: async (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      const api = searchParams.get("api");
+      if (api) {
+        requests.push(api.split(".").at(-1)!);
+        return Response.json({ ret: ["SUCCESS"], data: { orderBriefList: [], packages: [] } });
+      }
+      if (pathname.includes("queryWaitPick")) {
+        requests.push("cabinet");
+        return Response.json({ code: "0", data: { cabinets: [] } });
+      }
+      if (pathname.includes("station/package")) {
+        requests.push("station");
+        return Response.json({ result: { combine_list: [{
+          company_name: "Synthetic station", combine_track_list: [{ tracking_number: waybill, pick_code: "5112" }],
+        }] } });
+      }
+      return Response.json({}, { status: 503 });
+    },
+  });
+  try {
+    const run = () => refreshAllShipments("interface5", { backgroundHostSafe: true, widgetTimeline: true, budgetMs: 7000 });
+    const result = await run();
+    assert.ok(requests.includes("trade.m.jd.com"), JSON.stringify(requests));
+    assert.ok(requests.includes("mobile.yangkeduo.com"));
+    assert.ok(requests.includes("queryPdsPackageDataList"));
+    assert.ok(requests.includes("queryUncompletedOrder"));
+    assert.ok(requests.includes("cabinet"));
+    assert.ok(requests.includes("station"));
+    assert.ok(requests.indexOf("station") < requests.indexOf("mobile.yangkeduo.com"), "station pickup precedes the slower order page");
+    assert.equal(mounts, 0);
+    assert.equal(disposed, 2);
+    assert.equal(result.state.shipments[0].pickup?.code, "5112");
+    assert.equal(loadState().shipments[0].pickup?.code, "5112");
+    for (const platform of ["cainiao", "jingdong", "pinduoduo", "fengchao"] as const) {
+      assert.equal(accountStatus(platform).syncedAtMs, clock, platform);
+    }
+    requests.length = 0;
+    clock += 60_000;
+    await run();
+    assert.deepEqual(requests, [], "no duplicate lookup for an unchanged ticket");
+    clock = afternoon + 10 * 3600_000;
+    await run();
+    assert.deepEqual(requests, [], "periodic refresh stays quiet overnight");
+    clock = afternoon + 17 * 3600_000;
+    await refreshAllShipments("interface5", { backgroundHostSafe: true, budgetMs: 120000 });
+    assert.ok(requests.includes("trade.m.jd.com") && requests.includes("mobile.yangkeduo.com"));
+    assert.ok(requests.includes("cabinet") && requests.includes("queryPdsPackageDataList"));
+  } finally {
+    setProjectionSceneActive(true);
+    registerProjectionViewportHost(null);
+    Object.assign(globalThis, original);
+    memory.clear();
+  }
+});
+
+test("background platform failures back off across refreshes and leave the foreground eligible", async t => {
+  const { refreshAllShipments } = await import("../services/sync");
+  const { setProjectionSceneActive } = await import("../services/projection-viewport");
+  let clock = new Date(2026, 8, 8, 8).getTime();
+  t.mock.method(Date, "now", () => clock);
+  t.mock.method(UUID, "string", randomUUID);
+  memory.clear();
+  saveState(emptyState(), clock);
+  savePlatformLogin("jingdong", "", { kind: "web", cookies: [
+    { ...sessionCookie, name: "pt_key", domain: ".jd.com" },
+  ] }, "fixture-jd", "Fixture");
+  const prior = globalThis.WebViewController;
+  let attempts = 0, foreground = false;
+  setProjectionSceneActive(false);
+  Object.assign(globalThis, { WebViewController: class {
+    cookies: Cookie[] = [];
+    constructor() { attempts++; if (!foreground) throw new Error("offscreen unavailable"); }
+    async setCookie(cookie: Cookie) { this.cookies.push(cookie); }
+    async getAllCookies() { return this.cookies; }
+    async loadURL() { return true; }
+    async evaluateJavaScript() { return { orders: [] }; }
+    dispose() {}
+  } });
+  const run = () => refreshAllShipments("interface5", { backgroundHostSafe: true, budgetMs: 120000 });
+  try {
+    await run();
+    assert.equal(attempts, 1);
+    assert.equal(accountStatus("jingdong").syncedAtMs, undefined);
+    clock += 60_000;
+    await run();
+    assert.equal(attempts, 1);
+    clock += 4 * 3600_000;
+    await run();
+    assert.equal(attempts, 2);
+    clock += 4 * 3600_000;
+    await run();
+    assert.equal(attempts, 2, "two failed periodic rounds back off for eight hours");
+    setProjectionSceneActive(true);
+    foreground = true;
+    registerProjectionViewportHost({ mount: async () => true, unmount() {} });
+    const recovery = await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.equal(recovery.succeeded, 1);
+    assert.equal(accountStatus("jingdong").syncedAtMs, clock);
+  } finally {
+    setProjectionSceneActive(true);
+    registerProjectionViewportHost(null);
+    globalThis.WebViewController = prior;
+    memory.clear();
+  }
+});
+
+test("background platform cancellation closes the browser and refuses a late result after an account change", async t => {
+  const { refreshBackgroundPlatformParcels } = await import("../services/platform-parcel-sync");
+  const { setProjectionSceneActive } = await import("../services/projection-viewport");
+  const clock = new Date(2026, 8, 8, 12).getTime();
+  t.mock.method(Date, "now", () => clock);
+  t.mock.method(UUID, "string", randomUUID);
+  memory.clear();
+  saveState(emptyState(), clock);
+  const creds = { kind: "web", cookies: [sessionCookie] } as const;
+  savePlatformLogin("pinduoduo", "", creds, "fixture-first");
+  const prior = globalThis.WebViewController;
+  let disposed = 0, published = 0;
+  const controller = new AbortController();
+  setProjectionSceneActive(false);
+  Object.assign(globalThis, { WebViewController: class {
+    async setCookie() {}
+    async addUserScript() { return "script"; }
+    async loadURL() { return true; }
+    async evaluateJavaScript() {
+      controller.abort();
+      return { orders: [], orderListRead: true };
+    }
+    dispose() { disposed++; }
+  } });
+  try {
+    const run = () => refreshBackgroundPlatformParcels(() => published++, clock + 5000, controller.signal, () => true);
+    await assert.rejects(run());
+    const previous = accountStatus("pinduoduo").generation;
+    assert.equal(savePlatformLogin("pinduoduo", previous, creds, "fixture-second"), true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(disposed, 1);
+    assert.equal(accountStatus("pinduoduo").syncedAtMs, undefined);
+    assert.equal(published, 0);
+    await run();
+    assert.equal(disposed, 1, "a cancelled lease cannot launch another browser");
+  } finally {
+    setProjectionSceneActive(true);
+    globalThis.WebViewController = prior;
+    memory.clear();
+  }
+});
+
+test("background platform pages save only matched JD and PDD fields with the scene inactive", async t => {
+  const { refreshAllShipments } = await import("../services/sync");
+  const { setProjectionSceneActive } = await import("../services/projection-viewport");
+  const clock = new Date(2026, 8, 8, 14).getTime();
+  t.mock.method(Date, "now", () => clock);
+  t.mock.method(UUID, "string", randomUUID);
+  memory.clear();
+  resetJdEstimateCooldownsForTests();
+  const base = shipment();
+  const jd = { ...base, identity: { ...base.identity, manuallyAdded: false, sourceProvider: "jingdong" },
+    timeline: { ...base.timeline, semantic: "TRANSIT" as const, latestDetail: "In transit" } };
+  const second = "YT000000008126";
+  const pdd = { ...base, identity: { ...base.identity, id: "synthetic-pdd", sourceId: second },
+    timeline: { ...base.timeline, waybill: second, semantic: "TRANSIT" as const, latestDetail: "In transit" } };
+  saveState({ ...emptyState(), shipments: [jd, pdd] }, clock);
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-pdd");
+  const cookies = [{ ...sessionCookie, name: "pt_key", domain: ".jd.com" }];
+  savePlatformLogin("jingdong", "", { kind: "web", cookies }, "fixture-jd", "Fixture");
+  const original = { WebViewController: globalThis.WebViewController, fetch: globalThis.fetch };
+  setProjectionSceneActive(false);
+  Object.assign(globalThis, {
+    fetch: async () => Response.json({}, { status: 503 }),
+    WebViewController: class {
+      page = "";
+      async setCookie() {}
+      async getAllCookies() { return cookies; }
+      async addUserScript() { return "fixture"; }
+      async loadURL(url: string) { this.page = url; return true; }
+      async evaluateJavaScript() {
+        if (this.page.includes("yangkeduo")) return { orderListRead: true, orders: [
+          { orderId: "88000008222", waybill: second, title: "Synthetic PDD", shippedAt: String(clock - 60_000) },
+        ] };
+        if (this.page.includes("deal_wuliu")) return { state: "ok", waybill, forecast: "预计明天送达" };
+        return { orders: [{ orderId: order, title: "Synthetic JD", state: "已完成" }] };
+      }
+      dispose() {}
+    },
+  });
+  try {
+    const { state } = await refreshAllShipments("interface5", { backgroundHostSafe: true, budgetMs: 120000 });
+    const find = (id: string) => state.shipments.find(row => row.identity.sourceId === id)!;
+    assert.equal(find(waybill).platformFields?.title?.text, "Synthetic JD");
+    assert.equal(capturedJdOrder(find(waybill), accountStatus("jingdong").generation), order);
+    assert.equal(find(second).platformFields?.title?.text, "Synthetic PDD");
+    assert.equal(state.shipments.length, 2);
+  } finally {
+    setProjectionSceneActive(true);
+    Object.assign(globalThis, original);
+    memory.clear();
+  }
+});
+
+test("background platform discovery imports PDD traces even after another parcel needs foreground recovery", async t => {
+  const { refreshAllShipments } = await import("../services/sync");
+  const { seedRecognizedCarriers } = await import("./carrier-recognition-seed");
+  const { setProjectionSceneActive } = await import("../services/projection-viewport");
+  const clock = new Date(2026, 8, 8, 14).getTime();
+  t.mock.method(Date, "now", () => clock);
+  t.mock.method(UUID, "string", randomUUID);
+  memory.clear();
+  saveState(emptyState(), clock);
+  const pending = "YT000000008127";
+  seedRecognizedCarriers({ [pending]: "YTO", [waybill]: "YTO" }, clock);
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-pdd");
+  const original = { WebViewController: globalThis.WebViewController, fetch: globalThis.fetch };
+  const paid: string[] = [];
+  setProjectionSceneActive(false);
+  Object.assign(globalThis, {
+    fetch: async (address: string) => {
+      const route = new URL(address).pathname;
+      if (/classify|fallback/.test(route)) paid.push(route);
+      return Response.json({}, { status: 503 });
+    },
+    WebViewController: class {
+      async setCookie() {}
+      async addUserScript() { return "fixture"; }
+      async loadURL() { return true; }
+      async evaluateJavaScript() {
+        const shippedAt = String(clock - 3_600_000);
+        return { orderListRead: true, orders: [
+          { orderId: "88000008221", waybill: pending, shippedAt },
+          { orderId: "88000008222", waybill, shippedAt, traces: [
+            { time: "2026-09-07 11:00:00", info: "快件已到达转运中心" },
+            { time: "2026-09-07 10:00:00", info: "快件已揽收" },
+          ] },
+        ] };
+      }
+      dispose() {}
+    },
+  });
+  try {
+    const { state } = await refreshAllShipments("interface5", { backgroundHostSafe: true, budgetMs: 120000 });
+    assert.deepEqual(paid, []);
+    assert.equal(state.shipments.length, 1);
+    assert.equal(state.shipments[0].identity.sourceId, waybill);
+    assert.equal(state.shipments[0].pddImport?.orderId, "88000008222");
+    assert.equal(loadState().shipments[0].timeline.tracks.length, 2);
+    assert.equal(platformSession("pinduoduo")?.lastDiscoveryAtMs, undefined);
+  } finally {
+    setProjectionSceneActive(true);
+    Object.assign(globalThis, original);
+    memory.clear();
+  }
+});
+
+test("background platform timeouts leave widget finalization and the current login intact", async t => {
+  const { refreshAllShipments } = await import("../services/sync");
+  let clock = new Date(2026, 8, 8, 14).getTime();
+  t.mock.method(Date, "now", () => clock);
+  t.mock.method(UUID, "string", randomUUID);
+  memory.clear();
+  saveState(emptyState(), clock);
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-timeout");
+  const prior = globalThis.WebViewController;
+  let disposed = 0;
+  Object.assign(globalThis, { WebViewController: class {
+    async setCookie() {}
+    async addUserScript() { return "fixture"; }
+    async loadURL() { return true; }
+    async evaluateJavaScript() {
+      clock += 4501;
+      return { state: "expired" };
+    }
+    dispose() { disposed++; }
+  } });
+  try {
+    const result = await refreshAllShipments("interface5", { backgroundHostSafe: true, widgetTimeline: true, budgetMs: 7000 });
+    assert.deepEqual(result.state.shipments, []);
+    assert.equal(disposed, 1);
+    assert.equal(accountStatus("pinduoduo").state, "active");
+    assert.equal(accountStatus("pinduoduo").syncedAtMs, undefined);
+  } finally {
+    globalThis.WebViewController = prior;
+    memory.clear();
+  }
+});
+
+test("a stalled JD order page releases the shared browser for PDD and backs off across rounds", async t => {
+  const { refreshBackgroundPlatformParcels } = await import("../services/platform-parcel-sync");
+  const { setProjectionSceneActive } = await import("../services/projection-viewport");
+  let now = new Date(2026, 8, 8, 14).getTime();
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(UUID, "string", randomUUID);
+  memory.clear();
+  saveState(emptyState(), now);
+  savePlatformLogin("jingdong", "", { kind: "web", cookies: [
+    { ...sessionCookie, name: "pt_key", domain: ".jd.com" },
+  ] }, "fixture-jd", "Fixture");
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "fixture-pdd");
+  const original = globalThis.WebViewController;
+  const seen: string[] = [];
+  let disposed = 0;
+  setProjectionSceneActive(false);
+  Object.assign(globalThis, { WebViewController: class {
+    cookies: Cookie[] = [];
+    jd = false;
+    async setCookie(c: Cookie) { this.cookies.push(c); }
+    async getAllCookies() { return this.cookies; }
+    async addUserScript() { return "script"; }
+    async loadURL(url: string) {
+      this.jd = new URL(url).hostname.endsWith(".jd.com");
+      seen.push(this.jd ? "jd" : "pdd");
+      return true;
+    }
+    async evaluateJavaScript() {
+      if (this.jd) return new Promise(() => {});
+      return { orders: [], orderListRead: true };
+    }
+    dispose() { disposed++; }
+  } });
+  const run = () => refreshBackgroundPlatformParcels(() => {}, now + 800, new AbortController().signal, () => true);
+  try {
+    const first = await run();
+    assert.deepEqual(seen, ["jd", "pdd"]);
+    assert.equal(first?.failed, 1);
+    assert.equal(first?.succeeded, 1);
+    assert.equal(disposed, 2);
+    assert.equal(accountStatus("jingdong").syncedAtMs, undefined);
+    assert.equal(platformSession("pinduoduo")?.lastDiscoveryAtMs, now);
+    now += 60_000;
+    await run();
+    assert.deepEqual(seen, ["jd", "pdd"]);
+  } finally {
+    globalThis.WebViewController = original;
+    setProjectionSceneActive(true);
+    memory.clear();
+  }
+});
+
+for (const complete of [false, true]) {
+  test(`Shortcut reports a PDD-only import and retries only missing fields (complete=${complete})`, async t => {
+    const { seedRecognizedCarriers } = await import("./carrier-recognition-seed");
+    const { refreshAllShipments } = await import("../services/sync");
+    const { refreshIntentMessage } = await import("../services/refresh-result");
+    const { backgroundRefreshOptions } = await import("../services/background-refresh");
+    const { refreshBackgroundPlatformParcels } = await import("../services/platform-parcel-sync");
+    let now = new Date(2026, 8, 8, 14).getTime();
+    const shippedAt = String(now - 3_600_000);
+    t.mock.method(Date, "now", () => now);
+    t.mock.method(UUID, "string", randomUUID);
+    memory.clear();
+    saveState(emptyState(), now);
+    seedRecognizedCarriers({ [waybill]: "YTO" }, now);
+    savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "fixture-pdd");
+    const saved = { WebViewController: globalThis.WebViewController, fetch: globalThis.fetch };
+    let loads = 0;
+    Object.assign(globalThis, {
+      fetch: async () => Response.json({}, { status: 503 }),
+      WebViewController: class {
+        async setCookie() {}
+        async addUserScript() { return "fixture"; }
+        async loadURL() { loads++; return true; }
+        async evaluateJavaScript() {
+          return { orderListRead: true, orders: [{
+            orderId: order, waybill, shippedAt, ...(complete ? { title: "Synthetic parcel", forecast: "预计明天送达" } : {}),
+            traces: [{ time: "2026-09-07 11:00:00", info: "快件已到达转运中心" },
+              { time: "2026-09-07 10:00:00", info: "快件已揽收" }],
+          }] };
+        }
+        dispose() {}
+      },
+    });
+    try {
+      const summary = await refreshAllShipments(undefined, backgroundRefreshOptions());
+      assert.equal(summary.state.shipments.length, 1);
+      assert.equal(refreshIntentMessage(summary), platformRefreshMessage({ added: 1, failed: 0, succeeded: 1, issues: [] }));
+      assert.equal(loads, 1);
+      now += 60_000;
+      await refreshBackgroundPlatformParcels(() => {}, now + 5000, new AbortController().signal, () => true);
+      assert.equal(loads, complete ? 1 : 2);
+    } finally {
+      Object.assign(globalThis, saved);
+      memory.clear();
+    }
+  });
+}

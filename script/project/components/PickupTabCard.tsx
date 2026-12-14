@@ -41,7 +41,7 @@ function mealArtworkPlayback(art: { path: string; name: string }): ArtworkPlayba
 }
 
 // The last four animation atlases stay decoded (G-LOW-13), most recently used last, so moving between a few cards
-// does not read and decode an atlas again. A load that failed stays cached like before, until it is evicted.
+// does not read and decode an atlas again. A failed read must not block a later replay.
 const ATLAS_CACHE_SLOTS = 4;
 type AtlasEntry = { image?: UIImage | null; request: Promise<UIImage | null> };
 const recentAtlases = new Map<string, AtlasEntry>();
@@ -55,7 +55,7 @@ function touchAtlas(path: string): AtlasEntry | undefined {
   return entry;
 }
 
-/** The decoded atlas already loaded for `path` (null when its load failed), or undefined. */
+/** A pending or failed load has no reusable image. */
 function cachedArtworkAtlas(path: string): UIImage | null | undefined {
   return touchAtlas(path)?.image;
 }
@@ -66,7 +66,8 @@ function loadArtworkAtlas(path: string): Promise<UIImage | null> {
   const entry: AtlasEntry = {
     request: FileManager.readAsData(`${Script.directory}/assets/${path}`)
       .then((data) => UIImage.fromData(data)).catch(() => null).then((image) => {
-        entry.image = image;
+        if (image) entry.image = image;
+        else if (recentAtlases.get(path) === entry) recentAtlases.delete(path);
         return image;
       }),
   };

@@ -299,6 +299,7 @@ export async function synchronizeAccountList(
 ): Promise<{
   state: AppState;
   parcels: readonly AccountParcelDto[];
+  cachedWaybillMisses?: readonly AccountParcelDto[];
   observedOwnerKeys: ReadonlySet<string>;
   attempted: number;
   succeeded: number;
@@ -332,7 +333,7 @@ export async function synchronizeAccountList(
     followupReserveMs,
     startedAt,
   );
-  let fetched: Awaited<ReturnType<typeof fetchAccountParcels>>;
+  let fetched: Awaited<ReturnType<typeof fetchAccountParcels>> | undefined;
   try {
     beginDiagnosticFlow("account.sync.started", {
       flowId, source, stage: "account_list",
@@ -374,6 +375,10 @@ export async function synchronizeAccountList(
     });
     endCancelledList();
     assertRefreshSignal(signal);
+    for (const parcel of fetched.cachedEnhancements ?? []) {
+      shipments = shipments.map(shipment => applyEnhancementMetadata(shipment, parcel, now));
+    }
+    if (fetched.listFailure) throw fetched.listFailure;
   } catch (error) {
     rethrowRefreshCancellation(error, signal);
     failed++;
@@ -410,9 +415,12 @@ export async function synchronizeAccountList(
     if (requiresCredentialRecovery) {
       throw error;
     }
+    const recovered = fetched?.listFailure ? fetched.cachedEnhancements : undefined;
+    const changed = recovered?.length && shipments.some((row, index) => row !== state.shipments[index]);
     return {
-      state,
+      state: changed ? { ...state, shipments: sortShipments(shipments) } : state,
       parcels: [],
+      cachedWaybillMisses: recovered?.filter(parcel => parcel.enhancedWaybillMiss),
       observedOwnerKeys: new Set(),
       attempted,
       succeeded: 0,
@@ -422,9 +430,6 @@ export async function synchronizeAccountList(
     };
   }
   const parcels = fetched.parcels;
-  for (const parcel of fetched.cachedEnhancements || []) {
-    shipments = shipments.map(shipment => applyEnhancementMetadata(shipment, parcel, now));
-  }
   succeeded++;
   // D175 (D20): the list stage ends with account.sync.completed, as on Pipi; its start (budget) is merged into it (D4),
   // and the former separate parsed line is this line.
@@ -498,6 +503,7 @@ export async function synchronizeAccountList(
   return {
     state: { ...state, shipments: sortShipments(shipments) },
     parcels,
+    cachedWaybillMisses: fetched.cachedEnhancements?.filter(parcel => parcel.enhancedWaybillMiss),
     observedOwnerKeys,
     attempted,
     succeeded,
