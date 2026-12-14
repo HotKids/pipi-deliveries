@@ -184,7 +184,7 @@ test("D10: every word the code writes for a closed key is in its set", () => {
   }
   // The owning types: every member is in the set.
   const models = readFileSync(join(ROOT, "models.ts"), "utf8");
-  const policy = readFileSync(join(ROOT, "services/shipment-policy.ts"), "utf8");
+  const policy = readFileSync(join(ROOT, "services/shipment-policy/quality.ts"), "utf8");
   const members = (declaration: RegExp, text: string) => [...(text.match(declaration)?.[1] || "").matchAll(/"([^"]+)"/g)]
     .map(match => match[1]!);
   const semantics = members(/export type StatusSemantic =([^;]+);/, models);

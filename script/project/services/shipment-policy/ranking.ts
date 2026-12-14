@@ -1,0 +1,209 @@
+import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
+import type { Shipment, TimelinePackage } from "../../models";
+import {
+  containsTimelinePickupTrack,
+  terminalEvidenceAtMs,
+  timedTracks,
+  timelineLatestEventAt,
+  timelineLatestTrackAt,
+} from "../status";
+import {
+  sourceTimeline,
+  accountPresentationCandidates,
+  accountPresentationReference,
+  displayedTimelinePresentation,
+  isShunFengManualTimeline,
+  isShunFengSourceShipment,
+} from "./timelines";
+import { withSelectedDetailStatus } from "./status";
+import {
+  withoutKeptReviewNodes,
+  shunFengHistoryReferenceAt,
+  SOURCE_TIMELINE_MIN_TRACKS,
+  type DetailTimelineQuality,
+  detailTimelineQuality,
+  compareDetailTimelineQuality,
+  detailTimelineComplete,
+  detailTimelineIncompleteReason,
+  eligibleDetailManuals,
+} from "./quality";
+
+/** The account reference detail ranking aligns to, read without temporary reviews (用户 2026-09-27「不算」). */
+function rankingAccountReference(shipment: Shipment): TimelinePackage | null {
+  return accountPresentationCandidates(shipment).map(candidate => withoutKeptReviewNodes(shipment, candidate))
+    .reduce<TimelinePackage | null>((latest, candidate) =>
+      !latest || timelineLatestEventAt(candidate) > timelineLatestEventAt(latest) ? candidate : latest,
+    null);
+}
+
+export function detailHistoryCandidates(shipment: Shipment) {
+  const rawSource = sourceTimeline(shipment);
+  const source = rawSource ? displayedTimelinePresentation(shipment, rawSource) : null;
+  const eligible = eligibleDetailManuals(shipment);
+  const sfManuals = isShunFengSourceShipment(shipment) ? eligible.filter(isShunFengManualTimeline) : [];
+  // A fresh list summary updates presentation, but cannot erase already loaded history.
+  const presentedSource = source ? withSelectedDetailStatus(shipment, source) : null;
+  const sourceSummaryOnly = Boolean(source && timedTracks(source.tracks).length < SOURCE_TIMELINE_MIN_TRACKS &&
+    !detailTimelineComplete(source, accountPresentationReference(shipment), presentedSource!.semantic,
+      terminalEvidenceAtMs({ ...shipment, timeline: presentedSource! })) &&
+    eligible.some(timeline =>
+      normalizeTimelineSlot(timeline.provider) !== TIMELINE_SLOT.V3_LIST &&
+      timedTracks(timeline.tracks).length >= SOURCE_TIMELINE_MIN_TRACKS));
+  const candidates = sfManuals.length ? sfManuals : [
+    ...(source && !sourceSummaryOnly && timedTracks(source.tracks).length ? [source] : []), ...eligible,
+  ];
+  return { source, eligible, sfManuals, sourceSummaryOnly, candidates };
+}
+
+/** Rank eligible whole packages by completeness, coverage, capture proof and source priority. */
+export function rankShipmentDetailCandidates(
+  shipment: Shipment,
+  onSelection?: (reason: string) => void,
+): TimelinePackage | null {
+  const finish = (timeline: TimelinePackage | null, reason: string) => {
+    onSelection?.(reason);
+    return timeline;
+  };
+  const { source, eligible, sfManuals, candidates } = detailHistoryCandidates(shipment);
+  const sourceIsCoarseFallback = isShunFengSourceShipment(shipment);
+  if (sourceIsCoarseFallback && !sfManuals.length && shipment.detailSelection?.reason === "sf_refresh_failed") {
+    const fallback = eligible.find(timeline => normalizeTimelineSlot(timeline.provider) === TIMELINE_SLOT.V5_QUERY);
+    if (fallback) return finish(fallback, "sf_cached_query_fallback");
+  }
+  if (!candidates.length) return finish(null, "no_eligible_history");
+  const samsungCandidates = candidates.filter(
+    timeline => normalizeTimelineSlot(timeline.provider) === TIMELINE_SLOT.V3_LIST,
+  );
+  const primaryCandidates = samsungCandidates.length
+    ? candidates.filter(timeline => normalizeTimelineSlot(timeline.provider) !== TIMELINE_SLOT.V3_LIST)
+    : candidates;
+  if (!primaryCandidates.length) {
+    return samsungCandidates.length
+      ? finish(samsungCandidates[0], "enhanced_cainiao_fallback")
+      : finish(null, "no_eligible_history");
+  }
+
+  const accountCandidates = accountPresentationCandidates(shipment);
+  const isAccountCandidate = (timeline: TimelinePackage): boolean =>
+    !sourceIsCoarseFallback && accountCandidates.some(candidate =>
+      candidate.provider === timeline.provider && candidate.waybill === timeline.waybill);
+  const rank = (pool: readonly TimelinePackage[], view: (timeline: TimelinePackage) => TimelinePackage,
+    accountReference: TimelinePackage | null) => rankDetailPackages(shipment, pool, {
+    source, sfManuals, sourceIsCoarseFallback, isAccountCandidate, view, accountReference,
+  });
+  // 用户 2026-09-27「不算」「收窄」「要求」定了取舍；下面的比较顺序是助手按这些规则对齐的：作为第一次签收保留下来的
+  // 评价（临时评价）照原来的排法算进账号自己的包（feed、v5_query）。先比一轮：去掉它的账号包对完成时间当时或之后抓到的非账号包（jd_h5 / cn_h5 / 手动链）——
+  // 完整性（含账号参照对齐）、最新节点、节点数和粘性选包都按去掉它来算，胜出的是非账号包就选它。否则账号包与
+  // 完成之前抓到的非账号包按原来的排法（评价照算）再比。没有临时评价的行与原来一字不差。选中的包照原样显示。
+  const accounts = primaryCandidates.filter(isAccountCandidate);
+  const stripped = new Map(accounts.map(timeline => [timeline, withoutKeptReviewNodes(shipment, timeline)]));
+  if (accounts.every(timeline => stripped.get(timeline) === timeline)) {
+    const [original, reason] = rank(primaryCandidates, (timeline) => timeline, accountPresentationReference(shipment));
+    return finish(original, reason);
+  }
+  const captured = primaryCandidates.filter(timeline =>
+    !isAccountCandidate(timeline) && capturedAtOrAfterCompletion(shipment, timeline));
+  if (captured.length) {
+    const [winner, reason] = rank(primaryCandidates.filter(timeline => isAccountCandidate(timeline) || captured.includes(timeline)),
+      (timeline) => stripped.get(timeline) || timeline, rankingAccountReference(shipment));
+    if (!isAccountCandidate(winner)) return finish(winner, reason);
+  }
+  const [winner, reason] = rank(primaryCandidates.filter(timeline => !captured.includes(timeline)),
+    (timeline) => timeline, accountPresentationReference(shipment));
+  return finish(winner, reason);
+}
+
+/**
+ * 「完成之后抓到」（用户 2026-09-27「要求」；判法是助手按该规则对齐的）：包的抓取时间（successAtMs）不早于 feed 结构化签收的时间，与签收缺口
+ * 「完成时间当时或之后抓过」同一口径。没有结构化签收时间就谈不上完成之后。
+ */
+export function capturedAtOrAfterCompletion(shipment: Shipment, timeline: TimelinePackage): boolean {
+  const completedAt = captureCompletionAt(shipment);
+  return completedAt > 0 && Number(timeline.successAtMs) >= completedAt;
+}
+
+/** The feed's structured completion time a package's capture clock is compared with (capturedAtOrAfterCompletion). */
+export function captureCompletionAt(shipment: Shipment): number {
+  const source = sourceTimeline(shipment);
+  return source?.structuredStatus === true && source.semantic === "COMPLETED" ? source.statusEventAtMs || 0 : 0;
+}
+
+function rankDetailPackages(
+  shipment: Shipment,
+  candidates: readonly TimelinePackage[],
+  context: Readonly<{
+    source: TimelinePackage | null;
+    sfManuals: readonly TimelinePackage[];
+    sourceIsCoarseFallback: boolean;
+    isAccountCandidate: (timeline: TimelinePackage) => boolean;
+    view: (timeline: TimelinePackage) => TimelinePackage;
+    accountReference: TimelinePackage | null;
+  }>,
+): [TimelinePackage, string] {
+  const { source, sfManuals, sourceIsCoarseFallback, isAccountCandidate, view, accountReference } = context;
+  const latestTrackAt = (timeline: TimelinePackage): number => timelineLatestTrackAt(view(timeline));
+  // 优先级（用户定 2026-09-04）：接口完整轨迹 → 本地 feed 增量 → 免费手动包 → 付费手动包。
+  // 顺丰是唯一例外：它的 feed 只有粗略轨迹，退到最后兜底，Picker 才是第一优先级。
+  // SF's coarse feed is not a freshness ceiling. Only eligible same-parcel packages may advance the reference.
+  const completenessSource = sourceIsCoarseFallback ? null : shipment.identity.manuallyAdded
+    ? view(candidates.reduce((latest, candidate) =>
+      timelineLatestEventAt(view(candidate)) > timelineLatestEventAt(view(latest)) ? candidate : latest
+    ))
+    : accountReference;
+  const complete = (timeline: TimelinePackage): boolean => {
+    const presented = withSelectedDetailStatus(shipment, timeline);
+    // SF/manual selection can advance its own status; other automatic sources retain owner status.
+    const expected = presented.semantic;
+    return detailTimelineIncompleteReason(view(timeline), completenessSource, expected,
+      terminalEvidenceAtMs({ ...shipment, timeline: presented }),
+      containsTimelinePickupTrack(view(timeline).tracks), shunFengHistoryReferenceAt(shipment, sfManuals), sfManuals) === null;
+  };
+  const qualities = new Map<TimelinePackage, DetailTimelineQuality>();
+  const quality = (timeline: TimelinePackage): DetailTimelineQuality => {
+    const existing = qualities.get(timeline);
+    if (existing) return existing;
+    const value = detailTimelineQuality(timeline, complete(timeline), source, sourceIsCoarseFallback, view(timeline));
+    qualities.set(timeline, value);
+    return value;
+  };
+  const ranked = candidates.slice().sort((left, right) =>
+    compareDetailTimelineQuality(quality(left), quality(right)));
+  // A newer account clock cannot bypass history that still passes the shared completeness check.
+  // Incomplete older history may yield; complete history retains the existing ranking and sticky rules.
+  const newestAccountAt = Math.max(0, ...ranked.filter(isAccountCandidate).map(latestTrackAt));
+  const accountAdvances = newestAccountAt > 0 && ranked.every(candidate => {
+    const at = latestTrackAt(candidate);
+    return at > 0 && (isAccountCandidate(candidate)
+      ? at <= newestAccountAt
+      : at < newestAccountAt && !complete(candidate));
+  });
+  const finalists = accountAdvances
+    ? ranked.filter(candidate => isAccountCandidate(candidate) && latestTrackAt(candidate) === newestAccountAt)
+    : ranked;
+  const winner = finalists[0];
+  // 粘性选包（用户定 2026-09-05 晚，三端同口径）：上一轮显示过的包还在（没被判串包、没被清掉）
+  // 就默认还显示它；只有它自己不完整、而排第一的包已完整时才换。
+  const preferredProvider = String(shipment.detailSelection?.provider || "")
+    .trim()
+    .toLowerCase();
+  const preferred = preferredProvider
+    ? finalists.find((timeline) => timeline.provider.trim().toLowerCase() === preferredProvider)
+    : undefined;
+  if (preferred && preferred !== winner) {
+    // Older Online coverage cannot replace the newer manual packet already shown for this SF lifecycle.
+    const olderOnline = sourceIsCoarseFallback && normalizeTimelineSlot(winner.provider) === TIMELINE_SLOT.V6_QUERY &&
+      isShunFengManualTimeline(preferred) && normalizeTimelineSlot(preferred.provider) !== TIMELINE_SLOT.V6_QUERY &&
+      latestTrackAt(winner) > 0 && latestTrackAt(winner) < latestTrackAt(preferred);
+    return complete(preferred) || !complete(winner) || olderOnline
+      ? [preferred, "sticky_history"]
+      : [winner, "complete_replaces_partial"];
+  }
+  const runner = finalists[1];
+  const reason = accountAdvances && finalists.length < ranked.length ? "newer_account_history"
+    : !runner ? sfManuals.length ? "sf_manual_history" : "only_eligible_history"
+    : complete(winner) !== complete(runner) ? "complete_history"
+    : quality(winner).coverage !== quality(runner).coverage ? "track_coverage"
+    : quality(winner).declared !== quality(runner).declared ? "capture_complete"
+    : quality(winner).tier !== quality(runner).tier ? "source_tier" : "provider_order";
+  return [winner, reason];
+}

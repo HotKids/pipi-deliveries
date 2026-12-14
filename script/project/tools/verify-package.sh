@@ -144,6 +144,36 @@ for required in \
   services/script-source.ts \
   services/scripting-data.ts \
   services/shipment-policy.ts \
+  services/shipment-policy/account-merge.ts \
+  services/shipment-policy/alignment.ts \
+  services/shipment-policy/automatic.ts \
+  services/shipment-policy/cainiao.ts \
+  services/shipment-policy/details.ts \
+  services/shipment-policy/headline-history.ts \
+  services/shipment-policy/manual.ts \
+  services/shipment-policy/ownership.ts \
+  services/shipment-policy/quality.ts \
+  services/shipment-policy/ranking.ts \
+  services/shipment-policy/refresh.ts \
+  services/shipment-policy/selection.ts \
+  services/shipment-policy/status.ts \
+  services/shipment-policy/timelines.ts \
+  services/storage.ts \
+  services/storage/account-state.ts \
+  services/storage/accounts.ts \
+  services/storage/envelope.ts \
+  services/storage/migration.ts \
+  services/storage/pickup-merge.ts \
+  services/storage/pickup.ts \
+  services/storage/platform-parcels.ts \
+  services/storage/refresh.ts \
+  services/storage/reminders.ts \
+  services/storage/retention.ts \
+  services/storage/shipment-migration.ts \
+  services/storage/shipments.ts \
+  services/storage/sidecars.ts \
+  services/storage/signing.ts \
+  services/storage/transaction.ts \
   services/sync.ts \
   services/sync/account-list-sync.ts \
   services/sync/cainiao-v5-supplement.ts \

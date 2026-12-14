@@ -20,7 +20,7 @@ const orderProjection = readFileSync(
   "utf8",
 );
 const shipmentPolicy = readFileSync(
-  new URL("../services/shipment-policy.ts", import.meta.url),
+  new URL("../services/shipment-policy/timelines.ts", import.meta.url),
   "utf8",
 );
 const status = readFileSync(

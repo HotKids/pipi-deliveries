@@ -10,7 +10,7 @@ import { readSyncSource } from "./sync-source-helper";
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const sync = readSyncSource();
-const storage = readFileSync(join(projectRoot, "services/storage.ts"), "utf8");
+const storage = readFileSync(join(projectRoot, "services/storage/shipment-migration.ts"), "utf8");
 const policy = readFileSync(
   join(projectRoot, "services/account-sync-policy.ts"),
   "utf8",
