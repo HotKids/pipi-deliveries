@@ -695,6 +695,7 @@ test("Cloud note replay preserves the owner, phone scope and waybill used by sta
 async function seedCloudSessionAndRemote(
   records: readonly Record<string, unknown>[],
   cursor = 10,
+  recordDetailsSupported = false,
 ): Promise<string> {
   const scope = mealCredentialScope()!;
   let snapshotPulled = false;
@@ -714,12 +715,13 @@ async function seedCloudSessionAndRemote(
           nextSequence: 1,
           expressParcelDetailsSupported: true,
           expressTitleClockSupported: true,
-          expressWatchFeedbackSupported: true,
+          expressWatchFeedbackSupported: true, recordDetailsSupported,
         }),
         { status: 200 },
       );
     }
     if (url.endsWith("/pull")) {
+      assert.equal(body.includeRecordDetails, recordDetailsSupported || undefined);
       if (!snapshotPulled || body.epoch !== EPOCH) {
         snapshotPulled = true;
         return new Response(
@@ -734,7 +736,7 @@ async function seedCloudSessionAndRemote(
             nextSequence: 1,
             expressParcelDetailsSupported: true,
             expressTitleClockSupported: true,
-            expressWatchFeedbackSupported: true,
+            expressWatchFeedbackSupported: true, recordDetailsSupported,
             mode: "snapshot",
             reset: true,
             cursor,
@@ -757,7 +759,7 @@ async function seedCloudSessionAndRemote(
           nextSequence: 1,
           expressParcelDetailsSupported: true,
           expressTitleClockSupported: true,
-          expressWatchFeedbackSupported: true,
+          expressWatchFeedbackSupported: true, recordDetailsSupported,
           mode: "delta",
           reset: false,
           cursor,
@@ -781,6 +783,46 @@ async function seedCloudSessionAndRemote(
   assert.equal(snap.cursor, cursor);
   return scope;
 }
+
+test("A negotiated Vivo Douyin sender survives missing direction and same-revision backfill", async () => {
+  const scope = resetEnv();
+  const waybill = "SYNTHETIC8121";
+  const record = {
+    recordId: randomUUID(), type: "express" as const, revision: 1, changedAt: clock - 1_000,
+    editedAt: clock - 1_000, lifecycle: "active" as const, historyAt: 0, deleted: false,
+    payload: { waybill, carrierCode: "zto", status: "TRANSIT", importOrigin: "vivo_douyin", createdAt: clock - 5_000 },
+  };
+  await seedCloudSessionAndRemote([record]);
+  const shipment = () => loadState(clock).shipments.find(item => item.timeline.waybill === waybill)!;
+  assert.equal(shipment().identity.sender, undefined);
+  const legacy = readParcelCloudState(scope);
+  writeCloudFixture(scope, { ...legacy, session: undefined, cursor: null });
+  await seedCloudSessionAndRemote([{ ...record, payload: { ...record.payload, sender: true } }], 11, true);
+  assert.equal(shipment().identity.manuallyAdded, true);
+  assert.equal(shipment().identity.sender, true);
+  assert.equal(parcelPullRequest(readParcelCloudState(scope)).includeRecordDetails, true);
+  for (const [role, expected] of [[undefined, true], [false, false]] as const) {
+    const current = readParcelCloudState(scope);
+    const next = { ...record, revision: role === undefined ? 2 : 3, payload: { ...record.payload, sender: role } };
+    writeCloudFixture(scope, { ...current, remote: { [record.recordId]: next } });
+    reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    assert.equal(shipment().identity.sender, expected);
+  }
+});
+
+test("Cloud sender marks require a supported source and actual boolean evidence", async () => {
+  resetEnv();
+  const records = [true, "true", true].map((sender, index) => ({
+    recordId: randomUUID(), type: "express", revision: index + 1,
+    changedAt: clock - 1_000, editedAt: clock - 1_000, lifecycle: "active", historyAt: 0, deleted: false,
+    payload: { waybill: "SYNTHETIC931" + index, carrierCode: "zto", status: "TRANSIT", sender,
+      ...(index ? { importOrigin: "vivo_douyin" } : {}), createdAt: clock - 5_000 },
+  }));
+  await seedCloudSessionAndRemote(records, 10, true);
+  const rows = loadState(clock).shipments;
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.filter(item => item.identity.sender).map(item => item.timeline.waybill), ["SYNTHETIC9312"]);
+});
 
 test("I-F: Worker merge rules (express_metadata, express_pdd_link, express_watch_feedback, parcel_pickup note)", () => {
   // 1. mergeParcelCloudMetadata: preserves pddpic image, merges anchorAt=min/terminalAt=max, title & estimate clocks

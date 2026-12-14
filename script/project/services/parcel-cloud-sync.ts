@@ -114,6 +114,7 @@ export type ParcelCloudSession = Readonly<{
   expressParcelDetailsSupported?: true;
   expressTitleClockSupported?: true;
   expressWatchFeedbackSupported?: true;
+  recordDetailsSupported?: true;
 }>;
 
 export type ParcelCloudEnvelope = Readonly<{
@@ -164,6 +165,7 @@ export type ParcelCloudBatch = Readonly<{
   includeExpressPddLink: true;
   includeParcelCodeNotes: true;
   includeParcelCodeLinks: true;
+  includeRecordDetails?: true;
   includePdd: true;
   includeVivoDouyin: true;
   includeExpressWatchFeedback?: true;
@@ -211,6 +213,7 @@ export type ParcelCloudSnapshot = Readonly<{
   appliedTombstones?: Readonly<Record<string, number>>;
   legacyManualTitleCleaned?: true;
   parcelCodeLinksSnapshot?: true;
+  recordDetailsSnapshot?: true;
   batch?: ParcelCloudBatch;
 }>;
 
@@ -451,6 +454,7 @@ export function readParcelCloudState(scope: string, now = Date.now()): ParcelClo
     ...(Object.keys(quarantineHistory).length ? { quarantineHistory } : {}),
     ...(raw.legacyManualTitleCleaned === true ? { legacyManualTitleCleaned: true as const } : {}),
     ...(raw.parcelCodeLinksSnapshot === true ? { parcelCodeLinksSnapshot: true as const } : {}),
+    ...(raw.recordDetailsSnapshot === true ? { recordDetailsSnapshot: true as const } : {}),
     ...(raw.batch ? { batch: raw.batch } : {}),
   };
 }
@@ -506,6 +510,7 @@ export function sessionFromParcelResponse(value: Record<string, unknown>): Parce
     ...(value.expressParcelDetailsSupported === true ? { expressParcelDetailsSupported: true as const } : {}),
     ...(value.expressTitleClockSupported === true ? { expressTitleClockSupported: true as const } : {}),
     ...(value.expressWatchFeedbackSupported === true ? { expressWatchFeedbackSupported: true as const } : {}),
+    ...(value.recordDetailsSupported === true ? { recordDetailsSupported: true as const } : {}),
   };
 }
 
@@ -581,6 +586,7 @@ export function parcelPullRequest(state: ParcelCloudSnapshot): Record<string, un
     includePdd: true,
     includeVivoDouyin: true,
     ...(session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true } : {}),
+    ...(state.recordDetailsSnapshot && session.recordDetailsSupported ? { includeRecordDetails: true } : {}),
   };
 }
 
@@ -608,6 +614,7 @@ export function canonicalWholeRecordDigest(
       lifecycle,
       waybill: normalizeWaybill(cleanString(payload.waybill)),
       importOrigin: cleanString(payload.importOrigin),
+      ...(payload.importOrigin === "vivo_douyin" && typeof payload.sender === "boolean" ? { sender: payload.sender } : {}),
       carrierCode: cleanString(payload.carrierCode),
       phone4: cleanString(payload.phone4),
       status: cleanString(payload.status) || "UNKNOWN",
@@ -815,6 +822,7 @@ export function prepareParcelBatch(
         includePdd: true,
         includeVivoDouyin: true,
         ...(state.session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true } : {}),
+        ...(state.recordDetailsSnapshot && state.session.recordDetailsSupported ? { includeRecordDetails: true } : {}),
         mutations: [{
           mutationId: edit.mutationId,
           recordId: edit.recordId,
@@ -842,6 +850,7 @@ export function prepareParcelBatch(
       includePdd: true,
       includeVivoDouyin: true,
       ...(state.session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true } : {}),
+      ...(state.recordDetailsSnapshot && state.session.recordDetailsSupported ? { includeRecordDetails: true } : {}),
       mutations: [{
         mutationId: edit.mutationId,
         recordId: edit.recordId,
@@ -1512,6 +1521,7 @@ function isCloudRecordSemanticallyConverged(
     return (
       cloud.lifecycle === lifecycle &&
       cleanString(cp.importOrigin) === cleanString(payload.importOrigin) &&
+      (typeof payload.sender !== "boolean" || payload.sender === cp.sender) &&
       cleanString(cp.status) === cleanString(payload.status) &&
       (!cleanString(payload.carrierCode) || cleanString(cp.carrierCode) === cleanString(payload.carrierCode)) &&
       (!cleanString(payload.phone4) || cleanString(cp.phone4) === cleanString(payload.phone4)) &&
@@ -1765,6 +1775,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       const payload = envelope.payload ?? {};
       const anchorAt = cloudTime(payload.createdAt, now) || cloudTime(payload.eventAt, now) || now;
       const completedAt = cloudTime(payload.completedAt, now);
+      const sender = cloudState.recordDetailsSnapshot && session.recordDetailsSupported &&
+        payload.importOrigin === "vivo_douyin" && typeof payload.sender === "boolean" ? payload.sender : undefined;
       if (completedAt > 0 && now - completedAt >= EXPRESS_SIGN_RETENTION_MS) continue;
       const tombstone = matchingCloudPddTombstone(workingState.cloudPddTombstones, waybill, anchorAt, completedAt);
       if (tombstone?.action === "deleted") continue;
@@ -1777,6 +1789,16 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           continue;
         }
         const previousSync = cloudState.synced[envelope.recordId];
+        // Only a cloud-created manual copy of this shipment can inherit its account direction.
+        if (sender !== undefined && existing.cloudExpressOrigin?.waybill === waybill &&
+            previousSync?.localKey === "express:" + waybill && previousSync.revision <= envelope.revision &&
+            existing.identity.sender !== sender) {
+          workingState = {
+            ...workingState,
+            shipments: workingState.shipments.map(row => row.identity.id === existing.identity.id
+              ? { ...row, identity: { ...row.identity, sender } } : row),
+          };
+        }
         const remoteCompletes =
           payload.status === "COMPLETED" &&
           completedAt > 0 &&
@@ -1854,6 +1876,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
               },
             }
           : created),
+        ...(sender !== undefined ? { identity: { ...created.identity, sender } } : {}),
         cloudExpressOrigin: { waybill, waybillGeneration: 0 },
       };
       workingState = { ...workingState, shipments: [...workingState.shipments, imported] };
@@ -3593,6 +3616,15 @@ async function runParcelCloudSync(scope: string, budgetMs: number): Promise<Parc
           synced: Object.fromEntries(Object.entries(current.synced).map(([id, entry]) =>
             [id, entry.type === "parcel_handoff" || entry.type === "parcel_pickup" ? { ...entry, revision: 0 } : entry])),
         });
+        pulled = false;
+        reconciled = false;
+        continue;
+      }
+      // Preserve a legacy continuation's signed projection until the last page. A new snapshot
+      // then fills missing sender evidence without resetting deletion or retention baselines.
+      if (state.session.recordDetailsSupported && !state.recordDetailsSnapshot && !state.snapshot) {
+        updateParcelCloudState(scope, current => current.recordDetailsSnapshot || current.batch || current.snapshot
+          || !current.session?.recordDetailsSupported ? current : { ...current, recordDetailsSnapshot: true, cursor: null });
         pulled = false;
         reconciled = false;
         continue;
