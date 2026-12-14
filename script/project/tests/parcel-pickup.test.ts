@@ -100,7 +100,7 @@ assert.equal(parcelCardPalette("#ffd100").code, "#ffd100");
 
 // 2026-12-04 §D: Shared deterministic OKLCH lightness-only 3:1 code lift cases (Pipi + iOS parity)
 const oklchLiftFixture = JSON.parse(
-  readFileSync(new URL("../../../../tools/parcel_code_oklch_lift_cases.json", import.meta.url), "utf8"),
+  readFileSync(new URL("./fixtures/express/parcel_code_oklch_lift_cases.json", import.meta.url), "utf8"),
 ) as {
   schemaVersion: number;
   minContrastRatio: number;

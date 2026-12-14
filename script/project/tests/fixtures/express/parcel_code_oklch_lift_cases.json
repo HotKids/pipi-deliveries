@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "_source": "Owner 2026-12-04 decisions-20261204.md §D: OKLCH lightness-only 3:1 code lift (32-step L binary search + 24-step sRGB gamut chroma clamp)",
+  "minContrastRatio": 3,
+  "cases": [
+    {
+      "id": "synthetic_carrier_palette_02",
+      "brand": "#3B2000",
+      "surface": "#382329",
+      "expectedCode": "#8B6C4C"
+    },
+    {
+      "id": "synthetic_carrier_palette_03",
+      "brand": "#00519E",
+      "surface": "#342736",
+      "expectedCode": "#3075C5"
+    },
+    {
+      "id": "synthetic_carrier_palette_04",
+      "brand": "#D32B2C",
+      "surface": "#44242D",
+      "expectedCode": "#DC3634"
+    },
+    {
+      "id": "synthetic_carrier_palette_05",
+      "brand": "#762E97",
+      "surface": "#3D2435",
+      "expectedCode": "#9D56C0"
+    },
+    {
+      "id": "synthetic_carrier_palette_06",
+      "brand": "#72388A",
+      "surface": "#3D2534",
+      "expectedCode": "#985DB2"
+    },
+    {
+      "id": "synthetic_carrier_palette_07",
+      "brand": "#581A7E",
+      "surface": "#3B2233",
+      "expectedCode": "#9359BE"
+    },
+    {
+      "id": "synthetic_carrier_palette_08",
+      "brand": "#46096C",
+      "surface": "#392132",
+      "expectedCode": "#8E5ABB"
+    },
+    {
+      "id": "blue_lifted",
+      "brand": "#3259A8",
+      "surface": "#382737",
+      "expectedCode": "#4A73C5"
+    },
+    {
+      "id": "blue_unlifted",
+      "brand": "#1E88E5",
+      "surface": "#362B3C",
+      "expectedCode": "#1E88E5"
+    },
+    {
+      "id": "yellow_unlifted",
+      "brand": "#FFD100",
+      "surface": "#483129",
+      "expectedCode": "#FFD100"
+    }
+  ]
+}
