@@ -15,7 +15,7 @@ import android.widget.FrameLayout;
  * Shared hidden WebView creation, viewport attachment, timer activation, and teardown for
  * express H5 trace/order captures ({@code jd_h5}, {@code k100_h5}/{@code jt_h5}, {@code cn_h5}, PDD).
  */
-final class ExpressHiddenWebView {
+public final class ExpressHiddenWebView {
     static final float CAPTURE_ALPHA = 0.01f;
 
     private ExpressHiddenWebView() {}
@@ -28,7 +28,7 @@ final class ExpressHiddenWebView {
         return host;
     }
 
-    static WebView create(Context context, Activity host) {
+    public static WebView create(Context context, Activity host) {
         WebView webView = new PassiveWebView(host != null ? host : context);
         // Views with alpha=0 are not drawn, causing Chromium to throttle rAF and timers to 1s.
         webView.setAlpha(CAPTURE_ALPHA);
@@ -67,12 +67,12 @@ final class ExpressHiddenWebView {
         webView.loadUrl(url);
     }
 
-    static void activateAndLoad(Context context, WebView webView, Activity host, String url) {
+    public static void activateAndLoad(Context context, WebView webView, Activity host, String url) {
         giveViewport(context, webView, host);
         resumeAndLoad(webView, url);
     }
 
-    static void detach(WebView webView) {
+    public static void detach(WebView webView) {
         if (webView == null) return;
         ViewParent parent = webView.getParent();
         if (parent instanceof ViewGroup) {
