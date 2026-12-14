@@ -67,6 +67,7 @@ import { proseContains, textConfirmsCompletion } from "./status-labels";
 import { EXPRESS_POLICY } from "../contracts/express-policy.generated";
 import {
   newerWaybillReuseGeneration,
+  samsungReuseCut,
   shipmentReuseAnchorAtMs,
   shipmentReusesWaybill as presentedShipmentReusesWaybill,
   WAYBILL_REUSE_MIN_GAP_MS,
@@ -940,18 +941,8 @@ function pruneReusedSamsungTimeline(shipment: Shipment, raw: TimelinePackage): T
   const timed = timedTracks(raw.tracks);
   if (!timed.length) return null;
   const sortedTimes = [...new Set(timed.map(track => track.timeMs!).filter(t => t > 0))].sort((a, b) => a - b);
-  let cut = 0;
-  let earlierSemantic: StatusSemantic = "UNKNOWN";
-  for (let index = 0; index < sortedTimes.length; index += 1) {
-    const at = sortedTimes[index];
-    if (index > 0 &&
-        (earlierSemantic === "COMPLETED" || earlierSemantic === "CANCELLED") &&
-        at - sortedTimes[index - 1] >= WAYBILL_REUSE_MIN_GAP_MS) {
-      cut = Math.max(cut, at);
-    }
-    const atSemantic = latestTimelineTrackSemantic(timed.filter(track => track.timeMs === at));
-    if (atSemantic !== "UNKNOWN") earlierSemantic = atSemantic;
-  }
+  let cut = samsungReuseCut(sortedTimes, at =>
+    latestTimelineTrackSemantic(timed.filter(track => track.timeMs === at)));
   const waybill = displayWaybill(shipment);
   const originCandidates = [
     sourceTimeline(shipment),

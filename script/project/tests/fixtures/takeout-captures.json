@@ -332,6 +332,32 @@
     "expected": {"provider": "meituan", "arrival": "11:30–11:50"}
   },
   {
+    "name": "fullwidth_meal_order_stays_with_pickup",
+    "lines": ["美团", "订单号：Ａ０１２３"],
+    "expected": null
+  },
+  {
+    "name": "fullwidth_pickup_code_is_not_a_delivery",
+    "lines": ["淘宝闪购", "Ｐｉｃｋｕｐ　Ｃｏｄｅ　１２３４"],
+    "expected": null
+  },
+  {
+    "name": "fullwidth_completed_minutes",
+    "receiptOnly": "meituan",
+    "lines": ["美团外卖", "本单３５分钟送达"],
+    "expected": null
+  },
+  {
+    "name": "fullwidth_flash_order_without_shop",
+    "lines": ["闪购", "骑士正在送货", "预计 １２：１０－１２：２５ 送达"],
+    "expected": {"provider": "taobao", "arrival": "12:10–12:25"}
+  },
+  {
+    "name": "ambiguous_delivery_with_fullwidth_clock",
+    "lines": ["闪购", "美团", "预计 １２：１０－１２：２５ 送达"],
+    "expected": null
+  },
+  {
     "name": "meituan_merchant_only",
     "lines": ["门店：悦享咖啡（东街店）", "17:30–17:40"],
     "expected": null

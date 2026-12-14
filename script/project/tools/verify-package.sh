@@ -63,6 +63,11 @@ while IFS= read -r relative; do
   fi
 done < "$SOURCE_LIST"
 
+if [ -e "$TEMP_DIR/services/kuaidi100-h5.ts" ]; then
+  echo "The retired K100 direct query must not ship" >&2
+  exit 1
+fi
+
 for required in \
   script.json \
   README.md \
@@ -119,12 +124,12 @@ for required in \
   services/fengchao-account.ts \
   services/fengchao-reminders.ts \
   services/fengchao-rsa.ts \
-  services/kuaidi100-h5.ts \
   services/kuaidi100-carrier-detection.ts \
   services/manual-preview.ts \
   services/manual-query-order.ts \
   services/manual-query-parser.ts \
   services/manual-query.ts \
+  services/meal/merchant-brand.generated.ts \
   services/logger.ts \
   services/parcel-cloud-sync.ts \
   services/pdd-cloud-records.ts \

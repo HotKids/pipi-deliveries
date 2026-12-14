@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { parcelImageRows, parcelTextRows, type ParcelRow } from "../services/parcel-waybill-ocr";
 import { taxiCapture, type TaxiCapture } from "../services/taxi-capture";
 
@@ -9,6 +10,14 @@ function row(text: string, top: number, size = 35, left = 50, width = 250): Parc
   return { text, bounds: { left, right: left + width, top, bottom: top + size } };
 }
 const lines = (...texts: string[]) => texts.map((text, index) => row(text, 50 * index));
+const shared = JSON.parse(readFileSync(new URL("./fixtures/taxi-captures.json", import.meta.url), "utf8"));
+for (const sample of shared) {
+  const result = taxiCapture(lines(...[sample.plate, sample.status, sample.eta].filter(Boolean)), now);
+  const action = !result || result === "missing_eta" ? ""
+    : result.action === "cancel" ? "CANCEL" : result.payload.state;
+  assert.equal(action, sample.expected, sample.name);
+}
+
 function published(rows: ParcelRow[], at = now): Extract<TaxiCapture, { action: "publish" }>["payload"] {
   const capture = taxiCapture(rows, at);
   assert.ok(capture && capture !== "missing_eta" && capture.action === "publish");

@@ -96,23 +96,17 @@ public final class ExpressTimeCodec {
         int index = 0;
         char first = value.charAt(0);
         if (first == '-' || first == '+') {
-            if (length == 1) {
-                return false;
-            }
+            if (length == 1) return false;
             index = 1;
         }
         for (; index < length; index++) {
-            if (Character.digit(value.charAt(index), 10) < 0) {
-                return false;
-            }
+            if (Character.digit(value.charAt(index), 10) < 0) return false;
         }
         return true;
     }
 
     static long normalizeEpoch(long value) {
-        if (value <= 0L) {
-            return 0L;
-        }
+        if (value <= 0L) return 0L;
         return value < 100_000_000_000L ? value * 1000L : value;
     }
 

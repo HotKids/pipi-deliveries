@@ -1,4 +1,5 @@
 import { asPlainObject, isPlainObject } from "../value-guards";
+import { MERCHANT_NAME_INSTRUCTION } from "../meal/merchant-brand.generated";
 import type { RecognitionConfig, Protocol } from "./settings";
 
 const FAMILIES = {
@@ -29,7 +30,7 @@ const IMAGE_INSTRUCTION = "Extract credential fields from the attached screensho
 const PICKUP_BRAND_CONTEXT_INSTRUCTION = "For pickup, also include optional string|null field brandContext "
   + "with visible brand, loyalty, mini-program, or redemption headings/cues belonging to this same pickup order "
   + "when present outside brand/merchantName/productName; never include account, contact, phone, address, order number, "
-  + "or payment data; use null when none.";
+  + "or payment data; use null when none. " + MERCHANT_NAME_INSTRUCTION;
 
 function schemaObject(properties: Record<string, unknown>) {
   return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };

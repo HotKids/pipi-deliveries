@@ -1,0 +1,9 @@
+[
+  {"name":"plate_and_minutes_only","plate":"粤BDA0001","status":"","eta":"4分钟","expected":""},
+  {"name":"distance_without_ride_status","plate":"粤BDA0001","status":"","eta":"1.5km 4分钟","expected":"PICKUP"},
+  {"name":"pickup","plate":"粤BDA0001","status":"司机正在赶来","eta":"司机距您 1.5公里 4分钟","expected":"PICKUP"},
+  {"name":"missing_minutes","plate":"粤BDA0001","status":"司机正在赶来","eta":"","expected":""},
+  {"name":"missing_plate","plate":"","status":"司机正在赶来","eta":"司机距您 4分钟","expected":""},
+  {"name":"trip_overrides_distance","plate":"粤BDA0001","status":"行程中","eta":"距目的地 1.5公里 4分钟","expected":"IN_TRIP"},
+  {"name":"trip_end_overrides_distance","plate":"粤BDA0001","status":"行程结束","eta":"1.5km 4分钟","expected":"CANCEL"}
+]

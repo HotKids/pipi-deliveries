@@ -71,7 +71,10 @@ const prompt = "Synthetic extraction rules";
 const PICKUP_BRAND_CONTEXT_INSTRUCTION = "For pickup, also include optional string|null field brandContext "
   + "with visible brand, loyalty, mini-program, or redemption headings/cues belonging to this same pickup order "
   + "when present outside brand/merchantName/productName; never include account, contact, phone, address, order number, "
-  + "or payment data; use null when none.";
+  + "or payment data; use null when none. "
+  + "For pickup only, if the brand cannot be identified independently, copy the complete visible store name "
+  + "into merchantName, including the text before a place name, separator or parenthesized branch. "
+  + "In that case do not shorten it to the branch alone. Exclude addresses, contact details, promotions and buttons.";
 const promptPayload = (version = createHash("sha256").update(prompt).digest("hex")) =>
   JSON.stringify({ schemaVersion: 1, prompt, version });
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);

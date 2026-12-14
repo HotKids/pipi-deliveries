@@ -1,4 +1,4 @@
-import type { Shipment, TimelinePackage, TrackNode } from "../models";
+import type { Shipment, StatusSemantic, TimelinePackage, TrackNode } from "../models";
 import type { AccountParcelDto } from "./account-parser";
 import { parseListEventTime, parseProviderTime, timedTracks, semanticFromAccountState, semanticFromStored } from "./status";
 import { positiveFiniteTime as validTime } from "./value-guards";
@@ -19,7 +19,26 @@ import { positiveFiniteTime as validTime } from "./value-guards";
  * settled clock nor notifies the takeover. An old record meeting a row a newer parcel already took is ignored, and the
  * account list keeps the new record of the two in either order (detail 5).
  */
+// Begin shared Samsung reuse policy.
 export const WAYBILL_REUSE_MIN_GAP_MS = 24 * 60 * 60 * 1_000;
+
+// Callers own timestamp validity and same-time status resolution. Times must be unique and ascending.
+export function samsungReuseCut(times: readonly number[], semanticAt: (at: number) => StatusSemantic): number {
+  let cut = 0;
+  let earlierSemantic: StatusSemantic = "UNKNOWN";
+  for (let index = 0; index < times.length; index += 1) {
+    const at = times[index];
+    if (index > 0 &&
+        (earlierSemantic === "COMPLETED" || earlierSemantic === "CANCELLED") &&
+        at - times[index - 1] >= WAYBILL_REUSE_MIN_GAP_MS) {
+      cut = at;
+    }
+    const semantic = semanticAt(at);
+    if (semantic !== "UNKNOWN") earlierSemantic = semantic;
+  }
+  return cut;
+}
+// End shared Samsung reuse policy.
 
 type ReuseTimeline = Pick<TimelinePackage, "semantic" | "structuredStatus" | "statusEventAtMs" | "latestTimeText" | "tracks">;
 

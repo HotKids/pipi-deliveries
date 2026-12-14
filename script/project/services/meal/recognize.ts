@@ -9,6 +9,7 @@ import {
   hasCancellationStatus,
   inferBrandFromCode,
   isValidUnlistedBrandName,
+  unlistedMealBrand,
   normalizePickupText,
   onlineBrand,
   onlineCategoryEvidence,
@@ -207,10 +208,13 @@ export function mealFromModel(
     onlineCategoryEvidence(rules.parsed, name, brandContext, product, spec),
   );
   const fallbackBrandName = rules.parsed.genericNameByCategory[onlineCat] ?? rules.parsed.genericBrandName;
+  const merchantName = chineseParentheses(cleanMerchant(merchant, rules.parsed));
+  const useMerchant = !brand && (!preservedUnlisted || chineseParentheses(preservedUnlisted) === merchantName);
+  const prefix = useMerchant ? unlistedMealBrand(rules.parsed, merchantName) : "";
   const payload: MealPayload = {
     brandId: brand?.id ?? rules.parsed.genericBrandId,
-    brandName: brand?.name ?? (preservedUnlisted || fallbackBrandName),
-    code, merchantName: chineseParentheses(cleanMerchant(merchant, rules.parsed)),
+    brandName: brand?.name ?? (prefix || preservedUnlisted || fallbackBrandName),
+    code, merchantName,
     productName: productTitle(product), createdAt: capturedAt, expiresAt: capturedAt + rules.parsed.ttlSeconds * 1000,
     ...onlineMetadata(fields),
   };

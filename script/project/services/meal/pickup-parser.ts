@@ -11,6 +11,9 @@ import type {
   PickupPattern,
   PickupRuntime,
 } from "./pickup-runtime.ts"
+import { MERCHANT_BRAND_PATTERN } from "./merchant-brand.generated.ts"
+
+const merchantBrand = new RegExp(MERCHANT_BRAND_PATTERN)
 
 interface CodeCandidate {
   code: string
@@ -127,12 +130,22 @@ export function parsePickupCredentials(
     if (!candidateBrand) {
       candidateBrand = weakContentBrand(runtime, text)
     }
+    let store = merchantName
+    if (!candidateBrand && merchantChoice && store) {
+      // Keep the full selected row when the scorer extracted only a parenthesized branch.
+      const row = blocks[merchantChoice.index]?.text ?? ""
+      if (embeddedStore(row, runtime) === store) {
+        const fullName = cleanMerchant(row, runtime)
+        if (unlistedMealBrand(runtime, fullName)) store = fullName
+      }
+    }
     return {
       brandId: candidateBrand?.id ?? runtime.genericBrandId,
-      brandName: candidateBrand?.name ?? genericBrandNameForText(runtime, productName, text),
+      brandName: candidateBrand?.name ?? (unlistedMealBrand(runtime, store)
+        || genericBrandNameForText(runtime, productName, text)),
       code,
       productName,
-      merchantName,
+      merchantName: store,
       recognizedAtMs: input.recognizedAtMs,
       expiresAtMs, waitTime, status,
       qrPayload: uniqueMatchingBarcode(candidateBrand, barcodes) ?? "",
@@ -288,6 +301,11 @@ function foldFullwidthAscii(value: string): string {
     else out += ch
   }
   return out
+}
+
+export function unlistedMealBrand(runtime: PickupRuntime, merchant: string): string {
+  const prefix = merchantBrand.exec(merchant)?.[1]
+  return prefix && isValidUnlistedBrandName(runtime, prefix) ? prefix : ""
 }
 
 export function isValidUnlistedBrandName(runtime: PickupRuntime, rawName: string): boolean {

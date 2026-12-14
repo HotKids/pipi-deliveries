@@ -11,8 +11,8 @@ const home = readFileSync(
   new URL("../pages/HomePage.tsx", import.meta.url),
   "utf8",
 );
-const kuaidi100 = readFileSync(
-  new URL("../services/kuaidi100-h5.ts", import.meta.url),
+const webTimeline = readFileSync(
+  new URL("../services/web-timeline.ts", import.meta.url),
   "utf8",
 );
 const orderProjection = readFileSync(
@@ -149,9 +149,9 @@ assert.doesNotMatch(
   "opening an identified JD shipment must not query K100 in the background",
 );
 assert.doesNotMatch(
-  kuaidi100,
-  /reserveKuaidi100Query|KUAIDI100_QUERY_COOLDOWN_MS|retryAfterMs|"cooldown"/,
-  "K100 must let the upstream service decide whether a repeated query is limited",
+  webTimeline,
+  /reserveKuaidi100Query|KUAIDI100_QUERY_COOLDOWN_MS|retryAfterMs/,
+  "the page loader must not restore the retired JSON query throttle",
 );
 assert.doesNotMatch(
   packageVerifier,

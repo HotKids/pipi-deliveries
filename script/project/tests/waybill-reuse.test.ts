@@ -11,7 +11,7 @@ import { registerProjectionViewportHost } from "../services/projection-viewport"
 import { applyAccountShipment } from "../services/shipment-policy";
 import { emptyState, loadState, saveState, visibleShipments } from "../services/storage";
 import { refreshAllShipments } from "../services/sync";
-import { parcelSupersedes, WAYBILL_REUSE_MIN_GAP_MS } from "../services/waybill-reuse";
+import { parcelSupersedes, samsungReuseCut, WAYBILL_REUSE_MIN_GAP_MS } from "../services/waybill-reuse";
 
 // 承运商复用旧运单号（用户 2026-10-01/02，四端）：「C 新件优先（含 A）」「至少晚 24 小时」「当新件初次出现，不通知」，细节
 // 「全部按推荐」。旧件已签收（或已取消），新件最早一条有时间的节点不早于旧件终态 24 小时 ⇒ 新件当初次出现拿走这一行：旧件的
@@ -20,6 +20,14 @@ import { parcelSupersedes, WAYBILL_REUSE_MIN_GAP_MS } from "../services/waybill-
 
 const PHONE = "13800002626";
 const DAY = 86400000;
+
+// A gap is measured from the adjacent event, retaining the last known semantic across unknowns.
+assert.equal(samsungReuseCut([1, DAY], () => "COMPLETED"), 0);
+assert.equal(samsungReuseCut([1, DAY + 1], () => "CANCELLED"), DAY + 1);
+assert.equal(samsungReuseCut([1, 2, DAY + 1], at => at === 1 ? "COMPLETED" : "UNKNOWN"), 0);
+assert.equal(samsungReuseCut([1, 2, DAY + 2], at => at === 1 ? "COMPLETED" : "UNKNOWN"), DAY + 2);
+assert.equal(samsungReuseCut([1, 2, DAY + 2], at => at === 1 ? "COMPLETED" : "TRANSIT"), 0);
+assert.equal(samsungReuseCut([1, DAY + 1, 2 * DAY + 1], () => "COMPLETED"), 2 * DAY + 1);
 const HOUR = 3600000;
 const SIGNED = NOW - 5 * DAY;
 const RECOGNITION_KEY = "pipi_deliveries_carrier_recognition_v1";

@@ -45,7 +45,7 @@ public final class ExpressStatusColors {
         if (ExpressStatusTones.text(label, false) == 0) {
             label = CarrierRegistry.statusLabels().label(item.semantic);
         }
-        return ExpressStatusTones.widgetBadge(label);
+        return ExpressWidgetBadges.background(label);
     }
 
     public static int widgetBadgeFill(Context context, ExpressItem item) {

@@ -85,6 +85,11 @@ assert.equal(responses.input[0].content[0].type, "input_image");
 const gemini = JSON.parse(recognitionRequest({ ...config, protocol: "gemini" }, "Synthetic prompt", "SYNTHETIC_DATA", false).body);
 assert.equal(gemini.contents[0].parts[0].inlineData.mimeType, "image/jpeg");
 assert.equal(gemini.generationConfig.thinkingConfig, undefined);
+for (const text of [chatBody.messages[0].content, responses.instructions, gemini.systemInstruction.parts[0].text]) {
+  assert.match(text, /if the brand cannot be identified independently, copy the complete visible store name/);
+  assert.match(text, /before a place name, separator or parenthesized branch/);
+  assert.match(text, /Exclude addresses, contact details, promotions and buttons/);
+}
 
 const reply = { status: "completed", output: [{ type: "message", role: "assistant",
   content: [{ type: "output_text", text: extraction }] }] };

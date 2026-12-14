@@ -580,10 +580,11 @@ const brandParityFixture = JSON.parse(
     expectedDrinkTemperature?: string;
     expectedProductName?: string;
     expectedMerchantName?: string;
+    checkMerchantRow?: boolean;
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 107);
+assert.equal(brandParityFixture.cases.length, 119);
 assert.equal(brandParityFixture.savedCardCases.length, 11);
 const savedArtworkCards = brandParityFixture.savedCardCases.map((entry, index) => ({
   recordId: id(100 + index), type: "meal_pickup" as const, revision: 1, changedAt: now,
@@ -687,8 +688,31 @@ for (const entry of brandParityFixture.cases) {
       candidates(rows),
     );
     assert.ok(meal, `parity case ${entry.id}: expected mealFromModel result`);
+    if (entry.checkMerchantRow) {
+      const page = candidates([
+        ["制作中", 80], [entry.code, 90, 900, 1030], ["取单号", 139, 900, 1030],
+        ["已下单", 250, 30, 180], ["制作中", 250, 490, 620], ["请取餐", 250, 930, 1100],
+        [entry.merchant!, 360, 48, 800], ["距您162m", 418],
+        [entry.product, 535, 260, 830], ["¥24", 535, 997, 1110],
+      ]);
+      const local = recognizeMealText(page, width, height, now, [], rules).meals;
+      assert.equal(local.length, 1, entry.id);
+      assert.equal(local[0].payload.code, entry.code, entry.id);
+      assert.equal(local[0].payload.brandId, entry.expectedBrandId, entry.id);
+      assert.equal(local[0].payload.brandName, entry.expectedBrandName, entry.id);
+      assert.equal(local[0].payload.merchantName, entry.merchant, entry.id);
+    }
     assert.equal(meal.payload.brandId, entry.expectedBrandId, `parity case ${entry.id}: brandId`);
     assert.equal(meal.payload.brandName, entry.expectedBrandName, `parity case ${entry.id}: brandName`);
+    if (entry.id.startsWith("merchant_prefix_")) {
+      const [id] = putMealObservations(localArtworkScope, [meal], false);
+      const state = readMeals(localArtworkScope);
+      assert.equal(currentMeal(state, id, now)?.brandName, entry.expectedBrandName, entry.id);
+      const card = cards.mealCard(localArtworkScope, id, state, now)!;
+      assert.equal(card.location, entry.expectedMerchantName, entry.id);
+      assert.equal(card.mealBrandId, entry.expectedBrandId, entry.id);
+      assert.equal(card.mealStyle?.category, entry.expectedCategory, entry.id);
+    }
     assert.equal(meal.artwork.category, entry.expectedCategory, `parity case ${entry.id}: category`);
     if (entry.expectedDrinkTemperature !== undefined) {
       assert.equal(meal.payload.drinkTemperature, entry.expectedDrinkTemperature, `parity case ${entry.id}: drinkTemperature`);

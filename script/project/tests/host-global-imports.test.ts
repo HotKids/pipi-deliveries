@@ -18,6 +18,8 @@ const entries = [...(packageFiles.match(/IOS_FILES = \{([^}]*)\}/)?.[1] ?? "").m
   .map(match => match[1]!);
 assert.ok(entries.includes("notification.tsx"));
 for (const entry of entries) assert.ok(required.includes(entry), `verify-package.sh requires ${entry}`);
+// The provider adapter and parser import this module even when a local rule pack is cached.
+assert.ok(required.includes("services/meal/merchant-brand.generated.ts"));
 
 const HOST_GLOBALS = ["Animation", "Clipboard", "Crypto", "Data", "Device", "Dialog", "FileManager", "ImageIO",
   "Keyboard", "Keychain", "Pasteboard", "QRCode", "Safari", "Storage", "Transition", "UIGlass", "UIImage", "UUID",
