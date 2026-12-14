@@ -516,6 +516,7 @@ if (SCRIPT_BUILD_TRACK === "formal" && SCRIPTING_GATEWAY_PROTOCOL_VERSION === "2
   const isDisabled = (error: unknown) => error instanceof GatewayError && error.gatewayCode === "cloud_sync_disabled";
   await assert.rejects(postGateway("/api/cloud-records/scripting-parcels/session", {}), isDisabled);
   await assert.rejects(postGateway("/api/takeout/capture", {}), isDisabled);
+  await assert.rejects(postGateway("/api/taxi/capture", {}), isDisabled);
   assert.equal(fetchCalls.length, 1);
   await postGateway("/api/express/classify", {});
   saveGatewayToken("SyntheticKey0001");

@@ -77,7 +77,7 @@
   {
     "name": "brand_app_only",
     "lines": ["美团", "骑手正在送货", "预计 12:05 送达"],
-    "expected": null
+    "expected": {"provider": "meituan", "arrival": "12:05"}
   },
   {
     "name": "conflicting_providers",
@@ -112,6 +112,228 @@
   {
     "name": "ordinary_parcel",
     "lines": ["快递", "淘宝闪购优惠券已到账", "配送中", "运单号 123456789001"],
+    "expected": null
+  },
+  {
+    "name": "meituan_platform_only",
+    "lines": ["美团外卖"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "meituan_dispatch_banner",
+    "lines": ["美团外卖", "正赶往商家，请您耐心等待。为保护您的权益，骑手送达时…", "12:55前未送达，将赔付您", "青禾小馆（东街…"],
+    "expected": {"provider": "meituan", "merchant": "青禾小馆（东街"}
+  },
+  {
+    "name": "meituan_covered_status",
+    "lines": ["美团外卖订单详情", "门店：示例茶铺…", "预计 9:20–9:35 送达，请耐心等待"],
+    "expected": {"provider": "meituan", "merchant": "示例茶铺", "arrival": "09:20–09:35"}
+  },
+  {
+    "name": "meituan_ocr_split_time",
+    "lines": ["美团外卖", "预计送达时间", "9：42 至 10：00", "超时赔付 10:15"],
+    "expected": {"provider": "meituan", "arrival": "09:42–10:00"}
+  },
+  {
+    "name": "taobao_dispatch_banner",
+    "lines": ["淘宝闪购", "商家已送出，请注意接听电话", "预计 10:11 送达，请留意"],
+    "expected": {"provider": "taobao", "arrival": "10:11"}
+  },
+  {
+    "name": "meituan_insurance_only",
+    "lines": ["美团外卖", "为什么预计送达时间是区间？", "10:15 前未送达，将赔付您"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "meituan_finished_banner",
+    "receiptOnly": "meituan",
+    "lines": ["美团外卖", "尊敬的会员，本单15分钟送达", "再来一单"],
+    "expected": null
+  },
+  {
+    "name": "meituan_offer",
+    "lines": ["美团外卖", "天天领红包"],
+    "expected": null
+  },
+  {
+    "name": "native_clock_first",
+    "lines": ["美团外卖","17:08-17:23 预计送达","骑手正在为您送货","门店：青禾小馆（东街…"],
+    "expected": {"provider": "meituan", "merchant": "青禾小馆（东街", "arrival": "17:08–17:23"}
+  },
+  {
+    "name": "native_clock_before_split_label",
+    "lines": ["美团外卖", "09:10–09:35", "预计送达", "预计送达时间是区间吗？"],
+    "expected": {"provider": "meituan", "arrival": "09:10–09:35"}
+  },
+  {
+    "name": "taobao_eta_only",
+    "lines": ["淘宝闪购", "12:02 预计送达"],
+    "expected": {"provider": "taobao", "arrival": "12:02"}
+  },
+  {
+    "name": "two_clocks_in_one_line",
+    "lines": ["美团外卖", "预计12:10送达，预计12:20送达"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "taobao_finished",
+    "lines": ["淘宝闪购", "已送达"],
+    "receiptOnly": "taobao",
+    "expected": null
+  },
+  {
+    "name": "meituan_unlabelled_interval",
+    "lines": ["美团外卖", "12:07-12:23", "超时赔付 12:34", "青禾小馆（东街…"],
+    "expected": {"provider": "meituan", "merchant": "青禾小馆（东街", "arrival": "12:07–12:23"}
+  },
+  {
+    "name": "taobao_unlabelled_midnight",
+    "lines": ["淘宝闪购", "23：55 ～ 0：05", "预计00:06送达"],
+    "expected": {"provider": "taobao", "arrival": "23:55–00:05"}
+  },
+  {
+    "name": "bare_clocks_and_business_hours",
+    "lines": ["美团外卖", "9:59", "营业时间 8:00-19:30", "赔付时段 11:20-11:40", "12:10-…"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "conflicting_intervals",
+    "lines": ["美团外卖", "09:10–09:35", "09:20-09:40", "预计09:30送达"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "disallowed_range_with_wrapped_label",
+    "lines": ["美团外卖", "营业时间", "8:00-16:30"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "missing_platform",
+    "lines": ["正赶往商家，请您耐心等待", "预计11:20送达"],
+    "expected": null
+  },
+  {
+    "name": "meituan_title_only",
+    "lines": ["美团"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "taobao_flash_only",
+    "lines": ["闪购"],
+    "expected": {"provider": "taobao"}
+  },
+  {
+    "name": "taobao_rider",
+    "lines": ["骑士已到店", "11:00–11:15"],
+    "expected": {"provider": "taobao", "arrival": "11:00–11:15"}
+  },
+  {
+    "name": "taobao_benefit",
+    "lines": ["悦享服务"],
+    "expected": {"provider": "taobao"}
+  },
+  {
+    "name": "taobao_beans",
+    "lines": ["本单可赚 8 吃货豆", "11:00-11:25", "联系骑手"],
+    "expected": {"provider": "taobao", "arrival": "11:00–11:25"}
+  },
+  {
+    "name": "taobao_protection",
+    "lines": ["食无忧保障中"],
+    "expected": {"provider": "taobao"}
+  },
+  {
+    "name": "meituan_rider",
+    "lines": ["骑手距离您 1.2 公里", "18:20～18:45"],
+    "expected": {"provider": "meituan", "arrival": "18:20–18:45"}
+  },
+  {
+    "name": "meituan_service",
+    "lines": ["放 心 吃"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "meituan_coverage",
+    "lines": ["准时宝", "12:30 前未送达将赔付", "11:58-12:13"],
+    "expected": {"provider": "meituan", "arrival": "11:58–12:13"}
+  },
+  {
+    "name": "two_service_markers",
+    "lines": ["食无忧", "准时宝", "18:30–18:45"],
+    "expected": null
+  },
+  {
+    "name": "ambiguous_riders",
+    "lines": ["联系骑士", "骑手已取货"],
+    "expected": null
+  },
+  {
+    "name": "taobao_app_only",
+    "lines": ["淘宝", "11:30-12:00"],
+    "expected": null
+  },
+  {
+    "name": "meituan_self_pickup",
+    "lines": ["美团", "订单详情", "取餐号", "0526", "制作中"],
+    "expected": null
+  },
+  {
+    "name": "meituan_movie",
+    "lines": ["美团", "取票码 123456", "电影票"],
+    "expected": null
+  },
+  {
+    "name": "meituan_coupon",
+    "lines": ["美团", "优惠券已到账"],
+    "expected": null
+  },
+  {
+    "name": "taobao_parcel_rider",
+    "lines": ["闪购", "骑士", "取件码 7-9-01"],
+    "expected": null
+  },
+  {
+    "name": "ride_word_in_merchant",
+    "lines": ["门店：骑士咖啡（东街店）", "12:20-12:40"],
+    "expected": null
+  },
+  {
+    "name": "merchant_with_brand_word",
+    "lines": ["闪购", "门店：悦享咖啡（北门店）"],
+    "expected": {"provider": "taobao", "merchant": "悦享咖啡（北门店）"}
+  },
+  {
+    "name": "range_alone",
+    "lines": ["11:50-12:15"],
+    "expected": null
+  },
+  {
+    "name": "taobao_tea_pickup",
+    "lines": ["骑士", "取茶码", "6521"],
+    "expected": null
+  },
+  {
+    "name": "meituan_short_order_number",
+    "lines": ["美团", "订单号：A213", "制作中"],
+    "expected": null
+  },
+  {
+    "name": "pickup_english",
+    "lines": ["美团", "Pickup Code K42"],
+    "expected": null
+  },
+  {
+    "name": "taobao_code_first",
+    "lines": ["食无忧", "取单号", "A169", "预计 12:35 送达"],
+    "expected": null
+  },
+  {
+    "name": "meituan_ordinary_order_number",
+    "lines": ["美团", "订单号 123456780000000000", "11:30-11:50"],
+    "expected": {"provider": "meituan", "arrival": "11:30–11:50"}
+  },
+  {
+    "name": "meituan_merchant_only",
+    "lines": ["门店：悦享咖啡（东街店）", "17:30–17:40"],
     "expected": null
   }
 ]

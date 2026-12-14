@@ -268,7 +268,7 @@ export async function postGateway<T extends Record<string, unknown>>(
   }
   const credentialObservation = beginGatewayCredentialObservation();
   const route = validateRoute(routeInput);
-  const cloudRoute = route.startsWith("/api/cloud-records/") || route === "/api/takeout/capture";
+  const cloudRoute = route.startsWith("/api/cloud-records/") || route === "/api/takeout/capture" || route === "/api/taxi/capture";
   if (cloudRoute && credentialObservation.generation === guestGeneration) {
     throw new GatewayError(failureMessage(403), 403, "cloud_sync_disabled");
   }

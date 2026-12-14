@@ -6,7 +6,11 @@ import { backgroundHostBootstrap, backgroundRefreshOptions } from "./services/ba
 import {
   beginDiagnosticOperation, diagnosticErrorDetails, flushDiagnostics, writeDiagnostic, writeRuntimeCapabilities,
 } from "./services/logger";
-import { MEAL_SHORTCUT_RECORD_PARAMETER, notifyScreenPickupSaved, notifyScreenShortcutStatus, PARCEL_SHORTCUT_RECORD_PARAMETER, saveSmsPickupFromIntent, scheduleScreenShortcutStatus, stageShortcutLookup, submitScreenShortcut } from "./services/parcel-shortcut";
+import {
+  MEAL_SHORTCUT_RECORD_PARAMETER, notifyScreenPickupSaved, notifyScreenRecognition, notifyScreenShortcutStatus,
+  PARCEL_SHORTCUT_RECORD_PARAMETER, saveSmsPickupFromIntent, scheduleScreenShortcutStatus, stageShortcutLookup,
+  submitScreenShortcut,
+} from "./services/parcel-shortcut";
 import { normalizeRecognizedPickupCode, recognizeParcelCodes, type ParcelLookup } from "./services/parcel-code-ocr";
 import { retireCompletedParcelActivities, showShortcutPickupActivities } from "./services/parcel-live-activity";
 import { parcelCardArtwork } from "./services/parcel-card-appearance";
@@ -14,14 +18,16 @@ import { independentPickupContent, PLATFORM_ACCOUNT_NAMES } from "./services/par
 import { isParcelWaybill, parcelImageRows, parcelTextRows, type ParcelRow } from "./services/parcel-waybill-ocr";
 import { refreshDueWatchShipments, insertRecognizedParcelCode } from "./services/storage";
 import { ensureMealRules, loadCachedMealRules } from "./services/carrier-authority";
-import { mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage } from "./services/meal/recognize";
+import { mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText } from "./services/meal/recognize";
 import { currentMeal, currentLuckinDraft, putMealObservations, readMeals, stageLuckinDraft } from "./services/meal/records";
 import { mealCredentialScope } from "./services/meal/rules";
 import { synchronizeMeals } from "./services/meal/cloud";
 import { synchronizeParcelCloudRecords } from "./services/parcel-cloud-sync";
 import { normalizeWaybill } from "./services/status";
 import { ONLINE_BUDGET_MS, onlineRecognitionIdentity, requestOnlineRecognition } from "./services/recognition/client";
-import { submitTakeoutCapture, takeoutCaptureGeneration, takeoutHint, type TakeoutResult } from "./services/takeout-capture";
+import { captureGeneration, submitCapture } from "./services/capture-relay";
+import { takeoutHint, type TakeoutHint } from "./services/takeout-capture";
+import { taxiCapture, type TaxiCapture } from "./services/taxi-capture";
 import { recognitionOperation } from "./services/recognition/settings";
 import {
   LUCKIN_RESCAN, SCREEN_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_VERSION,
@@ -49,7 +55,9 @@ type ScreenResult = {
   meals?: { ids: string[]; scope: string };
   draft?: true;
   retryLuckinCode?: true;
-  takeout?: TakeoutResult;
+  recognized?: TakeoutHint | Extract<TaxiCapture, { action: "publish" }>;
+  takeout?: "no_subscriber" | "failed";
+  taxi?: "ended" | "no_match" | "missing_eta" | "failed";
   cancelled?: true;
 };
 
@@ -107,7 +115,7 @@ function cropStatusBarStrip(image: UIImage): UIImage {
 async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, automaticRescan: boolean, note: ScreenNote): Promise<ScreenResult> {
   const image = cropStatusBarStrip(rawImage);
   const operation = recognitionOperation();
-  const generation = takeoutCaptureGeneration();
+  const generation = captureGeneration();
   const deadline = capturedAtMs + 45_000;
   const none = { parcel: {} };
   const isCurrent = () => {
@@ -150,7 +158,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
       })) : recognized.candidates;
     return { candidates, rows: parcelImageRows(candidates, width, height) };
   }
-  // Identify delivery orders locally before a configured image provider can receive the screenshot.
+  // Match orders and rides locally before a configured image provider can receive the screenshot.
   let preflight: ReturnType<typeof readVision> | undefined;
   if (generation !== null && !localFollowUp && !draftQR) {
     note.stage = "vision_ocr";
@@ -158,10 +166,23 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     // An unavailable Vision engine must still allow online parcel and pickup recognition.
     const local = await preflight.catch(() => undefined);
     if (!isCurrent()) return { ...none, cancelled: true };
-    const hint = local && takeoutHint(local.rows);
-    if (hint) {
-      const takeout = await submitTakeoutCapture(hint, capturedAtMs, generation, isCurrent, deadline);
-      return takeout === "cancelled" ? { ...none, cancelled: true } : { ...none, takeout };
+    const delivery = local && takeoutHint(local.rows);
+    // A valid pickup without a visible code label still belongs to the configured meal flow.
+    const cached = delivery && scope ? loadCachedMealRules() : null;
+    const pickup = cached && local && recognizeMealText(local.candidates, image.width * image.scale,
+      image.height * image.scale, capturedAtMs, [], cached);
+    const capture = local && !pickup?.meals.length && !pickup?.draft
+      ? delivery ?? taxiCapture(local.rows, capturedAtMs) : undefined;
+    if (capture === "missing_eta") return { ...none, taxi: "missing_eta" };
+    if (capture) {
+      const result = await submitCapture(capture, capturedAtMs, generation, isCurrent, deadline);
+      if (result === "cancelled") return { ...none, cancelled: true };
+      if (result === "accepted") {
+        if ("action" in capture && capture.action === "cancel") return { ...none, taxi: "ended" };
+        return { ...none, recognized: capture };
+      }
+      if ("action" in capture) return { ...none, taxi: result === "no_match" ? "no_match" : "failed" };
+      return { ...none, takeout: result === "no_subscriber" ? "no_subscriber" : "failed" };
     }
   }
   if (operation.mode === "online" && !draftQR) {
@@ -321,15 +342,40 @@ async function recognizeShortcutParcel(parameter: NonNullable<typeof Intent.shor
       report("input_unavailable");
       return notifyScreenShortcutStatus("无法读取当前屏幕的截屏，请重新运行指令。");
     }
-    const { parcel, meals, draft, retryLuckinCode, cancelled, takeout } = await recognizeShortcutImage(image, capturedAtMs, automaticRescan, note);
+    const { parcel, meals, draft, retryLuckinCode, cancelled, recognized, takeout, taxi } =
+      await recognizeShortcutImage(image, capturedAtMs, automaticRescan, note);
     if (cancelled) {
       report("cancelled");
       return "识别已取消，请重新运行。";
     }
+    if (recognized) {
+      if ("action" in recognized) {
+        report("taxi_published");
+        const { title, vehicle } = recognized.payload;
+        return notifyScreenRecognition({
+          title: "滴滴 · 已识别", iconPath: "capture/didi.png", details: [title, vehicle && "🚖 " + vehicle],
+        });
+      }
+      report("takeout_accepted");
+      const { provider, merchant, arrival } = recognized;
+      return notifyScreenRecognition({
+        title: provider === "meituan" ? "美团外卖 · 已识别" : "淘宝闪购 · 已识别",
+        iconPath: provider === "meituan" ? "capture/meituan.png" : "capture/taobao_flash.png",
+        details: [merchant && "🏪 " + merchant, arrival && "🛵 预计 " + arrival + " 送达"],
+      });
+    }
     if (takeout) {
       report(takeout === "failed" ? "failed" : "takeout_" + takeout);
-      return notifyScreenShortcutStatus(takeout === "accepted" ? "已提交外卖提醒请求。"
-        : takeout === "no_subscriber" ? "没有开启外卖提醒的设备。" : "外卖提醒发送失败，请稍后重试。");
+      return notifyScreenShortcutStatus(takeout === "no_subscriber" ? "没有开启外卖提醒的设备。" : "外卖提醒发送失败，请稍后重试。");
+    }
+    if (taxi) {
+      report(taxi === "failed" ? "failed" : "taxi_" + taxi);
+      return notifyScreenShortcutStatus({
+        ended: "已提交结束行程请求。",
+        no_match: "未找到匹配的打车行程。",
+        missing_eta: "未识别到接驾或到达时间，请截取完整行程信息。",
+        failed: "打车行程提交失败，请稍后重试。",
+      }[taxi]);
     }
     if (retryLuckinCode) {
       report("no_result");

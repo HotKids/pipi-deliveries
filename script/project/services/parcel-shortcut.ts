@@ -258,12 +258,19 @@ export async function notifyScreenPickupSaved({ name, code, details, iconPath, p
 }): Promise<string> {
   const formattedName = name?.trim() ? formatCjkSpacing(name.trim()) : "";
   const title = [["已添加", formattedName].filter(Boolean).join(" "), code?.trim()].filter(Boolean).join(" · ");
+  return notifyScreenRecognition({ title, details, iconPath, parameters });
+}
+
+export async function notifyScreenRecognition({ title, details, iconPath, parameters }: {
+  title: string; details: readonly (string | undefined)[]; iconPath?: string;
+  parameters?: Record<string, string>;
+}): Promise<string> {
   const body = details.map(value => value?.trim() ? formatCjkSpacing(value.trim()) : "").filter(Boolean).join("\n");
   await sendScreenNotification(() => Notification.schedule({
     title,
     body,
     iconImageData: iconPath ? Data.fromFile(Path.join(Script.directory, "assets", iconPath)) : null,
-    tapAction: { type: "openURL", url: Script.createRunSingleURLScheme(Script.name, parameters) },
+    tapAction: parameters ? { type: "openURL", url: Script.createRunSingleURLScheme(Script.name, parameters) } : "none",
   }));
   return [title, body].filter(Boolean).join("\n");
 }
