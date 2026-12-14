@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mock } from "node:test";
 import {
   projectAccountOrder,
   projectionFromUnionPayload,
@@ -408,6 +409,14 @@ function parcel(routeUrl: string): AccountParcelDto {
     projectionUrl: routeUrl,
   };
 }
+
+// Let WebView promise callbacks drain between ticks, even if the host suspends this process.
+mock.timers.enable({ apis: ["setTimeout", "Date"], now: NOW });
+let nextTick = setImmediate(function advanceClock() {
+  if (Date.now() - NOW >= 60_000) throw new Error("Projection fixtures stalled");
+  mock.timers.tick(1);
+  nextTick = setImmediate(advanceClock);
+});
 
 let webViewCreations = 0;
 let disposed = false;
@@ -1339,10 +1348,8 @@ class BlockingProjectionWebView {
   }
 
   evaluateJavaScript(): Promise<unknown> {
-    const startedAt = Date.now();
-    while (Date.now() - startedAt < 40) {
-      // Simulate a native bridge that blocks JS timers past the parent deadline.
-    }
+    // A blocking native call advances the deadline without dispatching the abort timer.
+    mock.timers.setTime(Date.now() + 40);
     return Promise.resolve({
       waybillCode: "SF1122334455",
       companyName: "顺丰速运",
@@ -1373,6 +1380,7 @@ await assert.rejects(blockedProjection, {
   name: "OperationTimeoutError",
   message: "提取运单号超时，请稍后重试",
 });
+assert.equal(blockedProjectionController.signal.aborted, false);
 await new Promise<void>((resolve) => setTimeout(resolve, 0));
 clearTimeout(blockedProjectionAbort);
 assert.equal(blockedProjectionController.signal.aborted, true);
@@ -1430,4 +1438,6 @@ assert.equal(modalGated.projectionTimeline?.tracks.length, 2);
 assert.equal(modalGated.projectionTimeline?.latestDetail, "快件已到达派送站");
 
 registerProjectionViewportHost(null);
+clearImmediate(nextTick);
+mock.timers.reset();
 console.log("account order projection tests passed");

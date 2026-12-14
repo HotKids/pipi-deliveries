@@ -15,7 +15,7 @@ import android.view.View;
 import android.widget.RemoteViews;
 import android.widget.TextView;
 
-/** The reference is the whole carrier and suffix, or the plain status on a compact row. */
+/** Size each capsule to the visible ink of the adjacent reference text. */
 public final class ExpressCapsule {
     public static final int RADIUS_DP = 6;
 
@@ -30,18 +30,29 @@ public final class ExpressCapsule {
         Key key = new Key(text, sizePx, face, padded, context.getResources().getConfiguration().hashCode());
         Line cached = LINES.get(key);
         if (cached != null) return cached;
+        Line line = firstLine(context, text, sizePx, face, padded,
+                context.getResources().getDisplayMetrics().widthPixels);
+        LINES.put(key, line);
+        return line;
+    }
+
+    private static Line firstLine(Context context, String text, float sizePx, Typeface face,
+            boolean padded, int maxWidth) {
         TextView probe = new TextView(context);
         probe.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx);
         probe.setTypeface(face);
         probe.setIncludeFontPadding(padded);
         probe.setMaxLines(1);
         probe.setText(text);
-        probe.measure(View.MeasureSpec.makeMeasureSpec(context.getResources().getDisplayMetrics().widthPixels,
-                View.MeasureSpec.AT_MOST), View.MeasureSpec.UNSPECIFIED);
+        probe.measure(View.MeasureSpec.makeMeasureSpec(maxWidth, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.UNSPECIFIED);
         probe.layout(0, 0, probe.getMeasuredWidth(), probe.getMeasuredHeight());
-        Line line = new Line(inkBounds(probe), probe.getWidth(), probe.getHeight());
-        LINES.put(key, line);
-        return line;
+        return new Line(inkBounds(probe), probe.getWidth(), probe.getHeight());
+    }
+
+    // The detail uses regular text with font padding. Its width and contents change per shipment.
+    public static Rect detailInk(Context context, String text, float sizePx, int availablePx) {
+        return firstLine(context, text, sizePx, Typeface.DEFAULT, true, Math.max(1, availablePx)).ink;
     }
 
     /** Measure a laid-out probe without counting a tinted background as ink. */
