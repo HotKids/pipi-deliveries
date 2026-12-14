@@ -30,6 +30,7 @@ function runShortcut(bindings: Record<string, unknown>) {
     writeRuntimeCapabilities: () => {}, diagnosticErrorDetails: () => ({}), writeDiagnostic: () => {},
     flushDiagnostics: () => {},
     currentLuckinDraft: () => undefined,
+    takeoutCaptureGeneration: () => null,
     ...bindings,
   });
 }
@@ -830,6 +831,7 @@ for (const reason of ["current", "deadline", "settings_saved"]) {
   const note: { cancelReason?: string } = {};
   let now = 1, current = true;
   const recognize = runInNewContext(source.replace(/void run\(\);\s*$/, "recognizeShortcutImage;"), {
+    takeoutCaptureGeneration: () => null,
     Date: { now: () => now }, recognitionOperation: () => ({ mode: "online", config: {}, isCurrent: () => current }),
     mealCredentialScope: () => "", normalizeWaybill, isParcelWaybill, ONLINE_BUDGET_MS: 15000,
     requestOnlineRecognition: async () => ({ family: "express", fields: { waybill: "YT000000008125" } }),

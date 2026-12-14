@@ -21,6 +21,7 @@ import { synchronizeMeals } from "./services/meal/cloud";
 import { synchronizeParcelCloudRecords } from "./services/parcel-cloud-sync";
 import { normalizeWaybill } from "./services/status";
 import { ONLINE_BUDGET_MS, onlineRecognitionIdentity, requestOnlineRecognition } from "./services/recognition/client";
+import { submitTakeoutCapture, takeoutCaptureGeneration, takeoutHint, type TakeoutResult } from "./services/takeout-capture";
 import { recognitionOperation } from "./services/recognition/settings";
 import {
   LUCKIN_RESCAN, SCREEN_SHORTCUT_INSTALL_URL, SCREEN_SHORTCUT_VERSION,
@@ -48,6 +49,7 @@ type ScreenResult = {
   meals?: { ids: string[]; scope: string };
   draft?: true;
   retryLuckinCode?: true;
+  takeout?: TakeoutResult;
   cancelled?: true;
 };
 
@@ -105,6 +107,7 @@ function cropStatusBarStrip(image: UIImage): UIImage {
 async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, automaticRescan: boolean, note: ScreenNote): Promise<ScreenResult> {
   const image = cropStatusBarStrip(rawImage);
   const operation = recognitionOperation();
+  const generation = takeoutCaptureGeneration();
   const deadline = capturedAtMs + 45_000;
   const none = { parcel: {} };
   const isCurrent = () => {
@@ -129,6 +132,37 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
   if (localFollowUp && !draftQR) {
     if (!draftRules) note.skipReason = "no_meal_rules";
     return { ...none, retryLuckinCode: true };
+  }
+  async function readVision() {
+    // A background Run Script can resume native QR and Vision work while refusing new JavaScript timers.
+    const recognized = await Vision.recognizeText(rawImage, {
+      recognitionLanguages: ["zh-Hans", "en"],
+      recognitionLevel: "accurate",
+      usesLanguageCorrection: false,
+    });
+    const width = image.width * image.scale, height = image.height * image.scale;
+    // Vision can miss order-page buttons after a crop. Filter its original-image text in the cropped QR image's coordinates.
+    const contentFraction = image.height / rawImage.height;
+    const candidates = contentFraction > 0 && contentFraction < 1 ? recognized.candidates
+      .filter(({ boundingBox: box }) => box.y + box.height <= contentFraction)
+      .map(({ content, boundingBox: box }) => ({
+        content, boundingBox: { x: box.x, y: box.y / contentFraction, width: box.width, height: box.height / contentFraction },
+      })) : recognized.candidates;
+    return { candidates, rows: parcelImageRows(candidates, width, height) };
+  }
+  // Identify delivery orders locally before a configured image provider can receive the screenshot.
+  let preflight: ReturnType<typeof readVision> | undefined;
+  if (generation !== null && !localFollowUp && !draftQR) {
+    note.stage = "vision_ocr";
+    preflight = readVision();
+    // An unavailable Vision engine must still allow online parcel and pickup recognition.
+    const local = await preflight.catch(() => undefined);
+    if (!isCurrent()) return { ...none, cancelled: true };
+    const hint = local && takeoutHint(local.rows);
+    if (hint) {
+      const takeout = await submitTakeoutCapture(hint, capturedAtMs, generation, isCurrent, deadline);
+      return takeout === "cancelled" ? { ...none, cancelled: true } : { ...none, takeout };
+    }
   }
   if (operation.mode === "online" && !draftQR) {
     note.stage = "online_recognition";
@@ -210,30 +244,17 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     try { await scheduleScreenShortcutStatus(onlineFallbackNotice); } catch { /* Best-effort fallback toast */ }
   }
   note.stage = "vision_ocr";
-  let recognized: Awaited<ReturnType<typeof Vision.recognizeText>>;
+  let vision: Awaited<ReturnType<typeof readVision>>;
   try {
-    // A background Run Script can resume native QR and Vision work while refusing new JavaScript timers.
-    recognized = await Vision.recognizeText(rawImage, {
-      recognitionLanguages: ["zh-Hans", "en"],
-      recognitionLevel: "accurate",
-      usesLanguageCorrection: false,
-    });
+    vision = await (preflight ?? readVision());
   } catch (error) {
     if (!isCurrent()) return { ...none, cancelled: true };
     if (onlineParcel) return { parcel: { lookup: onlineParcel } };
     if (onlineRequiresLocalOcr || !onlineQR) throw error;
-    recognized = { candidates: [] } as unknown as Awaited<ReturnType<typeof Vision.recognizeText>>;
+    vision = { candidates: [], rows: [] };
   }
   if (!isCurrent()) return { ...none, cancelled: true };
-  const width = image.width * image.scale, height = image.height * image.scale;
-  // Vision can miss order-page buttons after a crop. Filter its original-image text in the cropped QR image's coordinates.
-  const contentFraction = image.height / rawImage.height;
-  const candidates = contentFraction > 0 && contentFraction < 1 ? recognized.candidates
-    .filter(({ boundingBox: box }) => box.y + box.height <= contentFraction)
-    .map(({ content, boundingBox: box }) => ({
-      content, boundingBox: { x: box.x, y: box.y / contentFraction, width: box.width, height: box.height / contentFraction },
-    })) : recognized.candidates;
-  const rows = parcelImageRows(candidates, width, height);
+  const { candidates, rows } = vision;
   // The online express family has no sender role. The visible template decides which card owns its code.
   const parcel = recognizeParcelCodes(rows, capturedAtMs, onlineParcel);
   if (onlineParcel) return { parcel };
@@ -300,10 +321,15 @@ async function recognizeShortcutParcel(parameter: NonNullable<typeof Intent.shor
       report("input_unavailable");
       return notifyScreenShortcutStatus("无法读取当前屏幕的截屏，请重新运行指令。");
     }
-    const { parcel, meals, draft, retryLuckinCode, cancelled } = await recognizeShortcutImage(image, capturedAtMs, automaticRescan, note);
+    const { parcel, meals, draft, retryLuckinCode, cancelled, takeout } = await recognizeShortcutImage(image, capturedAtMs, automaticRescan, note);
     if (cancelled) {
       report("cancelled");
       return "识别已取消，请重新运行。";
+    }
+    if (takeout) {
+      report(takeout === "failed" ? "failed" : "takeout_" + takeout);
+      return notifyScreenShortcutStatus(takeout === "accepted" ? "已提交外卖提醒请求。"
+        : takeout === "no_subscriber" ? "没有开启外卖提醒的设备。" : "外卖提醒发送失败，请稍后重试。");
     }
     if (retryLuckinCode) {
       report("no_result");

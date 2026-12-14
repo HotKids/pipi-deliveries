@@ -1,0 +1,117 @@
+[
+  {
+    "name": "meituan_active_latin_branch",
+    "lines": ["美团外卖", "骑手正在送货", "预计 12:30-12:45 送达", "MNO coffee（东街店） >"],
+    "expected": {"provider": "meituan", "merchant": "MNO coffee（东街店）", "arrival": "12:30–12:45"}
+  },
+  {
+    "name": "taobao_merchant_prefix",
+    "lines": ["淘宝闪购", "商家已接单", "门店：云朵茶铺…", "预计送达 12:25"],
+    "expected": {"provider": "taobao", "merchant": "云朵茶铺", "arrival": "12:25"}
+  },
+  {
+    "name": "meituan_branch_prefix_midnight",
+    "lines": ["美团外卖订单详情", "骑手正赶往商家", "青禾咖啡（西街…", "预计23：55至00：15送达"],
+    "expected": {"provider": "meituan", "merchant": "青禾咖啡（西街", "arrival": "23:55–00:15"}
+  },
+  {
+    "name": "taobao_hidden_merchant",
+    "lines": ["淘宝闪购", "已送出", "预计送达时间：9:02 ~ 9:20"],
+    "expected": {"provider": "taobao", "arrival": "09:02–09:20"}
+  },
+  {
+    "name": "meituan_arrived",
+    "lines": ["美团外卖", "骑手已到店", "商家：青禾小馆（北门店）", "超时赔付 12:55", "预计还需 4 分钟"],
+    "expected": {"provider": "meituan", "merchant": "青禾小馆（北门店）"}
+  },
+  {
+    "name": "meituan_list_status_no_time",
+    "lines": ["美团外卖", "骑手到店取货中", "付款 12:05", "免费取消截止 12:06"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "meituan_picked_up",
+    "lines": ["美团外卖", "骑手已取货", "预计12:30送达", "12:55 后享超时赔付"],
+    "expected": {"provider": "meituan", "arrival": "12:30"}
+  },
+  {
+    "name": "taobao_conflicting_windows",
+    "lines": ["淘宝闪购", "配送中", "预计12:00送达", "预计12:30送达"],
+    "expected": {"provider": "taobao"}
+  },
+  {
+    "name": "meituan_incomplete_time",
+    "lines": ["美团外卖", "商家已接单", "预计送达 12:00–…"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "meituan_no_private_fields",
+    "lines": ["美团外卖", "商家已接单", "收货地址：示例路 1 号", "联系骑手 >","门店：40000000000", "订单号：123456789012"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "invalid_intervals",
+    "lines": ["美团外卖", "骑手已到店", "预计送达 08:00-08:00", "预计09:00-08:55送达", "预计送达 24:33"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "hidden_address_and_merchant",
+    "lines": ["淘宝闪购", "已送出", "示例路123号…", "联系骑手…", "收货地址：树街…", "张先生…", "商品详情 >"],
+    "expected": {"provider": "taobao"}
+  },
+  {
+    "name": "multiple_merchants",
+    "lines": ["淘宝闪购", "已送出", "青禾小馆（东街店）", "青禾小馆（西街店）", "预计送达 12:25"],
+    "expected": {"provider": "taobao"}
+  },
+  {
+    "name": "unlabelled_brand_prefix",
+    "lines": ["美团外卖", "骑手正在送货", "青禾小馆…", "满减活动…", "预计 12:15~12:35 送达（已超时）"],
+    "expected": {"provider": "meituan", "merchant": "青禾小馆", "arrival": "12:15–12:35"}
+  },
+  {
+    "name": "unlabelled_product_and_address",
+    "lines": ["淘宝闪购", "已送出", "家庭套餐…", "绿树花园…", "去评价 >", "www.example.invalid >", "预计12:30送达"],
+    "expected": {"provider": "taobao", "arrival": "12:30"}
+  },
+  {
+    "name": "brand_app_only",
+    "lines": ["美团", "骑手正在送货", "预计 12:05 送达"],
+    "expected": null
+  },
+  {
+    "name": "conflicting_providers",
+    "lines": ["淘宝闪购", "美团外卖", "骑手已到店"],
+    "expected": null
+  },
+  {
+    "name": "advert",
+    "lines": ["美团外卖", "天天领外卖红包", "预计12:30送达", "茶饮（第二杯半价）"],
+    "expected": null
+  },
+  {
+    "name": "payment_receipt",
+    "lines": ["淘宝闪购", "支付成功", "预计送达时间：12:30"],
+    "expected": null
+  },
+  {
+    "name": "pickup",
+    "lines": ["美团外卖", "商家已接单", "到店自取", "取餐码 A012"],
+    "expected": null
+  },
+  {
+    "name": "cancelled",
+    "lines": ["淘宝闪购", "订单已取消", "商家已接单"],
+    "expected": null
+  },
+  {
+    "name": "delivered",
+    "lines": ["美团外卖", "订单已完成", "骑手正在送货", "已送达"],
+    "expected": null
+  },
+  {
+    "name": "ordinary_parcel",
+    "lines": ["快递", "淘宝闪购优惠券已到账", "配送中", "运单号 123456789001"],
+    "expected": null
+  }
+]

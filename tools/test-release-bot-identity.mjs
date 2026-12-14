@@ -86,13 +86,14 @@ process.stdout.write(JSON.stringify(response));
   assert.equal(directory.requests.length, 0, 'Directories must fail before any Bot API call');
 
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/android.yml'), 'utf8');
-  assert.ok(/notify-release:\n    if: startsWith\(github.ref, 'refs\/tags\/v'\)\n    needs: release-apk/.test(workflow), 'Telegram delivery must be a separate tag-only job after release');
-  assert.ok(/TELEGRAM_BOT_TOKEN: \$\{\{ secrets.TELEGRAM_BOT_TOKEN \}\}/.test(workflow));
-  assert.ok(/TELEGRAM_CHAT_ID: \$\{\{ secrets.TELEGRAM_CHAT_ID \}\}/.test(workflow));
-  const notification = workflow.split('  notify-release:')[1];
-  assert.ok(/bash tools\/publish-telegram.sh[\s\S]*Pipi-Deliveries-\$\{GITHUB_REF_NAME\}.apk/.test(notification), 'Deliver the standard APK');
-  assert.ok(!notification.includes('-Android10.apk'), 'The Android 10 APK must not be sent to Telegram');
-  console.log('Lite release bot preflight and delivery tests passed');
+  assert.doesNotMatch(workflow, /notify-release:|publish-telegram\.sh|TELEGRAM_(?:BOT_TOKEN|CHAT_ID)|api\.telegram\.org/i,
+    'Lite releases must remain on GitHub');
+  assert.match(workflow, /gh release create[\s\S]+?\$RELEASE_APK_STANDARD[\s\S]+?\$RELEASE_APK_COMPAT/);
+  assert.ok(workflow.indexOf('Remove previous GitHub Releases and tags') > workflow.indexOf('gh release create'));
+  assert.match(workflow, /current_release_id.*!=.*latest_release_id/);
+  assert.match(workflow, /gh api --method DELETE "repos\/\$GITHUB_REPOSITORY\/releases\/\$release_id"/);
+  assert.match(workflow, /gh api --method DELETE "repos\/\$GITHUB_REPOSITORY\/git\/refs\/tags\/\$tag_name"/);
+  console.log('Lite GitHub-only release and offline publisher checks passed');
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
 }

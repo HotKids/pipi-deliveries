@@ -1179,6 +1179,7 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
         },
         UUID: { string: () => randomUUID() },
         ONLINE_BUDGET_MS: 25_000,
+        takeoutCaptureGeneration: () => null,
         recognitionOperation: () => ({ mode: "online", config: {}, isCurrent: () => true }),
         onlineRecognitionIdentity: () => ({ onlineProvider: "gemini" }),
         requestOnlineRecognition: async () => ({ family: "pickup", fields: opts.onlineFields }),

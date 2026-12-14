@@ -515,6 +515,7 @@ if (SCRIPT_BUILD_TRACK === "formal" && SCRIPTING_GATEWAY_PROTOCOL_VERSION === "2
   await postGateway("/api/express/carriers", {});
   const isDisabled = (error: unknown) => error instanceof GatewayError && error.gatewayCode === "cloud_sync_disabled";
   await assert.rejects(postGateway("/api/cloud-records/scripting-parcels/session", {}), isDisabled);
+  await assert.rejects(postGateway("/api/takeout/capture", {}), isDisabled);
   assert.equal(fetchCalls.length, 1);
   await postGateway("/api/express/classify", {});
   saveGatewayToken("SyntheticKey0001");
@@ -533,6 +534,27 @@ if (SCRIPT_BUILD_TRACK === "formal" && SCRIPTING_GATEWAY_PROTOCOL_VERSION === "2
   fetchHandler = async () => ok({ ok: true });
   await postGateway("/api/cloud-records/pdd-shipments", {});
   assert.equal(fetchCalls.length, 6);
+}
+
+// A first guest refusal closes both relay and cloud paths only for the current key.
+{
+  device({ synced: "a".repeat(64) });
+  saveGatewayToken("SyntheticGuest03");
+  fetchHandler = async () => ({ ...refused(403, "cloud_metadata_not_granted"),
+    text: async () => JSON.stringify({ error: "cloud_metadata_not_granted", guest: true }) });
+  const capture = { provider: "taobao", sentAt: Date.now(), eventId: "aaaaaaaa-1111-4000-9000-000000000001" };
+  await assert.rejects(postGateway("/api/takeout/capture", capture), GatewayError);
+  await assert.rejects(postGateway("/api/takeout/capture", capture), GatewayError);
+  await assert.rejects(postGateway("/api/cloud-records/parcel-metadata", {}), GatewayError);
+  assert.equal(fetchCalls.length, 1);
+  saveGatewayToken("SyntheticKey0003");
+  fetchHandler = async () => ({ ...ok({ ok: true, result: "accepted" }), status: 202 });
+  const response = await postGateway("/api/takeout/capture", capture);
+  assert.equal(response.result, "accepted");
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[1].init.headers?.["X-Scripting-Version"], "2");
+  assert.ok(fetchCalls[1].url.endsWith("/api/takeout/capture"));
+  assert.deepEqual(JSON.parse(fetchCalls[1].init.body!), capture);
 }
 
 assert.equal(secretReads, 0, "legacy secrets are removed without reading them");
