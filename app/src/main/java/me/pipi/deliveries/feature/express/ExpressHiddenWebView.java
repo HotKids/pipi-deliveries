@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -77,6 +78,22 @@ public final class ExpressHiddenWebView {
         ViewParent parent = webView.getParent();
         if (parent instanceof ViewGroup) {
             ((ViewGroup) parent).removeView(webView);
+        }
+    }
+
+    /** A failed stop must not strand a page or block release of the account session. */
+    public static void close(WebView webView, boolean rendererGone) {
+        if (webView == null) return;
+        try {
+            detach(webView);
+            if (!rendererGone) webView.stopLoading();
+        } catch (RuntimeException | LinkageError unavailable) {
+            Log.w("ExpressHiddenWebView", "Could not stop page");
+        }
+        try {
+            webView.destroy();
+        } catch (RuntimeException | LinkageError unavailable) {
+            Log.w("ExpressHiddenWebView", "Could not destroy page");
         }
     }
 
