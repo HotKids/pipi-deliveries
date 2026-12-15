@@ -1,6 +1,6 @@
 import { asPlainObject, isPlainObject } from "../value-guards";
 import {
-  IMAGE_INSTRUCTION, MERCHANT_NAME_INSTRUCTION, MERCHANT_RULE,
+  IMAGE_INSTRUCTION, MERCHANT_NAME_INSTRUCTION,
   PICKUP_BRAND_CONTEXT_INSTRUCTION, SCHEMA_EXAMPLES, SCHEMA_HINT,
 } from "../meal/merchant-brand.generated";
 import type { RecognitionConfig, Protocol } from "./settings";
@@ -37,8 +37,7 @@ export const recognitionSchema = schemaObject(Object.fromEntries(Object.entries(
 export function recognitionRequest(config: RecognitionConfig, prompt: string, image: string, lowThinking = true) {
   const structured = config.outputFormat === "json_schema";
   const rules = structured ? prompt.replace(SCHEMA_EXAMPLES, SCHEMA_HINT) : prompt;
-  const suffix = PICKUP_BRAND_CONTEXT_INSTRUCTION +
-    (prompt.includes(MERCHANT_RULE) ? "" : " " + MERCHANT_NAME_INSTRUCTION);
+  const suffix = PICKUP_BRAND_CONTEXT_INSTRUCTION + " " + MERCHANT_NAME_INSTRUCTION;
   const instructions = IMAGE_INSTRUCTION + "\n\n" + rules + "\n\n" + suffix;
   const dataURL = "data:image/jpeg;base64," + image;
   const headers: Record<string, string> = { "Content-Type": "application/json", "Accept": "application/json" };

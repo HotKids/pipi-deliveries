@@ -88,7 +88,9 @@ for (const protocol of ["responses", "chat_completions", "gemini"] as const) {
     const rules = ["synthetic policy", MERCHANT_RULE, SCHEMA_EXAMPLES, "keep validation"].join("\n");
     const body = recognitionRequest({ ...config, protocol, outputFormat }, rules, "synthetic").body;
     assert.ok(body.includes("synthetic policy") && body.includes("keep validation"));
-    assert.ok(body.includes(MERCHANT_RULE) && !body.includes(MERCHANT_NAME_INSTRUCTION));
+    for (const instruction of [MERCHANT_RULE, MERCHANT_NAME_INSTRUCTION]) {
+      assert.equal(body.split(instruction).length - 1, 1);
+    }
     assert.equal(body.includes("pickup："), outputFormat === "json");
     assert.equal(body.includes(SCHEMA_HINT), outputFormat === "json_schema");
     assert.equal(body.includes("以下对象"), outputFormat === "json");
