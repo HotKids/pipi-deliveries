@@ -93,6 +93,9 @@ for (const protocol of ["responses", "chat_completions", "gemini"] as const) {
     }
     assert.equal(body.includes("pickup："), outputFormat === "json");
     assert.equal(body.includes(SCHEMA_HINT), outputFormat === "json_schema");
+    for (const example of ["brand=null，merchantName=青松茶铺（东湖店）", "brand=星巴克，merchantName=西城店"]) {
+      assert.equal(body.split(example).length - 1, 1);
+    }
     assert.equal(body.includes("以下对象"), outputFormat === "json");
     if (outputFormat === "json_schema") assert.ok(body.includes("所附 JSON Schema 定义的对象"));
     const other = recognitionRequest({ ...config, protocol, outputFormat }, "pickup：{changed rules}", "synthetic");
