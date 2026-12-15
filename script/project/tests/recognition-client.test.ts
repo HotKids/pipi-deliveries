@@ -91,6 +91,8 @@ for (const protocol of ["responses", "chat_completions", "gemini"] as const) {
     assert.ok(body.includes(MERCHANT_RULE) && !body.includes(MERCHANT_NAME_INSTRUCTION));
     assert.equal(body.includes("pickup："), outputFormat === "json");
     assert.equal(body.includes(SCHEMA_HINT), outputFormat === "json_schema");
+    assert.equal(body.includes("以下对象"), outputFormat === "json");
+    if (outputFormat === "json_schema") assert.ok(body.includes("所附 JSON Schema 定义的对象"));
     const other = recognitionRequest({ ...config, protocol, outputFormat }, "pickup：{changed rules}", "synthetic");
     assert.ok(other.body.includes("pickup：{changed rules}"));
   }
