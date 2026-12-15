@@ -717,7 +717,7 @@ public final class ExpressDiscoveryClient {
 
     private static String normalizedWaybill(String waybill) {
         String value = waybill == null ? "" : waybill.trim();
-        if (value.length() < 6) throw new IllegalArgumentException("请输入正确的快递单号");
+        if (value.length() < 6) throw new IllegalArgumentException("请输入有效的快递单号");
         return value;
     }
 

@@ -362,7 +362,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
   const status = busy ? "正在获取身份码…" : accountChanged
     ? "账号已变更或登录已失效，请重新打开身份码"
     : failure === "verification" ? "请完成安全验证"
-    : failure === "unavailable" ? "未获取到身份码，请点右上角重试" : "身份码已过期";
+    : failure === "unavailable" ? "未获取到身份码，请点击右上角重试" : "身份码已过期";
   const manualProgress = loading === "manual"
     ? <ProgressView progressViewStyle="circular" accessibilityLabel="正在获取身份码" /> : null;
   const markAsset = platform === "cainiao" && !cainiaoOutbound ? "taobao" : platform;

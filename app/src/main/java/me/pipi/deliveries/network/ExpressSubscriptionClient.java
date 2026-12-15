@@ -79,7 +79,7 @@ public final class ExpressSubscriptionClient {
             Context context, String waybill, ExpressQueryCancellation cancellation)
             throws Exception {
         String number = waybill == null ? "" : waybill.trim();
-        if (number.length() < 6) throw new IllegalArgumentException("请输入正确的快递单号");
+        if (number.length() < 6) throw new IllegalArgumentException("请输入有效的快递单号");
         android.content.pm.PackageInfo info = context.getPackageManager()
                 .getPackageInfo(context.getPackageName(), 0);
         String versionName = info.versionName == null ? "" : info.versionName;

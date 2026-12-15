@@ -35,7 +35,7 @@ for (const expected of [
   '"已失效"',
   '"待验证"',
   '"不可用"',
-  "Access Key 用于激活脚本使用权限，并授权同步快递信息。请妥善保管，勿与他人分享。",
+  "Access Key 用于激活脚本，并授权同步快递信息。请妥善保管，勿与他人分享。",
 ]) {
   assert.ok(settings.includes(expected), `missing settings copy: ${expected}`);
 }
@@ -151,7 +151,7 @@ assert.ok(
   ),
 );
 assert.ok(manager.includes(
-  "登录后可获取已绑定手机号关联的快递信息，包括运单号、取件码、商品名称、商品图片和预计送达时间等。菜鸟和拼多多支持查看驿站身份码。拼多多支持同步在途快递，丰巢支持一键开柜。",
+  "登录后可补充已绑定手机号关联快递的运单号、取件码、商品信息和预计送达时间。菜鸟和拼多多支持查看驿站身份码，拼多多支持同步在途快递，丰巢支持一键开柜。",
 ));
 
 assert.ok(privacy.includes('navigationTitle="隐私政策"'));

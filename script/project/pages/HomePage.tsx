@@ -102,7 +102,7 @@ import {
  * `conflict` open Settings, where the key is entered (owner decision, 2026-11-21: 首页提醒).
  */
 const ACCESS_KEY_NOTICE_COPY: Record<AccessKeyReminder, string> = {
-  rejected: "Access Key 已失效，请通过 TG Bot 重新获取。",
+  rejected: "Access Key 已失效，请在 Bot 发送 /key 重新获取。",
   missing: "Access Key 未设置，请重新填写。",
   conflict: "检测到本地授权记录不一致，请重新保存 Access Key。",
 };
@@ -470,7 +470,7 @@ export function HomePage(props: {
     try {
       const confirmed = await Dialog.confirm({
         title: "要标记为已签收吗？",
-        message: "标记后该快递状态不再随自动同步更新，删除后下一轮同步可重新带回。",
+        message: "标记后，该快递的状态不再随自动同步更新。如需恢复，可删除该快递，等待下一轮同步重新获取。",
         cancelLabel: "取消",
         confirmLabel: "签收",
       });

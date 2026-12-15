@@ -10,7 +10,7 @@ assert.ok(bannerStart > 0);
 const banner = home.slice(bannerStart, home.indexOf("\n  return (", bannerStart));
 
 // The notices share one row; the 401 notice keeps its copy, the unreadable-key notices are new (2026-11-21).
-assert.match(home, /rejected: "Access Key 已失效，请通过 TG Bot 重新获取。",/);
+assert.match(home, /rejected: "Access Key 已失效，请在 Bot 发送 \/key 重新获取。",/);
 assert.match(home, /missing: "Access Key 未设置，请重新填写。",/);
 assert.match(home, /conflict: "检测到本地授权记录不一致，请重新保存 Access Key。",/,
   "the conflict notice repeats the Settings authorization notice");

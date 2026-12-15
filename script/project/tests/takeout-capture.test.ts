@@ -156,11 +156,11 @@ for (const notification of ["rejected", "failed"] as const) {
 for (const response of ["guest", "malformed", "unrecognized"]) {
   const failed = await shortcut({ responses: [response] });
   assert.equal(failed.routes.length, 1);
-  assert.match(failed.exit!, /失败/);
+  assert.match(failed.exit!, /外卖提醒提交失败，请稍后重试。/);
   assert.equal(failed.notices[0].title, "截屏识别");
 }
 const empty = await shortcut({ responses: ["no_subscriber"] });
-assert.match(empty.exit!, /设备/);
+assert.match(empty.exit!, /暂无接收设备，请在同账号的 Pipi Android 上开启「外卖提醒」。/);
 assert.doesNotMatch(empty.exit!, /已提交/);
 assert.doesNotMatch(empty.exit!, /已识别/);
 for (const input of ["text", "sms", "rescan", "old"] as const) {

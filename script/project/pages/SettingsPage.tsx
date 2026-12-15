@@ -651,7 +651,7 @@ export function SettingsPage(props: {
                   </Text>
                 ) : null}
                 <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-                  Access Key 用于激活脚本使用权限，并授权同步快递信息。请妥善保管，勿与他人分享。
+                  Access Key 用于激活脚本，并授权同步快递信息。请妥善保管，勿与他人分享。
                 </Text>
               </VStack>
             }

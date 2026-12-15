@@ -98,8 +98,8 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
   const hasEnhancement = samsungCount > 0;
   const unsubscribeNotice = !props.pendingEnhancementUnsubscribeCount ? ""
     : props.unresolvedEnhancementUnsubscribeCount
-      ? "部分退订记录无法确认原订阅身份，无法自动重试；已保留待处理记录，远端退订尚未确认。"
-      : "远端退订尚未确认，已保留待处理记录；将在原身份可用时重试。";
+      ? "部分手机号的远端退订尚未确认，且无法自动重试。记录已保留。"
+      : "远端退订尚未确认，记录已保留，原验证身份可用后将自动重试。";
 
   useEffect(() => {
     if (!visible) return;
@@ -218,7 +218,7 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
     await runAction(async () => {
       const confirmed = await Dialog.confirm({
         title: "解绑手机号",
-        message: `解绑后，将不再同步与 ${binding.phone} 关联的快递。`,
+        message: `解绑 ${binding.phone} 后，将不再同步该手机号关联的快递。`,
         cancelLabel: "取消",
         confirmLabel: "解绑",
       });
@@ -229,7 +229,7 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
         if (!binding.enhancedIdentityFingerprint) {
           const choice = await Dialog.actionSheet({
             title: "解绑手机号",
-            message: "此绑定需重新验证三星生活助手后才能远端解绑。仅解除本机绑定无法确认远端退订，也无法自动重试。",
+            message: "需重新验证三星生活助手，才能同时解除远端订阅。只解除本机绑定时，远端订阅可能保留，且无法自动重试。",
             actions: [
               { label: "重新验证" },
               { label: "仅解除本机绑定", destructive: true },
@@ -246,8 +246,8 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
         const localOnly = await Dialog.confirm({
           title: "远端解绑未完成",
           message: binding.enhancedIdentityFingerprint
-            ? "本机解绑后将停止同步，远端订阅可能仍保留。将保留退订记录，仅在原身份可确认且可用时重试。"
-            : "本机解绑后将停止同步，远端退订尚未确认。将保留待处理记录，但无法自动重试。",
+            ? "本机解绑后将停止同步，远端订阅可能仍保留。退订记录将保留，原验证身份可用后自动重试。"
+            : "本机解绑后将停止同步，远端订阅可能仍保留。记录将保留，但无法自动重试。",
           cancelLabel: "保留绑定",
           confirmLabel: "仍要解除本机绑定",
         });
@@ -291,8 +291,8 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
   async function confirmPlatformLogout(platform: ExpressPlatform, generation: string): Promise<void> {
     const name = PLATFORM_NAMES[platform];
     const message = platform === "fengchao"
-      ? "退出后，将停止同步该丰巢账号的待取件信息，也无法使用一键开柜。"
-      : "退出后，将停止同步该账号的快递信息。";
+      ? "退出登录后，将不再同步该丰巢账号的待取件信息，也无法使用一键开柜。"
+      : "退出登录后，将不再同步该账号的快递信息。";
     const confirmed = await Dialog.confirm({
       title: `退出${name}账号`, message,
       cancelLabel: "取消", confirmLabel: "退出",
@@ -459,7 +459,7 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
         }
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            登录后可获取已绑定手机号关联的快递信息，包括运单号、取件码、商品名称、商品图片和预计送达时间等。菜鸟和拼多多支持查看驿站身份码。拼多多支持同步在途快递，丰巢支持一键开柜。
+            登录后可补充已绑定手机号关联快递的运单号、取件码、商品信息和预计送达时间。菜鸟和拼多多支持查看驿站身份码，拼多多支持同步在途快递，丰巢支持一键开柜。
           </Text>
         }
       >

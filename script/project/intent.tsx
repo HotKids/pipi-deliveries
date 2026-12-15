@@ -368,7 +368,7 @@ async function recognizeShortcutParcel(parameter: NonNullable<typeof Intent.shor
     }
     if (takeout) {
       report(takeout === "failed" ? "failed" : "takeout_" + takeout);
-      return notifyScreenShortcutStatus(takeout === "no_subscriber" ? "没有开启外卖提醒的设备。" : "外卖提醒发送失败，请稍后重试。");
+      return notifyScreenShortcutStatus(takeout === "no_subscriber" ? "暂无接收设备，请在同账号的 Pipi Android 上开启「外卖提醒」。" : "外卖提醒提交失败，请稍后重试。");
     }
     if (taxi) {
       report(taxi === "failed" ? "failed" : "taxi_" + taxi);

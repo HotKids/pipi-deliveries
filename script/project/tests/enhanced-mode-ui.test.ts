@@ -247,7 +247,7 @@ samsungPage.unmount();
 
 for (const [pending, unresolved, expected] of [
   [0, 0, ""],
-  [1, 0, "将在原身份可用时重试"],
+  [1, 0, "原验证身份可用后将自动重试"],
   [2, 1, "无法自动重试"],
 ] as const) {
   const pendingManager = mountHandlers(managerHandlers, "PhoneManagerPage", {
@@ -426,7 +426,7 @@ for (const acceptLocalRemoval of [false, true]) {
       assert.ok(confirmations.length);
       if (confirmations.length === 1) {
         assert.equal(options.confirmLabel, "仍要解除本机绑定");
-        assert.ok(options.message.includes("仅在原身份可确认且可用时重试"),
+        assert.ok(options.message.includes("原验证身份可用后自动重试"),
           "local-only removal must not promise a retry without the original identity evidence");
       }
       return confirmations.shift();
@@ -512,6 +512,6 @@ const identityAvailable = mountHandlers(managerHandlers, "PhoneManagerPage", {
 identityAvailable.render();
 assert.equal(identityAvailable.render().enhancementNotice, "", "a valid original identity does not show a recovery warning");
 assert.equal(identityAvailable.render().samsungState, "active");
-assert.match(managerSource, /远端退订尚未确认，已保留待处理记录/);
+assert.match(managerSource, /远端退订尚未确认，记录已保留/);
 
 console.log("enhanced mode UI handler tests passed");

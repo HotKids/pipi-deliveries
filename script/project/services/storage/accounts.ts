@@ -38,7 +38,7 @@ export function addBinding(
     requireScriptSource(bindingSource);
     const state = loadState(now);
     const normalizedPhone = phone(phoneNumber);
-    if (!normalizedPhone) throw new Error("请输入正确的手机号");
+    if (!normalizedPhone) throw new Error("请输入有效的手机号");
     const existing = bindingsForSource(state, bindingSource);
     if (
       !existing.some((binding) => binding.phone === normalizedPhone) &&
