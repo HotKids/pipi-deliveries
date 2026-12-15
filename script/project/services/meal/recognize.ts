@@ -146,10 +146,10 @@ function resolveOnlineBrand(
 
 function hasRedemptionBrandCues(
   runtime: MealRules["parsed"],
+  brand: ReturnType<typeof resolveRedemptionBrand>,
   model?: Record<string, unknown>,
   candidates?: readonly Candidate[],
 ): boolean {
-  const brand = resolveRedemptionBrand(runtime, model, candidates);
   if (!brand?.redemption) return false;
   const fieldLines = model
     ? ["brand", "brandContext", "merchantName", "productName", "productSpec", "waitTime", "status"]
@@ -162,23 +162,26 @@ function hasRedemptionBrandCues(
   return combined.includes(brand.redemption.pageStatus) || hasExplicitRedemptionCueWord(runtime, combined);
 }
 
+function mealEvidence(rules: MealRules, model?: Record<string, unknown>, candidates?: readonly Candidate[]) {
+  const modelRedemptionBrand = resolveRedemptionBrand(rules.parsed, model, candidates);
+  const brandCues = hasRedemptionBrandCues(rules.parsed, modelRedemptionBrand, model, candidates);
+  const missingCode = Boolean(model && modelRedemptionBrand &&
+    (!modelText(model, "pickupCode", 256).trim() || candidates?.length === 0));
+  const onlineBrandHint = model ? resolveOnlineBrand(rules.parsed, model, candidates) : undefined;
+  const onlineLuckin = onlineBrandHint?.id === "ruixing";
+  const explicitRedemptionCues = brandCues || Boolean(candidates &&
+    redemptionPage(rules.parsed, candidates.map(item => normalizePickupText(item.content)).join("\n")));
+  const explicitRedemption = explicitRedemptionCues || missingCode;
+  return { modelRedemptionBrand, onlineBrandHint, onlineLuckin, explicitRedemptionCues, explicitRedemption,
+    requiresQr: explicitRedemption || onlineLuckin, onlineRequiresQr: brandCues || missingCode || onlineLuckin };
+}
+
 export function onlineMealRequiresQR(
   fields: Record<string, unknown>,
   rules: MealRules,
   candidates?: readonly Candidate[],
 ): boolean {
-  if (hasRedemptionBrandCues(rules.parsed, fields, candidates)) {
-    return true;
-  }
-  const redemptionBrand = resolveRedemptionBrand(rules.parsed, fields, candidates);
-  if (
-    redemptionBrand &&
-    (!modelText(fields, "pickupCode", 256).trim() || (candidates !== undefined && candidates.length === 0))
-  ) {
-    return true;
-  }
-  const brand = resolveOnlineBrand(rules.parsed, fields, candidates);
-  return brand?.id === "ruixing";
+  return mealEvidence(rules, fields, candidates).onlineRequiresQr;
 }
 
 export function mealFromModel(
@@ -186,6 +189,7 @@ export function mealFromModel(
   capturedAt: number,
   rules: MealRules,
   candidates?: readonly Candidate[],
+  evidence?: ReturnType<typeof mealEvidence>,
 ): MealObservation | null {
   const code = modelText(fields, "pickupCode", 256);
   if (!code) return null;
@@ -196,7 +200,7 @@ export function mealFromModel(
   const merchant = cleanField("merchantName");
   const product = cleanField("productName");
   const spec = cleanField("productSpec");
-  const brand = resolveOnlineBrand(rules.parsed, fields, candidates);
+  const brand = evidence ? evidence.onlineBrandHint : resolveOnlineBrand(rules.parsed, fields, candidates);
   const strippedBrand = stripOnlineImageFilenameLines(rules.parsed, name);
   const strippedProduct = stripOnlineImageFilenameLines(rules.parsed, product);
   const strippedSpec = stripOnlineImageFilenameLines(rules.parsed, spec);
@@ -271,16 +275,10 @@ export async function readLuckinPickupQR(image: UIImage, rules: MealRules): Prom
 export async function recognizeMealImage(image: UIImage, candidates: readonly Candidate[], capturedAt: number,
   rules: MealRules, model?: Record<string, unknown>, verifiedQR?: string) {
   const width = image.width * image.scale, height = image.height * image.scale;
-  const joined = candidates.map(item => normalizePickupText(item.content)).join("\n");
-  const tea = redemptionPage(rules.parsed, joined);
-  const redemptionBrand = resolveRedemptionBrand(rules.parsed, model, candidates);
-  const explicitRedemption = Boolean(
-    tea ||
-    hasRedemptionBrandCues(rules.parsed, model, candidates) ||
-    (model && redemptionBrand && (!modelText(model, "pickupCode", 256).trim() || candidates.length === 0)),
-  );
-  if (!verifiedQR && model && !explicitRedemption && !onlineMealRequiresQR(model, rules, candidates) && modelText(model, "pickupCode", 256)) {
-    return recognizeMealText(candidates, width, height, capturedAt, [], rules, model);
+  const evidence = mealEvidence(rules, model, candidates);
+  const { explicitRedemption, requiresQr } = evidence;
+  if (!verifiedQR && model && !requiresQr && modelText(model, "pickupCode", 256)) {
+    return recognizeMealText(candidates, width, height, capturedAt, [], rules, model, evidence);
   }
   const qrPayloads = verifiedQR ? [verifiedQR] : explicitRedemption
     ? readMealQRs(image)
@@ -290,26 +288,17 @@ export async function recognizeMealImage(image: UIImage, candidates: readonly Ca
           ? nativeAndDecodedMealQRs(image, value)
           : [value];
       });
-  return recognizeMealText(candidates, width, height, capturedAt, qrPayloads, rules, model);
+  return recognizeMealText(candidates, width, height, capturedAt, qrPayloads, rules, model, evidence);
 }
 
 export function recognizeMealText(
   candidates: readonly Candidate[], width: number, height: number, capturedAt: number,
   qrPayloads: readonly string[], rules: MealRules, model?: Record<string, unknown>,
+  evidence = mealEvidence(rules, model, candidates),
 ): { meals: MealObservation[]; draft?: MealObservation } {
-  const joined = candidates.map(item => normalizePickupText(item.content)).join("\n");
-  const onlineBrandHint = model ? resolveOnlineBrand(rules.parsed, model, candidates) : undefined;
-  const onlineLuckin = onlineBrandHint?.id === "ruixing";
-  const explicitRedemptionCues = Boolean(
-    redemptionPage(rules.parsed, joined) ||
-    hasRedemptionBrandCues(rules.parsed, model, candidates),
-  );
-  const requiresQr = Boolean(
-    explicitRedemptionCues ||
-    (model && onlineMealRequiresQR(model, rules, candidates)),
-  );
+  const { modelRedemptionBrand, onlineBrandHint, onlineLuckin, explicitRedemptionCues, requiresQr } = evidence;
   if (model && !requiresQr) {
-    const fromModel = mealFromModel(model, capturedAt, rules, candidates);
+    const fromModel = mealFromModel(model, capturedAt, rules, candidates, evidence);
     if (fromModel) return { meals: [fromModel] };
   }
   const blocks = candidates.map(candidate => visionBoundingBoxToOcrBlock(candidate.content, candidate.boundingBox, width, height));
@@ -344,10 +333,9 @@ export function recognizeMealText(
   if (usableParsed.length) {
     return { meals: usableParsed.map(value => observation(value, usableParsed.length === 1)) };
   }
-  const modelRedemptionBrand = resolveRedemptionBrand(rules.parsed, model, candidates);
   if (
     modelRedemptionBrand?.redemption &&
-    (explicitRedemptionCues || (model && (!modelText(model, "pickupCode", 256).trim() || candidates.length === 0)))
+    evidence.explicitRedemption
   ) {
     const cancelled = blocks.some(row => rules.parsed.cancellationStatus.finds(row.text));
     const decoded = qrPayloads.filter(value => Boolean(value.trim()));

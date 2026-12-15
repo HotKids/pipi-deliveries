@@ -189,6 +189,8 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
     ...(trigger ? { trigger } : {}), ...onlineRecognitionIdentity(config), budgetMs: Math.max(0, deadline - Date.now()),
   });
   const facts: ExchangeFacts = {};
+  const timing: DiagnosticDetails = {};
+  const startedAt = Date.now();
   let stage = "prompt";
   let attempt: 1 | 2 | undefined;
   try {
@@ -208,19 +210,32 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
       }
       return responseText(request.url, "POST", request.headers, request.body, RESPONSE_LIMIT, deadline, signal, facts);
     }
-    let response = await exchange(true, 1);
-    if (config.protocol === "gemini" && response.status === 400 && /thinking/iu.test(response.text)) {
-      response = await exchange(false, 2);
+    const prepared = Date.now();
+    timing.preparationMs = Math.max(0, prepared - startedAt);
+    let response: Awaited<ReturnType<typeof exchange>>;
+    try {
+      response = await exchange(true, 1);
+      if (config.protocol === "gemini" && response.status === 400 && /thinking/iu.test(response.text)) {
+        response = await exchange(false, 2);
+      }
+    } finally {
+      timing.networkMs = Math.max(0, Date.now() - prepared);
     }
     stage = "response";
     if (response.status < 200 || response.status >= 300) {
       throw new OnlineRecognitionError("Recognition provider rejected the request", "upstream_rejected", response.status);
     }
     stage = "provider_parse";
-    const text = providerRecognitionText(config.protocol, response.text);
-    stage = "result_parse";
-    const result = parseRecognitionResult(text);
-    finish(result ? "succeeded" : "empty", { ...facts, attempt });
+    const decodeStarted = Date.now();
+    let result: ReturnType<typeof parseRecognitionResult>;
+    try {
+      const text = providerRecognitionText(config.protocol, response.text);
+      stage = "result_parse";
+      result = parseRecognitionResult(text);
+    } finally {
+      timing.decodeMs = Math.max(0, Date.now() - decodeStarted);
+    }
+    finish(result ? "succeeded" : "empty", { ...timing, ...facts, attempt });
     return result;
   } catch (error) {
     try {
@@ -229,7 +244,7 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
       const category = cancelled ? undefined : failureCategory(error, stage, facts, details.errorCategory);
       if (category && error && typeof error === "object") failures.set(error, category);
       finish(cancelled ? "cancelled" : "failed", {
-        ...facts, stage, attempt, ...details,
+        ...timing, ...facts, stage, attempt, ...details,
         ...(cancelled ? { cancelReason: cancelReason?.() } : {}),
       }, cancelled ? "info" : "warning");
     } catch { /* Diagnostics and the Toast category never replace the recognition failure. */ }

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { memory } from "./state-storage-mock";
 import { clearDiagnostics, readDiagnostics, setDiagnosticsEnabled, type DiagnosticEntry } from "../services/logger";
+import { MERCHANT_NAME_INSTRUCTION, MERCHANT_RULE, SCHEMA_EXAMPLES, SCHEMA_HINT } from "../services/meal/merchant-brand.generated";
+import { recognitionRequest } from "../services/recognition/wire";
 import { GEMINI_URL, prepareRecognitionConfig, providerDefaults } from "../services/recognition/settings";
 
 // Drives the real online recognition client (services/recognition/client.ts) against a synthetic
@@ -81,6 +83,18 @@ const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
 const image = { toJPEGData: (quality: number) => { assert.equal(quality, 0.9); return new FakeData(jpeg); } } as unknown as UIImage;
 const KEY = "synthetic-gemini-key", MODEL = "gemini-4-hydrogen";
 const config = prepareRecognitionConfig({ ...providerDefaults("gemini"), mode: "online", model: MODEL }, KEY);
+for (const protocol of ["responses", "chat_completions", "gemini"] as const) {
+  for (const outputFormat of ["json", "json_schema"] as const) {
+    const rules = ["synthetic policy", MERCHANT_RULE, SCHEMA_EXAMPLES, "keep validation"].join("\n");
+    const body = recognitionRequest({ ...config, protocol, outputFormat }, rules, "synthetic").body;
+    assert.ok(body.includes("synthetic policy") && body.includes("keep validation"));
+    assert.ok(body.includes(MERCHANT_RULE) && !body.includes(MERCHANT_NAME_INSTRUCTION));
+    assert.equal(body.includes("pickup："), outputFormat === "json");
+    assert.equal(body.includes(SCHEMA_HINT), outputFormat === "json_schema");
+    const other = recognitionRequest({ ...config, protocol, outputFormat }, "pickup：{changed rules}", "synthetic");
+    assert.ok(other.body.includes("pickup：{changed rules}"));
+  }
+}
 const providerURL = `${GEMINI_URL}/models/${MODEL}:generateContent`;
 
 const pickup = { brand: null, pickupCode: "0123", productName: null, merchantName: "测试门店" };
@@ -190,6 +204,9 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
   assert.equal(completed.level, "info");
   assert.equal(completed.details.result, "succeeded");
   assert.equal(completed.details.attempt, 2, "the record shows that the thinking retry ran");
+  for (const metric of ["preparationMs", "networkMs", "decodeMs"] as const) {
+    assert.ok(Number(completed.details[metric]) >= 0, metric);
+  }
   assert.equal(completed.details.httpStatus, 200);
   assert.equal(completed.details.requestPhase, "response_complete");
   assert.equal(completed.details.stage, undefined);

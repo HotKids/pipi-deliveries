@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import { installSharedFileMock } from "./shared-file-mock";
+import { uniqueVisionCandidates } from "../services/meal/ocr-geometry";
 import { createPickupRuntime } from "../services/meal/pickup-runtime";
 import { contentBrand, isUnmaskedHit, normalizePickupText, parsePickupCredentials, onlineBrand, trimOnlineMealField } from "../services/meal/pickup-parser";
 import { chineseParentheses, mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText }
@@ -14,6 +15,17 @@ import { completeMeal, currentLuckinDraft, currentMeal, putMealObservations, rea
   type MealEnvelope, type MealSession } from "../services/meal/records";
 import { applyMealPage, applyMealReceipt, mealPullRequest, prepareMealBatch, recoverMealConflict } from "../services/meal/cloud";
 import { mealCompactCode } from "../services/parcel-pickup";
+
+{
+  const box = { x: 0.2, y: 0.3, width: 0.2, height: 0.05 };
+  const tag = { content: "0058", boundingBox: box };
+  const otherRow = { ...tag, boundingBox: { ...box, y: 0.4 } };
+  const conflict = { ...tag, content: "0059" };
+  const missing = { ...tag, boundingBox: { ...box, width: 0 } };
+  const invalid = { ...tag, boundingBox: { ...box, y: NaN } };
+  assert.deepEqual(uniqueVisionCandidates([tag, { ...tag }, otherRow, conflict, missing, missing, invalid, invalid]),
+    [tag, otherRow, conflict, missing, missing, invalid, invalid]);
+}
 
 const raw = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
 const rules = { raw, parsed: createPickupRuntime(raw) };

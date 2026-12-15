@@ -22,7 +22,8 @@ function executable(name: string): string {
     .replace(/^import[\s\S]*?;\n/gm, "").replace(/^export /gm, "");
 }
 
-const source = [executable("services/shortcut-capture.ts"), executable("intent.tsx")].join("\n");
+const source = [executable("services/shortcut-capture.ts"), executable("services/meal/ocr-geometry.ts"),
+  executable("intent.tsx")].join("\n");
 function runShortcut(bindings: Record<string, unknown>) {
   return runInNewContext(source.replace(/void run\(\);\s*$/, "run();"), {
     beginDiagnosticOperation: () => () => {},

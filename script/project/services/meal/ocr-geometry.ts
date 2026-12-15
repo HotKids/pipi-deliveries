@@ -7,6 +7,22 @@ export type VisionBoundingBox = {
   height: number;
 };
 
+// Keep identical text at different positions and ambiguous observations without geometry.
+export function uniqueVisionCandidates<T extends { content: string; boundingBox: VisionBoundingBox }>(
+  candidates: readonly T[],
+): T[] {
+  const seen = new Set<string>();
+  return candidates.filter(({ content, boundingBox: box }) => {
+    if (!box) return true;
+    const { x, y, width, height } = box;
+    if (width <= 0 || height <= 0 || ![x, y, width, height].every(Number.isFinite)) return true;
+    const key = JSON.stringify([content, x, y, width, height]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export function visionBoundingBoxToOcrBlock(
   text: string,
   boundingBox: VisionBoundingBox,

@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+export TZ=Asia/Shanghai
 
 NODE_VERSION=$(node --version)
 case "$NODE_VERSION" in

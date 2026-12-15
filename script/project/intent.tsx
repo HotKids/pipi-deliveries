@@ -18,6 +18,7 @@ import { independentPickupContent, PLATFORM_ACCOUNT_NAMES } from "./services/par
 import { isParcelWaybill, parcelImageRows, parcelTextRows, type ParcelRow } from "./services/parcel-waybill-ocr";
 import { refreshDueWatchShipments, insertRecognizedParcelCode } from "./services/storage";
 import { ensureMealRules, loadCachedMealRules } from "./services/carrier-authority";
+import { uniqueVisionCandidates } from "./services/meal/ocr-geometry";
 import { mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText } from "./services/meal/recognize";
 import { currentMeal, currentLuckinDraft, putMealObservations, readMeals, stageLuckinDraft } from "./services/meal/records";
 import { mealCredentialScope } from "./services/meal/rules";
@@ -151,11 +152,12 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     const width = image.width * image.scale, height = image.height * image.scale;
     // Vision can miss order-page buttons after a crop. Filter its original-image text in the cropped QR image's coordinates.
     const contentFraction = image.height / rawImage.height;
-    const candidates = contentFraction > 0 && contentFraction < 1 ? recognized.candidates
+    const observations = uniqueVisionCandidates(recognized.candidates);
+    const candidates = contentFraction > 0 && contentFraction < 1 ? observations
       .filter(({ boundingBox: box }) => box.y + box.height <= contentFraction)
       .map(({ content, boundingBox: box }) => ({
         content, boundingBox: { x: box.x, y: box.y / contentFraction, width: box.width, height: box.height / contentFraction },
-      })) : recognized.candidates;
+      })) : observations;
     return { candidates, rows: parcelImageRows(candidates, width, height) };
   }
   // Match orders and rides locally before a configured image provider can receive the screenshot.

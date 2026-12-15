@@ -22,7 +22,7 @@ function executable(name: string) {
     .replace(/^import[\s\S]*?;\n/gm, "").replace(/^export /gm, "");
 }
 const source = ["services/shortcut-capture.ts", "services/takeout-capture.ts", "services/taxi-capture.ts",
-  "services/capture-relay.ts", "intent.tsx"]
+  "services/capture-relay.ts", "services/meal/ocr-geometry.ts", "intent.tsx"]
   .map(executable).join("\n").replace(/void run\(\);\s*$/, "run();");
 const notificationSource = executable("services/parcel-shortcut.ts");
 const eventId = "aaaa0000-0000-4000-8000-000000000001";
