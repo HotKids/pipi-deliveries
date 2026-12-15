@@ -39,7 +39,7 @@ export function ParcelShortcutPage() {
         header={<Text>短信识别</Text>}
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            {`新取件码自动存入「${PICKUP_TAB_TITLE}」。通知显示取件码和地点，点按可查看取件卡。\n\n快捷指令有更新时，按提示选择「替换」。`}
+            {`新取件码自动存入「${PICKUP_TAB_TITLE}」。通知显示取件码和地点，点击可查看取件卡。\n\n快捷指令有更新时，按提示选择「替换」。`}
           </Text>
         }
       >

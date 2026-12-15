@@ -350,7 +350,7 @@ for (const [intent, expected, fileRead, record, failedSave] of [
   assert.equal(foregroundCalls, 0, "recognition never opens the main app");
   assert.deepEqual(decodedFiles, fileRead ? [fileRead] : []);
   assert.deepEqual(discarded, []);
-  if (failedSave) assert.match(String(result), /处理快递识别结果失败/);
+  if (failedSave) assert.match(String(result), /处理快递识别结果失败，请稍后重试。/);
   else if (screenSubmission) assert.match(String(result), /已添加 测试快递/);
   else if (activityRecords.length) assert.equal(result, "已添加 丰巢 · 1-23-456");
   else if (expected || record) assert.match(String(result), /已识别快递信息/);

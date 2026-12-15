@@ -208,7 +208,7 @@ export const ACTIVATION_SAVE_FAILED_MESSAGE = "激活信息保存失败，请稍
 export const SCRIPTING_UPDATE_REQUIRED_MESSAGE = "请更新脚本后重试";
 
 function failureMessage(status: number, gatewayCode = ""): string {
-  if (gatewayCode === "upstream_unavailable") return "服务暂时不可用，请稍后重试";
+  if (gatewayCode === "upstream_unavailable") return "服务暂不可用，请稍后重试";
   if (status === 401 && gatewayCode === "unauthorized") return ACCESS_KEY_INVALID_MESSAGE;
   if (status === 403 && gatewayCode === "key_activated_elsewhere") {
     return ACCESS_KEY_ACTIVATED_ELSEWHERE_MESSAGE;
@@ -216,8 +216,8 @@ function failureMessage(status: number, gatewayCode = ""): string {
   if (status === 401) return "访问授权无效，请检查 Access Key 与系统时间";
   if (status === 403) return "当前授权不可使用此功能";
   if (status === 408) return "请求超时，请稍后重试";
-  if (status === 429) return "请求过于频繁，请稍后重试";
-  if (status >= 500) return "服务暂时不可用，请稍后重试";
+  if (status === 429) return "操作过于频繁，请稍后重试";
+  if (status >= 500) return "服务暂不可用，请稍后重试";
   return "查询失败，请稍后重试";
 }
 
@@ -458,7 +458,7 @@ export async function postGateway<T extends Record<string, unknown>>(
     const code = SAFE_GATEWAY_ERROR_CODES.has(normalized.code)
       ? normalized.code : "upstream_business_error";
     throw new GatewayError(
-      code === "phone_verification_required" ? "请输入正确的手机尾号"
+      code === "phone_verification_required" ? "请输入 4 位手机尾号"
         : failureMessage(code === "rate_limited" ? 429 : code === "unauthorized" ? 401 : response.status),
       response.status, code,
     );

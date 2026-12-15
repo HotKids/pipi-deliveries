@@ -9,7 +9,7 @@ const NOW = Date.UTC(2026, 9, 2, 8, 0, 0);
 const WAYBILL = "SF0000000000001";
 
 function rejection() {
-  return new GatewayError("请输入正确的手机尾号", 200, "phone_verification_required");
+  return new GatewayError("请输入 4 位手机尾号", 200, "phone_verification_required");
 }
 
 function success() {

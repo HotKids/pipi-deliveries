@@ -1255,7 +1255,7 @@ export async function performPickupAction(card: ParcelActivityContent, openCabin
     const label = formatCjkSpacing([cabinet.cabinetName, cabinet.location].filter(Boolean).join(" · "));
     const confirmed = await Dialog.confirm({
       title: "确认开柜",
-      message: `${label ? `即将打开「${label}」。` : "即将打开当前丰巢格口。"}\n\n注意：请您已到达柜机前再点击开门，避免格口打开，没有及时取件快件丢失。`,
+      message: `${label ? `即将打开「${label}」。` : "即将打开当前丰巢格口。"}\n\n注意：请到达柜机前再开门，以免格口打开后未及时取件，造成快件丢失。`,
       cancelLabel: "取消",
       confirmLabel: "开柜",
     });

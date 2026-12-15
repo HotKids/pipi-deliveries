@@ -197,8 +197,8 @@ test("D10: every word the code writes for a closed key is in its set", () => {
     assert.ok(CLOSED_TEXT_VALUES.routeKind!.has(word), word);
   }
   // classifyDiagnosticError's own words.
-  const logger = readFileSync(join(ROOT, "services/logger.ts"), "utf8");
-  const classify = logger.match(/export function classifyDiagnosticError[\s\S]*?\n}/)?.[0] || "";
+  const errorSource = readFileSync(join(ROOT, "services/diagnostic-error.ts"), "utf8");
+  const classify = errorSource.match(/export function classifyDiagnosticError[\s\S]*?\n}/)?.[0] || "";
   const returned = [...classify.matchAll(/return "([a-z_]+)"/g)].map(match => match[1]!);
   assert.ok(returned.length >= 10);
   for (const word of returned) assert.ok(CLOSED_TEXT_VALUES.errorCategory!.has(word), word);

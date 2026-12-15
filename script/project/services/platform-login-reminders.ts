@@ -71,7 +71,7 @@ export async function deliverPlatformLoginReminder(platform: ExpressPlatform, ge
       if (!currentExpiredLogin({ platform, generation })) return false;
       return Notification.schedule({
         title: PLATFORM_NAMES[platform] + "登录已失效",
-        body: "点按重新登录，继续同步快递。",
+        body: "点击重新登录，继续同步快递。",
         userInfo: { expiredPlatform: platform, loginGeneration: generation },
       });
     }).then(async accepted => {

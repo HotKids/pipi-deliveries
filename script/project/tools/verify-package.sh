@@ -130,6 +130,7 @@ for required in \
   services/manual-query-parser.ts \
   services/manual-query.ts \
   services/meal/merchant-brand.generated.ts \
+  services/diagnostic-error.ts \
   services/logger.ts \
   services/parcel-cloud-sync.ts \
   services/pdd-cloud-records.ts \

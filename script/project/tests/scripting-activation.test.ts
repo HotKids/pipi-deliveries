@@ -444,7 +444,7 @@ if (SCRIPT_BUILD_TRACK === "formal" && SCRIPTING_GATEWAY_PROTOCOL_VERSION === "2
     [401, "expired_request", "访问授权无效，请检查 Access Key 与系统时间"],
     [403, "key_activated_elsewhere", ACCESS_KEY_ACTIVATED_ELSEWHERE_MESSAGE],
     [403, "forbidden", "当前授权不可使用此功能"],
-    [503, "key_store_unavailable", "服务暂时不可用，请稍后重试"],
+    [503, "key_store_unavailable", "服务暂不可用，请稍后重试"],
   ];
   for (const [status, code, message] of cases) {
     fetchHandler = async () => refused(status, code);

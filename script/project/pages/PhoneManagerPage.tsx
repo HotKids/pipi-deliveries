@@ -442,7 +442,7 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
             />
             <Text font="subheadline" fontWeight="medium">尚未绑定手机号</Text>
             <Text font="footnote" foregroundStyle="secondaryLabel">
-              点按右上角的添加按钮
+              点击右上角的添加按钮
             </Text>
           </VStack>
         )}
@@ -470,7 +470,7 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
               key={platform}
               platform={platform}
               title={PLATFORM_NAMES[platform]}
-              subtitle={account === null ? "读取失败，点按重试" : account ? platformAccountSubtitle(account, platform) : ""}
+              subtitle={account === null ? "读取失败，点击重试" : account ? platformAccountSubtitle(account, platform) : ""}
               state={account?.state}
               syncing={syncingPlatforms.includes(platform)}
               disabled={busy || account === undefined}

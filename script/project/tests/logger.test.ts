@@ -107,8 +107,9 @@ assert.equal(
   classifyDiagnosticError(new Error("Access Key 无效或已失效")),
   "authorization",
 );
+assert.equal(classifyDiagnosticError(new Error("服务暂不可用，请稍后重试")), "service");
 for (const status of [401, 403, 502, 503]) {
-  assert.deepEqual(diagnosticErrorDetails(Object.assign(new Error("服务暂时不可用，请稍后重试"), {
+  assert.deepEqual(diagnosticErrorDetails(Object.assign(new Error("服务暂不可用，请稍后重试"), {
     status, gatewayCode: "upstream_unavailable",
   })), {
     errorCategory: "upstream", httpStatus: status, failureCode: "upstream_unavailable",

@@ -283,7 +283,7 @@ for (const status of [401, 403, 502, 503]) {
     text: async () => JSON.stringify({ error: "upstream_unavailable" }) });
   await assert.rejects(postGateway("/api/express/accounts/enhanced", { operation: "code" }), (error: unknown) => {
     assert.ok(error instanceof GatewayError);
-    assert.equal(error.message, "服务暂时不可用，请稍后重试");
+    assert.equal(error.message, "服务暂不可用，请稍后重试");
     assert.equal(error.status, status, "upstream status remains available for diagnosis");
     assert.equal(error.gatewayCode, "upstream_unavailable");
     assert.deepEqual(diagnosticErrorDetails(error), {
@@ -707,6 +707,8 @@ for (const [code, expected] of [["upstream_business_error", "upstream_business_e
     (error: unknown) => {
       assert.ok(error instanceof GatewayError);
       assert.equal(error.gatewayCode, expected);
+      if (code === "rate_limited") assert.equal(error.message, "操作过于频繁，请稍后重试");
+      if (code === "phone_verification_required") assert.equal(error.message, "请输入 4 位手机尾号");
       assert.ok(!error.message.includes("private upstream"));
       return true;
     });

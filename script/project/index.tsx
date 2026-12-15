@@ -363,7 +363,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
       dismissPlatformLoginReminder(target);
       reloadExpiredLogins();
     } catch {
-      setPlatformNotice({ text: "关闭提醒失败，请重试" });
+      setPlatformNotice({ text: "关闭提醒失败，请稍后重试" });
     }
   }
 

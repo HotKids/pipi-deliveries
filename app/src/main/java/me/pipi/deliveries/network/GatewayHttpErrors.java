@@ -41,7 +41,7 @@ final class GatewayHttpErrors {
                 return new GatewayHttpException("操作过于频繁，请稍后重试", status, code);
             default:
                 if (status >= 500 && status <= 599) {
-                    return new GatewayHttpException("服务暂时不可用，请稍后重试", status, code);
+                    return new GatewayHttpException("服务暂不可用，请稍后重试", status, code);
                 }
                 return new GatewayHttpException(cleanFallback(fallback), status, code);
         }
@@ -90,7 +90,7 @@ final class GatewayHttpErrors {
         String message;
         switch (code) {
             case "phone_verification_required":
-                throw ExpressApi.QueryException.phoneTailRequired("请输入收件人手机号后四位");
+                throw ExpressApi.QueryException.phoneTailRequired("请输入 4 位手机尾号");
             case "upstream_business_error":
             default: message = cleanFallback(fallback);
         }

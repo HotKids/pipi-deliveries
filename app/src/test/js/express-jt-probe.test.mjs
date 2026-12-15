@@ -102,6 +102,8 @@ assert.equal(rejected.read().outcome, 'phone_required');
 const unavailable = page();
 unavailable.read();
 unavailable.state.value = '';
-unavailable.state.toast = '服务暂时不可用';
-assert.equal(unavailable.read().outcome, 'provider_error');
+for (const toast of ['服务暂时不可用', '服务暂不可用']) {
+  unavailable.state.toast = toast;
+  assert.equal(unavailable.read().outcome, 'provider_error');
+}
 console.log('JT DOM identity, ordinary verification, candidate retry and phone/network separation passed');

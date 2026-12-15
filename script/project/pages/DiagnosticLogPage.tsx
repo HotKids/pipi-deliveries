@@ -269,7 +269,7 @@ const RETIRED_EVENT_TITLES: Record<string, string> = {
   "refresh.preparation.started": "准备阶段开始",
   "refresh.preparation.completed": "准备阶段完成",
   "refresh.account.completed": "账号阶段完成",
-  "refresh.pdd_cloud.unavailable": "拼多多云同步暂不可用",
+  "refresh.pdd_cloud.unavailable": "拼多多跨端同步暂不可用",
   "refresh.enrichment.started": "逐票补充开始",
   "refresh.enrichment.completed": "逐票补充完成",
   "refresh.finalization.started": "收尾阶段开始",
@@ -339,7 +339,7 @@ function failureText(item: DiagnosticEntry): string | null {
     cloud_record_retention_pending: "云记录正在整理，稍后重试",
     cloud_record_storage_unavailable: "云记录存储不可用",
     cloud_snapshot_changed: "云端记录已变更",
-    cloud_sync_disabled: "云同步未开启",
+    cloud_sync_disabled: "跨端同步未开启",
     delegation_unavailable: "委托查询不可用",
     detail_route_not_reconstructable: "详情入口无法重建",
     expired_request: "请求已过期",
@@ -440,7 +440,7 @@ function stageText(value: string): string {
     cloud_pdd_pull: "拉取拼多多云记录",
     cloud_pdd_commit: "保存拼多多云记录",
     cloud_pdd_publish: "发布拼多多同步结果",
-    cloud_record_sync: "云同步",
+    cloud_record_sync: "跨端同步",
     start: "启动",
     end: "结束",
     update: "更新",
@@ -1327,7 +1327,7 @@ function detailsText(item: DiagnosticEntry): string {
 /** D221: the kinds the page filters by (one set with Pipi's kinds where iOS has the feature). */
 const CATEGORY_TITLES: ReadonlyArray<readonly [DiagnosticCategory | "all", string]> = [
   ["all", "全部"], ["express", "快递"], ["pickup", "取件"], ["platform", "平台与账号"], ["ocr", "识别"],
-  ["cloud", "云同步"], ["notification", "通知"], ["app", "应用"],
+  ["cloud", "跨端同步"], ["notification", "通知"], ["app", "应用"],
 ];
 
 export type DiagnosticGroup = { key: string; head: DiagnosticEntry; steps: DiagnosticEntry[]; category: DiagnosticCategory };

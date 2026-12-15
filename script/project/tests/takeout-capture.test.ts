@@ -191,7 +191,7 @@ assert.equal(onlineParcel.exit, "TEST81234567", "a Vision failure still permits 
 const localFailure = await shortcut({ lines: ["快递"], visionFailed: true });
 assert.equal(localFailure.reads, 1);
 assert.equal(localFailure.requests, 0);
-assert.match(localFailure.exit!, /处理截屏识别结果失败/);
+assert.match(localFailure.exit!, /处理截屏识别结果失败，请稍后重试。/);
 
 const pickupLines = ["司机距您 1.6公里 5分钟", "专车 司机正在赶来", "粤BDA0001 · 灰", "比亚迪汉EV"];
 for (const mode of ["local", "online"] as const) {

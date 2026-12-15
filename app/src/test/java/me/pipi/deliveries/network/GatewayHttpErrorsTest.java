@@ -23,7 +23,7 @@ public final class GatewayHttpErrorsTest {
                 response(429, "{}"), "验证失败").getMessage());
         assertEquals("请求超时，请稍后重试", GatewayHttpErrors.forResponse(
                 response(504, "{}"), "验证失败").getMessage());
-        assertEquals("服务暂时不可用，请稍后重试", GatewayHttpErrors.forResponse(
+        assertEquals("服务暂不可用，请稍后重试", GatewayHttpErrors.forResponse(
                 response(502, "{\"message\":\"upstream timeout\"}"), "验证失败").getMessage());
     }
 

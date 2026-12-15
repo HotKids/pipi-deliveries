@@ -482,7 +482,7 @@ async function run() {
     } catch (error) {
       outcome = "failed";
       failure = error;
-      message = screen ? "处理截屏识别结果失败，请重试。" : "处理快递识别结果失败，请重试。";
+      message = screen ? "处理截屏识别结果失败，请稍后重试。" : "处理快递识别结果失败，请稍后重试。";
       if (screen) message = await notifyScreenShortcutStatus(message);
     } finally {
       // D119: the recognition stage reached, why it stopped early, and a failure's category.

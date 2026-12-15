@@ -631,7 +631,7 @@ export function HomePage(props: {
             <ShipmentFilterBar visibleFilters={visibleFilters} filter={filter} groups={groups} onSelect={showFilter} />
           ) : null}>
           {props.expiredLogins?.map(target => (
-            <DeliveryNoticeRow key={target.platform} message={PLATFORM_NAMES[target.platform] + "登录已失效，点按重新登录。"}
+            <DeliveryNoticeRow key={target.platform} message={PLATFORM_NAMES[target.platform] + "登录已失效，点击重新登录。"}
               onOpen={() => props.onOpenExpiredLogin?.(target)}
               onDismiss={() => props.onDismissExpiredLogin?.(target)} />
           ))}

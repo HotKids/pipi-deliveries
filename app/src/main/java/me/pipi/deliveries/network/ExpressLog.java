@@ -219,7 +219,7 @@ public final class ExpressLog {
                 || message.contains("暂无轨迹") || message.contains("无法识别")) return "no_result";
         if (message.contains("已不在列表") || message.contains("已从列表中移除")) return "removed";
         if (message.contains("状态已更新")) return "state_changed";
-        if (message.contains("服务暂时不可用")) return "service";
+        if (message.contains("服务暂不可用")) return "service";
         if (message.contains("网络") || message.contains("连接")) return "network";
         if (message.contains("token") || message.contains("access key") || message.contains("授权")) {
             return "authorization";

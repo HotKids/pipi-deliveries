@@ -420,7 +420,7 @@ test("a failed status read offers a retry without starting login or sync", async
   const options = { cloud: false, activeCainiao: true, failStatus: true };
   const { mounted, platformCalls } = manager(options);
   assert.equal(mounted.render().platformAccounts.cainiao, null);
-  assert.match(managerSource, /account === null \? "读取失败，点按重试"/);
+  assert.match(managerSource, /account === null \? "读取失败，点击重试"/);
   assert.equal(mounted.render().platformAccounts.jingdong.state, "offline");
   options.failStatus = false;
   await mounted.render().managePlatform("cainiao");

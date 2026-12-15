@@ -12,13 +12,13 @@ export function PrivacyPage() {
             为完成手机号验证、快递同步与物流查询，必要的手机号、验证码、运单号、手机尾号、随机安装身份及网络信息会经 Cloudflare Worker 临时中转至相关服务。部分订单会在本机加载第三方页面以提取运单号。第三方服务可能依据其政策处理网络日志或 Cookie。
           </Text>
           <Text font="subheadline" lineSpacing={3} foregroundStyle="secondaryLabel">
-            Access Key、快递列表与物流缓存保存在本机。使用账号云同步时，云端还会加密保存同步的业务记录及其变更，用于在设备间同步。
+            Access Key、快递列表与物流缓存保存在本机。使用账号跨端同步时，云端还会加密保存同步的业务记录及其变更，用于在设备间同步。
           </Text>
           <Text font="subheadline" lineSpacing={3} foregroundStyle="secondaryLabel">
-            本地识别在设备上处理截图。使用在线识别时，截图会从本机直接发送至你配置的模型服务，数据处理与留存方式由该服务的隐私政策决定。
+            本地识别在设备上处理截图。使用在线识别时，截图会从本机直接发送至您配置的模型服务，数据处理与留存方式由该服务的隐私政策决定。
           </Text>
           <Text font="subheadline" lineSpacing={3} foregroundStyle="secondaryLabel">
-            通过「更多数据源」登录后，本机会与对应平台直接通信，用于同步快递、获取身份码或在你确认后开柜。平台登录凭据保存在本机钥匙串。
+            通过「更多数据源」登录后，本机会与对应平台直接通信，用于同步快递、获取身份码或在您确认后开柜。平台登录凭据保存在本机钥匙串。
           </Text>
         </VStack>
       </Section>

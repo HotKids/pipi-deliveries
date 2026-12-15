@@ -155,7 +155,7 @@ export const PICKUP_TOAST_COPY = Object.freeze({
   /** The record changed after the prompt opened (ShipmentLifecycleChangedError). */
   pickupCardChanged: "卡片已更新，请重试",
   handoffRecordDeleted: "该寄件码已删除",
-  previewStopFailed: "结束预览失败，请重试",
+  previewStopFailed: "结束预览失败，请稍后重试",
   identityCodeCopied: "身份码已复制",
   identityCodeOpening: "正在打开身份码",
   identityCodeWebUnavailable: "无法打开网页身份码，请稍后重试",
