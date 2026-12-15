@@ -1294,6 +1294,18 @@ assert.equal(emptyBrandFallsBackToSupplemental.payload.brandId, "xingbake");
       rules,
     ).meals[0]?.payload;
 
+  const noOrderTotal: [string, number][][] = [
+    [["冰美式 1 杯", 320]],
+    [["冰美式 1 杯", 320], ["拿铁 2 杯", 380]],
+    [["实付 ¥13.00", 320]],
+  ];
+  for (const rows of noOrderTotal) {
+    const order = parseMeta(rows);
+    assert.ok(order);
+    assert.equal(order.itemCount, undefined);
+  }
+  assert.equal(parseMeta([["冰美式 1 杯", 320], ["共 1 件商品", 380]])?.itemCount, 1);
+
   const fenAndZongjia = parseMeta([["共 1 份 总价 ¥36", 320]]);
   assert.equal(fenAndZongjia?.itemCount, 1);
   assert.equal(fenAndZongjia?.totalAmount, "36");
