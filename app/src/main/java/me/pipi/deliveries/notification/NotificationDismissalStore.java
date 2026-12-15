@@ -8,8 +8,10 @@ import android.content.Intent;
 import android.net.Uri;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -112,16 +114,35 @@ public final class NotificationDismissalStore {
         return dismissed != null && dismissed.equals(expected);
     }
 
-    /** Opening the launcher is the one explicit action that restores unchanged live surfaces. */
     public static void clearAll(Context context) {
+        clearAllExcept(context, Set.of());
+    }
+
+    /** Retained surfaces have their own eligibility checks before a swipe can be reset. */
+    public static void clearAllExcept(Context context, Set<NotificationKey> retained) {
+        Set<String> keep = new HashSet<>();
+        for (var key : retained) keep.add(key.persistenceKey());
         synchronized (MEMORY_LOCK) {
-            ACTIVE_FINGERPRINTS.clear();
-            ACTIVE_TOKENS.clear();
-            RECENTLY_DISMISSED_BY_KEY.clear();
+            ACTIVE_FINGERPRINTS.keySet().retainAll(keep);
+            ACTIVE_TOKENS.keySet().retainAll(keep);
+            RECENTLY_DISMISSED_BY_KEY.keySet().retainAll(keep);
             RECENTLY_DISMISSED_TOKENS.clear();
+            if (context == null) return;
+            var store = prefs(context);
+            var edit = store.edit();
+            if (keep.isEmpty()) {
+                edit.clear();
+            } else {
+                for (var key : retained) {
+                    keep.add(key.persistenceKey() + ":active");
+                    keep.add(key.persistenceKey() + ":token");
+                }
+                for (String key : store.getAll().keySet()) {
+                    if (!keep.contains(key)) edit.remove(key);
+                }
+            }
+            edit.apply();
         }
-        if (context == null) return;
-        prefs(context).edit().clear().apply();
     }
 
     public static void clearKey(Context context, NotificationKey key) {
@@ -130,20 +151,19 @@ public final class NotificationDismissalStore {
 
     @SuppressLint("ApplySharedPref")
     static void clear(Context context, NotificationKey key) {
-        if (key != null) {
-            String persistenceKey = key.persistenceKey();
-            synchronized (MEMORY_LOCK) {
-                ACTIVE_FINGERPRINTS.remove(persistenceKey);
-                ACTIVE_TOKENS.remove(persistenceKey);
-                RECENTLY_DISMISSED_BY_KEY.remove(persistenceKey);
-            }
+        if (key == null) return;
+        String persistenceKey = key.persistenceKey();
+        synchronized (MEMORY_LOCK) {
+            ACTIVE_FINGERPRINTS.remove(persistenceKey);
+            ACTIVE_TOKENS.remove(persistenceKey);
+            RECENTLY_DISMISSED_BY_KEY.remove(persistenceKey);
+            if (context == null) return;
+            prefs(context).edit()
+                    .remove(persistenceKey)
+                    .remove(persistenceKey + ":active")
+                    .remove(persistenceKey + ":token")
+                    .commit();
         }
-        if (context == null || key == null) return;
-        prefs(context).edit()
-                .remove(key.persistenceKey())
-                .remove(key.persistenceKey() + ":active")
-                .remove(key.persistenceKey() + ":token")
-                .commit();
     }
 
     /**
@@ -235,15 +255,15 @@ public final class NotificationDismissalStore {
         android.content.SharedPreferences prefs = prefs(context);
         String persistenceKey = key.persistenceKey();
         // A delayed swipe callback must not dismiss another parcel or a foreground-restored activity.
-        if (!token.equals(prefs.getString(persistenceKey + ":token", null))
-                || !fingerprint.equals(prefs.getString(persistenceKey + ":active", null))) {
-            return false;
-        }
         synchronized (MEMORY_LOCK) {
+            if (!token.equals(prefs.getString(persistenceKey + ":token", null))
+                    || !fingerprint.equals(prefs.getString(persistenceKey + ":active", null))) {
+                return false;
+            }
             RECENTLY_DISMISSED_TOKENS.put(token, Boolean.TRUE);
             RECENTLY_DISMISSED_BY_KEY.put(persistenceKey, fingerprint);
+            return prefs.edit().putString(persistenceKey, fingerprint).commit();
         }
-        return prefs.edit().putString(persistenceKey, fingerprint).commit();
     }
 
     public static String fingerprint(Object... values) {
