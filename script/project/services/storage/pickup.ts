@@ -51,7 +51,7 @@ function reactivateCompletedParcelCode(
     if (incoming.kind !== "handoff") return undefined;
     const deadline = parcelHandoffDeadline(incoming);
     if (deadline !== undefined && deadline <= now) return undefined;
-    const { completedAtMs: _c, expiredAtMs: _e, ...rest } = existing;
+    const { completedAtMs: _c, expiredAtMs: _e, cloudReturnPlatform: _return, providerTitle: _title, ...rest } = existing;
     return {
       ...rest,
       ...incoming,

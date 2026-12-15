@@ -23,6 +23,9 @@ import {
 import { pendingManualPreviewShipment } from "./manual-preview";
 import { MEAL_UUID } from "./meal/records";
 import { mealCredentialScope } from "./meal/rules";
+import { integer, mergeParcelCloudMetadata, mergeParcelCloudPddLink } from "./parcel-cloud-metadata";
+import { cloudJdOrderForTap, localJdOrders } from "./parcel-cloud-jd";
+import { localReturnPlatform, returnPlatform, sameHandoffCapture } from "./parcel-return-platform";
 import { parcelHandoffDeadline } from "./parcel-handoff-expiry";
 import { linkedHandoffIdentity, linkedPickupIdentity, parcelCodeCarrier, parcelPickupDigest, pickupCloudPayload, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
 import { productTitle } from "./platform-parcel-data";
@@ -54,6 +57,8 @@ import {
   WAYBILL_REUSE_MIN_GAP_MS,
 } from "./waybill-reuse";
 import { requestWidgetReload } from "./widgets";
+
+export { mergeParcelCloudMetadata, mergeParcelCloudPddLink };
 
 const CLOUD_ROOT = "/api/cloud-records/scripting-parcels/";
 const PARCEL_CLOUD_FILE = "parcel-cloud-sync-v1.json";
@@ -115,6 +120,7 @@ export type ParcelCloudSession = Readonly<{
   expressTitleClockSupported?: true;
   expressWatchFeedbackSupported?: true;
   recordDetailsSupported?: true;
+  recordDetailsV2Supported?: true;
 }>;
 
 export type ParcelCloudEnvelope = Readonly<{
@@ -166,6 +172,7 @@ export type ParcelCloudBatch = Readonly<{
   includeParcelCodeNotes: true;
   includeParcelCodeLinks: true;
   includeRecordDetails?: true;
+  includeRecordDetailsV2?: true;
   includePdd: true;
   includeVivoDouyin: true;
   includeExpressWatchFeedback?: true;
@@ -214,6 +221,7 @@ export type ParcelCloudSnapshot = Readonly<{
   legacyManualTitleCleaned?: true;
   parcelCodeLinksSnapshot?: true;
   recordDetailsSnapshot?: true;
+  recordDetailsV2Snapshot?: true;
   batch?: ParcelCloudBatch;
 }>;
 
@@ -338,10 +346,6 @@ export function parcelDetailRecordId(prefix: string, waybill: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
-function integer(value: unknown, minimum = 0): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum;
-}
-
 function uuid(value: unknown): value is string {
   return typeof value === "string" && MEAL_UUID.test(value);
 }
@@ -455,6 +459,7 @@ export function readParcelCloudState(scope: string, now = Date.now()): ParcelClo
     ...(raw.legacyManualTitleCleaned === true ? { legacyManualTitleCleaned: true as const } : {}),
     ...(raw.parcelCodeLinksSnapshot === true ? { parcelCodeLinksSnapshot: true as const } : {}),
     ...(raw.recordDetailsSnapshot === true ? { recordDetailsSnapshot: true as const } : {}),
+    ...(raw.recordDetailsV2Snapshot === true ? { recordDetailsV2Snapshot: true as const } : {}),
     ...(raw.batch ? { batch: raw.batch } : {}),
   };
 }
@@ -486,6 +491,24 @@ export function readCachedParcelCloudPddLink(credential: string, waybill: string
   return readParcelCloudState(scope).pddLinks?.[canonical];
 }
 
+export function readCachedParcelCloudJdOrder(
+  credential: string, shipment: Shipment, state: Pick<AppState, "bindings" | "shipments">,
+): string {
+  const scope = mealCredentialScope();
+  const localCred = gatewayCredentialForLocalCache();
+  if (!scope || !credential || !localCred || localCred.rejected || localCred.scope !== credential) return "";
+  if ((deniedUntilByScope.get(scope) ?? 0) > Date.now()) return "";
+  const cloud = readParcelCloudState(scope);
+  if (!cloud.session?.recordDetailsV2Supported || !cloud.recordDetailsV2Snapshot || cloud.snapshot || cloud.cursor === null) return "";
+  const id = parcelDetailRecordId("parcel-metadata:", displayWaybill(shipment));
+  const metadata = cloud.remote[id];
+  if (metadata?.recordId !== id || metadata.type !== "express_metadata" || metadata.lifecycle !== "active" ||
+      metadata.deleted || !metadata.payload) return "";
+  const order = cloudJdOrderForTap(shipment, state, metadata.payload, Date.now());
+  const pending = cloud.edits[id]?.payload?.jdOrderId;
+  return pending && pending !== order ? "" : order;
+}
+
 export function sessionFromParcelResponse(value: Record<string, unknown>): ParcelCloudSession {
   if (
     value.ok !== true ||
@@ -511,6 +534,7 @@ export function sessionFromParcelResponse(value: Record<string, unknown>): Parce
     ...(value.expressTitleClockSupported === true ? { expressTitleClockSupported: true as const } : {}),
     ...(value.expressWatchFeedbackSupported === true ? { expressWatchFeedbackSupported: true as const } : {}),
     ...(value.recordDetailsSupported === true ? { recordDetailsSupported: true as const } : {}),
+    ...(value.recordDetailsV2Supported === true ? { recordDetailsV2Supported: true as const } : {}),
   };
 }
 
@@ -587,6 +611,7 @@ export function parcelPullRequest(state: ParcelCloudSnapshot): Record<string, un
     includeVivoDouyin: true,
     ...(session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true } : {}),
     ...(state.recordDetailsSnapshot && session.recordDetailsSupported ? { includeRecordDetails: true } : {}),
+    ...(state.recordDetailsV2Snapshot && session.recordDetailsV2Supported ? { includeRecordDetailsV2: true } : {}),
   };
 }
 
@@ -823,6 +848,7 @@ export function prepareParcelBatch(
         includeVivoDouyin: true,
         ...(state.session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true } : {}),
         ...(state.recordDetailsSnapshot && state.session.recordDetailsSupported ? { includeRecordDetails: true } : {}),
+        ...(state.recordDetailsV2Snapshot && state.session.recordDetailsV2Supported ? { includeRecordDetailsV2: true } : {}),
         mutations: [{
           mutationId: edit.mutationId,
           recordId: edit.recordId,
@@ -834,7 +860,9 @@ export function prepareParcelBatch(
       };
       return { ...state, batch };
     }
-    if (!edit.payload) continue;
+    if (!edit.payload || edit.payload.jdOrderConflict !== undefined ||
+        ((edit.payload.jdOrderId !== undefined || edit.payload.returnPlatform !== undefined) &&
+          !(state.recordDetailsV2Snapshot && state.session.recordDetailsV2Supported))) continue;
     const operation: "put" | "restore" = cloud?.deleted ? "restore" : "put";
     const batch: ParcelCloudBatch = {
       schemaVersion: 1,
@@ -851,6 +879,7 @@ export function prepareParcelBatch(
       includeVivoDouyin: true,
       ...(state.session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true } : {}),
       ...(state.recordDetailsSnapshot && state.session.recordDetailsSupported ? { includeRecordDetails: true } : {}),
+      ...(state.recordDetailsV2Snapshot && state.session.recordDetailsV2Supported ? { includeRecordDetailsV2: true } : {}),
       mutations: [{
         mutationId: edit.mutationId,
         recordId: edit.recordId,
@@ -921,6 +950,8 @@ export function applyParcelReceipt(
             ? mergeParcelCloudWatchFeedback(prevPayload, incomingPayload)
             : mutation.type === "parcel_pickup" || mutation.type === "parcel_handoff"
               ? { ...(mutation.type === "parcel_handoff" && prevPayload ? handoffLink(prevPayload) : {}),
+                  ...(mutation.type === "parcel_handoff" && prevPayload && sameHandoffCapture(prevPayload, incomingPayload) &&
+                      returnPlatform(prevPayload.platform, prevPayload.returnPlatform) ? { returnPlatform: prevPayload.returnPlatform } : {}),
                   ...mergeParcelCloudCodeNote(prevPayload, incomingPayload) }
               : incomingPayload;
       remote[id] = {
@@ -995,107 +1026,6 @@ export function applyParcelReceipt(
     ...(Object.keys(appliedTombstones).length ? { appliedTombstones } : { appliedTombstones: undefined }),
     session: { ...state.session, nextSequence: session.nextSequence },
     batch: undefined,
-  };
-}
-
-/** Matches Worker `mergeExpressMetadata` (`cloud_records.js:340-382`). */
-export function mergeParcelCloudMetadata(
-  previous: Record<string, unknown> | undefined,
-  incoming: Record<string, unknown>,
-): Record<string, unknown> {
-  if (!previous) return { ...incoming };
-  if (previous.waybill !== incoming.waybill) {
-    throw new Error("invalid_cloud_record_payload");
-  }
-  const prevTerminal = integer(previous.terminalAt, 1) ? previous.terminalAt : 0;
-  const nextTerminal = integer(incoming.terminalAt, 1) ? incoming.terminalAt : 0;
-  const prevAnchor = integer(previous.anchorAt, 1) ? previous.anchorAt : 0;
-  const nextAnchor = integer(incoming.anchorAt, 1) ? incoming.anchorAt : 0;
-  if (prevTerminal > 0 && nextAnchor >= prevTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
-    return { ...incoming };
-  }
-  if (nextTerminal > 0 && prevAnchor >= nextTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
-    return { ...previous };
-  }
-  const merged: Record<string, unknown> = {
-    ...previous,
-    ...incoming,
-    anchorAt: prevAnchor > 0 && nextAnchor > 0 ? Math.min(prevAnchor, nextAnchor) : (prevAnchor || nextAnchor),
-    terminalAt: Math.max(prevTerminal, nextTerminal),
-  };
-  if (typeof previous.productImageUrl === "string") {
-    try {
-      const host = new URL(previous.productImageUrl).hostname.toLowerCase();
-      if (/^img(?:-[1-4])?\.pddpic\.com$/.test(host)) {
-        merged.productImageUrl = previous.productImageUrl;
-      }
-    } catch {
-      // Ignore malformed URLs.
-    }
-  }
-  const prevTitle = typeof previous.productName === "string" ? previous.productName : "";
-  const nextTitle = typeof incoming.productName === "string" ? incoming.productName : "";
-  const prevTitleAt = integer(previous.productNameObservedAt, 1) ? previous.productNameObservedAt : 0;
-  const nextTitleAt = integer(incoming.productNameObservedAt, 1) ? incoming.productNameObservedAt : 0;
-  if (prevTitle && !nextTitle) {
-    merged.productName = prevTitle;
-    if (prevTitleAt > 0) merged.productNameObservedAt = prevTitleAt;
-    else delete merged.productNameObservedAt;
-  } else if (prevTitle && nextTitle) {
-    if (prevTitle === nextTitle) {
-      merged.productName = prevTitle;
-      const chosenAt = prevTitleAt && nextTitleAt ? Math.min(prevTitleAt, nextTitleAt) : (prevTitleAt || nextTitleAt);
-      if (chosenAt > 0) merged.productNameObservedAt = chosenAt;
-      else delete merged.productNameObservedAt;
-    } else if (prevTitleAt > nextTitleAt) {
-      merged.productName = prevTitle;
-      merged.productNameObservedAt = prevTitleAt;
-    } else {
-      merged.productName = nextTitle;
-      if (nextTitleAt > 0) merged.productNameObservedAt = nextTitleAt;
-      else delete merged.productNameObservedAt;
-    }
-  }
-  const before = integer(previous.deliveryEstimateObservedAt, 1) ? previous.deliveryEstimateObservedAt : 0;
-  const after = integer(incoming.deliveryEstimateObservedAt, 1) ? incoming.deliveryEstimateObservedAt : 0;
-  const same = previous.deliveryEstimate === incoming.deliveryEstimate;
-  if (before && (!after || (same ? before <= after : before >= after))) {
-    merged.deliveryEstimate = previous.deliveryEstimate;
-    merged.deliveryEstimateObservedAt = before;
-  }
-  return merged;
-}
-
-/** Matches Worker `mergeExpressPddLink` (`cloud_records.js:397-409`). */
-export function mergeParcelCloudPddLink(
-  previous: Record<string, unknown> | undefined,
-  incoming: Record<string, unknown>,
-): Record<string, unknown> {
-  if (!previous) return { ...incoming };
-  if (previous.waybill !== incoming.waybill) {
-    throw new Error("invalid_cloud_record_payload");
-  }
-  const prevTerminal = integer(previous.terminalAt, 1) ? previous.terminalAt : 0;
-  const nextTerminal = integer(incoming.terminalAt, 1) ? incoming.terminalAt : 0;
-  const prevAnchor = integer(previous.anchorAt, 1) ? previous.anchorAt : 0;
-  const nextAnchor = integer(incoming.anchorAt, 1) ? incoming.anchorAt : 0;
-  if (prevTerminal > 0 && nextAnchor >= prevTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
-    return { ...incoming };
-  }
-  if (nextTerminal > 0 && prevAnchor >= nextTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
-    return { ...previous };
-  }
-  const prevObserved = integer(previous.observedAt, 1) ? previous.observedAt : 0;
-  const nextObserved = integer(incoming.observedAt, 1) ? incoming.observedAt : 0;
-  const latest = nextObserved > prevObserved ? incoming : previous;
-  return {
-    waybill: latest.waybill,
-    anchorAt: prevAnchor > 0 && nextAnchor > 0 ? Math.min(prevAnchor, nextAnchor) : (prevAnchor || nextAnchor),
-    terminalAt: Math.max(prevTerminal, nextTerminal),
-    observedAt: Math.max(prevObserved, nextObserved),
-    shippingId: prevObserved === nextObserved && previous.shippingId !== incoming.shippingId
-      ? ""
-      : latest.shippingId,
   };
 }
 
@@ -1457,7 +1387,8 @@ function isCloudRecordSemanticallyConverged(
       (remoteEst === localEst && remoteEstAt > 0) ||
       (Boolean(remoteEst) && localEstAt > 0 && remoteEstAt >= localEstAt);
 
-    return titleConverged && estimateConverged;
+    const orderConverged = !payload.jdOrderId || cp.jdOrderId === payload.jdOrderId || cp.jdOrderConflict === true;
+    return titleConverged && estimateConverged && orderConverged;
   }
 
   if (type === "express_pdd_link") {
@@ -1596,6 +1527,7 @@ function isCloudRecordSemanticallyConverged(
     return (
       cloud.lifecycle === lifecycle &&
       cleanString(cp.platform) === cleanString(payload.platform) &&
+      (!payload.returnPlatform || (sameHandoffCapture(cp, payload) && cp.returnPlatform === payload.returnPlatform)) &&
       (!localLink.waybill || remoteLink.waybill === localLink.waybill) &&
       (!localLink.carrierCode || remoteLink.carrierCode === localLink.carrierCode) &&
       cleanString(cp.code) === cleanString(payload.code) &&
@@ -1676,6 +1608,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
   updateParcelCloudState(scope, (cloudState) => {
     if (!cloudState.session || cloudState.snapshot || cloudState.cursor === null) return cloudState;
     const session = cloudState.session;
+    const detailsV2 = cloudState.recordDetailsV2Snapshot && session.recordDetailsV2Supported;
     const initialAppState = loadState(now);
     let workingState = initialAppState;
 
@@ -2483,6 +2416,10 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           linkedHandoffIdentity({ waybill: remoteLink.waybill, code, windowStartAtMs: windowStartAt, windowEndAtMs: windowEndAt, windowText }),
         );
         const existingItem = matchIndex >= 0 ? (pickupRecords[matchIndex] as ParcelHandoffRecord) : undefined;
+        const sameCapture = existingItem && sameHandoffCapture(existingItem, payload);
+        const cloudReturnPlatform = detailsV2 && (!existingItem || sameCapture)
+          ? returnPlatform(platform, Object.hasOwn(payload, "returnPlatform") ? payload.returnPlatform : existingItem?.cloudReturnPlatform)
+          : undefined;
         const localLink = existingItem ? handoffLink(existingItem) : {};
         let mergedLink = { ...localLink, ...remoteLink };
         const localId = existingItem?.id ?? envelope.recordId;
@@ -2611,7 +2548,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           ...(mergedWinStart > 0 ? { windowStartAtMs: mergedWinStart } : {}),
           ...(mergedWinEnd > 0 ? { windowEndAtMs: mergedWinEnd } : {}),
           ...(mergedWinText ? { windowText: mergedWinText } : {}),
-          ...(existingItem?.providerTitle ? { providerTitle: existingItem.providerTitle } : {}),
+          ...(sameCapture && existingItem.providerTitle ? { providerTitle: existingItem.providerTitle } : {}),
+          ...(cloudReturnPlatform ? { cloudReturnPlatform } : {}),
           ...(mergedCompletedAt > 0 ? { completedAtMs: mergedCompletedAt } : {}),
           ...(mergedExpires > 0 && mergedExpires <= now && !mergedCompletedAt
             ? { expiredAtMs: mergedExpires }
@@ -2819,7 +2757,15 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
     // 6. Compute Outbound Local Edits -> nextEdits
     const inFlightBatchMutationId = cloudState.batch?.mutations[0]?.mutationId;
     const nextEdits: Record<string, ParcelCloudEdit> = { ...cloudState.edits };
+    const jdOrders = detailsV2 ? localJdOrders(finalAppState) : undefined;
     for (const edit of Object.values(nextEdits)) {
+      // In-flight bytes are immutable. Drop stale queued references before the current projection is rebuilt.
+      const pendingId = edit.payload?.jdOrderId;
+      if (edit.mutationId !== inFlightBatchMutationId && ((pendingId && jdOrders?.get(cleanString(edit.payload?.waybill)) !== pendingId) ||
+          (edit.payload?.returnPlatform && !detailsV2))) {
+        delete nextEdits[edit.recordId];
+        continue;
+      }
       if (
         (edit.type === "parcel_pickup" || edit.type === "parcel_handoff") &&
         edit.payload?.waybill &&
@@ -3123,7 +3069,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
         }
       }
 
-      // `express_metadata` (productName + deliveryEstimate, NEVER productImageUrl)
+      // Only local order evidence can supplement productName and deliveryEstimate. Never upload productImageUrl.
+      const jdOrderId = shipment.identity.sourceProvider?.toLowerCase() === "jingdong" ? jdOrders?.get(waybill) : undefined;
       const fields = shipment.platformFields;
       const fieldsMatch = fields && fields.waybill === displayWaybill(shipment) && fields.waybillGeneration === (shipment.waybillReuseAtMs ?? 0);
       const manualTitle = fieldsMatch ? productTitle(fields.manualTitle) : "";
@@ -3142,7 +3089,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
         : 0;
 
       const metaId = parcelDetailRecordId("parcel-metadata:", waybill);
-      if (chosenTitle || (rawEstimate && estimateObservedAt > 0)) {
+      if (jdOrderId || chosenTitle || (rawEstimate && estimateObservedAt > 0)) {
         const existingMeta = cloudState.remote[metaId];
         const remotePayload = !existingMeta?.deleted ? existingMeta?.payload : undefined;
         const remoteAnchor = remotePayload ? cloudTime(remotePayload.anchorAt, now) : 0;
@@ -3171,7 +3118,9 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
             estimateObservedAt > 0 &&
             (!remoteEstimate ? true : rawEstimate !== remoteEstimate && estimateObservedAt > remoteEstimateAt),
           );
-          if (shouldPushTitle || shouldPushEstimate) {
+          const shouldPushOrder = jdOrderId && (!remoteLifecycleMatches ||
+            (!remotePayload?.jdOrderConflict && jdOrderId !== remotePayload?.jdOrderId));
+          if (shouldPushTitle || shouldPushEstimate || shouldPushOrder) {
             const localTitleWins = Boolean(
               chosenTitle &&
               (!remoteTitle || chosenTitle === remoteTitle || chosenTitleObservedAt > remoteTitleAt),
@@ -3198,6 +3147,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
             const metaPayload: Record<string, unknown> = {
               waybill,
               anchorAt: mergedAnchorAt,
+              ...(shouldPushOrder ? { jdOrderId } : {}),
               ...(mergedTerminalAt > 0 ? { terminalAt: mergedTerminalAt } : {}),
               ...(finalTitle
                 ? {
@@ -3405,8 +3355,13 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
         const deadline = parcelHandoffDeadline(record);
         const historic = completedAt > 0 || (expiresAt > 0 && expiresAt <= now) || Boolean(deadline !== undefined && deadline <= now && expiresAt > 0);
         const lifecycle = historic ? "history" : "active";
+        const localPlatform = detailsV2 && localReturnPlatform(record);
+        const prior = !existingRemote?.deleted && existingRemote?.payload;
+        const addPlatform = localPlatform && (!prior || (sameHandoffCapture(prior, record) && !prior.returnPlatform));
+        if (addPlatform && prior) perFieldMergedRecordIds.add(recordId);
         const payload: Record<string, unknown> = {
           platform: record.platform ?? "unknown",
+          ...(addPlatform ? { returnPlatform: localPlatform } : {}),
           ...handoffLink(record),
           code: code.slice(0, 256),
           capturedAt,
@@ -3433,7 +3388,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           lifecycle,
           historic ? capturedAt : 0,
           payload,
-          localChangedSinceSync
+          addPlatform && prior ? now : localChangedSinceSync
             ? (localCompletedSinceSync ? now : (Math.max(rawCompletedAt, userEditedAt) || now))
             : syncedSameRevision
               ? Math.max(capturedAt, completedAt, userEditedAt, passiveExpiryAt, existingRemote?.editedAt ?? 0)
@@ -3622,9 +3577,22 @@ async function runParcelCloudSync(scope: string, budgetMs: number): Promise<Parc
       }
       // Preserve a legacy continuation's signed projection until the last page. A new snapshot
       // then fills missing sender evidence without resetting deletion or retention baselines.
-      if (state.session.recordDetailsSupported && !state.recordDetailsSnapshot && !state.snapshot) {
-        updateParcelCloudState(scope, current => current.recordDetailsSnapshot || current.batch || current.snapshot
-          || !current.session?.recordDetailsSupported ? current : { ...current, recordDetailsSnapshot: true, cursor: null });
+      if (!state.snapshot && ((state.session.recordDetailsSupported && !state.recordDetailsSnapshot) ||
+          (state.session.recordDetailsV2Supported && !state.recordDetailsV2Snapshot))) {
+        updateParcelCloudState(scope, current => {
+          if (!current.session || current.batch || current.snapshot) return current;
+          const initial = current.session.recordDetailsSupported && !current.recordDetailsSnapshot;
+          const upgrade = current.session.recordDetailsV2Supported && !current.recordDetailsV2Snapshot;
+          if (!initial && !upgrade) return current;
+          return {
+            ...current, cursor: null,
+            ...(initial ? { recordDetailsSnapshot: true } : {}),
+            ...(upgrade ? { recordDetailsV2Snapshot: true,
+              synced: Object.fromEntries(Object.entries(current.synced).map(([id, entry]) =>
+                [id, entry.type === "parcel_handoff" ? { ...entry, revision: 0 } : entry])),
+            } : {}),
+          };
+        });
         pulled = false;
         reconciled = false;
         continue;

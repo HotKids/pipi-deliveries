@@ -254,6 +254,7 @@ export type ParcelHandoffRecord = Readonly<{
   windowEndAtMs?: number;
   windowText?: string;
   providerTitle?: string;
+  cloudReturnPlatform?: "taobao" | "tmall" | "jd" | "pinduoduo";
   completedAtMs?: number;
   expiredAtMs?: number;
   note?: string;

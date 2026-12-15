@@ -19,6 +19,10 @@ export function jdParcelURL(order: string, skuId?: unknown, shopId?: unknown): s
 
 const JD_APP_PREFIX = "openapp.jdmobile://virtual?params=";
 
+export function jdOrderNumber(value: unknown, waybill: string): string {
+  return typeof value === "string" && /^[0-9]{8,32}$/.test(value) && value !== waybill ? value : "";
+}
+
 export function jdOrderTrackingTarget(orderId: string): AccountAppTarget {
   const params = { category: "jump", des: "m", url: jdParcelURL(orderId) };
   return { kind: "jd", url: JD_APP_PREFIX + encodeURIComponent(JSON.stringify(params)) };

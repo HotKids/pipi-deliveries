@@ -696,6 +696,7 @@ async function seedCloudSessionAndRemote(
   records: readonly Record<string, unknown>[],
   cursor = 10,
   recordDetailsSupported = false,
+  recordDetailsV2Supported = false,
 ): Promise<string> {
   const scope = mealCredentialScope()!;
   let snapshotPulled = false;
@@ -715,13 +716,14 @@ async function seedCloudSessionAndRemote(
           nextSequence: 1,
           expressParcelDetailsSupported: true,
           expressTitleClockSupported: true,
-          expressWatchFeedbackSupported: true, recordDetailsSupported,
+          expressWatchFeedbackSupported: true, recordDetailsSupported, recordDetailsV2Supported,
         }),
         { status: 200 },
       );
     }
     if (url.endsWith("/pull")) {
       assert.equal(body.includeRecordDetails, recordDetailsSupported || undefined);
+      if (body.epoch !== EPOCH || snapshotPulled) assert.equal(body.includeRecordDetailsV2, recordDetailsV2Supported || undefined);
       if (!snapshotPulled || body.epoch !== EPOCH) {
         snapshotPulled = true;
         return new Response(
@@ -736,7 +738,7 @@ async function seedCloudSessionAndRemote(
             nextSequence: 1,
             expressParcelDetailsSupported: true,
             expressTitleClockSupported: true,
-            expressWatchFeedbackSupported: true, recordDetailsSupported,
+            expressWatchFeedbackSupported: true, recordDetailsSupported, recordDetailsV2Supported,
             mode: "snapshot",
             reset: true,
             cursor,
@@ -759,7 +761,7 @@ async function seedCloudSessionAndRemote(
           nextSequence: 1,
           expressParcelDetailsSupported: true,
           expressTitleClockSupported: true,
-          expressWatchFeedbackSupported: true, recordDetailsSupported,
+          expressWatchFeedbackSupported: true, recordDetailsSupported, recordDetailsV2Supported,
           mode: "delta",
           reset: false,
           cursor,
@@ -1929,4 +1931,215 @@ test("an unrelated platform cannot hide a same-code Cainiao pickup at the same l
     completeCurrentParcelCard(before.find(c => c.target && "shipmentId" in c.target)!, ++clock);
     assert.equal(pickupCards().length, same ? 0 : 1);
   }
+});
+
+function jdParcel(waybill: string, orderId = ""): Shipment {
+  const row = makeAutomaticShipment(waybill);
+  const sourceId = orderId || waybill;
+  return {
+    ...row,
+    identity: { ...row.identity, id: "interface5:account:" + sourceId,
+      sourceOwner: orderId ? "interface5:order" : "interface5", sourceId, sourceProvider: "JingDong",
+      accountOrder: Boolean(orderId), orderId, projectedWaybill: orderId ? waybill : "" },
+    accountRecord: { companyCode: "JDKD", waybill: sourceId, provider: "JingDong", name: "JD",
+      stateNumber: 104, updateTime: "synthetic", channel: "", phone: row.identity.phone! },
+  };
+}
+
+test("V2 exports a bound JD projection without a title, scopes conflicts to a waybill lifecycle and drops stale edits", async () => {
+  const waybill = "TESTJDWAYBILL";
+  const first = "9".repeat(16), second = "8".repeat(16);
+  const row = jdParcel(waybill, first);
+  const binding = { source: "interface5" as const, phone: row.identity.phone!, boundAtMs: clock - DAY };
+  const id = parcelDetailRecordId("parcel-metadata:", waybill);
+  for (const enabled of [false, true]) {
+    const scope = resetEnv();
+    await seedCloudSessionAndRemote([], 10, true, enabled);
+    saveState({ ...loadState(), bindings: [binding], shipments: [row] }, ++clock);
+    reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    const state = readParcelCloudState(scope);
+    const payload = state.edits[id]?.payload;
+    if (!enabled) {
+      assert.equal(payload, undefined);
+      continue;
+    }
+    assert.deepEqual(Object.keys(payload!).sort(), ["anchorAt", "jdOrderId", "waybill"]);
+    assert.equal(payload!.jdOrderId, first);
+    const batch = prepareParcelBatch(state, randomUUID()).batch!;
+    assert.equal(batch.includeRecordDetailsV2, true);
+    assert.equal(batch.mutations[0].payload?.jdOrderId, first);
+    const conflict = mergeParcelCloudMetadata(payload, { ...payload, jdOrderId: second });
+    assert.equal(conflict.jdOrderId, undefined);
+    assert.equal(conflict.jdOrderConflict, true);
+    assert.equal(mergeParcelCloudMetadata(conflict, payload!).jdOrderId, undefined);
+    const next = mergeParcelCloudMetadata({ ...conflict, terminalAt: NOW - 120 * DAY }, payload!);
+    assert.equal(next.jdOrderId, first);
+    assert.equal(next.jdOrderConflict, undefined);
+    saveState({ ...loadState(), bindings: [] }, ++clock);
+    reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    assert.equal(readParcelCloudState(scope).edits[id], undefined);
+    const { localJdOrders } = await import("../services/parcel-cloud-jd.ts");
+    for (const rows of [
+      [row, jdParcel(waybill, second)],
+      [{ ...row, identity: { ...row.identity, projectedWaybill: "" } }],
+      [{ ...row, identity: { ...row.identity, sourceProvider: "cainiao" } }],
+      [{ ...row, identity: { ...row.identity, orderId: second } }],
+      [jdParcel(waybill, "９".repeat(16))],
+    ]) {
+      resetEnv();
+      await seedCloudSessionAndRemote([], 10, true, true);
+      assert.ok(!localJdOrders({ bindings: [binding], shipments: rows }).get(waybill));
+      saveState({ ...loadState(), bindings: [binding], shipments: rows }, ++clock);
+      reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+      assert.equal(readParcelCloudState(scope).edits[id], undefined);
+    }
+  }
+});
+
+test("Only a current bound JD parcel can use the cloud number for a tap, never for discovery or route caching", async () => {
+  const { fetchAccountExternalAppRoutes } = await import("../services/account-sync.ts");
+  const { gatewayCredentialForLocalCache } = await import("../services/credentials.ts");
+  const { readCachedParcelCloudJdOrder } = await import("../services/parcel-cloud-sync.ts");
+  const { jdOrderTrackingTarget } = await import("../services/account-app-links.ts");
+  const scope = resetEnv(), waybill = "TESTJDACTIVE", jdOrderId = "7".repeat(16);
+  const row = jdParcel(waybill), id = parcelDetailRecordId("parcel-metadata:", waybill);
+  const binding = { source: "interface5" as const, phone: row.identity.phone!, boundAtMs: clock - DAY };
+  const local = { bindings: [binding], shipments: [row] };
+  saveState({ ...loadState(), ...local }, ++clock);
+  const payload = { waybill, anchorAt: clock - 20_000, jdOrderId };
+  const envelope = { recordId: id, type: "express_metadata" as const, revision: 1, changedAt: clock, editedAt: clock,
+    lifecycle: "active" as const, historyAt: 0, deleted: false, payload };
+  await seedCloudSessionAndRemote([envelope], 10, true, true);
+  const state = readParcelCloudState(scope);
+  assert.equal(state.edits[id], undefined);
+  assert.equal(loadState().shipments[0].platformFields?.jdOrder, undefined);
+  const credential = gatewayCredentialForLocalCache()!.scope;
+  const readCloud = () => readCachedParcelCloudJdOrder(credential, row, local);
+  assert.equal(readCloud(), jdOrderId);
+  assert.deepEqual(await fetchAccountExternalAppRoutes(row, new AbortController().signal, binding, () => local, readCloud),
+    [jdOrderTrackingTarget(jdOrderId)]);
+  assert.equal(readCachedParcelCloudJdOrder("other", row, local), "");
+  assert.equal(readCachedParcelCloudJdOrder(credential, row, { ...local, bindings: [] }), "");
+  assert.equal(readCachedParcelCloudJdOrder(credential, row, { ...local, shipments: [{ ...row, waybillReuseAtMs: clock }] }), "");
+  assert.equal(readCachedParcelCloudJdOrder(credential, row, { ...local, shipments: [row, jdParcel(waybill, "1".repeat(16))] }), "");
+  for (const invalid of [{ jdOrderConflict: true }, { jdOrderId: "7".repeat(33) }, { jdOrderId: "7".repeat(7) },
+    { jdOrderId: "７".repeat(16) }, { waybill: "TESTOTHER" }, { anchorAt: 0 },
+    { anchorAt: NOW - 200 * DAY, terminalAt: NOW - 150 * DAY }]) {
+    writeCloudFixture(scope, { ...state, remote: { [id]: { ...envelope, payload: { ...payload, ...invalid } } } });
+    assert.equal(readCloud(), "");
+  }
+  writeCloudFixture(scope, { ...state, recordDetailsV2Snapshot: undefined });
+  assert.equal(readCloud(), "");
+});
+
+test("V2 handoff return labels backfill at the same revision and cannot overwrite private local presentation", async () => {
+  const scope = resetEnv(), id = randomUUID();
+  const bare = { platform: "cainiao", code: "A712", capturedAt: clock - 3_000 };
+  const record = { recordId: id, type: "parcel_handoff" as const, revision: 1, changedAt: clock, editedAt: clock,
+    lifecycle: "active" as const, historyAt: 0, deleted: false, payload: bare };
+  await seedCloudSessionAndRemote([record], 10, true);
+  assert.equal(pickupCards()[0].title, "寄件码");
+  await seedCloudSessionAndRemote([{ ...record, payload: { ...bare, returnPlatform: "tmall" } }], 10, true, true);
+  assert.equal(pickupCards()[0].title, "天猫退货");
+  assert.equal(readParcelCloudState(scope).edits[id], undefined);
+  const { handoffActivityContent } = await import("../services/parcel-pickup.ts");
+  const item = loadState().pickupCodeRecords![0];
+  assert.ok(item.kind === "handoff" && !item.providerTitle);
+  assert.equal(handoffActivityContent({ ...item, providerTitle: "本机信息" })?.title, "本机信息");
+  assert.equal(handoffActivityContent({ ...item, providerTitle: "本机信息", note: "用户备注" })?.title, "用户备注");
+  for (const [providerTitle, expected] of [["淘宝退货", "taobao"], ["天猫退货", "tmall"], ["京东退货", "jd"],
+    ["拼多多退货", "pinduoduo"], ["寄给测试的包裹", undefined], ["淘宝退货 商家", undefined]] as const) {
+    resetEnv();
+    await seedCloudSessionAndRemote([], 10, true, true);
+    insertRecognizedParcelCode({ kind: "handoff", id, platform: "cainiao", code: bare.code,
+      capturedAtMs: bare.capturedAt, providerTitle }, ++clock);
+    reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    const payload = readParcelCloudState(scope).edits[id].payload!;
+    assert.equal(payload.returnPlatform, expected);
+    assert.equal(JSON.stringify(payload).includes(providerTitle), false);
+  }
+});
+
+test("JD reference conflicts survive receipts and conflict recovery without retrying a known disagreement", async () => {
+  const { recoverParcelConflict } = await import("../services/parcel-cloud-sync.ts");
+  const scope = resetEnv(), waybill = "TESTJDCONFLICT";
+  const id = parcelDetailRecordId("parcel-metadata:", waybill);
+  const current = { recordId: id, type: "express_metadata" as const, revision: 1, changedAt: clock, editedAt: clock,
+    lifecycle: "active" as const, historyAt: 0, deleted: false,
+    payload: { waybill, anchorAt: clock - 21_000, jdOrderId: "3".repeat(16) } };
+  await seedCloudSessionAndRemote([current], 10, true, true);
+  const shipment = jdParcel(waybill, "5".repeat(16));
+  const binding = { source: "interface5" as const, phone: shipment.identity.phone!, boundAtMs: clock - DAY };
+  saveState({ ...loadState(), bindings: [binding], shipments: [shipment] }, ++clock);
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const pending = readParcelCloudState(scope);
+  assert.equal(prepareParcelBatch({ ...pending, recordDetailsV2Snapshot: undefined }, randomUUID()).batch, undefined);
+  const sending = prepareParcelBatch(pending, randomUUID());
+  const batch = sending.batch!;
+  assert.equal(batch.mutations[0].payload?.jdOrderId, shipment.identity.orderId);
+  assert.equal(batch.mutations[0].payload?.jdOrderConflict, undefined);
+  const received = applyParcelReceipt(sending, batch, {
+    ...sending.session, ok: true, schemaVersion: 1, enabled: true, sequence: batch.sequence, nextSequence: batch.sequence + 1,
+    results: [{ recordId: id, mutationId: batch.mutations[0].mutationId, revision: 2, deleted: false }],
+  }, ++clock);
+  assert.equal(received.remote[id].payload?.jdOrderId, undefined);
+  assert.equal(received.remote[id].payload?.jdOrderConflict, true);
+  const recovered = recoverParcelConflict(sending, batch, {
+    requestId: batch.requestId, requestGeneration: batch.generation, sequence: batch.sequence,
+    ownerId: OWNER_ID, endpointId: ENDPOINT_ID, error: "revision_conflict", mutationOutcome: "not_committed",
+    conflicts: [{ recordId: id, current: received.remote[id] }],
+  });
+  for (const snapshot of [received, recovered]) {
+    writeCloudFixture(scope, snapshot);
+    reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+    const settled = readParcelCloudState(scope);
+    assert.equal(settled.edits[id], undefined);
+    assert.equal(settled.remote[id].payload?.jdOrderConflict, true);
+  }
+});
+
+test("A JD order captured by the signed-in platform only binds its exact waybill generation", async () => {
+  const { localJdOrders } = await import("../services/parcel-cloud-jd.ts");
+  const { accountStatus, savePlatformLogin } = await import("../services/platform-accounts.ts");
+  const { jdOrderNumber } = await import("../services/account-app-links.ts");
+  resetEnv();
+  const waybill = "TESTJDCAPTURE";
+  const row = jdParcel(waybill);
+  const binding = { source: "interface5" as const, phone: row.identity.phone!, boundAtMs: clock - DAY };
+  const credentials = { kind: "web", cookies: [{ name: "fixture", value: "sample", domain: "example.invalid", path: "/" }] } as const;
+  savePlatformLogin("jingdong", "", credentials, "synthetic-platform");
+  const generation = accountStatus("jingdong").generation;
+  function inspect(id: string, bound = waybill, waybillGeneration = 0) {
+    const shipment = { ...row, platformFields: { waybill: bound, waybillGeneration, jdOrder: { id, generation } } };
+    return localJdOrders({ bindings: [binding], shipments: [shipment] }).get(waybill);
+  }
+  assert.equal(jdOrderNumber("6".repeat(12), "6".repeat(12)), "");
+  for (const length of [8, 32]) {
+    const order = "6".repeat(length);
+    assert.equal(inspect(order), order);
+    assert.ok(!inspect(order, "TESTJDOTHER"));
+    assert.ok(!inspect(order, waybill, clock));
+  }
+  savePlatformLogin("jingdong", generation, credentials, "synthetic-replacement");
+  assert.ok(!inspect("6".repeat(16)));
+});
+
+test("A return label cannot cross captures, conflicting waybills or unsupported sources", async () => {
+  const { sameHandoffCapture, returnPlatform } = await import("../services/parcel-return-platform.ts");
+  const scope = resetEnv(), id = randomUUID();
+  const base = { platform: "pinduoduo", code: "A998", capturedAt: clock - 2_000, waybill: "TESTSENDER" };
+  assert.equal(sameHandoffCapture(base, { ...base, waybill: "" }), true);
+  for (const other of [{ code: "B998" }, { capturedAt: base.capturedAt + 1 }, { waybill: "TESTOTHER" }, { platform: "cainiao" }]) {
+    assert.equal(sameHandoffCapture(base, { ...base, ...other }), false);
+  }
+  for (const value of ["constructor", "__proto__", " Taobao", "foo", {}, 1]) assert.equal(returnPlatform("cainiao", value), undefined);
+  assert.equal(returnPlatform("unknown", "jd"), undefined);
+  await seedCloudSessionAndRemote([{ recordId: id, type: "parcel_handoff", revision: 1, changedAt: clock, editedAt: clock,
+    lifecycle: "active", historyAt: 0, deleted: false, payload: { ...base, returnPlatform: "pinduoduo" } }], 10, true, true);
+  assert.equal(pickupCards()[0].title, "拼多多退货");
+  completeIndependentParcelCode(id, ++clock);
+  insertRecognizedParcelCode({ id, kind: "handoff", platform: "pinduoduo", code: base.code, capturedAtMs: ++clock }, clock);
+  assert.equal(pickupCards()[0].title, "寄件码");
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  assert.equal(readParcelCloudState(scope).edits[id]?.payload?.returnPlatform, undefined);
 });

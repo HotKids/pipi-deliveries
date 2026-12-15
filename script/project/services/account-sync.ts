@@ -1,6 +1,6 @@
 import type { AbortSignal } from "scripting";
 import { statusProjectionFields } from "./worker-status";
-import { jdOrderTrackingTarget, type AccountAppTarget } from "./account-app-links";
+import { jdOrderNumber, jdOrderTrackingTarget, type AccountAppTarget } from "./account-app-links";
 import { loadAccountAppRoutes, saveAccountAppRoutes } from "./routes";
 import { diagnosticErrorDetails, writeDiagnostic, type DiagnosticDetails } from "./logger";
 import type {
@@ -678,6 +678,7 @@ export async function fetchAccountExternalAppRoutes(
   signal: AbortSignal,
   binding: AccountBinding | undefined,
   readState: () => Pick<AppState, "bindings" | "shipments">,
+  readCloudOrder?: () => string,
 ): Promise<AccountAppTarget[]> {
   if (signal.aborted || !accountExternalAppName(shipment) || !shipment.accountRecord) return [];
   const startedAt = Date.now();
@@ -723,6 +724,10 @@ export async function fetchAccountExternalAppRoutes(
       isJingDongAccountOrder(record.waybill, record.provider, "", record.companyCode, record.name)) {
     writeDiagnostic("detail.external.routes", { ...context, result: "jd_order_page", records: 1, durationMs: Date.now() - startedAt });
     return [jdOrderTrackingTarget(record.waybill)];
+  }
+  if (context.sourceProvider === "jingdong" && !shipment.identity.accountOrder && readCloudOrder) {
+    const order = jdOrderNumber(readCloudOrder(), displayWaybill(shipment));
+    if (order) return [jdOrderTrackingTarget(order)];
   }
   const request = { ...context, stage: "account_list", v5Bindings: boundPhones.length };
   try {

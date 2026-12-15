@@ -9,6 +9,7 @@ import { normalizeWaybill, shipmentPresentationStatus, waybillSuffix } from "./s
 import { cleanString } from "./value-guards";
 import { isSmsPickup } from "./sms-pickup-identity";
 import { formatListTime } from "./time-presentation";
+import { cloudReturnTitle } from "./parcel-return-platform";
 import { parcelHandoffDeadline } from "./parcel-handoff-expiry";
 import type { PickupVisualStyle } from "./meal/pickup-artwork";
 import type { ParcelLookup } from "./parcel-code-ocr";
@@ -226,7 +227,7 @@ export function handoffActivityContent(handoff: ParcelHandoffRecord): ParcelActi
     expiresAtMs,
     ...(canChooseHandoffArtwork(handoff.platform, carrierIcon) && (expiresAtMs === undefined || expiresAtMs > Date.now())
       ? { artworkSwitchable: true as const } : {}),
-    title: cleanString(handoff.note) || cleanString(handoff.providerTitle) || "寄件码",
+    title: cleanString(handoff.note) || cleanString(handoff.providerTitle) || cloudReturnTitle(handoff) || "寄件码",
     location: appointment ? appointment + " 上门" : "",
     code,
   };

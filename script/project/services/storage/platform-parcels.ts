@@ -1,3 +1,4 @@
+import { sameHandoffCapture } from "../parcel-return-platform";
 import { withSharedFileTransaction } from "../shared-file-transaction";
 import type { AppState, PickupCodeRecord, ParcelHandoffRecord, Shipment } from "../../models";
 import { parcelHandoffDeadline } from "../parcel-handoff-expiry";
@@ -374,11 +375,13 @@ export function savePlatformParcelData(input: {
       const preservedWindow = keepsExistingWindow
         ? { windowStartAtMs: saved.windowStartAtMs, windowEndAtMs: saved.windowEndAtMs, windowText: saved.windowText }
         : undefined;
+      const sameCapture = saved && sameHandoffCapture(saved, { ...record, capturedAtMs: saved.capturedAtMs });
       const next = {
         ...record, ...preservedWindow, capturedAtMs: saved?.capturedAtMs || record.capturedAtMs,
         ...(saved?.waybill && !record.waybill ? { waybill: saved.waybill } : {}),
         ...(saved?.carrierCode && !record.carrierCode ? { carrierCode: saved.carrierCode } : {}),
-        providerTitle: record.providerTitle || saved?.providerTitle,
+        providerTitle: record.providerTitle || (sameCapture ? saved.providerTitle : undefined),
+        ...(sameCapture && saved.cloudReturnPlatform ? { cloudReturnPlatform: saved.cloudReturnPlatform } : {}),
         ...(saved?.note ? { note: saved.note } : {}),
         ...(saved?.editedAtMs ? { editedAtMs: saved.editedAtMs } : {}),
       };

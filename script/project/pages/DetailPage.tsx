@@ -76,7 +76,7 @@ import { platformSession } from "../services/platform-accounts";
 import { presentPddParcelH5 } from "../services/platform-web-parcels";
 import { cloudParcelMetadataForCache, readCachedCloudParcelMetadata, readCloudParcelMetadata, recordCloudParcelMetadata,
   type CloudParcelDetails } from "../services/cloud-parcel-metadata";
-import { readCachedParcelCloudPddLink, synchronizeParcelCloudRecords } from "../services/parcel-cloud-sync";
+import { readCachedParcelCloudJdOrder, readCachedParcelCloudPddLink, synchronizeParcelCloudRecords } from "../services/parcel-cloud-sync";
 import { needsParcelDetailFields, refreshParcelDetailFields } from "../services/parcel-detail-fields";
 import { gatewayCredentialForLocalCache, gatewayCredentialGeneration, onGatewayCredentialChanged } from "../services/credentials";
 import { GatewayError } from "../services/gateway";
@@ -1052,7 +1052,11 @@ export function DetailPage(props: {
       }
       const targets = [...(directURL
         ? [{ kind: directKind, url: directURL }]
-        : await fetchAccountExternalAppRoutes(shipment, controller.signal, accountBindingRef.current, readOwnerState))];
+        : await fetchAccountExternalAppRoutes(shipment, controller.signal, accountBindingRef.current, readOwnerState, () => {
+          if (!props.persistedShipment || !cloudCredential || gatewayCredentialGeneration() !== cloudGeneration) return "";
+          const current = readOwnerState();
+          return ownsCloudWaybill(visibleShipments(current)) ? readCachedParcelCloudJdOrder(cloudCredential.scope, shipment, current) : "";
+        }))];
       if (controller.signal.aborted) return;
       if (!targets.length) {
         setNotice(`来源暂未提供可用的${externalAppName}应用链接`);
