@@ -581,10 +581,17 @@ const brandParityFixture = JSON.parse(
     expectedProductName?: string;
     expectedMerchantName?: string;
     checkMerchantRow?: boolean;
+    checkLocalPage?: boolean;
   }[];
 };
 assert.equal(brandParityFixture.schemaVersion, 1);
-assert.equal(brandParityFixture.cases.length, 119);
+assert.equal(brandParityFixture.cases.length, 125);
+const cottiWithoutCode = candidates([
+  ["订单详情", 30], ["取餐码", 130], ["制作完成", 210], ["铂金精品美式", 330], ["摇优惠美式券", 430],
+]);
+assert.deepEqual(recognizeMealText(cottiWithoutCode, width, height, now, [], rules).meals, []);
+assert.ok(!mealFromModel({ brand: "", brandContext: "摇优惠美式券", pickupCode: "", productName: "铂金精品美式" },
+  now, rules, cottiWithoutCode));
 assert.equal(brandParityFixture.savedCardCases.length, 11);
 const savedArtworkCards = brandParityFixture.savedCardCases.map((entry, index) => ({
   recordId: id(100 + index), type: "meal_pickup" as const, revision: 1, changedAt: now,
@@ -724,7 +731,7 @@ for (const entry of brandParityFixture.cases) {
       assert.equal(meal.payload.merchantName ?? "", entry.expectedMerchantName,
         `parity case ${entry.id}: merchantName`);
     }
-    continue;
+    if (!entry.checkLocalPage) continue;
   }
 
   const detectedBrand = contentBrand(rules.parsed, `${entry.context}\n${entry.product}`);

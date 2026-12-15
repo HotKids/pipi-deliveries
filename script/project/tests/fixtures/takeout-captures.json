@@ -361,5 +361,35 @@
     "name": "meituan_merchant_only",
     "lines": ["门店：悦享咖啡（东街店）", "17:30–17:40"],
     "expected": null
+  },
+  {
+    "name": "taobao_inline_badge_clipped",
+    "lines": ["第三方骑士正在送货", "预计 11:20-11:35", "闪购 精选云朵专送(东街广…"],
+    "expected": {"provider": "taobao", "merchant": "精选云朵专送(东街广", "arrival": "11:20–11:35"}
+  },
+  {
+    "name": "taobao_badge_only_evidence",
+    "lines": ["淘宝闪购云朵专送（南桥店）", "预计 11:20-11:35"],
+    "expected": {"provider": "taobao", "merchant": "云朵专送（南桥店）", "arrival": "11:20–11:35"}
+  },
+  {
+    "name": "taobao_inline_badge_mixed",
+    "lines": ["美团外卖", "闪购 云朵咖啡（东街店）", "预计11:25送达"],
+    "expected": null
+  },
+  {
+    "name": "taobao_badge_pickup_first",
+    "lines": ["取餐码", "M111", "闪购 云朵咖啡（东街店）"],
+    "expected": null
+  },
+  {
+    "name": "taobao_inline_badge_no_time",
+    "lines": ["闪购 云朵咖啡（东街店）"],
+    "expected": {"provider": "taobao", "merchant": "云朵咖啡（东街店）"}
+  },
+  {
+    "name": "taobao_badge_multiple_branches",
+    "lines": ["闪购 云朵咖啡（东街店）", "闪购 云朵咖啡（西街店）", "预计11:25送达"],
+    "expected": {"provider": "taobao"}
   }
 ]

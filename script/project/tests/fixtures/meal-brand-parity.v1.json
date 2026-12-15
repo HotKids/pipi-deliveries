@@ -1276,6 +1276,75 @@
       "expectedBrandName": "奶茶",
       "expectedCategory": "tea",
       "expectedMerchantName": "松风（示例一号店）（示例二号店）"
+    },
+    {
+      "id": "cotti_coupon_only",
+      "modelBrand": "",
+      "checkLocalPage": true,
+      "code": "A3721",
+      "product": "经典美式",
+      "context": "订单详情\n取餐码\n制作完成\n【摇优惠】经典美式券",
+      "expectedBrandId": "kudi",
+      "expectedBrandName": "库迪",
+      "expectedCategory": "coffee",
+      "expectedProductName": "经典美式"
+    },
+    {
+      "id": "cotti_ocr_without_brackets",
+      "modelBrand": "",
+      "checkLocalPage": true,
+      "code": "N3722",
+      "product": "冰拿铁",
+      "context": "订单详情\n取餐码\n制作完成\n摇优惠咖啡券",
+      "expectedBrandId": "kudi",
+      "expectedBrandName": "库迪",
+      "expectedCategory": "coffee",
+      "expectedProductName": "冰拿铁"
+    },
+    {
+      "id": "cotti_product_without_coupon",
+      "modelBrand": "",
+      "checkLocalPage": true,
+      "code": "A3723",
+      "product": "铂金精品美式",
+      "context": "订单详情\n取餐码\n制作完成",
+      "expectedBrandId": "kudi",
+      "expectedBrandName": "库迪",
+      "expectedCategory": "coffee",
+      "expectedProductName": "铂金精品美式"
+    },
+    {
+      "id": "cotti_explicit_brand_first",
+      "modelBrand": "星巴克",
+      "checkLocalPage": true,
+      "code": "A3724",
+      "product": "铂金精品美式",
+      "context": "订单详情\n取餐码\n制作完成\n星巴克\n摇优惠美式券",
+      "expectedBrandId": "xingbake",
+      "expectedBrandName": "Starbucks",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "cotti_generic_coupon",
+      "modelBrand": "",
+      "checkLocalPage": true,
+      "code": "A3725",
+      "product": "经典美式",
+      "context": "订单详情\n取餐码\n制作完成\n商品直减+优惠券",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
+    },
+    {
+      "id": "cotti_partial_words",
+      "modelBrand": "",
+      "checkLocalPage": true,
+      "code": "A3726",
+      "product": "精品美式",
+      "context": "订单详情\n取餐码\n制作完成\n优惠券\n铂金会员",
+      "expectedBrandId": "pickup",
+      "expectedBrandName": "咖啡",
+      "expectedCategory": "coffee"
     }
   ],
   "savedCardCases": [
