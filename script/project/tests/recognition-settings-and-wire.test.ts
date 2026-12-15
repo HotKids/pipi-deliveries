@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import * as gateway from "../services/gateway";
 import { normalizedRecognitionURL, prepareRecognitionConfig, providerDefaults, recognitionOperation,
   recognitionSettings, saveRecognitionSettings, type RecognitionDraft } from "../services/recognition/settings";
 import { parseRecognitionResult, providerRecognitionText, recognitionRequest, recognitionSchema } from "../services/recognition/wire";
@@ -11,7 +12,7 @@ Object.assign(globalThis, { UUID: { string: randomUUID }, Keychain: {
   set: (name: string, value: string) => { protectedInput.set(name, value); return true; },
 } });
 assert.equal(recognitionSettings().draft.mode, "local");
-assert.equal(recognitionOperation().config, undefined);
+assert.equal(recognitionOperation(true).config, undefined);
 const online: RecognitionDraft = { ...providerDefaults("compatible"), mode: "online", providerName: "Synthetic",
   baseUrl: "https://synthetic.invalid/v1", model: "vision-fixture" };
 assert.throws(() => normalizedRecognitionURL("compatible", "https://example:info@synthetic.invalid/v1/"));
@@ -23,12 +24,19 @@ saveRecognitionSettings(online, fixtureKey);
 assert.deepEqual(recognitionSettings().draft, online);
 assert.equal(recognitionSettings().keyLength, fixtureKey.length);
 assert.doesNotMatch(JSON.stringify(recognitionSettings()), /synthetic-key/);
-const prior = recognitionOperation();
+const offline = recognitionOperation(false);
+assert.equal(offline.mode, "local", "a missing activation selects local OCR without an online failure notice");
+assert.equal(offline.config, undefined);
+assert.equal(offline.isCurrent(), true);
+assert.deepEqual(recognitionSettings().draft, online);
+const prior = recognitionOperation(true);
+assert.equal(prior.mode, "online");
+assert.equal(prior.config?.model, online.model);
 assert.ok(prior.isCurrent());
 assert.throws(() => prepareRecognitionConfig({ ...online, baseUrl: "https://different.invalid/v1" }, ""));
 assert.throws(() => prepareRecognitionConfig({ ...providerDefaults("gemini"), mode: "online", model: "vision" }, ""));
 saveRecognitionSettings({ ...online, mode: "local" }, "");
-assert.equal(recognitionOperation().mode, "local");
+assert.equal(recognitionOperation(true).mode, "local");
 assert.equal(prior.isCurrent(), false);
 assert.equal(prepareRecognitionConfig(online, "").baseUrl, online.baseUrl);
 
@@ -111,10 +119,15 @@ const makeConnectionTest = new Function(
   "cancelTest", "setValidation", "request", "prepareRecognitionConfig", "draft", "key", "setTesting", "setNotice",
   "UIImage", "Script", "requestOnlineRecognition", "CONNECTION_TEST_BUDGET_MS", "RecognitionSettingError",
   "writeDiagnostic", "onlineRecognitionFailure", "onlineRecognitionIdentity", "cancelReason",
+  "ACCESS_KEY_INVALID_MESSAGE", "ACCESS_KEY_ACTIVATED_ELSEWHERE_MESSAGE", "ACCESS_KEY_FORBIDDEN_MESSAGE",
   `${page.slice(copyStart, copyEnd)}\nreturn (${page.slice(start, end).trim()});`,
 );
 // A failed test names a safe category (IOS-SR-04, owner 2026-11-21); a failure without one keeps the general copy.
 const categories: Record<string, string> = {
+  script_missing: "请先在「设置 → 授权」中激活脚本",
+  script_rejected: "Access Key 无效或已失效",
+  script_elsewhere: "Access Key 已使用",
+  script_forbidden: "当前授权不可使用此功能",
   authorization: "连接测试失败，密钥无效或无权限",
   model: "连接测试失败，模型不可用",
   rate_limited: "连接测试失败，请求过于频繁或额度不足",
@@ -143,6 +156,7 @@ for (const outcome of outcomes) {
     (error: unknown) => error === thrown && outcome in categories ? outcome : undefined,
     () => identity,
     { current: undefined },
+    gateway.ACCESS_KEY_INVALID_MESSAGE, gateway.ACCESS_KEY_ACTIVATED_ELSEWHERE_MESSAGE, gateway.ACCESS_KEY_FORBIDDEN_MESSAGE,
   ) as () => Promise<void>;
   const pending = run();
   assert.deepEqual(notices, ["正在测试连接"]);

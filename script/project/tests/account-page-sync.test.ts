@@ -621,6 +621,11 @@ test("the shared cloud owner pulls meal codes and international parcels and neve
   assert.ok(calls.includes("cloud.sync.failed:international"));
 });
 
+const { ACCESS_KEY_ACTIVATED_ELSEWHERE_MESSAGE, ACCESS_KEY_FORBIDDEN_MESSAGE, ACCESS_KEY_INVALID_MESSAGE } =
+  await import("../services/gateway");
+const recognitionAuthMessages = {
+  ACCESS_KEY_ACTIVATED_ELSEWHERE_MESSAGE, ACCESS_KEY_FORBIDDEN_MESSAGE, ACCESS_KEY_INVALID_MESSAGE,
+};
 const recognitionHandlers = recognitionSource.slice(
   recognitionSource.indexOf("const CONNECTION_TESTING ="), recognitionSource.indexOf("\nfunction ProviderLogo"),
 ) + recognitionSource.slice(
@@ -639,7 +644,7 @@ test("browsing recognition providers restores only the saved destination, until 
   function openPage() {
     return mountHandlers(handlers, "RecognitionSettingsPage", { onSaved() {} },
       "pressProvider, edit, setKey, save, draft, key, canReuseKey, hasInputs", {
-        recognitionSettings, saveRecognitionSettings, providerDefaults,
+        ...recognitionAuthMessages, recognitionSettings, saveRecognitionSettings, providerDefaults,
         PROVIDER_NAMES: { gemini: "Gemini", openai: "OpenAI", compatible: "OpenAI-Compat" },
       });
   }
@@ -650,7 +655,7 @@ test("browsing recognition providers restores only the saved destination, until 
         protocol: "responses" as const, outputFormat: "json" as const } : {}) };
     saveRecognitionSettings(original, "x".repeat(512));
     if (provider === "compatible") saveRecognitionSettings({ ...original, mode: "local" }, "");
-    const before = recognitionOperation();
+    const before = recognitionOperation(true);
     const other: Provider = provider === "openai" ? "gemini" : "openai";
     const page = openPage();
     page.render().edit({ mode: "online", model: "uncommitted-edit" });
@@ -689,6 +694,7 @@ function recognitionPage(saveOutcome: "saved" | "invalid" | "storage" | "unreada
   let writes = 0;
   const page = mountHandlers(recognitionHandlers, "RecognitionSettingsPage", { onSaved: (message: string) => saved.push(message) },
     "save, notice, validation", {
+      ...recognitionAuthMessages,
       recognitionSettings: () => ({ draft: { mode: "local", provider: "openai", providerName: "", baseUrl: "", model: "" },
         keyLength: 0, valid: true }),
       saveRecognitionSettings: () => {

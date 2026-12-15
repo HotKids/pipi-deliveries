@@ -1,14 +1,15 @@
 import { fetch, type AbortSignal } from "scripting";
 import { GATEWAY_ORIGIN } from "../build-track";
 import { linkedTimeoutSignal, remainingTimeoutMs, waitForRefresh } from "../deadline";
-import { readDurableTextCandidates, writeDurableText } from "../durable-files";
+import { gatewayCredentialForLocalCache, gatewayCredentialGeneration } from "../credentials";
+import { GatewayError, GatewayTransportError, postGateway } from "../gateway";
+import { savedKeyActivatedElsewhere } from "../scripting-activation";
 import { beginDiagnosticOperation, diagnosticErrorDetails, type DiagnosticDetails } from "../logger";
 import { sha256Hex, utf8Data } from "../scripting-data";
 import type { RecognitionConfig } from "./settings";
 import { parseRecognitionResult, providerRecognitionText, recognitionRequest } from "./wire";
 
-const PROMPT_URL = `${GATEWAY_ORIGIN}/api/recognition/prompt`;
-const PROMPT_FILE = "recognition-prompt-parcel-codes-v1.json";
+const PROMPT_ROUTE = "/api/recognition/prompt";
 const PROMPT_LIMIT = 64 * 1024;
 const RESPONSE_LIMIT = 4 * 1024 * 1024;
 const REQUEST_LIMIT = 20_000_000;
@@ -36,9 +37,16 @@ class OnlineRecognitionError extends Error {
  * from the stage, the HTTP status and the exchange phase that the diagnostic record also names, never from the
  * provider's message. An attempt without a fitting category, such as an HTTP 400 or 5xx, has none.
  */
-export type OnlineRecognitionFailure =
+type ScriptFailure = "script_missing" | "script_rejected" | "script_elsewhere" | "script_forbidden";
+export type OnlineRecognitionFailure = ScriptFailure
   | "authorization" | "model" | "rate_limited" | "timeout" | "network" | "invalid_response" | "prompt";
 const failures = new WeakMap<object, OnlineRecognitionFailure>();
+
+class ScriptAccessError extends GatewayError {
+  constructor(readonly failure: ScriptFailure) {
+    super("Script Access Key unavailable");
+  }
+}
 
 /** The category recorded for an error thrown by requestOnlineRecognition; the error itself is unchanged. */
 export function onlineRecognitionFailure(error: unknown): OnlineRecognitionFailure | undefined {
@@ -49,6 +57,13 @@ function failureCategory(error: unknown, stage: string, facts: ExchangeFacts,
   errorCategory: string | undefined): OnlineRecognitionFailure | undefined {
   if (errorCategory === "timeout" || facts.timeoutOrigin === "timeout_signal" || facts.timeoutOrigin === "native_timeout") {
     return "timeout";
+  }
+  if (error instanceof ScriptAccessError) return error.failure;
+  if (error instanceof GatewayTransportError) return "network";
+  if (error instanceof GatewayError) {
+    if (error.status === 401 && error.gatewayCode === "unauthorized") return "script_rejected";
+    if (error.status === 403) return error.gatewayCode === "key_activated_elsewhere" ? "script_elsewhere" : "script_forbidden";
+    return "prompt";
   }
   // The transport failed: no response arrived, or the response stopped while it was read.
   const transport = (stage === "prompt" || stage === "request") && !(error instanceof OnlineRecognitionError) &&
@@ -76,8 +91,40 @@ export function onlineRecognitionIdentity(config: RecognitionConfig): Diagnostic
   return { onlineProvider: config.provider, onlineProtocol: config.protocol, ...(model ? { onlineModel: model } : {}) };
 }
 
-async function responseText(url: string, method: "GET" | "POST", headers: Record<string, string>,
-  body: string | undefined, limit: number, deadline: number, owner?: AbortSignal, facts: ExchangeFacts = {}) {
+async function readResponse(url: string, response: Awaited<ReturnType<typeof fetch>>, signal: AbortSignal,
+  limit: number, startedAt: number, facts: ExchangeFacts) {
+  facts.httpStatus = response.status;
+  facts.responseHeadersAfterMs = Date.now() - startedAt;
+  facts.requestPhase = "response_body";
+  if (response.url !== url) throw new OnlineRecognitionError("Invalid recognition response", "invalid_response");
+  if ((response.expectedContentLength ?? 0) > limit) {
+    throw new OnlineRecognitionError("Invalid recognition response", "body_too_large");
+  }
+  const data = Data.fromIntArray([]);
+  const read = response.dataStream.getReader();
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await read.read();
+      if (done) {
+        const text = data.toRawString("utf-8") ?? "";
+        facts.responseBodyAfterMs = Date.now() - startedAt;
+        facts.requestPhase = "response_complete";
+        return text;
+      }
+      if (!value) throw new OnlineRecognitionError("Recognition response exceeds limit", "invalid_response");
+      if (data.size + value.size > limit) {
+        throw new OnlineRecognitionError("Recognition response exceeds limit", "body_too_large");
+      }
+      data.append(value);
+    }
+    throw new Error("Recognition request expired");
+  } finally {
+    void read.cancel().catch(() => undefined);
+  }
+}
+
+async function providerResponse(url: string, headers: Record<string, string>, body: string,
+  deadline: number, owner: AbortSignal | undefined, facts: ExchangeFacts) {
   for (const key of Object.keys(facts) as (keyof ExchangeFacts)[]) delete facts[key];
   const startedAt = Date.now();
   facts.requestPhase = "request";
@@ -88,37 +135,11 @@ async function responseText(url: string, method: "GET" | "POST", headers: Record
     return await waitForRefresh((async () => {
       if (request.signal.aborted) throw new Error("Recognition request expired");
       const response = await fetch(url, {
-        method, headers: { ...headers, "Accept-Encoding": "identity" }, body,
+        method: "POST", headers: { ...headers, "Accept-Encoding": "identity" }, body,
         timeout: timeoutMs / 1000, signal: request.signal, handleRedirect: async () => null,
       });
-      facts.httpStatus = response.status;
-      facts.responseHeadersAfterMs = Date.now() - startedAt;
-      facts.requestPhase = "response_body";
-      if (response.url !== url) throw new OnlineRecognitionError("Invalid recognition response", "invalid_response");
-      if ((response.expectedContentLength ?? 0) > limit) {
-        throw new OnlineRecognitionError("Invalid recognition response", "body_too_large");
-      }
-      const data = Data.fromIntArray([]);
-      const read = response.dataStream.getReader();
-      try {
-        while (!request.signal.aborted) {
-          const { done, value } = await read.read();
-          if (done) {
-            const text = data.toRawString("utf-8") ?? "";
-            facts.responseBodyAfterMs = Date.now() - startedAt;
-            facts.requestPhase = "response_complete";
-            return { status: response.status, text };
-          }
-          if (!value) throw new OnlineRecognitionError("Recognition response exceeds limit", "invalid_response");
-          if (data.size + value.size > limit) {
-            throw new OnlineRecognitionError("Recognition response exceeds limit", "body_too_large");
-          }
-          data.append(value);
-        }
-        throw new Error("Recognition request expired");
-      } finally {
-        void read.cancel().catch(() => undefined);
-      }
+      const text = await readResponse(url, response, request.signal, RESPONSE_LIMIT, startedAt, facts);
+      return { status: response.status, text };
     })(), deadline, request.signal);
   } catch (error) {
     const name = error instanceof Error ? error.name : "";
@@ -132,47 +153,57 @@ async function responseText(url: string, method: "GET" | "POST", headers: Record
   }
 }
 
-let cachedPrompt = "";
-let refreshing: Promise<string> | undefined;
-function promptText(payload: string): string {
-  const value = JSON.parse(payload);
-  return value?.schemaVersion === 1 && typeof value.prompt === "string" && value.prompt.trim() &&
-    value.prompt.length <= PROMPT_LIMIT && value.version === sha256Hex(value.prompt) ? value.prompt : "";
+// A concurrent refusal invalidates any earlier, still pending authorization for this key.
+let promptDenials = 0;
+
+function scriptGeneration(): number {
+  const elsewhere = savedKeyActivatedElsewhere();
+  const credential = gatewayCredentialForLocalCache();
+  if (!credential) throw new ScriptAccessError("script_missing");
+  if (credential.rejected) throw new ScriptAccessError("script_rejected");
+  if (elsewhere) throw new ScriptAccessError("script_elsewhere");
+  return credential.generation;
 }
 
-function fetchPrompt(deadline: number, facts?: ExchangeFacts): Promise<string> {
-  if (refreshing) return refreshing;
-  const promise = (async () => {
-    const { status, text } = await responseText(PROMPT_URL, "GET",
-      { "X-Pipi-Meal-Order-Metadata": "1", "X-Pipi-Parcel-Codes": "1", Accept: "application/json" }, undefined, PROMPT_LIMIT, deadline,
-      undefined, facts);
-    const prompt = status === 200 ? promptText(text) : "";
-    if (!prompt) {
-      throw new OnlineRecognitionError("Recognition prompt is unavailable",
-        status === 200 ? "invalid_response" : "upstream_rejected", status);
+async function recognitionPrompt(deadline: number, signal: AbortSignal | undefined, facts: ExchangeFacts) {
+  const generation = scriptGeneration();
+  const denials = promptDenials;
+  const checkAccess = () => {
+    if (scriptGeneration() !== generation || promptDenials !== denials) throw new ScriptAccessError("script_forbidden");
+  };
+  const startedAt = Date.now();
+  facts.requestBudgetMs = remainingTimeoutMs(deadline, CONNECTION_TEST_BUDGET_MS);
+  facts.requestPhase = "request";
+  try {
+    const value = await postGateway(PROMPT_ROUTE, {}, {
+      deadlineAtMs: deadline, signal, beforeQuery: checkAccess,
+      readDirectResponse: async (response, owner) => {
+        try {
+          const text = await readResponse(GATEWAY_ORIGIN + PROMPT_ROUTE, response, owner, PROMPT_LIMIT, startedAt, facts);
+          if (response.ok) checkAccess();
+          return text;
+        } catch (error) {
+          if (error instanceof OnlineRecognitionError) throw new GatewayError(error.message, response.status, error.code);
+          throw error;
+        }
+      },
+    });
+    if (facts.httpStatus !== 200 || value.schemaVersion !== 1 || typeof value.prompt !== "string" ||
+        !value.prompt.trim() || value.version !== sha256Hex(value.prompt)) {
+      throw new OnlineRecognitionError("Invalid recognition prompt", "invalid_response", facts.httpStatus);
     }
-    cachedPrompt = prompt;
-    try { writeDurableText(PROMPT_FILE, text); } catch { /* The validated prompt is usable for this session. */ }
-    return prompt;
-  })().finally(() => { if (refreshing === promise) refreshing = undefined; });
-  refreshing = promise;
-  return promise;
-}
-
-async function recognitionPrompt(deadline: number, signal?: AbortSignal, facts?: ExchangeFacts): Promise<string> {
-  if (cachedPrompt) return cachedPrompt;
-  for (const stored of readDurableTextCandidates(PROMPT_FILE)) {
-    try {
-      if (stored.length > PROMPT_LIMIT) continue;
-      const prompt = promptText(stored);
-      if (prompt) {
-        cachedPrompt = prompt;
-        void fetchPrompt(Date.now() + CONNECTION_TEST_BUDGET_MS).catch(() => undefined);
-        return prompt;
+    return { prompt: value.prompt, checkAccess };
+  } catch (error) {
+    if (error instanceof GatewayError) {
+      if ((error.status === 401 || error.status === 403) && generation === gatewayCredentialGeneration()) promptDenials++;
+      if (error.status >= 500) {
+        throw new OnlineRecognitionError("Recognition prompt is unavailable", "upstream_rejected", error.status);
       }
-    } catch { /* Continue with another last-good copy or the same gateway. */ }
+    }
+    throw error;
+  } finally {
+    facts.requestElapsedMs = Date.now() - startedAt;
   }
-  return waitForRefresh(fetchPrompt(deadline, facts), deadline, signal);
 }
 
 /**
@@ -194,7 +225,8 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
   let stage = "prompt";
   let attempt: 1 | 2 | undefined;
   try {
-    const prompt = await recognitionPrompt(deadline, signal, facts);
+    const { prompt, checkAccess } = await recognitionPrompt(deadline, signal, facts);
+    checkAccess();
     if (signal?.aborted) throw new Error("Recognition cancelled");
     stage = "image";
     const data = image.toJPEGData(0.9);
@@ -208,7 +240,10 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
       if (utf8Data(request.body).size > REQUEST_LIMIT) {
         throw new OnlineRecognitionError("Recognition request exceeds limit", "body_too_large");
       }
-      return responseText(request.url, "POST", request.headers, request.body, RESPONSE_LIMIT, deadline, signal, facts);
+      checkAccess();
+      const response = await providerResponse(request.url, request.headers, request.body, deadline, signal, facts);
+      checkAccess();
+      return response;
     }
     const prepared = Date.now();
     timing.preparationMs = Math.max(0, prepared - startedAt);

@@ -115,8 +115,8 @@ function cropStatusBarStrip(image: UIImage): UIImage {
 
 async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, automaticRescan: boolean, note: ScreenNote): Promise<ScreenResult> {
   const image = cropStatusBarStrip(rawImage);
-  const operation = recognitionOperation();
   const generation = captureGeneration();
+  const operation = recognitionOperation(generation !== null);
   const deadline = capturedAtMs + 45_000;
   const none = { parcel: {} };
   const isCurrent = () => {

@@ -2,6 +2,7 @@ import { AbortController, Button, HStack, Image, LabeledContent, List, Picker, S
   SecureField, Spacer, Text, TextField, VStack, useColorScheme, useEffect, useRef, useState, type VirtualNode } from "scripting";
 import { CONNECTION_TEST_BUDGET_MS, onlineRecognitionFailure, onlineRecognitionIdentity,
   requestOnlineRecognition } from "../services/recognition/client";
+import { ACCESS_KEY_ACTIVATED_ELSEWHERE_MESSAGE, ACCESS_KEY_FORBIDDEN_MESSAGE, ACCESS_KEY_INVALID_MESSAGE } from "../services/gateway";
 import { writeDiagnostic } from "../services/logger";
 import { prepareRecognitionConfig, providerDefaults, recognitionSettings,
   RecognitionSettingError, saveRecognitionSettings, type Format, type Mode, type Protocol, type Provider,
@@ -18,6 +19,10 @@ const CONNECTION_TEST_FAILED = "连接测试失败，请检查在线识别配置
 // A failed test names a safe category (IOS-SR-04, owner 2026-11-21), never the provider's message; a failure
 // without one keeps the general message. Pipi's settings page shows the general message only.
 const CONNECTION_TEST_FAILURES = {
+  script_missing: "请先在「设置 → 授权」中激活脚本",
+  script_rejected: ACCESS_KEY_INVALID_MESSAGE,
+  script_elsewhere: ACCESS_KEY_ACTIVATED_ELSEWHERE_MESSAGE,
+  script_forbidden: ACCESS_KEY_FORBIDDEN_MESSAGE,
   authorization: "连接测试失败，密钥无效或无权限",
   model: "连接测试失败，模型不可用",
   rate_limited: "连接测试失败，请求过于频繁或额度不足",

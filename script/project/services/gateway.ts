@@ -204,6 +204,7 @@ function validateRoute(route: string): string {
  */
 export const ACCESS_KEY_INVALID_MESSAGE = "Access Key 无效或已失效";
 export const ACCESS_KEY_ACTIVATED_ELSEWHERE_MESSAGE = "Access Key 已使用";
+export const ACCESS_KEY_FORBIDDEN_MESSAGE = "当前授权不可使用此功能";
 export const ACTIVATION_SAVE_FAILED_MESSAGE = "激活信息保存失败，请稍后重试";
 export const SCRIPTING_UPDATE_REQUIRED_MESSAGE = "请更新脚本后重试";
 
@@ -214,7 +215,7 @@ function failureMessage(status: number, gatewayCode = ""): string {
     return ACCESS_KEY_ACTIVATED_ELSEWHERE_MESSAGE;
   }
   if (status === 401) return "访问授权无效，请检查 Access Key 与系统时间";
-  if (status === 403) return "当前授权不可使用此功能";
+  if (status === 403) return ACCESS_KEY_FORBIDDEN_MESSAGE;
   if (status === 408) return "请求超时，请稍后重试";
   if (status === 429) return "操作过于频繁，请稍后重试";
   if (status >= 500) return "服务暂不可用，请稍后重试";
@@ -254,6 +255,8 @@ export async function postGateway<T extends Record<string, unknown>>(
     onQueryAttempted?: (authorized: boolean) => void;
     beforeQuery?: () => void;
     onConflict?: (response: Readonly<Record<string, unknown>>) => void;
+    /** A caller with a tighter streaming limit must receive only the original signed route's response. */
+    readDirectResponse?: (response: Awaited<ReturnType<typeof fetch>>, signal: AbortSignal) => Promise<string>;
   } = {},
 ): Promise<T> {
   const credentialStatus = gatewayCredentialStatus();
@@ -361,6 +364,7 @@ export async function postGateway<T extends Record<string, unknown>>(
         body,
         timeout: timeoutMs / 1000,
         signal: lifecycle.signal,
+        ...(options.readDirectResponse ? { handleRedirect: async () => null } : {}),
         debugLabel: `Pipi Deliveries ${route}`,
       });
       observation.response = response;
@@ -378,7 +382,9 @@ export async function postGateway<T extends Record<string, unknown>>(
       ) {
         throw new GatewayError("服务响应异常", response.status);
       }
-      const text = await response.text();
+      const text = options.readDirectResponse
+        ? await options.readDirectResponse(response, lifecycle.signal)
+        : await response.text();
       responseBodyAfterMs = Date.now() - requestStartedAtMs;
       observation.phase = "response_complete";
       if (Date.now() >= lifecycleDeadlineAtMs) {

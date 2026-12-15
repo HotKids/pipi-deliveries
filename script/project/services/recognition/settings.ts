@@ -115,7 +115,8 @@ export function saveRecognitionSettings(draft: RecognitionDraft, enteredKey: str
   });
 }
 
-export function recognitionOperation() {
+export function recognitionOperation(activated: boolean) {
+  if (!activated) return { mode: "local" as const, config: undefined, isCurrent: () => true };
   try {
     const state = read();
     const revision = state?.revision;

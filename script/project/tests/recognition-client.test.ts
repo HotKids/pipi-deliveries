@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { memory } from "./state-storage-mock";
+import { removeGatewayToken, saveGatewayToken } from "../services/credentials";
+import { postGateway, scriptingAuthHeaders } from "../services/gateway";
+import { SCRIPT_BUILD_TRACK } from "../services/build-track";
+import { loadScriptingActivation, scriptingInstallationDigest } from "../services/scripting-activation";
 import { clearDiagnostics, readDiagnostics, setDiagnosticsEnabled, type DiagnosticEntry } from "../services/logger";
 import { MERCHANT_NAME_INSTRUCTION, MERCHANT_RULE, SCHEMA_EXAMPLES, SCHEMA_HINT } from "../services/meal/merchant-brand.generated";
 import { recognitionRequest } from "../services/recognition/wire";
@@ -27,7 +31,15 @@ Object.assign(globalThis, {
       return new FakeData(Buffer.from(value, "utf8"));
     },
   },
-  Crypto: { sha256: (value: FakeData) => ({ toHexString: () => createHash("sha256").update(value.bytes).digest("hex") }) },
+  Crypto: {
+    sha256: (value: FakeData) => ({ toHexString: () => createHash("sha256").update(value.bytes).digest("hex") }),
+    hmacSHA256: (value: FakeData, key: FakeData) =>
+      ({ toHexString: () => createHmac("sha256", key.bytes).update(value.bytes).digest("hex") }),
+    generateSymmetricKey: (size: number) => {
+      const bytes = randomBytes(size / 8);
+      return { toHexString: () => bytes.toString("hex") };
+    },
+  },
 });
 
 type Init = { method: string; headers: Record<string, string>; body?: string; timeout: number; signal: AbortSignal;
@@ -50,7 +62,8 @@ function reply(status: number, body: string | Buffer[], options: { url?: string;
     const chunks = typeof body === "string" ? [Buffer.from(body, "utf8")] : body;
     let index = 0;
     return {
-      status, url: options.url ?? url, expectedContentLength: options.expected ?? -1,
+      status, ok: status >= 200 && status < 300, url: options.url ?? url, expectedContentLength: options.expected ?? -1,
+      text: async () => Buffer.concat(chunks).toString("utf8"),
       dataStream: { getReader: () => ({
         read: async () => index < chunks.length ? { done: false, value: new FakeData(chunks[index++]) } : { done: true },
         cancel: async () => { cancelledReads++; },
@@ -59,15 +72,23 @@ function reply(status: number, body: string | Buffer[], options: { url?: string;
   };
 }
 
-function pending(): Handler {
+function pending(onStart?: () => void): Handler {
   return (_url, init) => new Promise((_, reject) => {
-    const abort = () => reject(Object.assign(new Error("synthetic abort"), { name: "AbortError" }));
+    // The synthetic request needs a live handle while Node's unref'ed AbortSignal timer is pending.
+    const guard = setTimeout(() => reject(new Error("Synthetic fetch was never cancelled")), 2_000);
+    const abort = () => {
+      clearTimeout(guard);
+      reject(Object.assign(new Error("synthetic abort"), { name: "AbortError" }));
+    };
     if (init.signal.aborted) abort();
     else init.signal.addEventListener("abort", abort);
+    onStart?.();
   });
 }
 
 const PROMPT_URL = "https://pipiassistant.app/api/recognition/prompt";
+const SCRIPT_KEY = "SyntheticKey0001";
+const LEGACY_PROMPT = "file:/group/pipi-deliveries/recognition-prompt-parcel-codes-v1.json";
 const prompt = "Synthetic extraction rules";
 // I-10 / Popup 3 A2 (2026-12-03 §6.4): recognitionRequest appends PICKUP_BRAND_CONTEXT_INSTRUCTION after the prompt.
 const PICKUP_BRAND_CONTEXT_INSTRUCTION = "For pickup, also include optional string|null field brandContext "
@@ -117,17 +138,14 @@ const { CONNECTION_TEST_BUDGET_MS, onlineRecognitionFailure, requestOnlineRecogn
 setDiagnosticsEnabled(true);
 
 async function attempt(handlers: Handler[], options: { trigger?: "connection_test" | "shortcut"; deadline?: number;
-  signal?: AbortSignal; abortAfterRequest?: AbortController } = {}) {
+  signal?: AbortSignal; prompt?: Handler | null } = {}) {
   clearDiagnostics();
   requests.length = 0;
+  if (options.prompt !== null) queue.push(options.prompt ?? reply(200, promptPayload()));
   queue.push(...handlers);
   let value: unknown, error: unknown;
   const run = requestOnlineRecognition(config, image, options.deadline ?? Date.now() + CONNECTION_TEST_BUDGET_MS,
     options.signal, options.trigger ?? "connection_test");
-  if (options.abortAfterRequest) {
-    while (!requests.some(request => request.init.method === "POST")) await new Promise(resolve => setTimeout(resolve, 1));
-    options.abortAfterRequest.abort();
-  }
   try { value = await run; } catch (failure) { error = failure; }
   assert.equal(queue.length, 0, "every expected exchange ran");
   queue.length = 0;
@@ -140,7 +158,7 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
   assert.equal(started.length, 0, "no separate start record");
   assert.match(String(completed[0].details.flowId), /^\d+$/, "D8: a numeric flow id");
   const text = JSON.stringify(entries);
-  for (const secret of [KEY, "generativelanguage", "pipiassistant", prompt, jpeg.toString("base64"), "测试门店"]) {
+  for (const secret of [KEY, SCRIPT_KEY, "generativelanguage", "pipiassistant", prompt, jpeg.toString("base64"), "测试门店"]) {
     assert.equal(text.includes(secret), false, `diagnostics never carry ${secret}`);
   }
   for (const entry of [completed[0]]) {
@@ -152,15 +170,41 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
     failure: onlineRecognitionFailure(error) };
 }
 
+// An old, correctly hashed file must not authorize a request, even on the first run after upgrading.
+{
+  memory.set(LEGACY_PROMPT, promptPayload());
+  let reads = 0;
+  const read = FileManager.readAsStringSync;
+  FileManager.readAsStringSync = path => {
+    if (path.includes("recognition-prompt")) reads++;
+    return read(path);
+  };
+  const result = await attempt([], { prompt: null });
+  assert.equal(requests.length, 0, "missing script authorization cannot contact either service");
+  assert.equal(result.failure, "script_missing");
+  assert.equal(reads, 0);
+  FileManager.readAsStringSync = read;
+  memory.delete(LEGACY_PROMPT);
+}
+saveGatewayToken(SCRIPT_KEY);
+
 // The gateway prompt: a rejected download and a failed hash check stop at the prompt stage with the gateway status.
 {
-  const { error, started, completed, failure } = await attempt([reply(503, "")]);
+  const { error, started, completed, failure } = await attempt([], { prompt: reply(503, "") });
   assert.ok(error instanceof Error);
   assert.equal(failure, "prompt", "a gateway prompt failure is not the provider key's fault");
+  assert.equal(requests.length, 1);
   assert.equal(requests[0].url, PROMPT_URL);
-  assert.equal(requests[0].init.method, "GET");
-  assert.equal(requests[0].init.headers["X-Pipi-Parcel-Codes"], "1");
-  assert.equal(requests[0].init.headers["X-Pipi-Meal-Order-Metadata"], "1");
+  const { init } = requests[0];
+  assert.equal(init.method, "POST");
+  assert.equal(init.body, "{}");
+  assert.equal(await init.handleRedirect(), null);
+  assert.deepEqual(init.headers, {
+    "Content-Type": "application/json; charset=utf-8",
+    ...scriptingAuthHeaders(SCRIPT_KEY, Number(init.headers["X-Scripting-Timestamp"]), init.headers["X-Scripting-Nonce"],
+      "/api/recognition/prompt", createHash("sha256").update("{}").digest("hex"), loadScriptingActivation(), "2",
+      SCRIPT_BUILD_TRACK === "formal" ? scriptingInstallationDigest() : undefined),
+  });
   assert.equal(started.details.trigger, "connection_test");
   assert.ok(Number(started.details.budgetMs) > 0 && Number(started.details.budgetMs) <= CONNECTION_TEST_BUDGET_MS);
   assert.equal(completed.level, "warning");
@@ -171,7 +215,7 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
   assert.equal(completed.details.failureCode, "upstream_rejected");
 }
 {
-  const { error, completed, failure } = await attempt([reply(200, promptPayload("0".repeat(64)))]);
+  const { error, completed, failure } = await attempt([], { prompt: reply(200, promptPayload("0".repeat(64))) });
   assert.ok(error instanceof Error, "a prompt whose version is not its SHA-256 is rejected");
   assert.equal(failure, "prompt");
   assert.equal(completed.details.stage, "prompt");
@@ -186,7 +230,6 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
   const body = Buffer.from(gemini(extraction()), "utf8");
   const split = body.indexOf(Buffer.from("测", "utf8")) + 1;
   const { value, error, completed } = await attempt([
-    reply(200, promptPayload()),
     reply(400, JSON.stringify({ error: { code: 400, message: "Thinking level is not supported for this model.", status: "INVALID_ARGUMENT" } })),
     reply(200, [body.subarray(0, split), body.subarray(split, split + 7), body.subarray(split + 7)]),
   ]);
@@ -199,6 +242,7 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
     assert.equal(url, providerURL);
     assert.equal(init.method, "POST");
     assert.equal(init.headers["x-goog-api-key"], KEY);
+    assert.equal(Object.keys(init.headers).some(name => name.toLowerCase().startsWith("x-scripting-")), false);
     assert.equal(init.headers["Accept-Encoding"], "identity");
     const sent = JSON.parse(init.body!);
     assert.equal(sent.contents[0].parts[0].inlineData.data, jpeg.toString("base64"));
@@ -217,8 +261,97 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
   assert.equal(completed.details.httpStatus, 200);
   assert.equal(completed.details.requestPhase, "response_complete");
   assert.equal(completed.details.stage, undefined);
-  assert.equal(memory.get("file:/group/pipi-deliveries/recognition-prompt-parcel-codes-v1.json"), promptPayload(),
-    "the validated prompt is kept for the next process");
+  assert.equal(memory.has(LEGACY_PROMPT), false, "the signed response is scoped to a single attempt");
+}
+
+// The last successful prompt never survives an access refusal or a transport error.
+for (const [status, code, category] of [
+  [403, "forbidden", "script_forbidden"],
+  [401, "unauthorized", "script_rejected"],
+  [403, "key_activated_elsewhere", "script_elsewhere"],
+] as const) {
+  saveGatewayToken(SCRIPT_KEY);
+  const result = await attempt([], { prompt: reply(status, JSON.stringify({ error: code })), trigger: "shortcut" });
+  assert.equal(result.failure, category);
+  assert.equal(result.completed.details.httpStatus, status);
+  assert.deepEqual(requests.map(request => request.url), [PROMPT_URL]);
+}
+saveGatewayToken("SyntheticKey0002");
+for (const response of [
+  reply(200, promptPayload(), { url: PROMPT_URL + "?redirected" }),
+  reply(201, promptPayload()),
+  reply(200, promptPayload(), { expected: 64 * 1024 + 1 }),
+  reply(200, promptPayload() + " ".repeat(64 * 1024)),
+]) {
+  const result = await attempt([], { prompt: response });
+  assert.ok(result.error instanceof Error);
+  assert.deepEqual(requests.map(request => request.url), [PROMPT_URL]);
+}
+{
+  const controller = new AbortController();
+  const result = await attempt([], { prompt: pending(() => controller.abort()), signal: controller.signal });
+  assert.equal(result.completed.details.result, "cancelled");
+  assert.equal(result.completed.details.timeoutOrigin, "parent_signal");
+  assert.deepEqual(requests.map(request => request.url), [PROMPT_URL]);
+}
+{
+  const result = await attempt([], { prompt: pending(), deadline: Date.now() + 80 });
+  assert.equal(result.failure, "timeout");
+  assert.equal(result.completed.details.stage, "prompt");
+  assert.deepEqual(requests.map(request => request.url), [PROMPT_URL]);
+}
+{
+  queue.push(reply(200, JSON.stringify({ guest: true })));
+  await postGateway("/api/express/carriers", {});
+  const result = await attempt([reply(200, gemini(extraction()))]);
+  assert.deepEqual(result.value, { family: "pickup", fields: pickup });
+  assert.deepEqual(requests.map(request => request.url), [PROMPT_URL, providerURL],
+    "a guest activation can use online recognition without cloud access");
+  await assert.rejects(postGateway("/api/takeout/capture", {}));
+  assert.equal(requests.length, 2, "the guest's cloud restrictions still apply");
+}
+
+// A pending authorization belongs only to the exact credential that signed it.
+{
+  saveGatewayToken("SyntheticKey0003");
+  requests.length = 0;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  queue.push(async (url, init) => { await waiting; return reply(200, promptPayload())(url, init); });
+  const deadline = Date.now() + 5_000;
+  const previous = requestOnlineRecognition(config, image, deadline);
+  saveGatewayToken("SyntheticKey0004");
+  queue.push(reply(200, promptPayload()), reply(200, gemini(extraction())));
+  const current = requestOnlineRecognition(config, image, deadline);
+  release();
+  await assert.rejects(previous);
+  assert.deepEqual(await current, { family: "pickup", fields: pickup });
+  assert.deepEqual(requests.map(request => request.url), [PROMPT_URL, PROMPT_URL, providerURL]);
+  assert.notEqual(requests[0].init.headers["X-Scripting-Key-Id"], requests[1].init.headers["X-Scripting-Key-Id"]);
+}
+{
+  requests.length = 0;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  queue.push(async (url, init) => { await waiting; return reply(200, promptPayload())(url, init); },
+    reply(403, JSON.stringify({ error: "forbidden" })));
+  const deadline = Date.now() + 5_000;
+  const first = requestOnlineRecognition(config, image, deadline);
+  await assert.rejects(requestOnlineRecognition(config, image, deadline));
+  release();
+  await assert.rejects(first);
+  assert.deepEqual(requests.map(request => request.url), [PROMPT_URL, PROMPT_URL],
+    "a late success cannot outlive a denial of the same key");
+}
+{
+  const result = await attempt([(url, init) => {
+    removeGatewayToken();
+    return reply(400, "Unsupported thinking level")(url, init);
+  }]);
+  assert.ok(result.error instanceof Error);
+  assert.deepEqual(requests.map(request => request.url), [PROMPT_URL, providerURL],
+    "no Gemini retry after the script key was removed");
+  saveGatewayToken("SyntheticKey0005");
 }
 
 // Provider refusals keep their HTTP status: a model the key cannot use, and a refused retry.
@@ -228,7 +361,8 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
   assert.ok(error instanceof Error);
   assert.equal(failure, "model");
   assert.doesNotMatch(String((error as Error).message), /not found for API/, "the provider's message stays out");
-  assert.equal(requests.length, 1, "the prompt stays cached and a refusal without thinking is not retried");
+  assert.deepEqual(requests.map(request => request.url), [PROMPT_URL, providerURL],
+    "each recognition reauthorizes and a refusal without thinking is not retried");
   assert.equal(completed.details.stage, "response");
   assert.equal(completed.details.httpStatus, 404);
   assert.equal(completed.details.attempt, 1);
@@ -251,13 +385,13 @@ async function attempt(handlers: Handler[], options: { trigger?: "connection_tes
     providerName: "Synthetic", baseUrl: "https://synthetic.invalid/v1", model: "vision-fixture" }, "synthetic-key");
   clearDiagnostics();
   requests.length = 0;
-  queue.push(reply(400, "thinking is not supported"));
+  queue.push(reply(200, promptPayload()), reply(400, "thinking is not supported"));
   let refused: unknown;
   await requestOnlineRecognition(compatible, image, Date.now() + CONNECTION_TEST_BUDGET_MS).catch(error => { refused = error; });
   assert.ok(refused instanceof Error);
   assert.equal(onlineRecognitionFailure(refused), undefined, "an HTTP 400 has no safe category");
-  assert.equal(requests.length, 1, "only the Gemini protocol retries without thinking");
-  assert.equal(requests[0].url, "https://synthetic.invalid/v1/chat/completions");
+  assert.equal(requests.length, 2, "only the Gemini protocol retries without thinking");
+  assert.equal(requests[1].url, "https://synthetic.invalid/v1/chat/completions");
   const completed = readDiagnostics().find(entry => entry.event === "recognition.online.completed")!;
   assert.equal(completed.details.trigger, undefined, "an attempt without a trigger records none");
   assert.equal(completed.details.httpStatus, 400);
@@ -279,7 +413,7 @@ for (const model of ["models/gemini-4-hydrogen", "m".repeat(65), KEY]) {
   const named = prepareRecognitionConfig({ ...providerDefaults("gemini"), mode: "online", model }, KEY);
   clearDiagnostics();
   requests.length = 0;
-  queue.push(reply(200, gemini(extraction())));
+  queue.push(reply(200, promptPayload()), reply(200, gemini(extraction())));
   assert.deepEqual(await requestOnlineRecognition(named, image, Date.now() + CONNECTION_TEST_BUDGET_MS),
     { family: "pickup", fields: pickup });
   const records = readDiagnostics().filter(entry => entry.event.startsWith("recognition.online."));
@@ -345,7 +479,7 @@ for (const model of ["models/gemini-4-hydrogen", "m".repeat(65), KEY]) {
 // The owner's cancellation and the attempt deadline.
 {
   const controller = new AbortController();
-  const { error, completed, failure } = await attempt([pending()], { signal: controller.signal, abortAfterRequest: controller });
+  const { error, completed, failure } = await attempt([pending(() => controller.abort())], { signal: controller.signal });
   assert.ok(error instanceof Error);
   assert.equal(failure, undefined, "a cancelled test shows no failure");
   assert.equal(completed.details.result, "cancelled");
@@ -366,7 +500,7 @@ for (const model of ["models/gemini-4-hydrogen", "m".repeat(65), KEY]) {
 {
   setDiagnosticsEnabled(false);
   clearDiagnostics();
-  queue.push(reply(200, gemini(extraction())));
+  queue.push(reply(200, promptPayload()), reply(200, gemini(extraction())));
   assert.deepEqual(await requestOnlineRecognition(config, image, Date.now() + CONNECTION_TEST_BUDGET_MS),
     { family: "pickup", fields: pickup });
   assert.deepEqual(readDiagnostics(), []);
