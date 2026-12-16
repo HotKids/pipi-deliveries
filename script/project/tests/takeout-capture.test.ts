@@ -133,7 +133,8 @@ function recognized(result: Awaited<ReturnType<typeof shortcut>>, platform: stri
 }
 
 for (const mode of ["local", "online"] as const) {
-  for (const name of ["native_clock_first", "native_clock_before_split_label", "meituan_platform_only", "taobao_eta_only",
+  for (const name of ["taobao_edit_address_before_merchant", "taobao_edit_action_without_merchant",
+    "taobao_edit_action_still_rejects_two_shops", "taobao_merchant_contains_edit", "native_clock_first", "native_clock_before_split_label", "meituan_platform_only", "taobao_eta_only",
     "meituan_unlabelled_interval", "taobao_unlabelled_midnight", "meituan_title_only", "taobao_beans",
     "taobao_rider", "meituan_rider", "meituan_coverage"]) {
     const row = captures.find(c => c.name === name)!;

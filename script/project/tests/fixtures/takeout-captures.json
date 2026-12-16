@@ -391,5 +391,25 @@
     "name": "taobao_badge_multiple_branches",
     "lines": ["闪购 云朵咖啡（东街店）", "闪购 云朵咖啡（西街店）", "预计11:25送达"],
     "expected": {"provider": "taobao"}
+  },
+  {
+    "name": "taobao_edit_address_before_merchant",
+    "lines": ["骑士正赶往商家", "预计 13:52-14:07", "修改 >", "闪购 MNO coffee(云朵广场店) >"],
+    "expected": {"provider": "taobao", "merchant": "MNO coffee(云朵广场店)", "arrival": "13:52–14:07"}
+  },
+  {
+    "name": "taobao_edit_action_without_merchant",
+    "lines": ["淘宝闪购", "预计 13:52-14:07", "修 改 ＞"],
+    "expected": {"provider": "taobao", "arrival": "13:52–14:07"}
+  },
+  {
+    "name": "taobao_edit_action_still_rejects_two_shops",
+    "lines": ["淘宝闪购", "修改 ›", "云朵咖啡（东街店） >", "云朵咖啡（西街店） >", "预计 13:52-14:07"],
+    "expected": {"provider": "taobao"}
+  },
+  {
+    "name": "taobao_merchant_contains_edit",
+    "lines": ["淘宝闪购", "修改 >", "修改小馆（云朵店） >"],
+    "expected": {"provider": "taobao", "merchant": "修改小馆（云朵店）"}
   }
 ]
