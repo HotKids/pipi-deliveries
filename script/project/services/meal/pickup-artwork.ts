@@ -32,6 +32,14 @@ type ResolvedArtwork = {
 
 const CARD_GRADIENT_START = 0xff22262d
 const CARD_GRADIENT_END = 0xff38232d
+
+export function pickupCardGradient(overlay: number): readonly [number, number] {
+  return [
+    alphaBlend(overlay, CARD_GRADIENT_START) & 0xffffff,
+    alphaBlend(overlay, CARD_GRADIENT_END) & 0xffffff,
+  ]
+}
+
 const EMBEDDED_BRAND_IDS = new Set(["kendeji", "maidanglao", "tustin"])
 const LEGACY_EMBEDDED_BRAND_ART = [
   "_takeout_kendeji",
@@ -77,6 +85,7 @@ export function resolvePickupVisualStyle(
   const card = brandPalette
     ? androidColor(brandPalette.cardBg, 0x00000000)
     : unknownCard
+  const [start, end] = pickupCardGradient(card)
 
   const assets = brand ? optionalObject(brand.assets) : {}
   const rawSticker = Object.prototype.hasOwnProperty.call(assets, "artworkSticker")
@@ -94,8 +103,8 @@ export function resolvePickupVisualStyle(
     buttonColor: rgbHex(clampCapsuleBackground(button)),
     buttonForegroundColor: "#FFFFFF",
     codeColor: rgbHex(code),
-    gradientStartColor: rgbHex(alphaBlend(card, CARD_GRADIENT_START)),
-    gradientEndColor: rgbHex(alphaBlend(card, CARD_GRADIENT_END)),
+    gradientStartColor: rgbHex(start),
+    gradientEndColor: rgbHex(end),
     category,
     ...(temperature !== "unknown" ? { drinkTemperature: temperature } : {}),
     ...(temperaturePair ? { temperaturePair } : {}),

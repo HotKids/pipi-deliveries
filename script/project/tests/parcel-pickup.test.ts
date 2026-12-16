@@ -167,6 +167,10 @@ for (const [carrierIcon, expectedBrandHex] of [
   assert.equal(pickupCardAppearance(pal, "white").code, pal.code, `${carrierIcon} white lockscreen keeps lifted code instead of #111111`);
 }
 const mealRules = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
+const coffee = resolvePickupVisualStyle(mealRules, { brandId: "xingbake", productName: "Latte", evidenceText: "" });
+assert.deepEqual([coffee.gradientStartColor, coffee.gradientEndColor], ["#1E2E2F", "#312B2F"]);
+assert.deepEqual(parcelCardPalette("#00643c").gradient,
+  [coffee.gradientStartColor, coffee.gradientEndColor].map(value => value.toLowerCase()));
 const jpgStyle = resolvePickupVisualStyle(mealRules, {
   brandId: brandedMeal.mealBrandId, productName: brandedMeal.title, evidenceText: "",
 });

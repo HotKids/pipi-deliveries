@@ -1,6 +1,6 @@
 import type { ColorStringHex } from "scripting";
 import { carrierArtworkAccent } from "./carrier-presentation";
-import { clampCapsuleBackgroundHex, isCapsuleTooCloseToSurface } from "./meal/pickup-artwork";
+import { clampCapsuleBackgroundHex, isCapsuleTooCloseToSurface, pickupCardGradient } from "./meal/pickup-artwork";
 import { canChooseHandoffArtwork, type ParcelActivityContent } from "./parcel-pickup";
 import { blendStatusColor, rgbLuminance } from "./status";
 
@@ -77,9 +77,7 @@ export function parcelCardArtwork(card: Pick<ParcelActivityContent,
 }
 
 const WHITE = 0xffffff;
-const LEFT = 0x22262d;
-const RIGHT = 0x38232d;
-const OVERLAY = 0x1f / 0xff;
+const CARD_OVERLAY = 0x1f000000;
 const NEUTRAL_CAPSULE = "rgba(255,255,255,0.16)";
 
 function asColor(value: number): ColorStringHex {
@@ -243,12 +241,12 @@ export function liftCodeColorForContrast(brand: number, surface: number, minCont
 }
 
 export function parcelCardPalette(accent?: string) {
-  if (!accent) return { gradient: [asColor(LEFT), asColor(RIGHT)], code: "#FFFFFF",
+  const brand = accent ? Number.parseInt(accent.slice(1), 16) : 0;
+  const [left, right] = pickupCardGradient(accent ? CARD_OVERLAY | brand : 0);
+  const gradient = [asColor(left), asColor(right)] as const;
+  if (!accent) return { gradient, code: "#FFFFFF",
     capsule: NEUTRAL_CAPSULE } as const;
-  const brand = Number.parseInt(accent.slice(1), 16);
-  const right = blendStatusColor(RIGHT, brand, OVERLAY);
   const code = liftCodeColorForContrast(brand, right);
   const brandCapsule = expressBrandCapsule(brand);
-  return { gradient: [asColor(blendStatusColor(LEFT, brand, OVERLAY)), asColor(right)],
-    code: asColor(code), capsule: resolveCardCapsule(brandCapsule, 0xff000000) };
+  return { gradient, code: asColor(code), capsule: resolveCardCapsule(brandCapsule, 0xff000000) };
 }
