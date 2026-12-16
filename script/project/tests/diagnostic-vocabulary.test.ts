@@ -29,6 +29,12 @@ const functions = ["legacyBool", "bindingsCount", "providerText", "reasonText", 
   .map(name => stripTypeScriptTypes(page.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}`))![0])).join("\n");
 const render = new Function(`${functions}; return detailsText;`)() as
   (item: { event: string; details: Record<string, unknown> }) => string;
+const vision = render({ event: "recognition.ocr.completed", details: { stage: "vision_ocr", records: 0, result: "empty" } });
+assert.match(vision, /文字块 0/);
+assert.match(vision, /未读到文字/);
+assert.doesNotMatch(vision, /缓存无轨迹|有效记录/);
+assert.match(render({ event: "recognition.online.fallback", details: { skipReason: "missing_pickup_code" } }),
+  /在线未返回取餐码，已转本地识别/);
 const hasChinese = /[一-鿿]/;
 for (const code of [...SAFE_FAILURE_CODES, ...ACCOUNT_FAILURE_CODES]) {
   const text = render({ event: "refresh.stage.failed", details: { failureCode: code } });

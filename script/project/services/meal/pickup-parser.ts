@@ -89,6 +89,7 @@ export function parsePickupCredentials(
   if (!brand && mayUseBrandHint(hostBrand, barcodes)) brand = hostBrand
   if (!brand && identity) brand = identity
 
+  if (brand?.id === "xingbake") normalizePassphraseHeader(blocks, runtime, text)
   const selected = redemption ? [] : selectCodes(rankCodes(blocks, input.screenWidth, runtime))
   if (!redemption && selected.length === 0) return []
 
@@ -226,6 +227,38 @@ function overlapsVerticallyMoreThanHalf(left: PickupOcrBlock, right: PickupOcrBl
   if (minHeight <= 0) return left.top === right.top && left.bottom === right.bottom
   const overlap = Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top)
   return overlap * 2 > minHeight
+}
+
+const numberedPhrase = /^\d{1,2}[.·][一-龥]+$/u
+
+// Vision can read the adjacent app mark as a code. Repair an OCR-damaged
+// label only above a numbered passphrase in the same column.
+function normalizePassphraseHeader(blocks: PickupOcrBlock[], runtime: PickupRuntime, text: string): void {
+  const active = runtime.progressStatusWords.some(word => text.includes(word))
+  for (let index = 0; index + 1 < blocks.length; index++) {
+    const label = blocks[index]
+    if (!/^(?:[一-龥]?快(?:™|TM)?)?口令[：:]?$/iu.test(label.text.replace(/\s+/gu, ""))) continue
+    if (!active) {
+      if (text.includes("登录验证") || text.includes("输入口令领取")) blocks.splice(index--, 1)
+      continue
+    }
+    let next = blocks[index + 1]
+    if (next.left >= label.right && overlapsVerticallyMoreThanHalf(label, next) && /^[一-龥]?快$/u.test(next.text)) {
+      blocks.splice(index + 1, 1)
+      if (index + 1 === blocks.length) break
+      next = blocks[index + 1]
+    }
+    const code = cleanCode(next.text, runtime)
+    if (next.top >= label.bottom && next.left < label.right && next.right > label.left
+        && numberedPhrase.test(code) && isValidCodeShape(code, runtime)) {
+      const other = cleanCode(blocks[index + 2]?.text ?? "", runtime)
+      if (other !== code && numberedPhrase.test(other) && isValidCodeShape(other, runtime)) {
+        blocks.splice(index--, 1)
+        continue
+      }
+      blocks[index] = { ...label, text: "口令" }
+    }
+  }
 }
 
 function mergeStatusRows(blocks: readonly PickupOcrBlock[]): string[] {
@@ -1610,6 +1643,14 @@ function pricedProducts(
     const line = blocks[index].text
     if (!line.includes("¥") && !line.includes("￥")) continue
     if (NEGATIVE_PRICE.test(line.trim()) && PURE_PRICE.test(line.trim())) continue
+    // A star discount sits between the product and its specifications.
+    if (index > 0 && index + 1 < blocks.length && !claimed.has(index - 1)
+        && /^使用\s*\d+\s*★\s*[-−－]\s*[¥￥]\s*\d+(?:\.\d+)?$/u.test(line)
+        && runtime.postV2.specLine.finds(blocks[index + 1].text)) {
+      const product = normalizedProduct(blocks[index - 1].text, runtime)
+      if (product && !output.includes(product)) output.push(product)
+      continue
+    }
     let candidate = normalizedProduct(line, runtime)
     if (!candidate && PURE_PRICE.test(line.trim())) {
       let preceding = index - 1

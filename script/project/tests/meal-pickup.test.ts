@@ -247,6 +247,33 @@ assert.equal(chayanRedemptionWithOnlineInventedCode?.payload.status, "待核销"
 assert.equal(chayanRedemptionWithOnlineInventedCode?.payload.qrPayload, " SYNTHETIC QR ");
 
 // The Android scenario union uses this order summary and its distinct product row.
+for (const label of ["口令", "创快口令", "啡快™ 口令"]) {
+  const meals = recognizeMealText(candidates([
+    [label, 90, 30, 170], ["畔快", 92, 258, 340], ["83.春风有信", 148, 30, 275], // cjk-spacing-raw
+    ["制作中,预计取餐时间 11:24", 260, 30, 440], ["榛果拿铁", 352, 140, 300],
+    ["使用12★-¥38", 385, 140, 300], ["大杯热/原萃浓缩/全脂牛奶/经典浓缩(深", 418, 140, 540], // cjk-spacing-raw
+    ["烘)/浓缩份数/标准搅打稀奶油", 450, 140, 420], ["￥41¥3", 482, 460, 558],
+    ["星巴克(云桥示例店)提供会议...", 990, 30, 560],
+  ]), width, height, now, [], rules).meals;
+  assert.deepEqual(meals.map(({payload}) => [payload.code, payload.merchantName, payload.productName]),
+    [["83.春风有信", "云桥示例店", "榛果拿铁"]], label); // cjk-spacing-raw
+}
+for (const [first, second] of [["¥ 35", "¥ 24"], ["83.春风有信", "84.山水相逢"]]) { // cjk-spacing-raw
+  assert.equal(recognizeMealText(candidates([
+    ["创快口令", 90, 30, 170], ["畔快", 92, 258, 340], [first, 148, 30, 260], [second, 202, 30, 260],
+    ["制作中", 300, 30, 180], ["星巴克(云桥示例店)", 600, 30, 460],
+  ]), width, height, now, [], rules).meals.length, 0, "ambiguous or missing code");
+}
+assert.equal(recognizeMealText(candidates([
+  ["星巴克", 20], ["口令", 90], ["83.春风有信", 148], ["登录验证", 200], // cjk-spacing-raw
+]), width, height, now, [], rules).meals.length, 0, "login is not a pickup");
+for (const label of ["活动口令", "登录口令", "支付口令", "晒口令"]) {
+  assert.equal(recognizeMealText(candidates([
+    [label, 90, 30, 170], ["83.春风有信", 150, 30, 260], // cjk-spacing-raw
+    ["制作中", 250, 30, 180], ["星巴克(云桥示例店)", 600, 30, 460],
+  ]), width, height, now, [], rules).meals.length, 0, label);
+}
+
 const starbucks = recognizeMealText(candidates([
   ["啡快口令", 90, 30, 180], ["“2./心间有彩虹”", 140, 30, 360], ["制作中,预计取餐时间 11:24", 250, 30, 420],
   ["星巴克(深圳沙井海岸城店)提供会议/茶歇... >", 520, 30, 600],

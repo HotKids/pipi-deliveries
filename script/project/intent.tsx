@@ -64,10 +64,36 @@ type ScreenResult = {
 
 /** Diagnostics only (D119): how far an image recognition got, and why it stopped early. */
 type ScreenNote = {
+  flowId?: string;
   stage?: "online_recognition" | "vision_ocr" | "meal_recognition";
   cancelReason?: "settings_saved" | "deadline";
   skipReason?: "no_meal_rules";
 };
+
+// Record the work where it actually runs. A preflight may be reused after
+// an online attempt, and the final Shortcut event only reports its last stage.
+async function traceRecognition<T>(note: ScreenNote, stage: "vision_ocr" | "meal_recognition",
+  read: () => Promise<T>, count: (value: T) => number): Promise<T> {
+  const started = Date.now();
+  let records: number | undefined;
+  let failure: unknown;
+  try {
+    const value = await read();
+    records = count(value);
+    return value;
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    try {
+      writeDiagnostic(stage === "vision_ocr" ? "recognition.ocr.completed" : "recognition.meal.completed", {
+        flowId: note.flowId, stage, durationMs: Math.max(0, Date.now() - started),
+        ...(records === undefined ? { result: "failed", ...diagnosticErrorDetails(failure) }
+          : { result: records ? "success" : "empty", records }),
+      }, records === undefined ? "warning" : "info");
+    } catch { /* A failed diagnostic write must not turn a successful read into a failed Shortcut. */ }
+  }
+}
 
 async function notifyShortcutMeals(ids: readonly string[], scope: string): Promise<void> {
   if (scope !== mealCredentialScope()) return;
@@ -142,7 +168,10 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     if (!draftRules) note.skipReason = "no_meal_rules";
     return { ...none, retryLuckinCode: true };
   }
-  async function readVision() {
+  function readVision() {
+    return traceRecognition(note, "vision_ocr", recognizeText, value => value.candidates.length);
+  }
+  async function recognizeText() {
     // A background Run Script can resume native QR and Vision work while refusing new JavaScript timers.
     const recognized = await Vision.recognizeText(rawImage, {
       recognitionLanguages: ["zh-Hans", "en"],
@@ -250,14 +279,18 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
       }
       if (!onlineQR && !onlineParcel) {
         writeDiagnostic("recognition.online.fallback", operation.config
-          ? { ...onlineRecognitionIdentity(operation.config), result: "no_match" } : { result: "configuration" });
+          ? { ...onlineRecognitionIdentity(operation.config), flowId: note.flowId, result: "no_match",
+            ...(result?.family === "pickup" && !String(result.fields.pickupCode ?? "").trim()
+              ? { skipReason: "missing_pickup_code" } : {}) }
+          : { flowId: note.flowId, result: "configuration" });
         onlineFallbackNotice = operation.config
           ? "在线识别未成功，正在本地识别"
           : "在线识别配置不可用，正在本地识别";
       }
-    } catch {
+    } catch (error) {
       writeDiagnostic("recognition.online.fallback", {
-        ...(operation.config ? onlineRecognitionIdentity(operation.config) : {}), result: "unavailable",
+        ...(operation.config ? onlineRecognitionIdentity(operation.config) : {}), flowId: note.flowId,
+        result: "unavailable", ...diagnosticErrorDetails(error),
       });
       onlineFallbackNotice = "在线识别未成功，正在本地识别";
     }
@@ -295,7 +328,9 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     note.skipReason = "no_meal_rules";
     return { parcel };
   }
-  const meal = await recognizeMealImage(image, candidates, capturedAtMs, rules, onlineQR, draftQR);
+  const meal = await traceRecognition(note, "meal_recognition",
+    () => recognizeMealImage(image, candidates, capturedAtMs, rules, onlineQR, draftQR),
+    value => value.meals.length + (value.draft ? 1 : 0));
   if (!isCurrent() || mealCredentialScope() !== scope) return { ...none, cancelled: true };
   if (draftQR) {
     const completions = meal.meals.filter(value => value.payload.brandId === "ruixing" &&
@@ -472,7 +507,7 @@ async function run() {
     let outcome = "failed";
     let records = 0;
     let failure: unknown;
-    const note: ScreenNote = {};
+    const note: ScreenNote = { flowId: finish.flowId };
     let message: string;
     try {
       message = await recognizeShortcutParcel(parameter, automaticRescan, (result, count = 0) => {

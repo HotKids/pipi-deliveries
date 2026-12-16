@@ -441,9 +441,10 @@ for (const conflicting of [false, true]) {
 }
 
 // Exercise the same production shortcut with the selected provider conclusive, unavailable or unable to match.
-for (const phase of ["local", "online-express", "online-empty", "online-error", "cancelled"] as const) {
+for (const phase of ["local", "online-express", "online-empty", "missing-code", "online-error", "cancelled"] as const) {
   const calls: string[] = [];
   const fallbacks: Record<string, unknown>[] = [];
+  const ocr: Record<string, unknown>[] = [];
   let final = "";
   await runShortcut({
     Intent: { ...file("/synthetic/image.png"), text: (value: string) => value },
@@ -457,6 +458,7 @@ for (const phase of ["local", "online-express", "online-empty", "online-error", 
     requestOnlineRecognition: async () => {
       calls.push("provider");
       if (phase === "online-error") throw new Error("synthetic offline");
+      if (phase === "missing-code") return { family: "pickup", fields: { brand: "Synthetic" } };
       return phase === "online-express" || phase === "cancelled"
         ? { family: "express", fields: { waybill: track, pickupCode: "A1-2345" } } : null;
     },
@@ -474,17 +476,26 @@ for (const phase of ["local", "online-express", "online-empty", "online-error", 
     notifyScreenShortcutStatus: (message: string) => message,
     writeDiagnostic(event: string, details: Record<string, unknown>) {
       if (event === "recognition.online.fallback") fallbacks.push(details);
+      if (event === "recognition.ocr.completed") ocr.push(details);
     },
     flushDiagnostics() {},
   });
   assert.deepEqual(calls, phase === "local" ? ["local"] :
     phase === "online-express" ? ["provider", "local", "query"] :
     phase === "cancelled" ? ["provider"] : ["provider", "local"]);
+  assert.equal(ocr.length, phase === "cancelled" ? 0 : 1, phase);
+  if (ocr.length) {
+    assert.equal(ocr[0].result, "empty");
+    assert.equal(ocr[0].records, 0);
+    assert.equal(ocr[0].stage, "vision_ocr");
+    assert.ok(Number(ocr[0].durationMs) >= 0);
+  }
   if (phase === "online-empty" || phase === "online-error") {
     assert.equal(fallbacks.length, 1);
     assert.equal(fallbacks[0].onlineProvider, "gemini");
     assert.equal(fallbacks[0].result, phase === "online-empty" ? "no_match" : "unavailable");
   }
+  if (phase === "missing-code") assert.equal(fallbacks[0].skipReason, "missing_pickup_code");
   if (phase === "cancelled") assert.match(final, /识别已取消/);
 }
 
@@ -495,6 +506,7 @@ for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code"
   const calls: string[] = [];
   const notices: string[] = [];
   const scope = "synthetic-scope";
+  const diagnostic: {event: string; details: Record<string, unknown>}[] = [];
   const brandId = phase === "chayan-redemption" ? "chayanyuese" : "ruixing";
   const followUp = phase === "luckin-online-follow-up" || phase === "luckin-local-follow-up";
   const retryCodePage = phase === "luckin-online-unreadable-qr" || phase === "luckin-online-missing-code";
@@ -598,8 +610,21 @@ for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code"
     },
     recognizeParcelCodes: () => followUp ? { lookup: { waybill: track, capturedAtMs: Date.now() } } : {},
     parcelImageRows: () => [],
-    writeDiagnostic() {}, flushDiagnostics() {},
+    beginDiagnosticOperation: () => Object.assign(() => {}, { flowId: "synthetic-flow" }),
+    writeDiagnostic(event: string, details: Record<string, unknown>) { diagnostic.push({ event, details }); },
+    flushDiagnostics() {},
   });
+  if (phase === "local-meal") {
+    const stages = diagnostic.filter(row => row.event.startsWith("recognition."));
+    assert.deepEqual(stages.map(({event, details}) => [event, details.stage, details.result, details.flowId]), [
+      ["recognition.ocr.completed", "vision_ocr", "success", "synthetic-flow"],
+      ["recognition.meal.completed", "meal_recognition", "success", "synthetic-flow"],
+    ]);
+    for (const {details} of stages) {
+      assert.ok(Number(details.records) > 0 && Number(details.durationMs) >= 0);
+      assert.deepEqual(Object.keys(details).sort(), ["durationMs", "flowId", "records", "result", "stage"]);
+    }
+  }
   if (retryCodePage) {
     assert.equal(onlineCalls, 0, "the automatic second capture stays on-device even without a usable QR");
     assert.deepEqual(calls, ["notification"]);

@@ -181,6 +181,8 @@ const EVENT_TITLES: Record<string, string> = {
   "pickup.artwork.change.failed": "切换卡片图标失败",
   "meal.cards.refresh.failed": "取餐码刷新失败",
   "meal.cards.unavailable": "取餐码读取失败",
+  "recognition.ocr.completed": "本地 OCR 结束",
+  "recognition.meal.completed": "取餐码识别结束",
   "recognition.online.fallback": "在线识别回到本地",
   "recognition.online.completed": "在线识别结束",
   "recognition.online.validation": "在线识别结果不符",
@@ -852,6 +854,7 @@ function reasonText(value: string): string {
     legacy_record_invalid: "旧授权记录无效",
     no_access_key: "没有可用的 Access Key",
     access_key_rejected: "Access Key 不可用于同步",
+    missing_pickup_code: "在线未返回取餐码，已转本地识别",
     no_meal_rules: "没有可用的取餐规则",
     // Online recognition attempt (2026-11-21).
     connection_test: "测试连接",
@@ -1055,6 +1058,8 @@ function resultText(item: DiagnosticEntry, result: string): string {
     } as Record<string, string>)[result];
     if (label) return label;
   }
+  if (result === "empty" && item.event === "recognition.ocr.completed") return "未读到文字";
+  if (result === "empty" && item.event === "recognition.meal.completed") return "未识别到取餐码";
   if (result === "empty" && item.event.startsWith("recognition.online.")) return "未识别到有效信息";
   if (item.event === "settings.changed" && (result === "online" || result === "local")) {
     return result === "online" ? "在线识别" : "本地识别";
@@ -1195,7 +1200,8 @@ function detailsText(item: DiagnosticEntry): string {
       (details.stage === "v5_list" || details.stage === "account_list") ? "缓存未命中" : null,
     details.appLinkFailures ?? null,
     details.rawRecords != null ? `原始记录 ${details.rawRecords}` : null,
-    details.records != null ? `有效记录 ${details.records}` : null,
+    details.records == null ? null : item.event === "recognition.ocr.completed"
+      ? `文字块 ${details.records}` : `有效记录 ${details.records}`,
     details.rejectedRecords != null ? `拒绝记录 ${details.rejectedRecords}` : null,
     details.orders != null ? `订单 ${details.orders}` : null,
     details.routableOrders != null ? `可提取订单 ${details.routableOrders}` : null,

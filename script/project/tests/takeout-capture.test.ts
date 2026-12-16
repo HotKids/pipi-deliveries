@@ -33,6 +33,7 @@ async function shortcut(options: {
   auth?: "missing" | "rejected" | "switched" | "blocked"; changed?: boolean; delayed?: boolean;
   responses?: string[]; visionFailed?: boolean; notification?: "rejected" | "failed";
 } = {}) {
+  const ocr: Record<string, unknown>[] = [];
   let clock = sentAt;
   let generation = 4;
   let current = true;
@@ -107,9 +108,18 @@ async function shortcut(options: {
     submitScreenShortcut: ({ waybill }: { waybill: string }) => waybill,
     showShortcutPickupActivities: async () => true,
     onlineRecognitionIdentity: () => ({}), ONLINE_BUDGET_MS: 15000,
-    writeRuntimeCapabilities() {}, diagnosticErrorDetails: () => ({}), writeDiagnostic() {}, flushDiagnostics() {},
+    writeRuntimeCapabilities() {}, diagnosticErrorDetails: () => ({ errorCategory: "unknown" }),
+    writeDiagnostic(event: string, details: Record<string, unknown>) {
+      if (event === "recognition.ocr.completed") ocr.push(details);
+    }, flushDiagnostics() {},
     beginDiagnosticOperation: () => () => {},
   });
+  assert.equal(ocr.length, reads, "Vision preflight is logged only once, even on reuse");
+  if (options.visionFailed) {
+    assert.equal(ocr[0]?.result, "failed");
+    assert.equal(ocr[0]?.errorCategory, "unknown");
+    assert.doesNotMatch(JSON.stringify(ocr), /Unavailable synthetic Vision/);
+  }
   return { exit, notices, noticeResults, reads, requests, routes, payloads, uuidCalls };
 }
 

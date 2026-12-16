@@ -48,6 +48,7 @@ export const DIAGNOSTIC_EVENTS: ReadonlySet<string> = new Set([
   "platform.jingdong.sync.failed", "platform.parcel_detail.completed", "platform.parcel_detail.unavailable",
   "platform.login_reminder.unavailable", "platform.parcel_sync.completed", "platform.pdd.import.unavailable", "platform.sync.unavailable",
   "product.image.cache_cleanup_failed", "product.image.completed", "recognition.online.completed",
+  "recognition.ocr.completed", "recognition.meal.completed",
   "recognition.online.fallback", "recognition.online.validation", "refresh.commit.skipped", "refresh.failed",
   "refresh.finalization.skipped", "refresh.ownership.invalidated", "refresh.presentation.failed",
   "refresh.route_publish_failed", "refresh.skipped", "refresh.stage.failed", "refresh.stage.skipped",
