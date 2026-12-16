@@ -86,7 +86,7 @@ import {
 } from "./services/parcel-shortcut";
 import {
   hasRegisteredParcelPreview, onParcelActivityChanged, parcelActivityPreviewing, parcelActivitySceneChanged, parcelActivityTarget,
-  reconcileParcelActivity, resolveCabinetActivity,
+  reconcileParcelActivity, reopenParcelActivities, resolveCabinetActivity,
 } from "./services/parcel-live-activity";
 import { nativePickupTabCloseId } from "./services/parcel-activity-action";
 import { PICKUP_TAB_TITLE, activePickupCards, independentPickupContent, type ParcelActivityContent } from "./services/parcel-pickup";
@@ -816,6 +816,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
           const parameters = details.queryParameters || {};
           const presented = latestPickupView.current.state;
           const resumed = presented ? preferNewerState(persisted, presented) : persisted;
+          if (details.resumeFromMinimized) reopenParcelActivities(resumed);
           const screenLookup = takeScreenShortcutLookup(parameters);
           const { activityShipmentId, pickupRecordId, activityMealQRCode, cabinetRequest } = pickupNavigation(resumed, parameters, meals);
           const nextShipmentId = cabinetRequest ? "" : activityShipmentId || shipmentId;

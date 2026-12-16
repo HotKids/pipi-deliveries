@@ -30,6 +30,7 @@ const sentAt = 1780000000000;
 
 async function shortcut(options: {
   mode?: "local" | "online"; lines?: string[]; input?: "text" | "sms" | "rescan" | "old";
+  observations?: ReturnType<typeof candidates>;
   auth?: "missing" | "rejected" | "switched" | "blocked"; changed?: boolean; delayed?: boolean;
   responses?: string[]; visionFailed?: boolean; notification?: "rejected" | "failed";
 } = {}) {
@@ -80,7 +81,7 @@ async function shortcut(options: {
       clock += options.delayed ? 46_000 : 200;
       if (options.changed) current = false;
       if (options.auth === "switched") generation++;
-      return { candidates: candidates(lines) };
+      return { candidates: options.observations ?? candidates(lines) };
     } },
     parcelImageRows, parcelTextRows, recognizeParcelCodes, normalizeWaybill, isParcelWaybill,
     gatewayCredentialForLocalCache: () => options.auth === "missing" ? null : {
@@ -133,7 +134,19 @@ function recognized(result: Awaited<ReturnType<typeof shortcut>>, platform: stri
 }
 
 for (const mode of ["local", "online"] as const) {
+  const joined = captures.find(c => c.name === "meituan_shop_and_fan_group")!;
+  const observations = candidates(joined.lines.slice(0, -1));
+  observations.push(
+    { content: "示例桃•手作酸奶铺（东街广场店）〉", boundingBox: { x: 0.05, y: 0.25, width: 0.62, height: 0.018 } },
+    { content: "旦 进商家粉丝群", boundingBox: { x: 0.73, y: 0.25, width: 0.22, height: 0.018 } },
+  );
+  const joinedResult = await shortcut({ mode, observations });
+  assert.equal(joinedResult.requests, 0);
+  assert.deepEqual(joinedResult.payloads, [{ eventId, sentAt, ...joined.expected }]);
+  recognized(joinedResult, "美团外卖", "meituan", "🏪 示例桃•手作酸奶铺（东街广场店）\n🛵 预计 12:30–12:45 送达");
   for (const name of ["taobao_edit_address_before_merchant", "taobao_edit_action_without_merchant",
+    "meituan_fan_group_after_arrow", "meituan_fan_group_without_arrow", "meituan_fan_group_without_shop",
+    "meituan_fan_group_address", "meituan_fan_group_two_shops", "taobao_ignores_meituan_fan_group",
     "taobao_edit_action_still_rejects_two_shops", "taobao_merchant_contains_edit", "native_clock_first", "native_clock_before_split_label", "meituan_platform_only", "taobao_eta_only",
     "meituan_unlabelled_interval", "taobao_unlabelled_midnight", "meituan_title_only", "taobao_beans",
     "taobao_rider", "meituan_rider", "meituan_coverage"]) {

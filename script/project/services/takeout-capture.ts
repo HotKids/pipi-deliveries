@@ -15,6 +15,7 @@ const labelledMerchant = /^(?:门店(?:名称)?|店铺(?:名称)?|商家(?:名�
 const arrow = /\s*[>＞›〉]$/;
 const obscured = /…|\.{2,}/;
 const editAction = /^修\s*改\s*[>＞›〉]$/;
+const meituanFanAction = /^(.+(?:[>＞›〉]|店[）)]?))\s*(?:旦\s*)?进商家粉丝群$/;
 const nonMerchant = /配送|送达|骑手|骑士已|骑士正|订单|联系|商家|地址|收货|收件人|电话|备注|门牌|预计|超时|付款|下单|红包|优惠|满减|支付|取消|客服|详情|去评价|再来一单|点击查看|www\.|淘宝闪购|美团外卖|先生|女士|验证码|复制|小区|单元|街道|宿舍|[路街巷]\d|[0-9]+[号室栋楼]|[0-9]{5}/i;
 const merchantPrefix = /(?:[（(][^（）()]*|咖啡|茶铺|茶社|茶馆|小馆|餐厅|餐馆|饭馆|饭店|烘焙|面馆|coffee|cafe|pizza)$/i;
 const merchantName = /^[\u3400-\u9fffA-Za-z0-9][\u3400-\u9fffA-Za-z0-9 （）()·•&'’+.-]*$/;
@@ -79,6 +80,11 @@ export function takeoutHint(rows: readonly ParcelRow[]): TakeoutHint | undefined
   const merchants = new Set<string>();
   const arrivals = new Set<string>();
   headings.forEach((name, index) => {
+    // Vision can merge the fan-group button and its icon into the shop's row.
+    if (meituan && !name) {
+      const shop = meituanFanAction.exec(lines[index])?.[1];
+      if (shop) name = merchantHeading(shop);
+    }
     if (name) merchants.add(name);
     const estimate = estimateAt(compact, index);
     if (estimate) arrivals.add(estimate);

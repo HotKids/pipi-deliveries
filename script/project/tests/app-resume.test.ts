@@ -197,18 +197,23 @@ for (const [details, tab, target, search] of [
   [{ queryParameters: { focus: "search" } }, "deliveries", "", true],
   [{ queryParameters: { parcelActivity: "active-meal" } }, "pickup", "", false],
   [{ queryParameters: cabinetQuery }, "pickup", "", false],
+  [{ resumeFromMinimized: true }, "settings", "", false],
   [{}, "settings", "", false],
 ] as const) {
+  const reopened: unknown[] = [];
   let selected = "settings";
   let navigation = { generation: 0, shipmentId: "", focusSearch: false };
   const apply = runInNewContext(stripTypeScriptTypes(`({${applySource}}).applyPersisted`), {
     details, request: 1, resumeGeneration: { current: 1 }, writeDiagnostic() {}, diagnosticState() {},
+    reopenParcelActivities: (state: unknown) => reopened.push(state),
     reloadMeals: () => meals, latestPickupView: { current: {} }, takeScreenShortcutLookup() {}, pickupNavigation,
     nextShortcutLookup() {}, setStartup() {}, preferShortcutLookup() {},
     setNavigationRequest: (next: Function) => { navigation = next(navigation); },
     selection: { setValue: (value: string) => { selected = value; } },
   });
   apply(persisted, resumeShipmentId(details));
+  assert.deepEqual(reopened, "resumeFromMinimized" in details ? [persisted] : [],
+    "only restoring a minimized window starts a new visit on script resume");
   if ("queryParameters" in details && details.queryParameters === cabinetQuery) {
     assert.deepEqual((navigation as { cabinetRequest?: unknown }).cabinetRequest, cabinetRoute.cabinetRequest);
   }

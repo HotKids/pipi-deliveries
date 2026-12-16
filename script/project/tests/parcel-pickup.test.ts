@@ -795,7 +795,7 @@ const activityGlobals = {
   writeDiagnostic: () => {},
   beginDiagnosticOperation: () => () => {},
 };
-const createHost = () => runInNewContext(service + "\n({ startParcelActivity, startAllParcelActivities, stopParcelActivity, startParcelActivityPreview, stopParcelActivityPreview, onParcelActivityChanged, nativePickupTabCloseId, reconcileParcelActivity, retireCompletedParcelActivities, retireExpiredMealActivities, parcelActivitySceneChanged, parcelActivityStatus, parcelActivityTarget, resolveCabinetActivity, completeParcelActivity, showShortcutPickupActivities, setParcelLockScreenStyle });", { ...activityGlobals });
+const createHost = () => runInNewContext(service + "\n({ startParcelActivity, startAllParcelActivities, stopParcelActivity, startParcelActivityPreview, stopParcelActivityPreview, onParcelActivityChanged, nativePickupTabCloseId, reconcileParcelActivity, reopenParcelActivities, retireCompletedParcelActivities, retireExpiredMealActivities, parcelActivitySceneChanged, parcelActivityStatus, parcelActivityTarget, resolveCabinetActivity, completeParcelActivity, showShortcutPickupActivities, setParcelLockScreenStyle });", { ...activityGlobals });
 const host = createHost();
 const hasActivity = async () => (await host.parcelActivityStatus()).count > 0;
 const target = parcelActivityContent(current)!.target;
@@ -1154,6 +1154,67 @@ assert.deepEqual(activeCodes().sort(), [firstPickup.code, PARCEL_ACTIVITY_PREVIE
   "the widget retires the expired meal while preserving the real parcel and preview");
 loadFailed = false;
 await host.stopParcelActivity();
+
+{
+  const visit = createHost();
+  meals = [];
+  records = [firstPickup];
+  const refresh = async (app: typeof visit, state = snapshot()) => {
+    app.reconcileParcelActivity(state);
+    await app.parcelActivityStatus();
+  };
+  await visit.startAllParcelActivities();
+  const original = receipts()[0];
+  native.get(original.id)!.state = "dismissed";
+  visit.parcelActivitySceneChanged("inactive");
+  visit.parcelActivitySceneChanged("active");
+  await refresh(visit);
+  assert.deepEqual(activeCodes(), [], "closing Notification Center is not a new visit");
+  visit.parcelActivitySceneChanged("background");
+  await refresh(visit);
+  assert.deepEqual(activeCodes(), [], "a background refresh cannot restore a dismissal");
+  const shortcut = createHost();
+  assert.equal(await shortcut.showShortcutPickupActivities([{ recordId: firstPickup.id }]), false,
+    "a separate Shortcuts runtime is not the app reopening");
+  visit.parcelActivitySceneChanged("active");
+  await refresh(visit);
+  assert.deepEqual(activeCodes(), [firstPickup.code], "returning to the app restores a swiped pending pickup");
+  const restored = receipts()[0];
+  assert.notEqual(restored.id, original.id);
+  assert.notEqual(restored.linkId, original.linkId);
+  await refresh(createHost());
+  assert.equal(receipts()[0].id, restored.id, "a cold launch reuses a running activity");
+  native.get(restored.id)!.state = "ended";
+  const cold = createHost();
+  await refresh(cold);
+  assert.deepEqual(activeCodes(), [firstPickup.code], "a cold launch replaces a system-ended activity");
+  assert.notEqual(receipts()[0].id, restored.id);
+  native.delete(receipts()[0].id);
+  await refresh(cold);
+  assert.deepEqual(activeCodes(), [], "a missing native activity stays hidden within the visit");
+  await refresh(createHost());
+  assert.deepEqual(activeCodes(), [firstPickup.code], "a cold launch also restores a previously recorded dismissal");
+  const minimized = createHost();
+  await refresh(minimized);
+  native.get(receipts()[0].id)!.state = "dismissed";
+  await refresh(minimized);
+  assert.deepEqual(activeCodes(), []);
+  minimized.reopenParcelActivities(snapshot());
+  await minimized.parcelActivityStatus();
+  assert.deepEqual(activeCodes(), [firstPickup.code], "restoring the minimized window needs no revision change");
+  const outdated = snapshot();
+  native.get(receipts()[0].id)!.state = "dismissed";
+  records = [{ ...firstPickup, completedAtMs: now }];
+  parcelRevision++;
+  const afterCompletion = createHost();
+  await refresh(afterCompletion, outdated);
+  await refresh(afterCompletion);
+  assert.deepEqual(activeCodes(), [], "a stale launch snapshot cannot recreate a completed pickup");
+  await afterCompletion.stopParcelActivity();
+  records = [firstPickup];
+  await refresh(createHost());
+  assert.deepEqual(activeCodes(), [], "opening the app honors the disabled switch");
+}
 
 // G5: Background refresh passing a stale snapshot cannot retire a Live Activity just committed on disk by a Shortcut.
 {

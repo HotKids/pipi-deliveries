@@ -31,6 +31,7 @@ import { loadState, parcelCardKey, peekStateRevision, stateLoadFailure, visibleS
 let pending: Promise<unknown> = Promise.resolve();
 let queuedReconciliation: { state?: AppState; cards?: readonly ParcelActivityContent[] } | undefined;
 let foreground = true;
+let restoreOnOpen = true;
 const displayed = new Map<string, string>();
 type ParcelActivityChange =
   | { kind: "preview" }
@@ -68,6 +69,8 @@ function observeActivityState({ id, state }: LiveActivityDetail): void {
 }
 
 export function parcelActivitySceneChanged(phase: ScenePhase): void {
+  // Opening Notification Center can make the app inactive while the user dismisses a card.
+  if (phase === "background") restoreOnOpen = true;
   foreground = phase === "active";
 }
 
@@ -465,14 +468,17 @@ async function synchronizeActivities(
   const { lockScreenStyle } = registry;
   const shown = new Set<string>();
   if (!registry.showAll && (shortcutKeys || !registry.receipts.length)) return shown;
-  if (stateLoadFailure() || cards && peekStateRevision() > state.revision) {
+  const reopening = restoreOnOpen && foreground && registry.showAll && !shortcutKeys && !updateOnly;
+  if (stateLoadFailure() || (cards || reopening) && peekStateRevision() > state.revision) {
     // Meal records have their own persisted revision and can still retire their activities.
     if (!updateOnly && !shortcutKeys) await retireInactiveMealActivities(isCurrent);
     return shown;
   }
   if (shortcutKeys && !await LiveActivity.areActivitiesEnabled()) return shown;
   const now = Date.now();
-  const byTime = (cards ?? [...activePickupCards(visibleShipments(state), state.pickupCodeRecords, state.pickupArtworkChoices), ...activeMealCards()])
+  // A minimized view may still hold meals and pickups that expired or were completed elsewhere.
+  const projected = reopening ? undefined : cards;
+  const byTime = (projected ?? [...activePickupCards(visibleShipments(state), state.pickupCodeRecords, state.pickupArtworkChoices), ...activeMealCards()])
     .filter((card) => card.target && (card.kind !== "meal" || (card.expiresAtMs ?? Infinity) > now))
     .sort((left, right) => (right.capturedAtMs ?? 0) - (left.capturedAtMs ?? 0) ||
       parcelCardKey(left).localeCompare(parcelCardKey(right)));
@@ -501,7 +507,7 @@ async function synchronizeActivities(
       continue;
     }
     if (activityState !== "active" && activityState !== "stale") {
-      if (!updateOnly) forgetReceipt(receipt, isCurrent, registry.showAll && next ? key : undefined);
+      if (!updateOnly) forgetReceipt(receipt, isCurrent, registry.showAll && next && !reopening ? key : undefined);
     } else if (key && !next) {
       if (updateOnly) continue;
       // A page snapshot can predate a meal committed by the Shortcut's separate runtime.
@@ -517,11 +523,12 @@ async function synchronizeActivities(
   }
   if (updateOnly || !registry.showAll) return shown;
   const current = parcelActivityRegistry();
-  const dismissed = shortcutKeys ? current.dismissed : current.dismissed.filter((key) => byKey.has(key));
+  const dismissed = reopening ? [] : shortcutKeys ? current.dismissed : current.dismissed.filter((key) => byKey.has(key));
   if (dismissed.length !== current.dismissed.length) {
     requireActivityOwnership(isCurrent);
     saveParcelActivityRegistry({ ...current, dismissed });
   }
+  if (reopening && foreground) restoreOnOpen = false;
   if (!shortcutKeys && (!foreground || !await LiveActivity.areActivitiesEnabled())) return shown;
   for (const card of ranked) {
     if (shortcutKeys) {
@@ -641,6 +648,11 @@ export function stopParcelActivity(): Promise<void> {
     }
     if (failure) throw failure;
   });
+}
+
+export function reopenParcelActivities(state: AppState): void {
+  restoreOnOpen = true;
+  reconcileParcelActivity(state);
 }
 
 export function reconcileParcelActivity(state?: AppState, cards?: readonly ParcelActivityContent[]): void {

@@ -408,6 +408,41 @@
     "expected": {"provider": "taobao"}
   },
   {
+    "name": "meituan_shop_and_fan_group",
+    "lines": ["12:30-12:45预计送达", "准时宝保障中（12:55前未送达，将赔付）", "联系商家", "商品费用", "示例桃•手作酸奶铺（东街广场店）〉 旦 进商家粉丝群"],
+    "expected": {"provider": "meituan", "merchant": "示例桃•手作酸奶铺（东街广场店）", "arrival": "12:30–12:45"}
+  },
+  {
+    "name": "meituan_fan_group_after_arrow",
+    "lines": ["美团外卖", "示例茶铺 > 进商家粉丝群"],
+    "expected": {"provider": "meituan", "merchant": "示例茶铺"}
+  },
+  {
+    "name": "meituan_fan_group_without_arrow",
+    "lines": ["联系骑手", "示例茶铺(东街店) 进商家粉丝群"],
+    "expected": {"provider": "meituan", "merchant": "示例茶铺(东街店)"}
+  },
+  {
+    "name": "meituan_fan_group_without_shop",
+    "lines": ["美团外卖", "旦 进商家粉丝群", "预计 12:45 送达"],
+    "expected": {"provider": "meituan", "arrival": "12:45"}
+  },
+  {
+    "name": "meituan_fan_group_address",
+    "lines": ["美团外卖", "配送地址 示例店 > 进商家粉丝群", "商品费用 进商家粉丝群"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "meituan_fan_group_two_shops",
+    "lines": ["美团外卖", "示例茶铺（东街店）〉 旦 进商家粉丝群", "示例茶铺（西街店） >", "预计 12:45 送达"],
+    "expected": {"provider": "meituan"}
+  },
+  {
+    "name": "taobao_ignores_meituan_fan_group",
+    "lines": ["淘宝闪购", "示例茶铺 > 进商家粉丝群", "预计 12:45 送达"],
+    "expected": {"provider": "taobao", "arrival": "12:45"}
+  },
+  {
     "name": "taobao_merchant_contains_edit",
     "lines": ["淘宝闪购", "修改 >", "修改小馆（云朵店） >"],
     "expected": {"provider": "taobao", "merchant": "修改小馆（云朵店）"}
