@@ -45,7 +45,7 @@ final class ExpressVisibilityPolicy {
         return signedAt > 0L && now - signedAt >= SIGNED_DELETE_MS;
     }
 
-    private static boolean hasSigning(ExpressItem item) {
+    static boolean hasSigning(ExpressItem item) {
         return item.signedRetainedAt > 0L || item.semantic == StatusSemantic.COMPLETED;
     }
 

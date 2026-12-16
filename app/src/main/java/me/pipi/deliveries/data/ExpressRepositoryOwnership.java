@@ -249,10 +249,15 @@ final class ExpressRepositoryOwnership {
 
     /** User-entered duplicates follow the same visibility window as the list. */
     ExpressItem findVisibleByWaybill(String waybill, String bindingSource) {
-        ExpressItem item = repo.findByWaybill(waybill, bindingSource);
-        return ExpressVisibilityPolicy.isExpired(repo.retentionView(repo.database(), item), System.currentTimeMillis())
-                || hiddenNoItemOrder(repo.database(), item)
-                || hiddenCompletedOrderPlaceholder(repo.database(), item) ? null : item;
+        SQLiteDatabase db = repo.database();
+        ExpressItem raw = findRawByWaybill(db, waybill, bindingSource);
+        ExpressItem item = repo.projectDisplayItem(db, raw);
+        if (item == null || hiddenNoItemOrder(db, item) || hiddenCompletedOrderPlaceholder(db, item)) return null;
+
+        // Home can show a newer status event while the selected detail route still has an old headline.
+        ExpressItem visible = ExpressVisibilityPolicy.hasSigning(item) || item.semantic == StatusSemantic.CANCELLED
+                ? repo.retentionView(db, item) : repo.displayedItemReadOnly(db, raw);
+        return ExpressVisibilityPolicy.isExpired(visible, System.currentTimeMillis()) ? null : item;
     }
 
     /** Only presentation is hidden; this is not evidence that the order contains no physical item. */

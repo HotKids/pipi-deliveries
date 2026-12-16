@@ -153,6 +153,33 @@ public final class StatusAlignmentPresentationTest {
         assertNotNull(repository.findVisibleByWaybill(ZTO, "interface5"));
     }
 
+    @Test public void visibleManualDuplicateUsesTheUpdatedHomeHeadlineInsteadOfAnOldSelectedRoute() throws Exception {
+        long old = base - ExpressVisibilityPolicy.SIGNED_VISIBLE_MS;
+        ExpressQueryResult page = new ExpressQueryResult(ZTO, "ZTO", "中通快递", StatusSemantic.TRANSIT,
+                time(old), "已揽收", tracks(new String[][]{{time(old), "已揽收"}}), "", "", TimelineSlot.K100_H5);
+        ExpressItem owner = repository.saveManualQueryBatch(null,
+                List.of(new ManualQuerySuccess(TimelineSlot.K100_H5, page, base, true)), "", "interface5");
+        assertNotNull(owner);
+        assertTrue(repository.homeRows("interface5").visible.isEmpty());
+        assertNull(repository.findVisibleByWaybill(ZTO, "interface5"));
+
+        String event = "包裹已到达测试中转中心";
+        ExpressQueryResult online = new ExpressQueryResult(ZTO, "ZTO", "中通快递", StatusSemantic.TRANSIT,
+                at(1), event, codedTracks(at(1), event, "0"), "", "", TimelineSlot.V6_QUERY)
+                .withManualStatusEvidence(StatusSemantic.TRANSIT.label, true);
+        repository.saveManualQueryBatch(owner, List.of(
+                new ManualQuerySuccess(TimelineSlot.V6_QUERY, online, base + MINUTE, false)), "", "interface5");
+        assertEquals(time(old), repository.findByWaybill(ZTO, "interface5").latestTime);
+        for (String source : List.of("interface5", "interface6")) {
+            ExpressRepository.HomeRows home = repository.homeRows(source);
+            assertEquals(1, home.visible.size());
+            assertEquals(at(1), home.visible.get(0).latestTime);
+            ExpressItem duplicate = repository.findVisibleByWaybill(ZTO, source);
+            assertNotNull(duplicate);
+            assertEquals(home.visible.get(0).rowId, duplicate.rowId);
+        }
+    }
+
     @Test public void emptyHeadlineWithTheSigningTimeUsesTheStoredDeliveryReceipt() throws Exception {
         String receipt = "Parcel collected by the recipient";
         repository.saveInterface5(new ExpressQueryResult(ZTO, "ZTO", "ZTO", StatusSemantic.COMPLETED,
