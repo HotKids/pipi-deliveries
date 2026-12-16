@@ -16,7 +16,7 @@ import {
   cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces, recentPddDiscovery,
   type CainiaoStationArrival, type CainiaoStationSnapshot, type PlatformParcel,
 } from "./platform-parcel-data";
-import { fetchFengchaoCabinets, requestCabinetOpening, supportsCabinetOpening } from "./fengchao-account";
+import { fetchFengchaoCabinets, requestCabinetOpening } from "./fengchao-account";
 import {
   fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, isJdOrderEstimateCoolingDown, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
 } from "./platform-web-parcels";
@@ -34,7 +34,7 @@ import {
   completeCurrentParcelCard, loadState, parcelCardKey, readAppStateSnapshot, savePlatformParcelData, visibleShipments,
 } from "./storage";
 import { commitManualShipmentPreview, continueManualShipmentPreview, queryManualShipmentPreview, type ManualShipmentPreview } from "./sync";
-import { activePickupCards, type ParcelActivityContent } from "./parcel-pickup";
+import { activePickupCards, cabinetForCard, type ParcelActivityContent } from "./parcel-pickup";
 import { beginDiagnosticOperation, diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { formatCjkSpacing } from "./cjk-spacing";
 import {
@@ -1200,13 +1200,6 @@ export function platformRefreshMessage(result: PlatformRefreshResult): string {
   if (result.added) return platformSyncAddedToast(result.added);
   if (result.succeeded === 1 && result.pddOrdersEmpty) return EXPRESS_TOAST_COPY.pddSyncEmpty;
   return EXPRESS_TOAST_COPY.platformSyncDone;
-}
-
-function cabinetForCard(session: PlatformSession | null, card: ParcelActivityContent) {
-  if (session?.credentials.kind !== "cabinet" || card.platform !== "fengchao") return null;
-  const candidates = session.credentials.cabinetLinks?.filter(({ recordKey, parcel }) =>
-    recordKey === parcelCardKey(card) && parcel.code === card.code && supportsCabinetOpening(parcel)) || [];
-  return candidates.length === 1 ? candidates[0].parcel : null;
 }
 
 export function pickupCabinetActions(cards: readonly ParcelActivityContent[]): ReadonlySet<ParcelActivityContent> {

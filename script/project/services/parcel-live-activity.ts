@@ -14,6 +14,7 @@ import {
   mealForActivityTarget,
   nativePickupTabCloseId,
   parcelActivityRegistry,
+  cabinetActionId,
   parcelForTarget,
   saveParcelActivityRegistry,
   type ParcelActivityState,
@@ -149,6 +150,17 @@ export function parcelActivityTarget(state: AppState, linkId: unknown): (ParcelA
     : target;
 }
 
+export async function resolveCabinetActivity(request: { linkId: string; actionId: string }): Promise<ParcelActivityContent | null> {
+  const { linkId, actionId } = request;
+  if (!linkId || !actionId) return null;
+  const receipt = parcelActivityRegistry().receipts.find(item => item.linkId === linkId);
+  if (!receipt?.target || !await isRunning(receipt)) return null;
+  const current = parcelActivityRegistry().receipts.find(item => item.id === receipt.id && item.linkId === linkId);
+  if (!current?.target) return null;
+  const card = parcelForTarget(committedState(), current.target);
+  return card && cabinetActionId(card, linkId) === actionId ? card : null;
+}
+
 function prepareArtwork(content: ParcelActivityContent): void {
   const root = Path.join(FileManager.appGroupDocumentsDirectory, PARCEL_ACTIVITY_ART);
   FileManager.createDirectorySync(root, true);
@@ -231,7 +243,7 @@ function activitySurface(content: ParcelActivityContent): { surface?: "express_l
 
 function activityData(content: ParcelActivityContent, lockScreenStyle: ParcelLockScreenStyle, linkId?: string, relevanceScore?: number) {
   const { target, expiresAtMs, capturedAtMs: _capturedAtMs, businessDateKey: _businessDateKey, ...card } = content;
-  const link = target ? { linkId } : { previewLinkId: linkId };
+  const link = target ? { linkId, cabinetActionId: cabinetActionId(content, linkId) } : { previewLinkId: linkId };
   return { card: { ...card, ...link, lockScreenStyle }, options: { staleDate: target ? expiresAtMs : undefined, relevanceScore } };
 }
 

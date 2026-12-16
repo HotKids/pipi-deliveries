@@ -102,10 +102,16 @@ export function resolveCardCapsule(brandCapsule: ColorStringHex, opaqueSurfaceAr
 
 function expressBrandCapsule(brand: number): ColorStringHex {
   let capsule = brand;
-  const brightness = Math.max(brand >> 16, brand >> 8 & 255, brand & 255);
+  const red = brand >> 16, green = brand >> 8 & 255, blue = brand & 255;
+  const brightness = Math.max(red, green, blue);
   if (Math.round(brightness / 255 * 100) > 95) {
-    for (let step = 1; step <= 100 && contrast(WHITE, capsule) < 3; step++) {
-      capsule = blendStatusColor(brand, 0, step * 0.01);
+    // Match Pipi's bright 40–60° yellows before the white-ink contrast adjustment.
+    if (brightness === red && blue * 2 <= red && 3 * (green - blue) >= 2 * (red - blue)) {
+      capsule = 0xf6aa00;
+    } else {
+      for (let step = 1; step <= 100 && contrast(WHITE, capsule) < 3; step++) {
+        capsule = blendStatusColor(brand, 0, step * 0.01);
+      }
     }
   }
   return clampCapsuleBackgroundHex(asColor(capsule)).toLowerCase() as ColorStringHex;

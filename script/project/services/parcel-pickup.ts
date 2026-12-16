@@ -3,7 +3,8 @@ import { formatCjkSpacing } from "./cjk-spacing";
 import { canonicalCarrierName, courierIconName } from "./carrier-presentation";
 import { resolveParcelCodeCarrier } from "./carrier-query";
 import { parcelArtworkCarrierUnmatched } from "./carrier-gate";
-import { platformPickupCodeKey } from "./fengchao-account";
+import type { PlatformSession } from "./platform-accounts";
+import { platformPickupCodeKey, supportsCabinetOpening } from "./fengchao-account";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { normalizeWaybill, shipmentPresentationStatus, waybillSuffix } from "./status";
 import { cleanString } from "./value-guards";
@@ -53,6 +54,13 @@ export function parcelCardKey({ target }: Pick<ParcelActivityContent, "target">)
   return target ? "mealId" in target ? `meal:${target.mealScope}:${target.mealId}` :
     "recordId" in target ? "record:" + target.recordId :
       JSON.stringify([target.shipmentId, target.waybill, target.waybillGeneration]) : "";
+}
+
+export function cabinetForCard(session: PlatformSession | null, card: ParcelActivityContent) {
+  if (session?.credentials.kind !== "cabinet" || card.platform !== "fengchao") return null;
+  const candidates = session.credentials.cabinetLinks?.filter(({ recordKey, parcel }) =>
+    recordKey === parcelCardKey(card) && parcel.code === card.code && supportsCabinetOpening(parcel)) || [];
+  return candidates.length === 1 ? candidates[0].parcel : null;
 }
 
 const STATION_ARTWORK: readonly PickupArtworkChoice[] = ["cainiao", "pinduoduo", "fengchao"];

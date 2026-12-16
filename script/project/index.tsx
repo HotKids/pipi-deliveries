@@ -86,7 +86,7 @@ import {
 } from "./services/parcel-shortcut";
 import {
   hasRegisteredParcelPreview, onParcelActivityChanged, parcelActivityPreviewing, parcelActivitySceneChanged, parcelActivityTarget,
-  reconcileParcelActivity,
+  reconcileParcelActivity, resolveCabinetActivity,
 } from "./services/parcel-live-activity";
 import { nativePickupTabCloseId } from "./services/parcel-activity-action";
 import { PICKUP_TAB_TITLE, activePickupCards, independentPickupContent, type ParcelActivityContent } from "./services/parcel-pickup";
@@ -115,13 +115,17 @@ function shortcutPickupRecordId(state: AppState | null, parameters: Readonly<Rec
 function pickupNavigation(state: AppState | null, parameters: Readonly<Record<string, unknown>>,
   meals: readonly ParcelActivityContent[]) {
   const activity = state ? parcelActivityTarget(state, parameters.parcelActivity) : undefined;
+  const { parcelActivity: linkId, parcelCabinet: actionId } = parameters;
+  const cabinetRequest = typeof linkId === "string" && linkId && typeof actionId === "string" && actionId
+    ? { linkId, actionId } : undefined;
   const mealId = parameters[MEAL_SHORTCUT_RECORD_PARAMETER];
   const card = typeof mealId === "string" ? meals.find(({ target }) => target &&
     "mealId" in target && target.mealId === mealId) : undefined;
   const meal = card?.target;
   const noticeMeal = meal && "mealId" in meal ? meal : undefined;
   return {
-    activityShipmentId: activity && "shipmentId" in activity ? activity.shipmentId : "",
+    cabinetRequest,
+    activityShipmentId: !cabinetRequest && activity && "shipmentId" in activity ? activity.shipmentId : "",
     pickupRecordId: activity && "mealId" in activity ? activity.mealId :
       activity && "recordId" in activity ? activity.recordId :
       noticeMeal?.mealId || shortcutPickupRecordId(state, parameters),
@@ -236,21 +240,22 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
   const [settingsRootRequest, setSettingsRootRequest] = useState(0);
   const [navigationRequest, setNavigationRequest] = useState(() => {
     const parameters = Script.queryParameters || {};
-    const { activityShipmentId, pickupRecordId, activityMealQRCode } = pickupNavigation(startup.state, parameters, mealCards);
+    const { activityShipmentId, pickupRecordId, activityMealQRCode, cabinetRequest } = pickupNavigation(startup.state, parameters, mealCards);
     return {
-      shipmentId: activityShipmentId || resumeShipmentId({
+      cabinetRequest,
+      shipmentId: cabinetRequest ? "" : activityShipmentId || resumeShipmentId({
         queryParameters: parameters,
         notificationInfo: Notification.current,
       }),
       pickupRecordId,
       activityMealQRCode,
       focusSearch: parameters.focus === "search",
-      shortcutLookup: takeScreenShortcutLookup(parameters) || (pickupRecordId ? undefined : nextShortcutLookup()),
+      shortcutLookup: cabinetRequest ? undefined : takeScreenShortcutLookup(parameters) || (pickupRecordId ? undefined : nextShortcutLookup()),
       generation: 0,
     };
   });
   const selection = useObservable<string>(
-    navigationRequest.pickupRecordId ? "pickup" : "deliveries",
+    navigationRequest.cabinetRequest || navigationRequest.pickupRecordId ? "pickup" : "deliveries",
   );
   const state = startup.state;
   const hasState = state !== null;
@@ -390,6 +395,10 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
     void openExpiredLogin(platformLoginTarget(Notification.current?.request.content.userInfo));
     return onPlatformAccountsChanged(platform => {
       try {
+        if (platform === "fengchao") {
+          const { state, pickupCards } = latestPickupView.current;
+          if (state) reconcileParcelActivity(state, pickupCards);
+        }
         const target = visibleExpiredPlatformLogin(platform);
         setExpiredLogins(previous => {
           if (previous.find(item => item.platform === platform)?.generation === target?.generation) return previous;
@@ -531,6 +540,21 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
       }
     }
   }
+
+  useEffect(() => {
+    const request = navigationRequest.cabinetRequest;
+    if (!request) return;
+    let active = true;
+    const unavailable = () => {
+      if (active) setPickupNotice("柜件状态已变更，请刷新后重试");
+    };
+    void resolveCabinetActivity(request).then(card => {
+      if (!active) return;
+      if (!card) return unavailable();
+      return finishPickup(card, true);
+    }).catch(unavailable);
+    return () => { active = false; };
+  }, [navigationRequest.cabinetRequest]);
 
   function observePlatformList() {
     if (platformObservation.current !== undefined) return;
@@ -793,16 +817,17 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
           const presented = latestPickupView.current.state;
           const resumed = presented ? preferNewerState(persisted, presented) : persisted;
           const screenLookup = takeScreenShortcutLookup(parameters);
-          const { activityShipmentId, pickupRecordId, activityMealQRCode } = pickupNavigation(resumed, parameters, meals);
-          const nextShipmentId = activityShipmentId || shipmentId;
+          const { activityShipmentId, pickupRecordId, activityMealQRCode, cabinetRequest } = pickupNavigation(resumed, parameters, meals);
+          const nextShipmentId = cabinetRequest ? "" : activityShipmentId || shipmentId;
           const focusSearch = parameters.focus === "search";
-          const pendingLookup = pickupRecordId || nextShipmentId || focusSearch ? undefined : nextShortcutLookup();
+          const pendingLookup = cabinetRequest || pickupRecordId || nextShipmentId || focusSearch ? undefined : nextShortcutLookup();
           setStartup(current => current.state && preferNewerState(resumed, current.state) === current.state
             ? current : { state: resumed });
           setNavigationRequest((current) => {
-            const nextShortcut = screenLookup || (nextShipmentId || focusSearch || pickupRecordId
+            const nextShortcut = cabinetRequest ? undefined : screenLookup || (nextShipmentId || focusSearch || pickupRecordId
               ? undefined : preferShortcutLookup(current.shortcutLookup, pendingLookup));
             const hasRealTarget = Boolean(
+              cabinetRequest ||
               nextShipmentId ||
               pickupRecordId ||
               activityMealQRCode ||
@@ -812,6 +837,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
             return !hasRealTarget
               ? current
               : {
+                  cabinetRequest,
                   shipmentId: nextShipmentId,
                   focusSearch,
                   pickupRecordId,
@@ -820,7 +846,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
                   generation: current.generation + 1,
                 };
           });
-          if (pickupRecordId) selection.setValue("pickup");
+          if (cabinetRequest || pickupRecordId) selection.setValue("pickup");
           else if (screenLookup || nextShipmentId || focusSearch) selection.setValue("deliveries");
         },
         refresh: () => refreshAllShipments(),

@@ -160,6 +160,12 @@ for (const parameters of [{ parcelActivity: "active-meal" }, { mealPickupRecord:
 assert.equal(pickupNavigation(persisted, { mealPickupRecord: "number" }, meals).activityMealQRCode, undefined);
 assert.equal(pickupNavigation(persisted, { mealPickupRecord: "expired" }, meals).pickupRecordId, "");
 assert.equal(pickupNavigation(persisted, { parcelActivity: "active-shipment" }, meals).activityShipmentId, "shipment-1");
+const cabinetQuery = { parcelActivity: "active-shipment", parcelCabinet: "synthetic-action" };
+const cabinetRoute = pickupNavigation(persisted, cabinetQuery, meals);
+assert.equal(cabinetRoute.activityShipmentId, "", "cabinet confirmation must not stack a shipment detail sheet");
+assert.deepEqual({ ...cabinetRoute.cabinetRequest }, { linkId: "active-shipment", actionId: "synthetic-action" });
+assert.equal(pickupNavigation(persisted, { parcelCabinet: "synthetic-action" }, meals).cabinetRequest, undefined);
+assert.equal(pickupNavigation(persisted, { parcelActivity: "active-shipment" }, meals).cabinetRequest, undefined);
 assert.match(indexSource, /Script\.onResume\([\s\S]*?reloadAndRefreshOnResume/);
 assert.match(
   indexSource,
@@ -190,6 +196,7 @@ for (const [details, tab, target, search] of [
   [{ notificationInfo: { request: { content: { userInfo: { shipment: "shipment-2" } } } } }, "deliveries", "shipment-2", false],
   [{ queryParameters: { focus: "search" } }, "deliveries", "", true],
   [{ queryParameters: { parcelActivity: "active-meal" } }, "pickup", "", false],
+  [{ queryParameters: cabinetQuery }, "pickup", "", false],
   [{}, "settings", "", false],
 ] as const) {
   let selected = "settings";
@@ -202,6 +209,9 @@ for (const [details, tab, target, search] of [
     selection: { setValue: (value: string) => { selected = value; } },
   });
   apply(persisted, resumeShipmentId(details));
+  if ("queryParameters" in details && details.queryParameters === cabinetQuery) {
+    assert.deepEqual((navigation as { cabinetRequest?: unknown }).cabinetRequest, cabinetRoute.cabinetRequest);
+  }
   assert.deepEqual([selected, navigation.shipmentId, navigation.focusSearch], [tab, target, search]);
 }
 
@@ -215,4 +225,26 @@ for (const changed of [false, true]) {
   });
   await refresh("observe");
   assert.equal(syncs, changed ? 1 : 0, "a platform check requests follow-up cloud sync only after a mutation");
+}
+
+{
+  const effect = indexSource.slice(indexSource.indexOf("const request = navigationRequest.cabinetRequest;"),
+    indexSource.indexOf("}, [navigationRequest.cabinetRequest]"));
+  for (const state of ["confirmed-target", "changed", "unmounted"]) {
+    const calls: boolean[] = [];
+    const notices: string[] = [];
+    const unmount = runInNewContext(`(() => { ${effect} })()`, {
+      navigationRequest: cabinetRoute,
+      resolveCabinetActivity: async (request: unknown) => {
+        assert.equal(request, cabinetRoute.cabinetRequest);
+        return state === "changed" ? null : { code: "000321" };
+      },
+      finishPickup: (_card: object, open: boolean) => { calls.push(open); },
+      setPickupNotice: (message: string) => { notices.push(message); },
+    });
+    if (state === "unmounted") unmount();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, state === "confirmed-target" ? [true] : []);
+    assert.equal(notices.length, state === "changed" ? 1 : 0);
+  }
 }

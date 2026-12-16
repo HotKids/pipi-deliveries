@@ -285,9 +285,10 @@ assert.ok(diagnosticsSource.includes('setNotice("暂无可复制的日志")'));
 assert.ok(diagnosticsSource.includes('"日志复制失败，请稍后重试"'));
 
 const app = await readFile(resolve(projectDir, "index.tsx"), "utf8");
-const completion = stripTypeScriptTypes(app.slice(
-  app.indexOf("async function finishPickup("), app.indexOf("function observePlatformList("),
-));
+const completionStart = app.indexOf("async function finishPickup(");
+const completionEnd = app.indexOf("\n  }", completionStart);
+assert.ok(completionStart >= 0 && completionEnd > completionStart);
+const completion = stripTypeScriptTypes(app.slice(completionStart, completionEnd + 4));
 const pickup = await readFile(resolve(projectDir, "pages/PickupPage.tsx"), "utf8");
 assert.match(app, /<PickupPage[\s\S]*?toast=\{transientToast\(pickupNotice, setPickupNotice\)\}/);
 assert.match(pickup, /<VStack spacing=\{0\} toast=\{toast\}/);

@@ -90,14 +90,17 @@ function registerParcelActivityOnce(): ParcelActivityBuilder {
           )}
         </ZStack>
       );
-      const completion = data.linkId
+      const cabinetUrl = data.linkId && data.cabinetActionId && data.platform === "fengchao" && !data.kind
+        ? Script.createRunSingleURLScheme(Script.name, { parcelActivity: data.linkId, parcelCabinet: data.cabinetActionId })
+        : undefined;
+      const completion = cabinetUrl ? undefined : data.linkId
         ? CompleteParcelActivityIntent({ linkId: data.linkId, kind: data.kind ?? "pickup" })
         : data.previewLinkId
           ? CompleteParcelActivityIntent({ linkId: data.previewLinkId, kind: "preview" })
           : undefined;
       const cardProps = {
         data, imageRoot, logoPath, url, preview: !data.linkId,
-        completion,
+        completion, cabinetUrl, actionLabel: cabinetUrl ? "一键开柜" : undefined,
       };
       const compactCodeColor = palette.code;
       return (

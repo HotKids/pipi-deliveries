@@ -1,6 +1,8 @@
 import { LiveActivity } from "scripting";
 import type { AppState } from "../models";
-import { activePickupCards, independentPickupContent, parcelActivityContent, withPickupArtwork, type ParcelActivityContent, type ParcelActivityTarget } from "./parcel-pickup";
+import { platformSession } from "./platform-accounts";
+import { sha256Hex } from "./scripting-data";
+import { activePickupCards, cabinetForCard, independentPickupContent, parcelActivityContent, withPickupArtwork, type ParcelActivityContent, type ParcelActivityTarget } from "./parcel-pickup";
 import { activeMealCards, mealCard } from "./meal/cards";
 import { completeMeal, readMeals } from "./meal/records";
 import { mealCredentialScope } from "./meal/rules";
@@ -35,9 +37,20 @@ export type ParcelActivityRegistry = Readonly<{
 export type ParcelActivityState = Omit<ParcelActivityContent, "target" | "expiresAtMs" | "capturedAtMs" | "businessDateKey"> & {
   linkId?: string;
   previewLinkId?: string;
+  cabinetActionId?: string;
   lockScreenStyle?: ParcelLockScreenStyle;
 };
 export type ParcelActivityCompletion = { linkId: string; kind: "pickup" | "handoff" | "meal" | "preview" };
+
+// The link must stop matching after a login change or locker reassignment, even when the record survives.
+export function cabinetActionId(card: ParcelActivityContent, linkId?: string): string | undefined {
+  if (!linkId || !card.target || card.kind || card.platform !== "fengchao") return undefined;
+  const session = platformSession("fengchao");
+  const parcel = cabinetForCard(session, card);
+  if (!session || !parcel) return undefined;
+  return sha256Hex(JSON.stringify([linkId, session.generation, card.target, parcel.cabinetCode,
+    parcel.boxId, parcel.postId, parcel.expressId, parcel.code]));
+}
 
 export function parcelActivityRegistry(): ParcelActivityRegistry {
   const saved = Storage.get<ParcelActivityRegistry | Receipt>(REGISTRY_KEY);
@@ -158,7 +171,7 @@ async function applyParcelActivityAction(params: ParcelActivityCompletion) {
     if (stateLoadFailure()) throw new ParcelActivityError("本地数据暂不可用，请稍后重试。");
     const card = parcelForTarget(state, target);
     if (card) {
-      if ((card.kind ?? "pickup") !== kind) return false;
+      if ((card.kind ?? "pickup") !== kind || cabinetActionId(card, linkId)) return false;
       const after = "mealId" in target
         ? completeMeal(target.mealScope, target.mealId) ? state : undefined
         : completeCurrentParcelCard(card);

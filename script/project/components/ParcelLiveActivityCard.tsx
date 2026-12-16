@@ -118,6 +118,7 @@ export type ParcelLiveActivityCardProps = {
   logoPath?: string;
   width?: number;
   url?: string;
+  cabinetUrl?: string;
   completion?: AppIntent<ParcelActivityCompletion>;
   preview?: boolean;
   expanded?: boolean;
@@ -137,7 +138,7 @@ export type ParcelLiveActivityCardProps = {
   artworkActionLabel?: string;
 };
 
-export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, completion, preview, expanded, lockScreen, lockScreenStyle, artwork,
+export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, cabinetUrl, completion, preview, expanded, lockScreen, lockScreenStyle, artwork,
   actionLabel, actionPending, locationText, showingAddress, onComplete, onCopy, onDetail, onEditNote,
   onLocationTap, onArtworkTap, artworkActionLabel }: ParcelLiveActivityCardProps) {
   const isMeal = data.kind === "meal";
@@ -214,7 +215,7 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
   const stickerImage = !artwork && mealStickerPath && FileManager.isFileSync(mealStickerPath)
     ? { filePath: mealStickerPath } : logo ? { image: logo } : undefined;
   const artworkSymbol = isMeal ? "fork.knife" : "shippingbox.fill";
-  const showCapsule = Boolean(data.code && (completion || preview || onComplete));
+  const showCapsule = Boolean(data.code && (cabinetUrl || completion || preview || onComplete));
   const completionLabel = actionLabel || (isMeal ? "我已取餐" : handoff ? "我已寄件" : "我已取件");
   const capsuleWidth = card.capsuleInset * 2 + card.capsuleIcon + card.iconGap + completionLabel.length * card.capsuleFont;
   const codeWidth = showCapsule
@@ -314,6 +315,7 @@ export function ParcelLiveActivityCard({ data, imageRoot, logoPath, width, url, 
   const capsuleControl = (label: VirtualNode) => {
     const priority = lockScreen ? undefined : 1;
     const hitTarget = lockScreen || expanded ? label : <ZStack frame={{ minHeight: 44 }} contentShape="rect">{label}</ZStack>;
+    if (cabinetUrl) return <Link url={cabinetUrl}>{hitTarget}</Link>;
     if (completion) return <Button intent={completion} buttonStyle="plain" layoutPriority={priority}>{hitTarget}</Button>;
     if (onComplete) {
       return <Button action={onComplete} buttonStyle="plain" disabled={actionPending} layoutPriority={priority}>{hitTarget}</Button>;

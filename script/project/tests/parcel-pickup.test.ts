@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import type { ParcelHandoffRecord, PickupCodeRecord, Shipment } from "../models";
 import { MEAL_ARTWORK_TOKENS, PICKUP_STICKER_ENTRANCE } from "../components/pickup-card-tokens.generated";
-import { PICKUP_TAB_TITLE, activePickupCards, applyRecognizedPickup, handoffActivityContent, independentPickupContent, mealCompactCode, nextPickupArtwork, PARCEL_ACTIVITY_PREVIEW, parcelActivityCompactText, parcelActivityContent, parcelCardKey, parcelPickupSubtitle, pickupDateSections, withPickupArtwork, type ParcelActivityContent } from "../services/parcel-pickup";
+import { PICKUP_TAB_TITLE, activePickupCards, cabinetForCard, applyRecognizedPickup, handoffActivityContent, independentPickupContent, mealCompactCode, nextPickupArtwork, PARCEL_ACTIVITY_PREVIEW, parcelActivityCompactText, parcelActivityContent, parcelCardKey, parcelPickupSubtitle, pickupDateSections, withPickupArtwork, type ParcelActivityContent } from "../services/parcel-pickup";
 import { PARCEL_LOCK_SCREEN_BOX, liftCodeColorForContrast, parcelCardArtwork, parcelCardPalette, pickupCardAppearance, pickupCardPalette, type ParcelLockScreenStyle } from "../services/parcel-card-appearance";
 import { rgbLuminance } from "../services/status";
 import {
@@ -97,6 +98,21 @@ assert.notEqual(parcelCardPalette("#3259a8").code, "#3259a8");
 assert.equal(parcelCardPalette("#3259a8").capsule, "#3259a8");
 assert.notEqual(parcelCardPalette("#ffd100").capsule, "#ffd100");
 assert.equal(parcelCardPalette("#ffd100").code, "#ffd100");
+
+for (const accent of ["#ffd100", "#ffbc0d", "#fed043", "#ffb500"]) {
+  const palette = parcelCardPalette(accent);
+  assert.equal(palette.capsule, "#f6aa00");
+  assert.equal(palette.code, accent);
+}
+const cabinetPalette = pickupCardPalette({ platform: "fengchao", title: "测试柜", code: "1234", location: "" });
+for (const mode of ["dynamic", "black", "white"] as const) {
+  const appearance = pickupCardAppearance(cabinetPalette, mode);
+  assert.equal(appearance.capsule, "#f6aa00");
+  assert.equal(appearance.capsuleForeground, "#FFFFFF");
+}
+for (const accent of ["#ff6600", "#fefefe", "#00ff80", "#efb828"]) {
+  assert.notEqual(parcelCardPalette(accent).capsule, "#f6aa00");
+}
 
 // 2026-12-04 §D: Shared deterministic OKLCH lightness-only 3:1 code lift cases (Pipi + iOS parity)
 const oklchLiftFixture = JSON.parse(
@@ -614,9 +630,10 @@ function makeActivity() {
     rank: 0,
     code: "",
     previewLinkId: undefined as string | undefined,
+    cabinetActionId: undefined as string | undefined,
     lockScreenStyle: undefined as ParcelLockScreenStyle | undefined,
-    start: async ({ code, mealBrandId, lockScreenStyle, previewLinkId }: ParcelActivityContent & {
-      lockScreenStyle?: ParcelLockScreenStyle; previewLinkId?: string;
+    start: async ({ code, mealBrandId, lockScreenStyle, previewLinkId, cabinetActionId }: ParcelActivityContent & {
+      lockScreenStyle?: ParcelLockScreenStyle; previewLinkId?: string; cabinetActionId?: string;
     },
       options?: { staleDate?: number; relevanceScore?: number }) => {
       if (onStart) await onStart();
@@ -628,14 +645,15 @@ function makeActivity() {
       activity.state = "active";
       activity.code = code;
       activity.previewLinkId = previewLinkId;
+      activity.cabinetActionId = cabinetActionId;
       activity.lockScreenStyle = lockScreenStyle;
       activity.rank = options?.relevanceScore ?? 0;
       activityId = activity.activityId;
       native.set(activityId, activity);
       return true;
     },
-    update: async ({ code, lockScreenStyle, previewLinkId }: {
-      code: string; lockScreenStyle?: ParcelLockScreenStyle; previewLinkId?: string;
+    update: async ({ code, lockScreenStyle, previewLinkId, cabinetActionId }: {
+      code: string; lockScreenStyle?: ParcelLockScreenStyle; previewLinkId?: string; cabinetActionId?: string;
     },
       options?: { relevanceScore?: number; alert?: { title: string; body: string } }) => {
       if (options?.alert) {
@@ -645,6 +663,7 @@ function makeActivity() {
       events.push("update " + code);
       activity.code = code;
       activity.previewLinkId = previewLinkId;
+      activity.cabinetActionId = cabinetActionId;
       activity.lockScreenStyle = lockScreenStyle;
       activity.rank = options?.relevanceScore ?? 0;
       return true;
@@ -660,7 +679,14 @@ function makeActivity() {
   };
   return activity;
 }
+let cabinetSession: {
+  generation: string;
+  credentials: { kind: "cabinet"; cabinetLinks: { recordKey: string; parcel: Record<string, string> }[] };
+} | null = null;
 const activityGlobals = {
+  cabinetForCard,
+  platformSession: () => cabinetSession,
+  sha256Hex: (value: string) => createHash("sha256").update(value).digest("hex"),
   Path: { join: (...parts: string[]) => parts.join("/") },
   Script: { directory: "/synthetic" },
   UUID: { string: () => { linkId = "synthetic-link-" + ++nextLink; return linkId; } },
@@ -769,7 +795,7 @@ const activityGlobals = {
   writeDiagnostic: () => {},
   beginDiagnosticOperation: () => () => {},
 };
-const createHost = () => runInNewContext(service + "\n({ startParcelActivity, startAllParcelActivities, stopParcelActivity, startParcelActivityPreview, stopParcelActivityPreview, onParcelActivityChanged, nativePickupTabCloseId, reconcileParcelActivity, retireCompletedParcelActivities, retireExpiredMealActivities, parcelActivitySceneChanged, parcelActivityStatus, parcelActivityTarget, completeParcelActivity, showShortcutPickupActivities, setParcelLockScreenStyle });", { ...activityGlobals });
+const createHost = () => runInNewContext(service + "\n({ startParcelActivity, startAllParcelActivities, stopParcelActivity, startParcelActivityPreview, stopParcelActivityPreview, onParcelActivityChanged, nativePickupTabCloseId, reconcileParcelActivity, retireCompletedParcelActivities, retireExpiredMealActivities, parcelActivitySceneChanged, parcelActivityStatus, parcelActivityTarget, resolveCabinetActivity, completeParcelActivity, showShortcutPickupActivities, setParcelLockScreenStyle });", { ...activityGlobals });
 const host = createHost();
 const hasActivity = async () => (await host.parcelActivityStatus()).count > 0;
 const target = parcelActivityContent(current)!.target;
@@ -1163,6 +1189,46 @@ await host.stopParcelActivity();
   await host.stopParcelActivity();
 }
 
+{
+  const record: PickupCodeRecord = { ...firstPickup, id: "test-cabinet", platform: "fengchao", code: "000321" };
+  const target = { recordId: record.id };
+  const parcel = { code: record.code, cabinetCode: "locker-a", boxId: "box-a", postId: "post-a", expressId: "parcel-a" };
+  const link = { recordKey: parcelCardKey({ target }), parcel };
+  cabinetSession = { generation: "login-a", credentials: { kind: "cabinet", cabinetLinks: [link] } };
+  records = [record];
+  parcelRevision++;
+  await host.startParcelActivity(target);
+  const handle = native.get(activityId)!;
+  const actionId = handle.cabinetActionId;
+  assert.match(actionId ?? "", /^[a-f0-9]{64}$/, "a linked cabinet must use an opaque app route");
+  const request = { linkId, actionId };
+  const committedCount = completions.length;
+  assert.equal((await host.resolveCabinetActivity(request))?.code, record.code);
+  assert.equal(await host.resolveCabinetActivity({ ...request, linkId: "other" }), null);
+  await host.completeParcelActivity({ kind: "pickup", linkId });
+  assert.equal(completions.length, committedCount, "a stale sign-off intent must not complete a linked locker item");
+  handle.state = "dismissed";
+  assert.equal(await host.resolveCabinetActivity(request), null);
+  handle.state = "active";
+  for (const changed of [{ code: "000322" }, { boxId: "box-b" }, { postId: "post-b" }, { cabinetCode: "" }]) {
+    cabinetSession.credentials.cabinetLinks = [{ ...link, parcel: { ...parcel, ...changed } }];
+    assert.equal(await host.resolveCabinetActivity(request), null);
+  }
+  cabinetSession.credentials.cabinetLinks = [link, link];
+  assert.equal(await host.resolveCabinetActivity(request), null);
+  cabinetSession.credentials.cabinetLinks = [link];
+  cabinetSession.generation = "login-b";
+  assert.equal(await host.resolveCabinetActivity(request), null);
+  cabinetSession = null;
+  host.reconcileParcelActivity(snapshot());
+  await hasActivity();
+  assert.equal(handle.cabinetActionId, undefined);
+  assert.equal(await host.resolveCabinetActivity(request), null);
+  await host.completeParcelActivity({ kind: "pickup", linkId });
+  assert.equal(completions.length, committedCount + 1, "unlinked cabinet cards still support explicit completion");
+  await host.stopParcelActivity();
+}
+
 const activityCardSource = readFileSync(new URL("../components/ParcelLiveActivityCard.tsx", import.meta.url), "utf8");
 const fullBox = readFileSync(new URL("../assets/parcel-activity/box.png", import.meta.url));
 const watchBox = readFileSync(new URL(`../assets/parcel-activity/${PARCEL_LOCK_SCREEN_BOX}`, import.meta.url));
@@ -1192,6 +1258,26 @@ assert.match(activityCardSource, /systemName=\{isMeal \? "fork\.knife" : "shippi
   "the smaller utensil glyph remains centered in the shared capsule icon slot");
 assert.match(activityCardSource, /isMeal \? "我已取餐"/);
 const activityEntrySource = readFileSync(new URL("../live_activity.tsx", import.meta.url), "utf8");
+{
+  const source = activityEntrySource.slice(activityEntrySource.indexOf("const cabinetUrl ="),
+    activityEntrySource.indexOf("const compactCodeColor ="));
+  const action = (data: object) => runInNewContext(source + "\ncardProps;", {
+    data, url: "normal-card", imageRoot: "", logoPath: "",
+    Script: { name: "fixture", createRunSingleURLScheme: (_: string, query: object) => JSON.stringify(query) },
+    CompleteParcelActivityIntent: (params: object) => params,
+  });
+  const identity = { linkId: "activity", cabinetActionId: "opaque" };
+  const props = action({ ...identity, platform: "fengchao", code: "000321" });
+  assert.equal(props.actionLabel, "一键开柜");
+  assert.equal(props.completion, undefined);
+  assert.equal(props.url, "normal-card");
+  assert.deepEqual(JSON.parse(props.cabinetUrl), { parcelActivity: "activity", parcelCabinet: "opaque" });
+  assert.equal(action({ linkId: "activity", platform: "fengchao" }).completion.kind, "pickup");
+  assert.equal(action({ ...identity, platform: "cainiao" }).completion.kind, "pickup");
+  assert.equal(action({ ...identity, platform: "fengchao", kind: "handoff" }).completion.kind, "handoff");
+  assert.equal(action({ previewLinkId: "preview", platform: "fengchao" }).completion.kind, "preview");
+}
+assert.match(activityCardSource, /if \(cabinetUrl\) return <Link url=\{cabinetUrl\}>\{hitTarget\}<\/Link>/);
 assert.match(activityEntrySource, /const compactCode = parcelActivityCompactText\(data\);/);
 assert.match(activityEntrySource, /const badgeSize = 27;/,
   "the compact and minimal Dynamic Island badges use the 27pt concentric diameter");
@@ -1393,7 +1479,7 @@ assert.match(appSource, /onParcelActivityChanged\(change => \{[\s\S]*?\}\);\s*if
   "a former preview is confirmed after mount");
 assert.match(appSource, /\[pickupPreview, setPickupPreview\] = useState\(initialPickupPreview\)/,
   "a previously active preview shows its pickup tab on the first render");
-assert.match(appSource, /useObservable<string>\(\s*navigationRequest\.pickupRecordId \? "pickup" : "deliveries"/);
+assert.match(appSource, /useObservable<string>\(\s*navigationRequest\.cabinetRequest \|\| navigationRequest\.pickupRecordId \? "pickup" : "deliveries"/);
 assert.match(appSource, /const \{ visible: hasPickupTab, emptyArtwork \} = usePickupTabState\(pickupCards, pickupPreview, activityEndId\);/);
 assert.match(appSource, /<PickupPage[^>]*emptyArtwork=\{emptyArtwork\}/);
 assert.match(appSource, /if \(!hasPickupTab && selection\.value === "pickup"\) selection\.setValue\("deliveries"\)/);
