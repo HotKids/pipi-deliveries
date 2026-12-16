@@ -1,5 +1,6 @@
 package me.pipi.deliveries.network;
 
+import static me.pipi.deliveries.FixtureDay.at;
 import static org.junit.Assert.*;
 
 import android.app.Application;
@@ -35,8 +36,8 @@ public class CainiaoListRefreshTest {
     private static final String PHONE = "13900000001";
     private static final String FIRST = "CN_SYNTHETIC_001";
     private static final String SECOND = "CN_SYNTHETIC_002";
-    private static final String OLD = "2026-09-12 09:00:00";
-    private static final String NEW = "2026-09-12 10:00:00";
+    private static final String OLD = at("2026-09-23 09:00:00");
+    private static final String NEW = at("2026-09-23 10:00:00");
     private static final String GENERIC = "快递状态已更新，点击查看>>";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
             .withZone(ZoneId.of("Asia/Shanghai"));

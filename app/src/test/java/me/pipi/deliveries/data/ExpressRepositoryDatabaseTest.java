@@ -544,7 +544,7 @@ public final class ExpressRepositoryDatabaseTest {
     }
 
     @Test public void equalTimeStatusDonorSurvivesWholeHistoryAndReversedPersistenceOrder() throws Exception {
-        long event = 1789290913000L;
+        long event = (System.currentTimeMillis() / 1000L - 120L) * 1000L;
         for (boolean hasH5 : new boolean[]{false, true}) for (boolean reverse : new boolean[]{false, true}) {
             String waybill = "EMS_DONOR_DB_" + hasH5 + "_" + reverse;
             ManualTimelineAuthorityPolicy.Candidate delivery = StatusDonorPolicyTest.candidate(
@@ -581,7 +581,7 @@ public final class ExpressRepositoryDatabaseTest {
 
     @Test public void sameSemanticSubtypeStillUpgradesSelectedHistoryWithNewerOtherStatus() throws Exception {
         String waybill = "EMS_SUBTYPE_DB";
-        long event = 1789290913000L;
+        long event = (System.currentTimeMillis() / 1000L - 120L) * 1000L;
         ManualTimelineAuthorityPolicy.Candidate selected = StatusDonorPolicyTest.candidate(
                 waybill, "v6_query", StatusSemantic.DELIVERY, 0, event, 14, true, false);
         ManualTimelineAuthorityPolicy.Candidate station = StatusDonorPolicyTest.candidate(
@@ -2109,7 +2109,7 @@ public final class ExpressRepositoryDatabaseTest {
         repository.bindPhoneLocally(phone, "interface5");
         repository.saveInterface5OrderSummary(new ExpressQueryResult(
                 orderId, "JD", "京东购物", StatusSemantic.TRANSIT,
-                "2026-08-24 12:00:00", "订单运输中", "[]",
+                me.pipi.deliveries.FixtureDay.at("2026-09-23 12:00:00"), "订单运输中", "[]",
                 "", phone, "interface5", "", "", "JingDong"), phone);
         ExpressItem refreshed = repository.find(rowId);
         assertNotNull(refreshed);
@@ -2158,7 +2158,7 @@ public final class ExpressRepositoryDatabaseTest {
         // Order completion cannot replace an established carrier shipment or notify it.
         repository.saveInterface5OrderSummary(new ExpressQueryResult(
                 orderId, "JD", "京东购物", StatusSemantic.COMPLETED,
-                "2026-08-24 14:00:00", "订单已完成", "[]",
+                me.pipi.deliveries.FixtureDay.at("2026-09-23 14:00:00"), "订单已完成", "[]",
                 "", phone, "interface5", "", "", "JingDong"), phone);
         ExpressItem afterOrderCompletion = repository.find(rowId);
         assertNotNull(afterOrderCompletion);
@@ -2198,14 +2198,14 @@ public final class ExpressRepositoryDatabaseTest {
                 order, "interface5", displayWaybill, "顺丰速运"));
 
         ExpressQueryResult kuaidi100 = timedResult(
-                displayWaybill, "2026-08-24 12:00:00", "K100 轨迹", "kuaidi100");
+                displayWaybill, me.pipi.deliveries.FixtureDay.at("2026-09-23 12:00:00"), "K100 轨迹", "kuaidi100");
         assertNotNull(repository.saveProjectedOrderTimeline(kuaidi100, "interface5"));
         assertNull(repository.accountTimeline(displayWaybill, "interface5"));
         assertEquals("K100 轨迹",
                 repository.kuaidi100Timeline(displayWaybill).latestDetail);
 
         ExpressQueryResult source = timedResult(
-                displayWaybill, "2026-08-24 11:00:00", "接口 5 轨迹",
+                displayWaybill, me.pipi.deliveries.FixtureDay.at("2026-09-23 11:00:00"), "接口 5 轨迹",
                 "interface5", "JingDong");
         assertNotNull(repository.saveProjectedOrderTimeline(source, "interface5"));
         assertEquals("接口 5 轨迹",
@@ -2732,8 +2732,8 @@ public final class ExpressRepositoryDatabaseTest {
         String route = "https://m.kuaidi100.com/result.jsp?nu=MEIZUPICKER0001";
         ExpressQueryResult meizu = new ExpressQueryResult(
                 waybill, "ZTO", "中通快递", StatusSemantic.TRANSIT,
-                "2026-08-29 12:00:00", "魅族 Online 运输中",
-                timedTracks("2026-08-29 12:00:00", "魅族 Online 运输中"),
+                me.pipi.deliveries.FixtureDay.at("2026-09-23 12:00:00"), "魅族 Online 运输中",
+                timedTracks(me.pipi.deliveries.FixtureDay.at("2026-09-23 12:00:00"), "魅族 Online 运输中"),
                 route, "", "meizu");
 
         repository.saveManualQueryResult(
@@ -2753,7 +2753,7 @@ public final class ExpressRepositoryDatabaseTest {
         String sourceProvider = owner.sourceProvider;
 
         ExpressQueryResult oppo = timedResult(
-                waybill, "2026-08-29 13:00:00", "OPPO 运输中", "oppo");
+                waybill, me.pipi.deliveries.FixtureDay.at("2026-09-23 13:00:00"), "OPPO 运输中", "oppo");
         repository.saveOwnerManualTimeline(
                 owner, oppo, owner.phone, "interface5", 2_000L, false);
 
@@ -3255,8 +3255,8 @@ public final class ExpressRepositoryDatabaseTest {
         repository.bindPhoneLocally(phone5, "interface5");
         repository.bindPhoneLocally(phone6, "interface6");
         repository.saveAutomaticObservation(
-                automaticPacket(realWaybill, phone6, "interface6", "ZTO", "中通快递",
-                        StatusSemantic.TRANSIT, "真实运单接口六", "[]", "CaiNiao", "v6"),
+                automaticPacket(realWaybill, phone6, "interface6", "ZTO", "中通快递", StatusSemantic.TRANSIT,
+                        "真实运单接口六", "[]", "CaiNiao", "v6").withHeadline(relativeTime(-60_000L), "真实运单接口六"),
                 phone6, ExpressSourcePolicy.SOURCE_INTERFACE6,
                 repository.bindingGeneration(phone6, "interface6"), 1_000L);
         repository.saveAutomaticObservation(
@@ -4087,7 +4087,7 @@ public final class ExpressRepositoryDatabaseTest {
             String waybill, String phone, String courierCode, String company,
             String owner, String sourceProvider, StatusSemantic semantic) {
         String eventTime = semantic == StatusSemantic.COMPLETED
-                ? "2020-01-01 09:00:00" : "2026-08-24 09:00:00";
+                ? "2020-01-01 09:00:00" : me.pipi.deliveries.FixtureDay.at("2026-09-23 09:00:00");
         String detail = semantic == StatusSemantic.COMPLETED
                 ? "快件已签收" : "快件运输中";
         ContentValues values = new ContentValues();

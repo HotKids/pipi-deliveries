@@ -148,8 +148,28 @@ public class ExpressLiveLifecycleTest {
                         new org.json.JSONObject().put("normalizedStatus", state))), phone);
     }
 
+    @Test public void staleDeliveryDisappearsWithoutDeletionAndNewEventRestoresIt() {
+        String waybill = "SFLIVESTALE01";
+        long old = System.currentTimeMillis() - 15L * 86_400_000L;
+        saveAt(waybill, StatusSemantic.DELIVERY, old);
+        saveAt(waybill, StatusSemantic.DELIVERY, old);
+        assertTrue(repository.homeRows("interface5").visible.isEmpty());
+        assertTrue(repository.listVisible("interface5").isEmpty());
+        assertNull(live());
+        assertNotNull(repository.findByWaybill(waybill, "interface5"));
+        assertEquals(1, repository.homeRows("interface5").processing.size());
+        assertEquals(1, repository.listVisibleAsStored("interface5").size());
+        save(waybill, StatusSemantic.DELIVERY);
+        assertEquals(1, repository.homeRows("interface5").visible.size());
+        assertEquals(1, repository.listVisible("interface5").size());
+        assertNotNull(live());
+    }
+
     private void save(String waybill, StatusSemantic semantic) {
-        long now = System.currentTimeMillis() - (semantic == StatusSemantic.COMPLETED ? 60_000L : 120_000L);
+        saveAt(waybill, semantic, System.currentTimeMillis() - (semantic == StatusSemantic.COMPLETED ? 60_000L : 120_000L));
+    }
+
+    private void saveAt(String waybill, StatusSemantic semantic, long now) {
         SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA);
         format.setTimeZone(TimeZone.getTimeZone("Asia/Shanghai"));
         String stamp = format.format(new Date(now));

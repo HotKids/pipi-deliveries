@@ -135,9 +135,11 @@ final class ExpressRepositoryList {
     private HomeRows computeHomeRows(SQLiteDatabase db, String normalizedSource) {
         ArrayList<ExpressItem> visible = new ArrayList<>();
         ArrayList<ExpressItem> processing = new ArrayList<>();
+        long now = System.currentTimeMillis();
         for (VisibleRow view : visibleRowViews(db, normalizedSource, true, true)) {
             processing.add(view.shown);
-            if (!repo.hiddenCompletedOrderPlaceholder(db, view.shown, view.raw)) visible.add(view.shown);
+            if (!ExpressVisibilityPolicy.hiddenWhileActive(view.shown, now)
+                    && !repo.hiddenCompletedOrderPlaceholder(db, view.shown, view.raw)) visible.add(view.shown);
         }
         return new HomeRows(visible, processing);
     }
@@ -168,8 +170,10 @@ final class ExpressRepositoryList {
     private List<ExpressItem> visibleRows(
             SQLiteDatabase db, String bindingSource, boolean alignHeadlines) {
         ArrayList<ExpressItem> rows = new ArrayList<>();
+        long now = System.currentTimeMillis();
         for (VisibleRow view : visibleRowViews(db, bindingSource, true, false)) {
-            if (alignHeadlines && repo.hiddenCompletedOrderPlaceholder(db, view.shown)) continue;
+            if (alignHeadlines && (ExpressVisibilityPolicy.hiddenWhileActive(view.shown, now)
+                    || repo.hiddenCompletedOrderPlaceholder(db, view.shown))) continue;
             rows.add(alignHeadlines ? view.shown : view.projected);
         }
         return rows;
@@ -248,7 +252,7 @@ final class ExpressRepositoryList {
             // a first-time headline accepted from an older lagging v5_query never pulls back signed retention start (3.3).
             ExpressItem shown = align ? repo.holdCainiaoAlignedBaseline(
                     db, raw, alignHeadlineToStatus(db, raw, item, sidecars, projection.headline, true, now), sidecars) : item;
-            if (ExpressVisibilityPolicy.isExpired(retentionItemForShown(db, raw, shown, sidecars), now)) continue;
+            if (ExpressVisibilityPolicy.expiredForProcessing(retentionItemForShown(db, raw, shown, sidecars), now)) continue;
             if (shown.headlineDisplay() == null) {
                 shown = shown.withHeadlineDisplay(ExpressTimeline.displayHeadline(shown));
             }
@@ -339,14 +343,17 @@ final class ExpressRepositoryList {
         boolean headlineAhead = headlineAt > statusAt && (headline.semantic != StatusSemantic.UNKNOWN
                 || headlineAt - statusAt > STATUS_ALIGNMENT_MILLIS);
         boolean statusAhead = statusAt > headlineAt || mismatch && statusAt >= headlineAt - STATUS_ALIGNMENT_MILLIS;
-        if (!statusAhead && !headlineAhead) return presented;
+        boolean sf = isShunFeng(presented);
+        boolean missing = ExpressStatusNormalizer.isHeadlinePlaceholder(
+                ExpressTimeline.displayHeadline(presented), presented.semantic);
+        // A status timestamp alone is not a headline. SF can also have a detail at the same time as its summary.
+        if (!statusAhead && !headlineAhead && !missing && !(sf && headline.coarse)) return presented;
         // SF's coarse headline cannot promote status; only the finished-attempt path may use its same-state donor.
         if (headlineAhead && headline.semantic != StatusSemantic.UNKNOWN && !headline.coarse
                 && !(presented.semantic == StatusSemantic.COMPLETED && headline.semantic != StatusSemantic.COMPLETED)) {
             return presented.withDisplayStatus(headline.semantic, headlineAt);
         }
         Map<String, ExpressQueryResult> packages = alignmentPackages(db, raw, sidecars);
-        boolean sf = isShunFeng(presented);
         ExpressTimeline.Track newest = null;
         ExpressTimeline.Track coarse = null;
         String newestDisplay = null;
@@ -357,6 +364,8 @@ final class ExpressRepositoryList {
             if (!sf && !cainiaoDonor && !donors.contains(donor) && !givesStatus(raw, presented, donor)) continue;
             ExpressTimeline.Track node = matchingStatusNode(donor, presented.semantic, statusAt);
             if (node == null) continue;
+            if (!statusAhead && !headlineAhead && (node.epochMillis < headlineAt || node.epochMillis > now
+                    || ExpressStatusNormalizer.isHeadlinePlaceholder(node.detail, presented.semantic))) continue;
             if (sf && packet.getKey().equals("feed")) {
                 if (coarse == null || node.epochMillis > coarse.epochMillis) coarse = node;
             } else if (newest == null || node.epochMillis > newest.epochMillis) {
@@ -367,7 +376,7 @@ final class ExpressRepositoryList {
         }
         if (newest == null && sf && coarse != null) {
             StatusAlignmentProbe probe = canonicalVisibleRow
-                    ? (!ExpressVisibilityPolicy.isExpired(presented, now)
+                    ? (!ExpressVisibilityPolicy.expiredForProcessing(presented, now)
                             ? repo.buildSingleRowAlignmentProbe(db, presented, headline, donors)
                             : null)
                     : repo.statusAlignmentProbeReadOnly(db, presented);
@@ -416,8 +425,12 @@ final class ExpressRepositoryList {
                 sidecars.manualTimelines.get(ExpressRepositoryAttribution.manualTimelineKey(raw)))) {
             packets.put(candidate.provider, ExpressRepository.sanitizeManualTimelineCandidate(candidate).result);
         }
-        ExpressQueryResult query = sidecars.interface5Timelines.get(ExpressSourcePolicy.normalizeWaybill(raw.waybill));
-        if (query != null) packets.put("query", ExpressRepositoryProviders.cleanJdTimeline(query, raw));
+        String key = ExpressSourcePolicy.normalizeWaybill(raw.waybill);
+        ExpressQueryResult query = sidecars.interface5Timelines.get(key);
+        OwnerAttribution owner = sidecars.interface5Owners.get(key);
+        if (query != null && owner != null && owner.equals(ExpressRepositoryAttribution.queryOwnerAttribution(db, raw, sidecars))) {
+            packets.put("query", ExpressRepositoryProviders.cleanJdTimeline(query, raw));
+        }
         ExpressQueryResult carrier = ExpressRepositoryAttribution.attachedCarrierStatus(db, raw, sidecars);
         if (carrier != null) packets.put("carrier", ExpressRepositoryProviders.cleanJdTimeline(carrier, raw, 0L));
         packets.put("feed", ExpressRepositoryMerge.sourcePackage(raw));

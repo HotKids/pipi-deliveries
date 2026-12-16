@@ -1,5 +1,6 @@
 package me.pipi.deliveries.network;
 
+import static me.pipi.deliveries.FixtureDay.at;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -66,19 +67,19 @@ public final class ExchangeOrderIdentityTest {
                 .put("phone", PHONE)
                 .put("stateNum", 103)
                 .put("state", "已揽件")
-                .put("logisticsUpdateTime", "2026-09-23 16:16:35")
+                .put("logisticsUpdateTime", at("2026-09-23 16:16:35"))
                 .put("details", new JSONArray().put(new JSONObject()
-                        .put("time", "2026-09-23 16:16:35")
+                        .put("time", at("2026-09-23 16:16:35"))
                         .put("desc", "预计9月24日发货，9月26日(周六)送达")));
 
         // 旧口径下列表把它当包裹存下（ExpressDiscoveryClient.persistExpress 那条路）。现在的
         // parseExpress 已经把它认成订单、不再给出包裹结果，所以这里直接写出旧口径下的那条包裹。
-        String time = "2026-09-23 16:16:35";
+        String time = at("2026-09-23 16:16:35");
         String tracks = new JSONArray().put(new JSONObject()
                 .put("time", time).put("context", "预计9月24日发货，9月26日(周六)送达")).toString();
         repository.saveInterface5(new ExpressQueryResult(
                 ORDER, "JDKD", "京东商品快递", StatusSemantic.PICKED,
-                1790151395000L, time,
+                me.pipi.deliveries.model.ExpressTimeline.parseTime(time), time,
                 "预计9月24日发货，9月26日(周六)送达", tracks,
                 "", PHONE, "interface5", "", "", "JingDong"), PHONE);
         assertEquals(1, rows().size());

@@ -22,6 +22,7 @@ import {
   headlineStageAtLeastStatus,
   resolveFirstHeadlineTrackStage,
   selectShipmentDetailTimeline,
+  selectShipmentTimeline,
   shouldRefreshShipmentRow,
   signedRefreshFrozen,
   signedTripleReached,
@@ -1314,6 +1315,59 @@ test("§3.4: unified 3-source stage rule, UNKNOWN excluded, COMPLETED within <=5
     }).parcels[0];
     return applyAccountShipment(undefined, parcelToShipment(dto, [SYNTH_PHONE], clock - 60_000)!, clock - 60_000);
   };
+
+  // The query supplies only display text. Its unlabelled event is not independent signing evidence.
+  for (const [code, company, detail, queryState, eventTime, show] of [
+    ["SF", "顺丰速运", "经客户同意，快件放在指定位置", 107, statusTime, true],
+    ["ZTO", "中通快递", "包裹已由前台收取", 107, statusTime, true],
+    ["ZTO", "中通快递", "快递员正在派件", 107, statusTime, false],
+    ["ZTO", "中通快递", "包裹待取件，请及时领取", 107, statusTime, false],
+    ["ZTO", "中通快递", "您的订单已完成", 107, statusTime, false],
+    ["ZTO", "中通快递", "派送中，配送完成", 107, statusTime, false],
+    ["ZTO", "中通快递", "广告：领取优惠券", 107, statusTime, false],
+    ["ZTO", "中通快递", "包裹已由前台收取", 107, within5mTime, false],
+    ["SF", "顺丰速运", "经客户同意，快件放在指定位置", 104, statusTime, false],
+  ] as const) {
+    const wb = "SYNTH" + code + "00007001";
+    const feed = cainiaoListEntry(wb, 107, [{ time: statusTime, desc: GENERIC_SUMMARY }], code, company);
+    const binding = { source: "interface5" as const, phone: SYNTH_PHONE, boundAtMs: clock - 86_400_000 };
+    saveState({ ...emptyState(), bindings: [binding], feedSlotRebuiltAtMs: binding.boundAtMs }, clock - 60_000);
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/express/accounts/sync")) {
+        return jsonResponse({ code: 0, data: { expressList: [feed] } });
+      }
+      if (url.endsWith("/api/express/timeline/source")) {
+        assert.equal(JSON.parse(String(init?.body)).record.waybill, wb);
+        return jsonResponse({ code: 0, data: cainiaoListEntry(wb, queryState, [
+          { time: eventTime, desc: detail }, { time: lagTime, desc: "快递员正在派件" },
+        ], code, company) });
+      }
+      return jsonResponse({ code: 0, data: {} });
+    }) as typeof fetch;
+    await refreshAllShipments(undefined, backgroundRefreshOptions(15_000));
+    const state = loadState(clock);
+    const row = state.shipments.find(s => s.timeline.waybill === wb)!;
+    assert.equal(row.timeline.semantic, "COMPLETED");
+    assert.equal(row.timeline.statusEventAtMs, parseProviderTime(statusTime));
+    assert.equal(selectShipmentDetailTimeline(row).tracks[0].detail, detail);
+    assert.equal(evaluateShipmentRowHeader(row).headline?.detail || "", show ? detail : "", detail);
+    if (!show) continue;
+    assert.equal(firstCainiaoHeadlineMatchesStage(row), false);
+    assert.equal(signedRetentionAtMs(row, clock), parseProviderTime(statusTime));
+    assert.equal(row.manualTimelines?.[0].tracks[0].raw?.[SUPPRESSED_FIRST_HEADLINE_RAW_KEY], true);
+    const stored = { ...row, timeline: { ...row.timeline, latestDetail: "", latestTimeText: "",
+      headlineDisplay: { provider: "suppressed", timeText: "", detail: "" } } };
+    saveState({ ...state, shipments: [stored] }, clock);
+    assert.equal(evaluateShipmentRowHeader(loadState(clock).shipments[0]).headline?.detail, detail);
+    const revoked = { ...row.automaticOwnership!, observations: row.automaticOwnership!.observations.map(
+      value => ({ ...value, bindingValid: false }),
+    ) };
+    assert.equal(selectShipmentTimeline({ ...row, automaticOwnership: revoked }).latestDetail, "");
+    const laterOwner = { ...row.automaticOwnership!, lastTakeoverAtMs: clock + 1 };
+    assert.equal(selectShipmentTimeline({ ...row, automaticOwnership: laterOwner }).latestDetail, "");
+    const foreign = row.manualTimelines!.map(pkg => ({ ...pkg, waybill: "SYNTHOTHER000001" }));
+    assert.equal(selectShipmentTimeline({ ...stored, manualTimelines: foreign }).latestDetail, "");
+  }
 
   const manualRejectedSeed = makeHeadlessRow(waybillManualTransitRejected, 104, statusTime);
   const manualAcceptedSeed = makeHeadlessRow(waybillManualTransitLaggingAccepted, 104, statusTime);

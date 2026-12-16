@@ -48,13 +48,10 @@ final class ExpressLivePresentation {
         detail = headline.isEmpty() ? "" : TRUCK_PREFIX + headline;
     }
 
-    static ExpressLivePresentation from(List<ExpressItem> visible, boolean delivery, boolean pickup,
-            boolean dark) {
+    static ExpressLivePresentation from(List<ExpressItem> visible, boolean dark) {
         List<ExpressItem> candidates = new ArrayList<>();
         if (visible != null) for (ExpressItem item : visible) {
             if (item == null || item.carrierPending()) continue;
-            if (item.semantic == StatusSemantic.DELIVERY && !delivery) continue;
-            if (item.semantic == StatusSemantic.WAITING_PICKUP && !pickup) continue;
             candidates.add(item);
         }
         List<ExpressItem> sorted = ExpressWidgetPresentation.sorted(candidates);

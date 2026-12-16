@@ -24,9 +24,6 @@ public final class ExpressLiveNotifications {
     // Ordinary Lite notification IDs are nonnegative row IDs.
     static final int LIVE_ID = 0xc4000000;
     private static final NotificationKey KEY = NotificationKey.singleton("express.live", LIVE_ID);
-    private static final String PREFS = "express_live_settings";
-    private static final String DELIVERY = "delivery";
-    private static final String PICKUP = "pickup";
     // Owner 2026-11-27 (修改 29, A2 5-hue line): 橙系派送待取 uses SEMANTIC_STYLE_CAUTION.
     @android.annotation.SuppressLint("InlinedApi")
     static final int TITLE_SEMANTIC = Notification.SEMANTIC_STYLE_CAUTION;
@@ -44,22 +41,6 @@ public final class ExpressLiveNotifications {
     }
 
     private ExpressLiveNotifications() {}
-
-    public static boolean deliveryEnabled(Context context) {
-        return context.getSharedPreferences(PREFS, 0).getBoolean(DELIVERY, true);
-    }
-
-    public static boolean pickupEnabled(Context context) {
-        return context.getSharedPreferences(PREFS, 0).getBoolean(PICKUP, true);
-    }
-
-    public static void setDeliveryEnabled(Context context, boolean enabled) {
-        context.getSharedPreferences(PREFS, 0).edit().putBoolean(DELIVERY, enabled).apply();
-    }
-
-    public static void setPickupEnabled(Context context, boolean enabled) {
-        context.getSharedPreferences(PREFS, 0).edit().putBoolean(PICKUP, enabled).apply();
-    }
 
     public static void ensureChannel(Context context) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -102,8 +83,7 @@ public final class ExpressLiveNotifications {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return false;
         ExpressNotifications.clearReplacedDeliveryNotifications(context);
-        ExpressLivePresentation spec = ExpressLivePresentation.from(visible,
-                deliveryEnabled(context), pickupEnabled(context), ExpressStatusColors.isNight(context));
+        ExpressLivePresentation spec = ExpressLivePresentation.from(visible, ExpressStatusColors.isNight(context));
         if (spec == null) {
             cancel(context);
             return true;

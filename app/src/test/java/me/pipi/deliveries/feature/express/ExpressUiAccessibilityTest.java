@@ -7,10 +7,16 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -133,9 +139,99 @@ public final class ExpressUiAccessibilityTest {
     }
 
     @Test
+    public void detailHeaderCentersCompactRowsWithIndependentCopyAndDialTargets() {
+        Context context = themedContext(1f);
+        View root = attachedDetail(context);
+        View icon = root.findViewById(R.id.detail_icon);
+        TextView status = root.findViewById(R.id.detail_status);
+        TextView waybill = root.findViewById(R.id.detail_waybill);
+        TextView hotline = root.findViewById(R.id.detail_hotline_value);
+        status.setText("Delivered");
+        waybill.setText("ZTO TEST001");
+        hotline.setText("000000");
+        root.findViewById(R.id.detail_hotline).setVisibility(View.VISIBLE);
+        measure(root, 390, 800);
+        ViewGroup header = (ViewGroup) icon.getParent();
+        View labels = (View) waybill.getParent();
+        assertTrue(labels.getHeight() <= icon.getHeight() + dp(context, 8));
+        assertEquals(icon.getTop() + icon.getHeight() / 2, labels.getTop() + labels.getHeight() / 2, 1);
+        assertDetailTargets(root, waybill, hotline);
+        root.findViewById(R.id.detail_hotline).setVisibility(View.GONE);
+        measure(root, 390, 800);
+        assertEquals(header.getHeight(), icon.getHeight());
+        assertEquals(icon.getTop() + icon.getHeight() / 2, labels.getTop() + labels.getHeight() / 2, 1);
+        ExpressDetailContent content = (ExpressDetailContent) header.getParent();
+        assertEquals(1, content.getTouchDelegate().getTouchDelegateInfo().getRegionCount());
+    }
+
+    @Test
+    public void copyGlyphHasVisibleInkInsideItsViewport() {
+        for (String mode : new String[] {"+notnight", "+night"}) {
+            RuntimeEnvironment.setQualifiers(mode);
+            TextView waybill = LayoutInflater.from(themedContext(1f))
+                    .inflate(R.layout.activity_express_detail, null).findViewById(R.id.detail_waybill);
+            Drawable copy = waybill.getCompoundDrawablesRelative()[2];
+            Bitmap bitmap = Bitmap.createBitmap(copy.getIntrinsicWidth(), copy.getIntrinsicHeight(),
+                    Bitmap.Config.ARGB_8888);
+            copy.setBounds(0, 0, bitmap.getWidth(), bitmap.getHeight());
+            copy.draw(new Canvas(bitmap));
+            Rect ink = new Rect();
+            for (int y = 0; y < bitmap.getHeight(); y++) {
+                for (int x = 0; x < bitmap.getWidth(); x++) {
+                    if ((bitmap.getPixel(x, y) >>> 24) > 0) ink.union(x, y, x + 1, y + 1);
+                }
+            }
+            assertTrue(ink.width() > bitmap.getWidth() / 2);
+            assertTrue(ink.height() > bitmap.getHeight() / 2);
+        }
+    }
+
+    private static View attachedDetail(Context context) {
+        android.app.Activity host = Robolectric.buildActivity(android.app.Activity.class).setup().get();
+        View root = LayoutInflater.from(context).inflate(R.layout.activity_express_detail, null);
+        host.setContentView(root);
+        return root;
+    }
+
+    private static void assertDetailTargets(View root, View copy, View dial) {
+        ExpressDetailContent content = (ExpressDetailContent) root.findViewById(R.id.timeline).getParent();
+        assertNotNull(content.getTouchDelegate());
+        AccessibilityNodeInfo.TouchDelegateInfo info = content.getTouchDelegate().getTouchDelegateInfo();
+        assertEquals(2, info.getRegionCount());
+        Rect upper = info.getRegionAt(0).getBounds();
+        Rect lower = info.getRegionAt(1).getBounds();
+        if (upper.top > lower.top) {
+            Rect swap = upper;
+            upper = lower;
+            lower = swap;
+        }
+        int size = dp(root.getContext(), 48);
+        assertTrue(upper.height() >= size && upper.width() >= size);
+        assertTrue(lower.height() >= size && lower.width() >= size);
+        assertTrue(upper.bottom <= lower.top);
+        assertTrue(upper.top >= 0 && lower.bottom <= content.getHeight());
+        int[] clicks = new int[2];
+        copy.setOnClickListener(v -> clicks[0]++);
+        dial.setOnClickListener(v -> clicks[1]++);
+        tap(content, upper.centerX(), upper.top + 1);
+        assertArrayEquals(new int[] {1, 0}, clicks);
+        tap(content, lower.centerX(), lower.bottom - 1);
+        assertArrayEquals(new int[] {1, 1}, clicks);
+    }
+
+    private static void tap(View view, int x, int y) {
+        for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent event = MotionEvent.obtain(0L, 0L, action, x, y, 0);
+            view.dispatchTouchEvent(event);
+            event.recycle();
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    @Test
     public void detailActionsRemainReadableAndTouchSizedAtLargeText() {
         Context context = themedContext(2f);
-        View root = LayoutInflater.from(context).inflate(R.layout.activity_express_detail, null);
+        View root = attachedDetail(context);
         TextView waybill = root.findViewById(R.id.detail_waybill);
         TextView hotline = root.findViewById(R.id.detail_hotline_value);
         String fullLabel = "Carrier: JD026505915826112345678901234567890";
@@ -144,8 +240,8 @@ public final class ExpressUiAccessibilityTest {
         root.findViewById(R.id.detail_hotline).setVisibility(View.VISIBLE);
         measure(root, 320, 1000);
         assertTrue(waybill.getHeight() >= dp(context, 48));
-        assertTrue(hotline.getHeight() >= dp(context, 48));
         assertTrue(hotline.getWidth() >= dp(context, 48));
+        assertDetailTargets(root, waybill, hotline);
         assertEquals(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15f,
                 context.getResources().getDisplayMetrics()), waybill.getTextSize(), 0.1f);
         assertTrue("waybill width=" + waybill.getWidth() + ", text width="

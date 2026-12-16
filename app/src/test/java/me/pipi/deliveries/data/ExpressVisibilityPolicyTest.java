@@ -109,10 +109,26 @@ public final class ExpressVisibilityPolicyTest {
     }
 
     @Test
-    public void activeOrUncertainShipmentIsNeverExpired() {
-        assertFalse(ExpressVisibilityPolicy.isExpired(
-                item(StatusSemantic.TRANSIT,
-                        NOW - ExpressVisibilityPolicy.SIGNED_VISIBLE_MS), NOW));
+    public void activeRowsFollowTheShownEventWithoutStartingDeletionOrSigning() {
+        long boundary = NOW - ExpressVisibilityPolicy.SIGNED_VISIBLE_MS;
+        for (StatusSemantic stage : StatusSemantic.values()) {
+            if (stage == StatusSemantic.COMPLETED || stage == StatusSemantic.CANCELLED) continue;
+            ExpressItem stale = item(stage, NOW).withHeadline("Event", time(boundary));
+            assertFalse(ExpressVisibilityPolicy.isExpired(stale, NOW - 1L));
+            assertTrue(stage.name(), ExpressVisibilityPolicy.isExpired(stale, NOW));
+            assertFalse(ExpressVisibilityPolicy.isHiddenSigned(stale, NOW));
+            assertFalse(ExpressVisibilityPolicy.shouldDelete(stale, NOW + 30 * 86_400_000L));
+            assertFalse(ExpressVisibilityPolicy.isExpired(stale.withHeadline("New event", time(NOW)), NOW));
+            assertFalse(ExpressVisibilityPolicy.isExpired(item(stage, boundary).withHeadline("New", time(NOW)), NOW));
+            assertTrue(ExpressVisibilityPolicy.isExpired(item(stage, boundary), NOW));
+            assertTrue(ExpressVisibilityPolicy.isExpired(item(stage, boundary).withHeadline("Bad", "invalid"), NOW));
+            assertFalse(ExpressVisibilityPolicy.isExpired(item(stage, 0L), NOW));
+            assertFalse(ExpressVisibilityPolicy.isExpired(item(stage, NOW + 1L), NOW));
+        }
+    }
+
+    @Test
+    public void uncertainSignedTimeCannotStartRetention() {
         assertFalse(ExpressVisibilityPolicy.isExpired(
                 item(StatusSemantic.COMPLETED, 0L), NOW));
         assertFalse(ExpressVisibilityPolicy.isExpired(
@@ -191,9 +207,10 @@ public final class ExpressVisibilityPolicyTest {
 
     @Test
     public void accountOrderDoesNotStartCarrierRetentionFromItsOrderState() {
-        assertFalse(ExpressVisibilityPolicy.isExpired(
-                accountOrder(StatusSemantic.COMPLETED,
-                        NOW - ExpressVisibilityPolicy.SIGNED_VISIBLE_MS), NOW));
+        ExpressItem old = accountOrder(StatusSemantic.COMPLETED, NOW - ExpressVisibilityPolicy.SIGNED_VISIBLE_MS);
+        assertTrue(ExpressVisibilityPolicy.isExpired(old, NOW));
+        assertFalse(ExpressVisibilityPolicy.isHiddenSigned(old, NOW));
+        assertFalse(ExpressVisibilityPolicy.shouldDelete(old, NOW + ExpressVisibilityPolicy.SIGNED_DELETE_MS));
         assertFalse(ExpressVisibilityPolicy.isExpired(
                 accountOrder(StatusSemantic.CANCELLED,
                         NOW - ExpressVisibilityPolicy.CANCELLED_VISIBLE_MS), NOW));

@@ -1,5 +1,6 @@
 package me.pipi.deliveries.feature.express;
 
+import static me.pipi.deliveries.FixtureDay.at;
 import static org.junit.Assert.*;
 
 import android.app.Activity;
@@ -55,7 +56,7 @@ import org.robolectric.util.ReflectionHelpers;
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 public final class ExpressHomeProjectionBudgetTest {
     private static final String PHONE = "13800001357";
-    private static final String PICKED = "[{\"time\":\"2026-09-24 08:00:00\",\"context\":\"已揽收\"}]";
+    private static final String PICKED = "[{\"time\":\"" + at("2026-09-23 08:00:00") + "\",\"context\":\"已揽收\"}]";
     private Context context;
     private ExpressRepository repository;
 
@@ -172,7 +173,7 @@ public final class ExpressHomeProjectionBudgetTest {
 
     private ExpressItem order(String order) {
         String route = "https://jingfen.jd.com/item?fixture=" + order;
-        String time = "2026-09-24 08:00:00";
+        String time = at("2026-09-23 08:00:00");
         ExpressQueryResult feed = new ExpressQueryResult(order, "JD", "京东购物",
                 StatusSemantic.TRANSIT, ExpressTimeline.parseTime(time), time, "订单运输中",
                 PICKED, route, PHONE, "interface5", "v5", route, "JingDong");

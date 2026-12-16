@@ -57,16 +57,8 @@ final class ExpressLifecycleTimes {
                 && status.eventAtMs > 0L && status.eventAtMs <= now ? status.eventAtMs : 0L;
     }
 
-    /**
-     * The four-hour cancelled window starts at the time the list row shows, like signed retention
-     * (audit L14, user default of 2026-09-25); only an absent or invalid shown time falls back to the
-     * structured status time. The observation time, which every sync moves, never starts it.
-     */
-    static long cancelledAt(ExpressItem item, long now) {
-        return item == null ? 0L : cancelledAt(item.latestTime, item.statusEventTime, now);
-    }
-
-    static long cancelledAt(String displayedTime, long statusEventTime, long now) {
+    /** A repeated read has a new observation time but does not move the parcel's visible event. */
+    static long displayedOrStatusAt(String displayedTime, long statusEventTime, long now) {
         long displayedAt = ExpressSourcePolicy.parseEventTime(displayedTime);
         if (displayedAt > 0L && displayedAt <= now) return displayedAt;
         return valid(statusEventTime, now);

@@ -552,8 +552,6 @@ final class ExpressRepositoryNotifications {
         synchronized (NOTIFICATION_PUBLICATION_LOCK) {
             for (int attempt = 0; attempt < 2; attempt++) {
                 String source = ExpressAccountSource.bindingSource(repo.context);
-                boolean delivery = me.pipi.deliveries.notification.ExpressLiveNotifications.deliveryEnabled(repo.context);
-                boolean pickup = me.pipi.deliveries.notification.ExpressLiveNotifications.pickupEnabled(repo.context);
                 long version;
                 List<ExpressItem> visible;
                 synchronized (repo) {
@@ -562,10 +560,8 @@ final class ExpressRepositoryNotifications {
                 }
                 me.pipi.deliveries.notification.ExpressLiveNotifications.sync(repo.context, visible);
                 if (version == repo.invalidationVersion()
-                        && source.equals(ExpressAccountSource.bindingSource(repo.context))
-                        && delivery == me.pipi.deliveries.notification.ExpressLiveNotifications.deliveryEnabled(repo.context)
-                        && pickup == me.pipi.deliveries.notification.ExpressLiveNotifications.pickupEnabled(repo.context)) return;
-                // A commit or interface/settings change during Binder publication invalidates the
+                        && source.equals(ExpressAccountSource.bindingSource(repo.context))) return;
+                // A commit or interface change during Binder publication invalidates the
                 // whole aggregate. The already queued publication will also read the latest state.
                 me.pipi.deliveries.notification.ExpressLiveNotifications.cancelPublication(repo.context);
             }

@@ -13,31 +13,45 @@ final class ExpressVisibilityPolicy {
     private ExpressVisibilityPolicy() {}
 
     static boolean isExpired(ExpressItem item, long now) {
-        return expiredAfter(item, now, SIGNED_VISIBLE_MS);
+        return expiredForProcessing(item, now) || hiddenWhileActive(item, now);
+    }
+
+    static boolean expiredForProcessing(ExpressItem item, long now) {
+        if (item == null) return false;
+        if (item.semantic == StatusSemantic.CANCELLED) return cancelledExpired(item, now);
+        if (!hasSigning(item)) return false;
+        long event = ExpressLifecycleTimes.signedAt(item, null, now);
+        return event > 0L && now - event >= SIGNED_VISIBLE_MS;
+    }
+
+    // An active parcel outside the display window can still receive a new event.
+    static boolean hiddenWhileActive(ExpressItem item, long now) {
+        if (item == null || item.semantic == StatusSemantic.CANCELLED || hasSigning(item)) return false;
+        long event = ExpressLifecycleTimes.displayedOrStatusAt(item.latestTime, item.statusEventTime, now);
+        return event > 0L && now - event >= SIGNED_VISIBLE_MS;
     }
 
     static boolean isHiddenSigned(ExpressItem item, long now) {
         return item != null && item.semantic != StatusSemantic.CANCELLED
-                && (item.signedRetainedAt > 0L || item.semantic == StatusSemantic.COMPLETED)
-                && isExpired(item, now);
+                && hasSigning(item)
+                && expiredForProcessing(item, now);
     }
 
     static boolean shouldDelete(ExpressItem item, long now) {
-        return expiredAfter(item, now, SIGNED_DELETE_MS);
+        if (item == null) return false;
+        if (item.semantic == StatusSemantic.CANCELLED) return cancelledExpired(item, now);
+        if (!hasSigning(item)) return false;
+        long signedAt = ExpressLifecycleTimes.signedAt(item, null, now);
+        return signedAt > 0L && now - signedAt >= SIGNED_DELETE_MS;
     }
 
-    private static boolean expiredAfter(ExpressItem item, long now, long signedDuration) {
-        if (item == null) return false;
-        StatusSemantic lifecycleSemantic = item.semantic;
-        if (lifecycleSemantic == StatusSemantic.CANCELLED) {
-            long cancelledAt = ExpressLifecycleTimes.cancelledAt(item, now);
-            return cancelledAt > 0L && now - cancelledAt >= CANCELLED_VISIBLE_MS;
-        }
-        if (item.signedRetainedAt > 0L || lifecycleSemantic == StatusSemantic.COMPLETED) {
-            long signedAt = ExpressLifecycleTimes.signedAt(item, null, now);
-            return signedAt > 0L && now - signedAt >= signedDuration;
-        }
-        return false;
+    private static boolean hasSigning(ExpressItem item) {
+        return item.signedRetainedAt > 0L || item.semantic == StatusSemantic.COMPLETED;
+    }
+
+    private static boolean cancelledExpired(ExpressItem item, long now) {
+        long cancelledAt = ExpressLifecycleTimes.displayedOrStatusAt(item.latestTime, item.statusEventTime, now);
+        return cancelledAt > 0L && now - cancelledAt >= CANCELLED_VISIBLE_MS;
     }
 
     /** New automatic discoveries remain cacheable until the signed deletion deadline. */
@@ -48,7 +62,7 @@ final class ExpressVisibilityPolicy {
             return signedAt > 0L && now - signedAt >= SIGNED_DELETE_MS;
         }
         if (result.semantic == StatusSemantic.CANCELLED) {
-            long cancelledAt = ExpressLifecycleTimes.cancelledAt(
+            long cancelledAt = ExpressLifecycleTimes.displayedOrStatusAt(
                     result.latestTime, result.statusEventTime, now);
             return cancelledAt > 0L && cancelledAt <= now
                     && now - cancelledAt >= CANCELLED_VISIBLE_MS;

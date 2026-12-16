@@ -50,20 +50,27 @@ public class ExpressLiveNotificationsTest {
         assertEquals(ExpressDetailActivity.class.getName(), open.getComponent().getClassName());
     }
 
-    @Test public void filtersAreIndependentAndCarrierPendingDoesNotEnterCounts() {
+    @Test public void legacyOptOutDoesNotSuppressEitherKindOfLiveActivityAfterUpgrade() {
+        context.getSharedPreferences("express_live_settings", 0).edit()
+                .putBoolean("delivery", false).putBoolean("pickup", false).commit();
+        ExpressLiveNotifications.sync(context, List.of(item(1, StatusSemantic.DELIVERY)));
+        assertNotNull(live());
+        assertEquals("派送中 1 件", title());
+        ExpressLiveNotifications.sync(context, List.of(item(2, StatusSemantic.WAITING_PICKUP)));
+        assertEquals("待取件 1 件", title());
+    }
+
+    @Test public void carrierPendingDoesNotEnterCountsOrReplaceAnEligibleDelivery() {
         ExpressItem pending = new ExpressItem(3, "", "TEST3", "", "", StatusSemantic.WAITING_PICKUP,
                 "", "", "", "[]", "", "INTERFACE5", "");
         assertTrue(pending.carrierPending());
         List<ExpressItem> items = List.of(item(1, StatusSemantic.DELIVERY), item(2, StatusSemantic.WAITING_PICKUP), pending);
-        ExpressLiveNotifications.setPickupEnabled(context, false);
-        ExpressLiveNotifications.sync(context, items);
-        assertEquals("派送中 1 件", title());
-        ExpressLiveNotifications.setDeliveryEnabled(context, false);
-        ExpressLiveNotifications.sync(context, items);
-        assertNull(live());
-        ExpressLiveNotifications.setPickupEnabled(context, true);
         ExpressLiveNotifications.sync(context, items);
         assertEquals("待取件 1 件", title());
+        ExpressLiveNotifications.sync(context, List.of(items.get(0), pending));
+        assertEquals("派送中 1 件", title());
+        ExpressLiveNotifications.sync(context, List.of(pending));
+        assertNull(live());
     }
 
     @Test public void dismissalSurvivesUnchangedReplayAndInvalidationButNotNewPrimary() {
@@ -115,12 +122,12 @@ public class ExpressLiveNotificationsTest {
         ExpressItem first = item(1, StatusSemantic.DELIVERY);
         ExpressItem clockOnly = new ExpressItem(1, "", "TEST0001", "SF", "顺丰速运", StatusSemantic.DELIVERY,
                 "派送中", "Synthetic parcel", "", "[]", "", "INTERFACE5", "", 0, 100, "INTERFACE5", "");
-        assertEquals(ExpressLivePresentation.from(List.of(first), true, true, false).fingerprint(),
-                ExpressLivePresentation.from(List.of(clockOnly), true, true, false).fingerprint());
+        assertEquals(ExpressLivePresentation.from(List.of(first), false).fingerprint(),
+                ExpressLivePresentation.from(List.of(clockOnly), false).fingerprint());
         ExpressItem sameTextOtherRow = new ExpressItem(2, "", "TEST0001", "SF", "顺丰速运", StatusSemantic.DELIVERY,
                 "派送中", "Synthetic parcel", "", "[]", "", "INTERFACE5", "");
-        assertNotEquals(ExpressLivePresentation.from(List.of(first), true, true, false).fingerprint(),
-                ExpressLivePresentation.from(List.of(sameTextOtherRow), true, true, false).fingerprint());
+        assertNotEquals(ExpressLivePresentation.from(List.of(first), false).fingerprint(),
+                ExpressLivePresentation.from(List.of(sameTextOtherRow), false).fingerprint());
     }
 
     @Test public void upgradeRemovesOnlyTheReplacedDeliveryChannelEvenWithNoEligibleRows() {
@@ -133,8 +140,9 @@ public class ExpressLiveNotificationsTest {
         assertEquals(11, manager.getActiveNotifications()[0].getId());
     }
 
-    @Test public void ordinaryDeliveryIsConsumedWithLiveOffWhilePickupStillPosts() {
-        ExpressLiveNotifications.setDeliveryEnabled(context, false);
+    @Test public void ordinaryDeliveryIsConsumedWhilePickupStillPostsAfterUpgrade() {
+        context.getSharedPreferences("express_live_settings", 0).edit()
+                .putBoolean("delivery", false).putBoolean("pickup", false).commit();
         assertTrue(ExpressNotifications.post(context, item(1, StatusSemantic.DELIVERY)));
         assertEquals(0, manager.getActiveNotifications().length);
         assertTrue(ExpressNotifications.post(context, item(2, StatusSemantic.WAITING_PICKUP)));
@@ -147,7 +155,7 @@ public class ExpressLiveNotificationsTest {
         for (StatusSemantic previous : new StatusSemantic[]{StatusSemantic.TRANSIT, StatusSemantic.PICKED}) {
             for (boolean enabled : new boolean[]{true, false}) {
                 manager.cancelAll();
-                ExpressLiveNotifications.setDeliveryEnabled(context, enabled);
+                context.getSharedPreferences("express_live_settings", 0).edit().putBoolean("delivery", enabled).commit();
                 assertTrue(ExpressNotifications.post(context, item(1, previous)));
                 assertTrue(ExpressNotifications.post(context, item(2, StatusSemantic.WAITING_PICKUP)));
                 assertTrue(ExpressLiveNotifications.sync(context, List.of(item(2, StatusSemantic.WAITING_PICKUP))));
@@ -168,7 +176,7 @@ public class ExpressLiveNotificationsTest {
         int savedSdk = android.os.Build.VERSION.SDK_INT;
         try {
             manager.cancelAll();
-            ExpressLiveNotifications.setDeliveryEnabled(context, true);
+            context.getSharedPreferences("express_live_settings", 0).edit().clear().commit();
             assertTrue(ExpressLiveNotifications.sync(context, List.of(item(2, StatusSemantic.WAITING_PICKUP))));
             org.robolectric.util.ReflectionHelpers.setStaticField(
                     android.os.Build.VERSION.class, "SDK_INT", 37);
@@ -252,7 +260,7 @@ public class ExpressLiveNotificationsTest {
         assertEquals(0xFFF38400,
                 ExpressLivePresentation.from(
                         List.of(item(3, StatusSemantic.DELIVERY)),
-                        true, true, true).accent);
+                        true).accent);
         assertEquals(0xFFF6AA00,
                 me.pipi.deliveries.feature.express.ExpressStatusColors.capsule(
                         StatusSemantic.DELIVERY, "待上门", true));
@@ -268,7 +276,7 @@ public class ExpressLiveNotificationsTest {
                 10L, "", "SF0000000123", "SF", "顺丰速运", StatusSemantic.DELIVERY,
                 "派送中", "快递员正在为您派送", "2026-11-28 10:00:00", "[]", "", "INTERFACE5", "");
         ExpressLivePresentation delSpec = ExpressLivePresentation.from(
-                List.of(uncodedDelivery), true, true, false);
+                List.of(uncodedDelivery), false);
         assertEquals("📦  顺丰速运 0123", delSpec.summary);
         assertEquals("🚚  快递员正在为您派送", delSpec.detail);
         assertEquals("派送中 1", delSpec.capsule);
@@ -282,7 +290,7 @@ public class ExpressLiveNotificationsTest {
                 11L, "", "YT0000008899", "YTO", "圆通速递", StatusSemantic.WAITING_PICKUP,
                 "待取件", "包裹已送达驿站", "2026-11-28 11:00:00", codedTracks, "", "INTERFACE5", "");
         ExpressLivePresentation codedSpec = ExpressLivePresentation.from(
-                List.of(codedWaiting), true, true, false);
+                List.of(codedWaiting), false);
         assertEquals("📦  圆通速递 8899", codedSpec.summary);
         assertEquals("🚚  包裹已送达驿站", codedSpec.detail);
 
@@ -291,7 +299,7 @@ public class ExpressLiveNotificationsTest {
                 12L, "", "YT0000008899", "YTO", "圆通速递", StatusSemantic.WAITING_PICKUP,
                 "待取件", "包裹已送达A2驿站", "2026-11-28 11:00:00", codedTracks, "猫粮5kg", "INTERFACE5", "");
         ExpressLivePresentation noteSpec = ExpressLivePresentation.from(
-                List.of(codedWithNote), true, true, false);
+                List.of(codedWithNote), false);
         assertEquals("📦  圆通速递 8899 · 猫粮 5kg", noteSpec.summary);
         assertEquals("🚚  包裹已送达 A2 驿站", noteSpec.detail);
 
@@ -302,7 +310,7 @@ public class ExpressLiveNotificationsTest {
                 StatusSemantic.DELIVERY, "派送中", "您的订单正在配送", "2026-11-28 12:00:00",
                 "[]", "", "I5-JD", "");
         ExpressLivePresentation jdSpec = ExpressLivePresentation.from(
-                List.of(jdOrderNoWaybill), true, true, false);
+                List.of(jdOrderNoWaybill), false);
         assertEquals("📦  京东购物 9888", jdSpec.summary);
         assertEquals("🚚  您的订单正在配送", jdSpec.detail);
         assertEquals("京东购物", ExpressLiveNotifications.nowBarSecondary(jdOrderNoWaybill));

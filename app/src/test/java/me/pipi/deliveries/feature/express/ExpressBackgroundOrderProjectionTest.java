@@ -1,5 +1,6 @@
 package me.pipi.deliveries.feature.express;
 
+import static me.pipi.deliveries.FixtureDay.at;
 import static org.junit.Assert.*;
 
 import android.app.Activity;
@@ -74,7 +75,7 @@ import org.robolectric.util.ReflectionHelpers;
 public final class ExpressBackgroundOrderProjectionTest {
     private static final String PHONE = "13800002468";
     private static final String PICKED =
-            "[{\"time\":\"2026-09-24 08:00:00\",\"context\":\"已揽收\"}]";
+            "[{\"time\":\"" + at("2026-09-23 08:00:00") + "\",\"context\":\"已揽收\"}]";
     private static final long MINUTE = 60_000L;
     private Context context;
     private ExpressRepository repository;
@@ -154,13 +155,13 @@ public final class ExpressBackgroundOrderProjectionTest {
 
     @Test public void ordersHomeWouldNotOpenStayClosedInTheBackground() throws Exception {
         ExpressItem beforePickup = order("3630448013820201",
-                "[{\"time\":\"2026-09-24 08:00:00\",\"context\":\"您提交了订单，请等待系统确认\"}]", true);
+                "[{\"time\":\"" + at("2026-09-23 08:00:00") + "\",\"context\":\"您提交了订单，请等待系统确认\"}]", true);
         ExpressItem alreadyProjected = order("3630448013820202", PICKED, true);
         assertTrue(repository.saveOrderProjection(
                 alreadyProjected, "interface5", "JD00000020202", "京东快递"));
         alreadyProjected = listed(alreadyProjected.rowId);
         ExpressItem noRoute = order("3630448013820203", PICKED, false);
-        ExpressItem named = order("3630448013820204", "[{\"time\":\"2026-09-24 08:00:00\","
+        ExpressItem named = order("3630448013820204", "[{\"time\":\"" + at("2026-09-23 08:00:00") + "\","
                 + "\"context\":\"待出库交付申通快递，运单号为770018906334362\"}]", true);
         assertFalse(ExpressHomeOrderProjectionCapture.needsProjection(beforePickup));
         assertFalse(ExpressHomeOrderProjectionCapture.needsProjection(alreadyProjected));
@@ -315,7 +316,7 @@ public final class ExpressBackgroundOrderProjectionTest {
         ExpressItem eligible = order("3630448013820701", PICKED, true);
         ExpressItem projected = order("3630448013820702", PICKED, true);
         assertTrue(repository.saveOrderProjection(projected, "interface5", "JD00000020702", "京东快递"));
-        String time = "2026-09-24 08:00:00";
+        String time = at("2026-09-23 08:00:00");
         long at = ExpressTimeline.parseTime(time);
         repository.saveInterface5(new ExpressQueryResult("YT7000000000701", "YTO", "圆通速递",
                 StatusSemantic.TRANSIT, at, time, "运输中", PICKED, "", PHONE, "interface5",
@@ -586,7 +587,7 @@ public final class ExpressBackgroundOrderProjectionTest {
 
     private ExpressItem order(String order, String tracks, boolean route) {
         String url = route ? "https://jingfen.jd.com/item?fixture=" + order : "";
-        String time = "2026-09-24 08:00:00";
+        String time = at("2026-09-23 08:00:00");
         ExpressQueryResult feed = new ExpressQueryResult(order, "JD", "京东购物",
                 StatusSemantic.TRANSIT, ExpressTimeline.parseTime(time), time, "订单运输中",
                 tracks, url, PHONE, "interface5", route ? "v5" : "", url, "JingDong");
@@ -628,8 +629,8 @@ public final class ExpressBackgroundOrderProjectionTest {
     private static ExpressAutomaticTimelineCapture.Result carrierPackage(ExpressItem owner) {
         return new ExpressAutomaticTimelineCapture.Result(new ExpressQueryResult(
                 carrierWaybill(owner), "", "", StatusSemantic.UNKNOWN,
-                "2026-09-24 10:00:00", "Arrived at station",
-                "[{\"time\":\"2026-09-24 10:00:00\",\"context\":\"Arrived at station\"}]",
+                at("2026-09-23 10:00:00"), "Arrived at station",
+                "[{\"time\":\"" + at("2026-09-23 10:00:00") + "\",\"context\":\"Arrived at station\"}]",
                 "", PHONE, TimelineSlot.JD_H5, "", "", "JingDong"), true, false);
     }
 

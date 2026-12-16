@@ -42,6 +42,10 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.RequiresApi;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.google.android.material.appbar.MaterialToolbar;
@@ -189,7 +193,9 @@ public final class ExpressListActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_express_list);
+        getWindow().setNavigationBarContrastEnforced(false);
         list = findViewById(android.R.id.list);
         empty = findViewById(R.id.emptyView);
         swipeRefresh = findViewById(R.id.swipe_refresh);
@@ -219,6 +225,7 @@ public final class ExpressListActivity extends AppCompatActivity {
             }
         });
         View contentRoot = findViewById(R.id.express_list_content_layout);
+        applyHomeInsets(contentRoot);
         queryInput.setOnFocusChangeListener((view, hasFocus) -> updateQueryCursor());
         contentRoot.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
             boolean imeVisible = Build.VERSION.SDK_INT >= 30
@@ -297,6 +304,23 @@ public final class ExpressListActivity extends AppCompatActivity {
         if (hasFocus && queryFocusWhenWindowReady) {
             queryInput.postDelayed(this::showQueryKeyboard, 120L);
         }
+    }
+
+    private void applyHomeInsets(View root) {
+        int listBottom = list.getPaddingBottom();
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout());
+            int keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+            // The list can scroll under the navigation bar, but never under the keyboard.
+            int bottom = keyboard > safe.bottom ? 0 : safe.bottom;
+            view.setPadding(safe.left, safe.top, safe.right, keyboard > safe.bottom ? keyboard : 0);
+            list.setPadding(list.getPaddingLeft(), list.getPaddingTop(), list.getPaddingRight(),
+                    listBottom + bottom);
+            empty.setPadding(0, 0, 0, bottom);
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(root);
     }
 
     @Override

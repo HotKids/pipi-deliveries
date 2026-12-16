@@ -196,6 +196,19 @@ public final class ExpressStatusLabels {
         return completionProse.confirmsCompletion(detail);
     }
 
+    private static final Pattern NON_RECEIPT_TEXT = Pattern.compile(
+            "正在(?:为您)?派[件送]|派件中|待派[件送]|待配送|请.*取[件货]|待取[件货]|取货码|请.*领取|即将送达"
+            + "|订单.*完成|^已完成$|已退回|拒收|异常|问题件|广告|优惠券|领券|领红包|促销|点击领取");
+
+    /** A display veto only. A packet's completion cannot certify one of its unlabelled tracks. */
+    public boolean conflictsWithSignedHeadline(String detail) {
+        String text = ASCII_WHITESPACE.matcher(detail == null ? "" : detail).replaceAll("");
+        return text.isEmpty() || CompletionProsePatterns.matchesAny(completionProse.cancelled, text)
+                || CompletionProsePatterns.matchesAny(completionProse.waitingPickup, text)
+                || CompletionProsePatterns.matchesAny(completionProse.nonterminal, text)
+                || NON_RECEIPT_TEXT.matcher(text).find();
+    }
+
     /** The word for one semantic; a valid table has one for every semantic, UNKNOWN included. */
     public String label(StatusSemantic semantic) {
         String value = labels.get(semantic == null ? StatusSemantic.UNKNOWN : semantic);

@@ -1,5 +1,6 @@
 package me.pipi.deliveries.data;
 
+import static me.pipi.deliveries.FixtureDay.at;
 import static org.junit.Assert.*;
 
 import android.app.Application;
@@ -986,7 +987,7 @@ public class ExpressAutomaticDetailPersistenceTest {
                         repository.captureManualQueryOwner(owner)));
             }
             ExpressQueryResult complete = detailPackage(owner.waybill, TimelineSlot.K100_H5,
-                    "2026-09-10 01:50:00", true);
+                    at("2026-09-23 01:50:00"), true);
             assertNotNull(repository.saveOwnerManualQueryBatch(owner,
                     repository.captureManualQueryOwner(owner), java.util.List.of(
                             new ManualQuerySuccess(TimelineSlot.K100_H5, complete, 200L, true)),

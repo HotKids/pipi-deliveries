@@ -1,5 +1,6 @@
 package me.pipi.deliveries.feature.express;
 
+import static me.pipi.deliveries.FixtureDay.at;
 import static org.junit.Assert.*;
 
 import android.app.Application;
@@ -119,7 +120,7 @@ public final class ExpressHomeOrderProjectionTest {
     @Test public void aStructuredPickupCountsThoughTheListShowsItAsOrdered() throws Exception {
         withRepository("13800000924", repository -> {
             ExpressItem picked = listedOrder(repository, "13800000924", "3630448013820001",
-                    StatusSemantic.PICKED, "2026-09-24 07:58:14", "您的订单已出库");
+                    StatusSemantic.PICKED, at("2026-09-23 07:58:14"), "您的订单已出库");
             assertEquals("the list shows an unprojected pickup as ordered",
                     StatusSemantic.ORDERED, picked.semantic);
             assertTrue(ExpressHomeOrderProjectionCapture.structurallyPastPickup(picked));
@@ -136,13 +137,13 @@ public final class ExpressHomeOrderProjectionTest {
         withRepository(phone, repository -> {
             String order = "3630448013820003";
             ExpressItem picked = listedOrder(repository, phone, order,
-                    StatusSemantic.PICKED, "2026-09-24 07:58:14", "您的订单已出库");
+                    StatusSemantic.PICKED, at("2026-09-23 07:58:14"), "您的订单已出库");
             assertTrue(ExpressHomeOrderProjectionCapture.structurallyPastPickup(picked));
-            long queriedAt = me.pipi.deliveries.model.ExpressTimeline.parseTime("2026-09-24 09:10:00");
+            long queriedAt = me.pipi.deliveries.model.ExpressTimeline.parseTime(at("2026-09-23 09:10:00"));
             assertTrue(repository.saveInterface5Query(new ExpressQueryResult(order, "JD", "京东快递",
-                    StatusSemantic.TRANSIT, queriedAt, "2026-09-24 09:10:00", "您的订单已到达【测试城东站】",
+                    StatusSemantic.TRANSIT, queriedAt, at("2026-09-23 09:10:00"), "您的订单已到达【测试城东站】",
                     new org.json.JSONArray().put(new org.json.JSONObject()
-                            .put("time", "2026-09-24 09:10:00").put("context", "您的订单已到达【测试城东站】"))
+                            .put("time", at("2026-09-23 09:10:00")).put("context", "您的订单已到达【测试城东站】"))
                             .toString(), "", phone, "v5_query", "", "", "JingDong")
                     .withWorkerStatus(structuredStatus(StatusSemantic.TRANSIT, queriedAt)),
                     picked, repository.bindingGeneration(phone, "interface5")));
@@ -159,13 +160,13 @@ public final class ExpressHomeOrderProjectionTest {
         withRepository(phone, repository -> {
             String order = "3630448013820002";
             ExpressItem ordered = listedOrder(repository, phone, order,
-                    StatusSemantic.ORDERED, "2026-09-24 07:58:14", "您提交了订单，请等待系统确认");
+                    StatusSemantic.ORDERED, at("2026-09-23 07:58:14"), "您提交了订单，请等待系统确认");
             assertFalse(ExpressHomeOrderProjectionCapture.structurallyPastPickup(ordered));
-            long queriedAt = me.pipi.deliveries.model.ExpressTimeline.parseTime("2026-09-24 09:10:00");
+            long queriedAt = me.pipi.deliveries.model.ExpressTimeline.parseTime(at("2026-09-23 09:10:00"));
             assertTrue(repository.saveInterface5Query(new ExpressQueryResult(order, "JD", "京东快递",
-                    StatusSemantic.TRANSIT, queriedAt, "2026-09-24 09:10:00", "您的订单已到达【测试城东站】",
+                    StatusSemantic.TRANSIT, queriedAt, at("2026-09-23 09:10:00"), "您的订单已到达【测试城东站】",
                     new org.json.JSONArray().put(new org.json.JSONObject()
-                            .put("time", "2026-09-24 09:10:00").put("context", "您的订单已到达【测试城东站】"))
+                            .put("time", at("2026-09-23 09:10:00")).put("context", "您的订单已到达【测试城东站】"))
                             .toString(), "", phone, "v5_query", "", "", "JingDong")
                     .withWorkerStatus(structuredStatus(StatusSemantic.TRANSIT, queriedAt)),
                     ordered, repository.bindingGeneration(phone, "interface5")));

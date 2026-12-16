@@ -834,10 +834,30 @@ final class ExpressRepositoryProviders {
         if (cainiaoAlignedBaseline(db, raw, sidecars) != null) return presented;
         CainiaoFirstHeadlineFlag flag = cainiaoFirstHeadlineFlag(db, raw, sidecars);
         if (flag != null && "suppressed".equals(flag.mode)
-                && flag.matches(presented.latestTime, presented.latestDetail)) {
+                && flag.matches(presented.latestTime, presented.latestDetail)
+                && !matchesSignedAccountDetail(db, raw, presented, sidecars)) {
             return presented.withHeadline("", "").withHeadlineDisplay("");
         }
         return presented;
+    }
+
+    // Keep the suppression marker and the signing clock intact, including on pre-upgrade rows.
+    private static boolean matchesSignedAccountDetail(
+            SQLiteDatabase db, ExpressItem raw, ExpressItem presented, VisibleProjectionSidecars sidecars) {
+        if (raw.sourceSemantic != StatusSemantic.COMPLETED || presented.semantic != StatusSemantic.COMPLETED
+                || raw.statusEventTime <= 0L || raw.statusEventTime != presented.statusEventTime
+                || ExpressTimeline.parseTime(presented.latestTime) != raw.statusEventTime) return false;
+        ExpressQueryResult packet = ExpressRepositoryAttribution.ownedAccountQuery(db, raw, raw.waybill, sidecars);
+        if (!ManualTimelineAuthorityPolicy.hasStructuredStatus(packet) || packet.semantic != StatusSemantic.COMPLETED
+                || !ExpressSourcePolicy.normalizeWaybill(raw.displayWaybill()).equals(
+                        ExpressSourcePolicy.normalizeWaybill(packet.waybill))) return false;
+        for (ExpressTimeline.Track node : ExpressTimeline.parse(packet.tracksJson, "", "", packet.timelineProvider)) {
+            if (node.epochMillis <= 0L || ExpressStatusNormalizer.isHeadlinePlaceholder(node.detail, packet.semantic)) continue;
+            return node.epochMillis == raw.statusEventTime && node.detail.equals(presented.latestDetail)
+                    && ExpressStatusNormalizer.resolveFirstHeadlineTrackStage(node) == StatusSemantic.UNKNOWN
+                    && !ExpressStatusLabels.rules().conflictsWithSignedHeadline(node.detail);
+        }
+        return false;
     }
 
     private CainiaoAlignedBaseline cainiaoAlignedBaseline(

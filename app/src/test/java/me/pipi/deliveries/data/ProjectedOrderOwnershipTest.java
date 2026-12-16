@@ -492,7 +492,9 @@ public final class ProjectedOrderOwnershipTest {
         ExpressItem order = order(ORDER, StatusSemantic.TRANSIT, new String[][]{
                 {at("2026-09-04 09:00:00"), ORDER_PICKUP}});
         assertTrue(repository.saveOrderProjection(order, "interface5", WAYBILL, "圆通速递"));
-        assertEquals(order.rowId, onlyListedRow().rowId);
+        assertTrue(repository.listVisible("interface5").isEmpty());
+        assertEquals(1, repository.listVisibleAsStored("interface5").size());
+        assertEquals(order.rowId, repository.listVisibleAsStored("interface5").get(0).rowId);
         int posted = postedCount();
 
         listParcel(StatusSemantic.COMPLETED, new String[][]{
@@ -501,6 +503,7 @@ public final class ProjectedOrderOwnershipTest {
 
         assertTrue("signed 15 days ago by the displayed time",
                 repository.listVisible("interface5").isEmpty());
+        assertTrue(repository.listVisibleAsStored("interface5").isEmpty());
         assertEquals(StatusSemantic.COMPLETED, repository.find(order.rowId).semantic);
         assertEquals(posted, postedCount());
     }

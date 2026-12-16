@@ -5,16 +5,12 @@ import static org.junit.Assert.*;
 import android.app.Application;
 import android.content.Context;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.view.InputEvent;
 import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
-import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ListView;
 import android.widget.TextView;
 import androidx.appcompat.app.AlertDialog;
-import com.google.android.material.materialswitch.MaterialSwitch;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -23,7 +19,6 @@ import java.util.function.BooleanSupplier;
 import me.pipi.deliveries.R;
 import me.pipi.deliveries.background.ExpressScheduler;
 import me.pipi.deliveries.data.ExpressRepository;
-import me.pipi.deliveries.notification.ExpressLiveNotifications;
 import me.pipi.deliveries.network.ExpressAccountSource;
 import org.junit.Before;
 import org.junit.Test;
@@ -77,8 +72,6 @@ public class ExpressManagerInteractionTest {
         Repository.phones.clear();
         Repository.removed.clear();
         Repository.replays.set(0);
-        RuntimeEnvironment.getApplication().getSharedPreferences("express_live_settings", Context.MODE_PRIVATE)
-                .edit().clear().commit();
         RuntimeEnvironment.getApplication().getSharedPreferences("express_account_source", Context.MODE_PRIVATE)
                 .edit().clear().commit();
     }
@@ -149,80 +142,39 @@ public class ExpressManagerInteractionTest {
         }
     }
 
-    @Test public void headerSwitchesKeepIndependentPersistenceAndReplayCallbacks() throws Exception {
+    @Test public void phoneManagerStartsWithBindingHelpAndHasNoLiveControls() throws Exception {
         try (ActivityController<ExpressManagerActivity> controller = open()) {
             ExpressManagerActivity activity = controller.get();
             layout(activity, 360, 640);
-            MaterialSwitch pickup = activity.findViewById(R.id.live_pickup);
-            MaterialSwitch delivery = activity.findViewById(R.id.live_delivery);
-            assertTrue(pickup.isChecked());
-            assertTrue(delivery.isChecked());
+            ListView list = activity.findViewById(android.R.id.list);
+            View header = list.getChildAt(0);
+            assertEquals(header.getPaddingTop(), header.findViewById(R.id.tv_setting_title).getTop());
             assertEquals(0, Repository.replays.get());
-            pickup.performClick();
-            assertFalse(ExpressLiveNotifications.pickupEnabled(activity));
-            assertTrue(ExpressLiveNotifications.deliveryEnabled(activity));
-            delivery.performClick();
-            assertFalse(ExpressLiveNotifications.deliveryEnabled(activity));
-            assertEquals(2, Repository.replays.get());
-        }
-        try (ActivityController<ExpressManagerActivity> controller = open()) {
-            layout(controller.get(), 360, 640);
-            assertFalse(((MaterialSwitch) controller.get().findViewById(R.id.live_pickup)).isChecked());
-            assertFalse(((MaterialSwitch) controller.get().findViewById(R.id.live_delivery)).isChecked());
-            assertEquals(2, Repository.replays.get());
         }
     }
 
     @Test @Config(sdk = {Config.OLDEST_SDK, 36})
-    public void switchSummariesBelongToTheToggleTargetAndSpokenLabel() throws Exception {
+    public void largeTextKeepsBindingHelpReadableWithoutASettingOrToggle() throws Exception {
         RuntimeEnvironment.setFontScale(2f);
         try (ActivityController<ExpressManagerActivity> controller = open()) {
             controller.visible().windowFocusChanged(true);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             ExpressManagerActivity activity = controller.get();
             layout(activity, 360, 640);
-            for (int[] setting : new int[][]{
-                    {R.id.live_pickup, R.string.live_pickup, R.string.live_pickup_summary},
-                    {R.id.live_delivery, R.string.live_delivery, R.string.live_delivery_summary}}) {
-                MaterialSwitch toggle = activity.findViewById(setting[0]);
-                TextView bodyLarge = new TextView(activity);
-                bodyLarge.setTextAppearance(
-                        com.google.android.material.R.style.TextAppearance_Material3_BodyLarge);
-                assertEquals(bodyLarge.getTextSize(), toggle.getTextSize(), 0.01f);
-                assertTrue(toggle.getText().toString().contains(activity.getString(setting[2])));
-                AccessibilityNodeInfo node = toggle.createAccessibilityNodeInfo();
-                assertTrue(node.isCheckable());
-                assertTrue(node.isChecked());
-                assertTrue(node.isClickable());
-                assertTrue(node.getText().toString().contains(activity.getString(setting[1])));
-                assertTrue(node.getText().toString().contains(activity.getString(setting[2])));
-                assertEquals(0, node.getChildCount());
-                assertTrue(toggle.getHeight() >= toggle.getTotalPaddingTop()
-                        + toggle.getLayout().getHeight() + toggle.getTotalPaddingBottom());
-                int callbacks = Repository.replays.get();
-                float x = toggle.getCompoundPaddingLeft() + 8;
-                float y = toggle.getTotalPaddingTop() + toggle.getLayout().getLineBottom(
-                        toggle.getLayout().getLineCount() - 1) - 2;
-                long now = SystemClock.uptimeMillis();
-                MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
-                MotionEvent up = MotionEvent.obtain(now, now + 16, MotionEvent.ACTION_UP, x, y, 0);
-                try {
-                    assertTrue(toggle.dispatchTouchEvent(down));
-                    assertTrue(toggle.dispatchTouchEvent(up));
-                } finally {
-                    down.recycle();
-                    up.recycle();
-                }
-                Shadows.shadowOf(Looper.getMainLooper()).idle();
-                assertFalse(toggle.isChecked());
-                assertFalse(toggle.createAccessibilityNodeInfo().isChecked());
-                assertEquals(callbacks + 1, Repository.replays.get());
-            }
+            TextView help = activity.findViewById(R.id.tv_setting_title);
+            assertEquals(activity.getString(R.string.card_sub_bind_tips_title_2),
+                    help.createAccessibilityNodeInfo().getText().toString());
+            assertFalse(help.isClickable());
+            assertTrue(help.getHeight() >= help.getLayout().getHeight());
+            android.view.ViewGroup header = (android.view.ViewGroup) help.getParent();
+            assertEquals(2, header.getChildCount());
+            assertSame(help, header.getChildAt(0));
+            assertEquals(R.id.phone_empty, header.getChildAt(1).getId());
         }
     }
 
     @Test @Config(sdk = {Config.OLDEST_SDK, 36})
-    public void keyboardAndDpadCanReachBothHeaderSwitchesFromTheToolbar() throws Exception {
+    public void keyboardAndDpadReachAddPhoneWithoutAHeaderToggle() throws Exception {
         for (int key : new int[]{KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DPAD_DOWN}) {
             try (ActivityController<ExpressManagerActivity> controller = open()) {
                 controller.visible().windowFocusChanged(true);
@@ -238,16 +190,15 @@ public class ExpressManagerInteractionTest {
                 back.setFocusableInTouchMode(true);
                 assertTrue(back.requestFocus());
                 assertEquals(back, decor.findFocus());
-                for (int toggleId : new int[]{R.id.live_pickup, R.id.live_delivery}) {
-                    View toggle = activity.findViewById(toggleId);
-                    for (int attempts = 0; attempts < 6 && decor.findFocus() != toggle; attempts++) {
-                        sendKey(activity, key);
-                    }
-                    assertEquals("Key " + key + " must reach header toggle", toggle, decor.findFocus());
-                    int callbacks = Repository.replays.get();
-                    sendKey(activity, KeyEvent.KEYCODE_DPAD_CENTER);
-                    assertEquals(callbacks + 1, Repository.replays.get());
+                View bind = activity.findViewById(R.id.btn_bind_phone);
+                for (int attempts = 0; attempts < 6 && decor.findFocus() != bind; attempts++) {
+                    sendKey(activity, key);
                 }
+                assertEquals("Key " + key + " must reach the bind button", bind, decor.findFocus());
+                sendKey(activity, KeyEvent.KEYCODE_DPAD_CENTER);
+                assertEquals(ExpressLoginActivity.class.getName(),
+                        Shadows.shadowOf(activity).getNextStartedActivity().getComponent().getClassName());
+                assertEquals(0, Repository.replays.get());
             }
         }
     }
@@ -278,7 +229,7 @@ public class ExpressManagerInteractionTest {
             assertEquals(1, list.getCount());
             assertEquals(View.VISIBLE, list.getVisibility());
             assertEquals(View.VISIBLE, activity.findViewById(R.id.phone_empty).getVisibility());
-            assertNotNull(activity.findViewById(R.id.live_pickup));
+            assertEquals(View.VISIBLE, activity.findViewById(R.id.tv_setting_title).getVisibility());
         }
     }
 

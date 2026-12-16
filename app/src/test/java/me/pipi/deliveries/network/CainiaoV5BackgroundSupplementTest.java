@@ -885,6 +885,67 @@ public final class CainiaoV5BackgroundSupplementTest {
                 ReflectionHelpers.ClassParameter.from(Runnable.class, onAccountPhase));
     }
 
+    @Test
+    public void signedCainiaoRowsRecoverExactTimeHeadlinesOnReadWithoutChangingStatus() throws Exception {
+        String sf = "SYNTHSF0007001", zto = "SYNTHZTO0007002";
+        String time = formatOffset(0);
+        nowMs.set(dayBaseMs + MINUTE);
+        gateway.list = new JSONArray()
+                .put(listItem(sf, 107, time, GENERIC).put("cpCode", "SF").put("name", "顺丰速运"))
+                .put(listItem(zto, 107, time, GENERIC).put("cpCode", "ZTO").put("name", "中通快递"));
+        String sfText = "经客户同意，快件放在指定位置";
+        String ztoText = "包裹已由前台收取";
+        gateway.detailHandler = waybill -> detailResponse(waybill, 107, new String[][]{
+                {time, sf.equals(waybill) ? sfText : ztoText}, {formatOffset(-5), "快递员正在派件"}},
+                sf.equals(waybill) ? "SF" : "ZTO", sf.equals(waybill) ? "顺丰速运" : "中通快递");
+        runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+        assertEquals(2, gateway.detailRequests.size());
+        context.getSystemService(NotificationManager.class).cancelAll();
+        ReflectionHelpers.setStaticField(ExpressRepository.class, "instance", null);
+        repository = ExpressRepository.get(context);
+        List<ExpressItem> visible = repository.homeRows("interface5").visible;
+        assertEquals(2, visible.size());
+        for (ExpressItem item : visible) {
+            assertEquals(StatusSemantic.COMPLETED, item.semantic);
+            assertEquals(dayBaseMs, item.statusEventTime);
+            assertEquals(sf.equals(item.waybill) ? sfText : ztoText, ExpressTimeline.displayHeadline(item));
+        }
+        assertEquals(2, gateway.detailRequests.size());
+        assertEquals(0, context.getSystemService(NotificationManager.class).getActiveNotifications().length);
+
+        repository.unbindPhone(PHONE, "interface5");
+        repository.bindPhoneLocally(PHONE, "interface5");
+        gateway.detailHandler = waybill -> { throw new SocketTimeoutException(); };
+        runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+        List<ExpressItem> rebound = repository.homeRows("interface5").visible;
+        assertEquals(2, rebound.size());
+        for (ExpressItem row : rebound) {
+            assertEquals("A new binding must not inherit the previous query", "", ExpressTimeline.displayHeadline(row));
+        }
+    }
+
+    @Test
+    public void signedCainiaoRowsStillRejectConflictingOrStaleDetail() throws Exception {
+        String time = formatOffset(0);
+        nowMs.set(dayBaseMs + MINUTE);
+        String[] details = {"快递员正在派件", "包裹待取件，请及时领取", "您的订单已完成",
+                "派送中，配送完成", "广告：领取优惠券", "包裹已由前台收取", "经客户同意，快件放在指定位置"};
+        gateway.detailHandler = waybill -> {
+            int index = Integer.parseInt(waybill.substring(waybill.length() - 1));
+            String when = index == 5 ? formatOffset(-1) : time;
+            return detailResponse(waybill, index == 6 ? 104 : 107, new String[][]{{when, details[index]}});
+        };
+        for (int i = 0; i < details.length; i++) {
+            String waybill = "SYNTHNEG00070" + i;
+            gateway.list = new JSONArray().put(listItem(waybill, 107, time, GENERIC));
+            runSyncEngine(new int[]{0, 0, 0}, false, "background", null);
+            ExpressItem item = repository.listVisible("interface5").stream()
+                    .filter(row -> waybill.equals(row.waybill)).findFirst().orElseThrow();
+            assertTrue(gateway.detailRequests.contains(waybill));
+            assertEquals(details[i], "", ExpressTimeline.displayHeadline(item));
+        }
+    }
+
     private String formatOffset(long minutes) {
         return TIME.format(Instant.ofEpochMilli(dayBaseMs + minutes * MINUTE));
     }
@@ -907,14 +968,19 @@ public final class CainiaoV5BackgroundSupplementTest {
 
     private static HttpClient.Response detailResponse(String waybill, int stateNum, String[][] nodes)
             throws Exception {
+        return detailResponse(waybill, stateNum, nodes, "YTO", "圆通速递");
+    }
+
+    private static HttpClient.Response detailResponse(String waybill, int stateNum, String[][] nodes,
+            String code, String company) throws Exception {
         JSONArray details = new JSONArray();
         for (String[] node : nodes) {
             details.put(new JSONObject().put("time", node[0]).put("desc", node[1]));
         }
         JSONObject data = new JSONObject()
                 .put("mailNo", waybill)
-                .put("cpCode", "YTO")
-                .put("name", "圆通速递")
+                .put("cpCode", code)
+                .put("name", company)
                 .put("provider", "CaiNiao")
                 .put("phone", PHONE)
                 .put("stateNum", stateNum)

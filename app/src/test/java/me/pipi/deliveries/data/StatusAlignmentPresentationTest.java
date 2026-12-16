@@ -153,6 +153,52 @@ public final class StatusAlignmentPresentationTest {
         assertNotNull(repository.findVisibleByWaybill(ZTO, "interface5"));
     }
 
+    @Test public void emptyHeadlineWithTheSigningTimeUsesTheStoredDeliveryReceipt() throws Exception {
+        String receipt = "Parcel collected by the recipient";
+        repository.saveInterface5(new ExpressQueryResult(ZTO, "ZTO", "ZTO", StatusSemantic.COMPLETED,
+                base + 110L * MINUTE, at(110), "", codedTracks(at(110), receipt, "107"),
+                "", PHONE, "interface5", "", "", "ZhongTong")
+                .withWorkerStatus(structured(StatusSemantic.COMPLETED, base + 110L * MINUTE)), PHONE);
+        ExpressItem owner = repository.findByWaybill(ZTO, "interface5");
+        assertNotNull(owner);
+        assertEquals(receipt, ExpressTimeline.displayHeadline(repository.homeRows("interface5").visible.get(0)));
+        assertEquals(receipt, ExpressTimeline.displayHeadline(listed(owner.rowId, "interface5")));
+        assertEquals(at(110), listed(owner.rowId, "interface5").latestTime);
+    }
+
+    @Test public void matchingSfTimeStillPrefersTheStoredDetailedReceiptOverTheFeed() throws Exception {
+        String summary = "Shipment signed";
+        repository.saveInterface5(new ExpressQueryResult(SF, "SF", "SF", StatusSemantic.COMPLETED,
+                base + 110L * MINUTE, at(110), summary, codedTracks(at(110), summary, "107"),
+                "", PHONE, "interface5", "", "", "ShunFeng")
+                .withWorkerStatus(structured(StatusSemantic.COMPLETED, base + 110L * MINUTE)), PHONE);
+        ExpressItem owner = repository.findByWaybill(SF, "interface5");
+        assertNotNull(owner);
+        String receipt = "Delivered to the agreed collection point";
+        saveManual(owner, new ExpressQueryResult(SF, "SF", "SF", StatusSemantic.COMPLETED,
+                base + 110L * MINUTE, at(110), "", codedTracks(at(110), receipt, "107"),
+                "", PHONE, TimelineSlot.V6_QUERY, "", "", "")
+                .withWorkerStatus(structured(StatusSemantic.COMPLETED, base + 110L * MINUTE)));
+        assertEquals(receipt, ExpressTimeline.displayHeadline(repository.homeRows("interface5").visible.get(0)));
+        assertEquals(receipt, ExpressTimeline.displayHeadline(listed(owner.rowId, "interface5")));
+    }
+
+    @Test public void sameTimeCoarseSfFeedCanUseTheDetailedAccountQuery() throws Exception {
+        String summary = "Shipment signed";
+        repository.saveInterface5(new ExpressQueryResult(SF, "SF", "SF", StatusSemantic.COMPLETED,
+                base + 110L * MINUTE, at(110), summary, codedTracks(at(110), summary, "107"),
+                "", PHONE, "interface5", "", "", "ShunFeng")
+                .withWorkerStatus(structured(StatusSemantic.COMPLETED, base + 110L * MINUTE)), PHONE);
+        ExpressItem owner = repository.findByWaybill(SF, "interface5");
+        String receipt = "Collected by the recipient";
+        ExpressQueryResult query = new ExpressQueryResult(SF, "SF", "SF", StatusSemantic.COMPLETED,
+                base + 110L * MINUTE, at(110), receipt, codedTracks(at(110), receipt, "107"),
+                "", PHONE, "interface5", "", "", "ShunFeng")
+                .withWorkerStatus(structured(StatusSemantic.COMPLETED, base + 110L * MINUTE));
+        assertTrue(repository.saveInterface5Query(query, owner, repository.bindingGeneration(PHONE, "interface5")));
+        assertEquals(receipt, ExpressTimeline.displayHeadline(listed(owner.rowId, "interface5")));
+    }
+
     @Test public void aKnownDifferentNodeCannotMatchSigningByTimeAlone() throws Exception {
         String json = new JSONArray()
                 .put(new JSONObject().put("time", at(107)).put("context", "配送节点").put("statusCode", "105"))

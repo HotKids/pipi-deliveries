@@ -1,15 +1,22 @@
 package me.pipi.deliveries.feature.express;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 
 import android.app.Application;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.view.View;
+import android.widget.ListView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.TimeUnit;
+import me.pipi.deliveries.R;
 import me.pipi.deliveries.background.ExpressScheduler;
 import me.pipi.deliveries.data.ExpressRepository;
 import org.junit.Test;
@@ -26,6 +33,45 @@ import org.robolectric.util.ReflectionHelpers;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 31, application = Application.class, shadows = ColdHomeLoadTest.Scheduler.class)
 public final class ColdHomeLoadTest {
+    @Test @Config(sdk = {Config.OLDEST_SDK, 36}, qualifiers = "mdpi")
+    public void homeScrollsBehindTheNavigationBarButStopsAboveIt() {
+        try (ActivityController<ExpressListActivity> controller =
+                     Robolectric.buildActivity(ExpressListActivity.class).create()) {
+            ExpressListActivity activity = controller.get();
+            View root = activity.findViewById(R.id.express_list_content_layout);
+            ListView list = activity.findViewById(android.R.id.list);
+            View empty = activity.findViewById(R.id.emptyView);
+            WindowInsetsCompat bars = new WindowInsetsCompat.Builder()
+                    .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(2, 30, 4, 24))
+                    .build();
+            ViewCompat.dispatchApplyWindowInsets(root, bars);
+            ViewCompat.dispatchApplyWindowInsets(root, bars);
+            root.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY));
+            root.layout(0, 0, 400, 800);
+            assertEquals(800, activity.findViewById(R.id.home_content_region).getBottom());
+            assertEquals(30, activity.findViewById(R.id.top_app_bar).getTop());
+            assertEquals(2, root.getPaddingLeft());
+            assertEquals(4, root.getPaddingRight());
+            assertFalse(list.getClipToPadding());
+            assertEquals(28 + 24, list.getPaddingBottom());
+            assertEquals(24, empty.getPaddingBottom());
+            assertFalse(activity.getWindow().isNavigationBarContrastEnforced());
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                ViewCompat.dispatchApplyWindowInsets(root, new WindowInsetsCompat.Builder(bars)
+                        .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 312)).build());
+                assertEquals(312, root.getPaddingBottom() + list.getPaddingBottom() - 28);
+                assertEquals(312, root.getPaddingBottom() + empty.getPaddingBottom());
+            }
+            ViewCompat.dispatchApplyWindowInsets(root, new WindowInsetsCompat.Builder()
+                    .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.of(0, 22, 48, 0)).build());
+            assertEquals(48, root.getPaddingRight());
+            assertEquals(0, root.getPaddingBottom());
+            assertEquals(28, list.getPaddingBottom());
+            assertEquals(0, empty.getPaddingBottom());
+        }
+    }
+
     @Test public void theFirstLifecycleQueuesOneLocalReadAndReturningQueuesAnother() throws Exception {
         Application app = org.robolectric.RuntimeEnvironment.getApplication();
         // Match ExpressListReceiverPrivacyTest: Robolectric does not grant declared signature permissions.

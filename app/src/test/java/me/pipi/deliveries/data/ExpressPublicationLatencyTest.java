@@ -117,18 +117,20 @@ public final class ExpressPublicationLatencyTest {
         assertEquals(0, context.getSystemService(android.app.NotificationManager.class).getActiveNotifications().length);
     }
 
-    @Test public void settingChangeDuringNotifyInvalidatesItsSnapshotWithoutARepositoryWrite() throws Exception {
+    @Test public void legacySettingChangeDuringNotifyCannotCancelTheCurrentActivity() throws Exception {
         BlockingWidgets.release.countDown();
         BlockingNotifications.entered = new CountDownLatch(1);
         BlockingNotifications.release = new CountDownLatch(1);
         repository.saveManualQueryResult(result("SFLIVESETTING0001", StatusSemantic.DELIVERY), "", "interface5");
         assertTrue(BlockingNotifications.entered.await(2L, TimeUnit.SECONDS));
         long version = repository.invalidationVersion();
-        me.pipi.deliveries.notification.ExpressLiveNotifications.setDeliveryEnabled(context, false);
+        context.getSharedPreferences("express_live_settings", 0).edit().putBoolean("delivery", false).commit();
         assertEquals(version, repository.invalidationVersion());
         BlockingNotifications.release.countDown();
         drain();
-        assertEquals(0, context.getSystemService(android.app.NotificationManager.class).getActiveNotifications().length);
+        var posted = context.getSystemService(android.app.NotificationManager.class).getActiveNotifications();
+        assertEquals(1, posted.length);
+        assertEquals("express_live", posted[0].getNotification().getChannelId());
     }
 
     @Test public void deferredNotificationsKeepTheirOutboxAndCannotReviveADeletedOwner() throws Exception {

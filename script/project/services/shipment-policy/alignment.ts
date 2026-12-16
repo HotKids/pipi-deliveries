@@ -1,7 +1,8 @@
-import { normalizeTimelineSlot } from "../timeline-slot";
+import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, StaleStatusClock, StatusSemantic, TimelinePackage, TrackNode } from "../../models";
 import {
   latestTimelineTrackSemantic,
+  semanticFromText,
   listHeadline,
   isAccountUpdateSummary,
   isHeadlinePlaceholder,
@@ -23,6 +24,7 @@ import {
   forcedCompletedAt,
   displayWaybill,
   isCainiaoV5AutomaticShipment,
+  resolveFirstHeadlineTrackStage,
 } from "./timelines";
 
 export function cainiaoHeadlineSemantic(
@@ -77,6 +79,9 @@ function cainiaoPackageSelfAligned(shipment: Shipment, baseline: TimelinePackage
   }
   const headlineAtMs = cainiaoHeadlineAtMs(shipment, baseline);
   if (!(headlineAtMs > 0)) return false;
+  // A previously displayed exception must revalidate its current query and binding on each read.
+  if (tracks.some(track => track.raw?.[SUPPRESSED_FIRST_HEADLINE_RAW_KEY] === true &&
+      track.timeMs === headlineAtMs && track.detail === detailText)) return false;
   const headlineSemantic = cainiaoHeadlineSemantic(shipment, baseline, headlineAtMs,
     baseline.headlineDisplay?.provider || baseline.provider);
   if (headlineSemantic !== "UNKNOWN" && headlineSemantic !== baseline.semantic) return false;
@@ -105,6 +110,34 @@ export function cainiaoFeedHasRealHeadline(shipment: Shipment): boolean {
   return Boolean(headline && !isHeadlinePlaceholder(headline.detail, src.semantic));
 }
 
+const nonReceiptText = /正在(?:为您)?派[件送]|派件中|待派[件送]|待配送|请.*取[件货]|待取[件货]|取货码|请.*领取|即将送达|订单.*完成|^已完成$|已退回|拒收|异常|问题件|广告|优惠券|领券|领红包|促销|点击领取/;
+
+// An exact, currently owned query may supply display text, never a new completion or retention anchor.
+function matchesSignedAccountDetail(
+  shipment: Shipment, candidate: TimelinePackage, pkg: TimelinePackage, track: TrackNode,
+): boolean {
+  const feed = shipment.sourceTimeline;
+  if (!feed || forcedCompletedAt(shipment) || !isCainiaoV5AutomaticShipment(shipment) ||
+      normalizeTimelineSlot(pkg.provider) !== TIMELINE_SLOT.V5_QUERY ||
+      normalizeWaybill(feed.waybill) !== displayWaybill(shipment) ||
+      feed.semantic !== "COMPLETED" || !feed.structuredStatus || candidate.semantic !== "COMPLETED" ||
+      !feed.statusEventAtMs || feed.statusEventAtMs !== candidate.statusEventAtMs ||
+      pkg.semantic !== "COMPLETED" || !pkg.structuredStatus || track.timeMs !== feed.statusEventAtMs ||
+      resolveFirstHeadlineTrackStage(track) !== "UNKNOWN") return false;
+  const ownership = shipment.automaticOwnership;
+  if (!ownership || ownership.ownerSource !== shipment.identity.bindingSource ||
+      ownership.lastTakeoverAtMs > pkg.successAtMs || !ownership.observations.some(observation =>
+        observation.bindingValid !== false && observation.source === ownership.ownerSource &&
+        observation.bindingIdentity === ownership.ownerBindingIdentity &&
+        observation.identity.id === shipment.identity.id && observation.identity.phone === shipment.identity.phone
+      )) return false;
+  const newest = timedTracks(pkg.tracks)
+    .filter(node => !isHeadlinePlaceholder(node.detail, pkg.semantic))
+    .reduce<TrackNode | null>((best, node) => !best || node.timeMs! > best.timeMs! ? node : best, null);
+  return newest === track && semanticFromText(track.detail) === "UNKNOWN" &&
+    !nonReceiptText.test(track.detail.replace(/\s+/g, ""));
+}
+
 export function cainiaoCandidateHeadlineSuppressed(
   shipment: Shipment,
   candidate: TimelinePackage,
@@ -126,7 +159,9 @@ export function cainiaoCandidateHeadlineSuppressed(
     (timedTracks(candidate.tracks).find(isHeadline)
       ? { pkg: candidate, track: timedTracks(candidate.tracks).find(isHeadline)! }
       : null);
-  return preferred?.track.raw?.[SUPPRESSED_FIRST_HEADLINE_RAW_KEY] === true;
+  if (preferred?.track.raw?.[SUPPRESSED_FIRST_HEADLINE_RAW_KEY] !== true) return false;
+  return !packages.includes(preferred.pkg) ||
+    !matchesSignedAccountDetail(shipment, candidate, preferred.pkg, preferred.track);
 }
 
 /**
