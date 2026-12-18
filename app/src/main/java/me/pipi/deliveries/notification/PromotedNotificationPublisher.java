@@ -34,6 +34,8 @@ import me.pipi.deliveries.util.PipiExecutors;
  * probe can never repost a notification after cancellation or a newer post.</p>
  */
 public final class PromotedNotificationPublisher {
+    public static final int GOLD_ACCENT = 0xFFF6AA00;
+
     private static final String TAG = "PipiPromoted";
     private static final long PROBE_DELAY_MS = 1_200L;
     private static final long PROBE_CONFIRM_DELAY_MS = 6_000L;
