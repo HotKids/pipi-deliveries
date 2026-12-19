@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Audit L7 (2026-09-25). A JD row with a real waybill (SHIPMENT scope) is past the order stage: only the exact Illegal Status + 取消 tuple is a cancellation, the exact 待揽件 wire value stays SHIPPED and every other pre-pickup state reads PICKED. Order rows keep the source status; the additional observed 疑难 + 取消 tuple is CANCELLED only in ORDER scope (2026-10-20). Other cancellations without the exact Illegal Status tuple go back to ORDERED (user decision 2026-09-25); `display` applies statusLabels.unprojectedOrder.",
+  "about": "Audit L7 (2026-09-25). A JD row with a real waybill (SHIPMENT scope) is past the order stage: only the exact Illegal Status + 取消 tuple is a cancellation, the exact 待揽件 wire value stays SHIPPED and every other pre-pickup state reads PICKED. Order rows keep the source status. The 疑难 + 取消 and 取消 + 取消 pairs are CANCELLED only in ORDER scope. Other cancellations without the exact Illegal Status tuple go back to ORDERED (user decision 2026-09-25); `display` applies statusLabels.unprojectedOrder.",
   "cases": [
     {
       "provenance": "observed Samsung JD wire pair (kdbot tests/check_samsung.py)",
@@ -103,6 +103,28 @@
         "scope": "SHIPMENT",
         "semantic": "UNKNOWN",
         "code": "疑难",
+        "text": "暂无状态",
+        "eventAtMs": 0,
+        "display": {
+          "semantic": "UNKNOWN",
+          "label": "暂无状态"
+        }
+      }
+    },
+    {
+      "provenance": "JD order cancellation with repeated status, shipment boundary unchanged",
+      "row": {
+        "waybillCode": "360000000000001",
+        "source": "JD",
+        "logisticStatus": "取消",
+        "logisticGmtModified": "2026-09-13 15:55:13",
+        "logisticStatusDesc": "取消",
+        "realWaybillCode": "JT0000000000001"
+      },
+      "expected": {
+        "scope": "SHIPMENT",
+        "semantic": "UNKNOWN",
+        "code": "取消",
         "text": "暂无状态",
         "eventAtMs": 0,
         "display": {
@@ -422,6 +444,27 @@
         "scope": "ORDER",
         "semantic": "CANCELLED",
         "code": "疑难",
+        "text": "已取消",
+        "eventAtMs": 1789286113000,
+        "display": {
+          "semantic": "CANCELLED",
+          "label": "已取消"
+        }
+      }
+    },
+    {
+      "provenance": "JD order cancellation with repeated status, shipment boundary unchanged",
+      "row": {
+        "waybillCode": "360000000000001",
+        "source": "JD",
+        "logisticStatus": "取消",
+        "logisticGmtModified": "2026-09-13 15:55:13",
+        "logisticStatusDesc": "取消"
+      },
+      "expected": {
+        "scope": "ORDER",
+        "semantic": "CANCELLED",
+        "code": "取消",
         "text": "已取消",
         "eventAtMs": 1789286113000,
         "display": {
