@@ -182,6 +182,17 @@ public final class SamsungNowBarCompat {
 
     private SamsungNowBarCompat() {}
 
+    // Measured on Fold8: this yellow keeps white text and icons above the usual safety margin.
+    public static final int WEATHER_ALERT_YELLOW = 0xFFDFB700;
+
+    public static void applyWeatherAlertIfAllowed(Context context, Notification.Builder builder,
+            int smallIcon, CharSequence primary, CharSequence secondary, int color) {
+        if (!shouldTrySamsungEnhancement(context)) return;
+        int background = color == WEATHER_ALERT_YELLOW ? color : clampChipBackgroundForWhiteText(color);
+        addChipBackground(builder, background);
+        applyNowBar(builder, Icon.createWithResource(context, smallIcon), primary, secondary, background);
+    }
+
     public static boolean applyIfAllowed(Context context, Notification.Builder builder,
                                          int smallIcon, CharSequence chipText,
                                          CharSequence primary, CharSequence secondary,
@@ -195,7 +206,13 @@ public final class SamsungNowBarCompat {
                                          Icon smallIcon, CharSequence chipText,
                                          CharSequence primary, CharSequence secondary,
                                          int color) {
-        if (!applyStandardVisuals(context, builder, smallIcon, color)) return false;
+        if (!shouldTrySamsungEnhancement(context)) return false;
+        return applyNowBar(builder, smallIcon, primary, secondary, clampChipBackgroundForWhiteText(color));
+    }
+
+    private static boolean applyNowBar(Notification.Builder builder, Icon smallIcon,
+            CharSequence primary, CharSequence secondary, int background) {
+        if (!applyIconBackground(builder, smallIcon, background)) return false;
         Bundle extras = new Bundle();
         String cleanPrimary = CjkSpacing.format(stripNowBarEmoji(primary));
         String cleanSecondary = CjkSpacing.format(stripNowBarEmoji(secondary));
@@ -218,6 +235,10 @@ public final class SamsungNowBarCompat {
     public static boolean applyStandardVisuals(Context context, Notification.Builder builder,
                                                Icon foregroundIcon, int backgroundColor) {
         if (!shouldTrySamsungEnhancement(context)) return false;
+        return applyIconBackground(builder, foregroundIcon, clampChipBackgroundForWhiteText(backgroundColor));
+    }
+
+    private static boolean applyIconBackground(Notification.Builder builder, Icon foregroundIcon, int background) {
         if (foregroundIcon == null) return false;
         try {
             // Keep Notification.smallIcon untouched so the capsule and normal
@@ -225,9 +246,7 @@ public final class SamsungNowBarCompat {
             // gets an independent white icon on a semantic-colored background.
             Bundle extras = new Bundle();
             extras.putParcelable("android.ongoingActivityNoti.nowbarIcon", foregroundIcon);
-            extras.putInt(
-                    "android.sreminder.leftIconBgColor",
-                    clampChipBackgroundForWhiteText(backgroundColor));
+            extras.putInt("android.sreminder.leftIconBgColor", background);
             builder.addExtras(extras);
             Log.i(TAG, "Using white nowbarIcon on semantic leftIconBgColor");
             return true;
@@ -240,12 +259,14 @@ public final class SamsungNowBarCompat {
     public static boolean addChipColorIfAllowed(Context context, Notification.Builder builder,
                                                 int backgroundColor) {
         if (!shouldTrySamsungEnhancement(context)) return false;
-        Bundle extras = new Bundle();
-        extras.putInt(
-                "android.ongoingActivityNoti.chipBgColor",
-                clampChipBackgroundForWhiteText(backgroundColor));
-        builder.addExtras(extras);
+        addChipBackground(builder, clampChipBackgroundForWhiteText(backgroundColor));
         return true;
+    }
+
+    private static void addChipBackground(Notification.Builder builder, int background) {
+        Bundle extras = new Bundle();
+        extras.putInt("android.ongoingActivityNoti.chipBgColor", background);
+        builder.addExtras(extras);
     }
 
     public static int clampChipBackgroundForWhiteText(int backgroundColor) {
