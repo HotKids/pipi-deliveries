@@ -50,7 +50,7 @@
         "codeColor": "#BEA386",
         "cardBg": "#1FBEA386",
         "notificationColor": "#BEA386",
-        "notificationFallbackColor": "#848487",
+        "notificationFallbackColor": "#E65B17",
         "notificationIcon": "emoji_food_beverage"
       },
       "hosts": [
@@ -722,7 +722,7 @@
         "codeColor": "#A2A376",
         "cardBg": "#1F7B7C5C",
         "notificationColor": "#7B7C5C",
-        "notificationFallbackColor": "#848487",
+        "notificationFallbackColor": "#11A85F",
         "notificationIcon": "local_cafe"
       },
       "hosts": [
@@ -1368,7 +1368,7 @@
         "codeColor": "#CDAA72",
         "cardBg": "#1FCDAA72",
         "notificationColor": "#CDAA72",
-        "notificationFallbackColor": "#848487",
+        "notificationFallbackColor": "#E65B17",
         "notificationIcon": "local_cafe"
       },
       "hosts": [
@@ -1426,7 +1426,7 @@
         "codeColor": "#77D93D",
         "cardBg": "#1F4C653D",
         "notificationColor": "#4C653D",
-        "notificationFallbackColor": "#848487",
+        "notificationFallbackColor": "#11A85F",
         "notificationIcon": "emoji_food_beverage"
       },
       "hosts": [
@@ -2311,7 +2311,7 @@
         "codeColor": "#BD6D60",
         "cardBg": "#1F6E261D",
         "notificationColor": "#6E261D",
-        "notificationFallbackColor": "#2D2D30",
+        "notificationFallbackColor": "#D93E36",
         "notificationIcon": "local_cafe"
       },
       "hosts": [
@@ -2549,7 +2549,7 @@
         "codeColor": "#A47C67",
         "cardBg": "#1F41200D",
         "notificationColor": "#41200D",
-        "notificationFallbackColor": "#2D2D30",
+        "notificationFallbackColor": "#D93E36",
         "notificationIcon": "emoji_food_beverage"
       },
       "paletteRef": "unknownBrandDefaults",
@@ -2660,7 +2660,7 @@
         "codeColor": "#9E7990",
         "cardBg": "#1F5E3D52",
         "notificationColor": "#5E3D52",
-        "notificationFallbackColor": "#2D2D30",
+        "notificationFallbackColor": "#D93E36",
         "notificationIcon": "emoji_food_beverage"
       },
       "paletteRef": "unknownBrandDefaults",
