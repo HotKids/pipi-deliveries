@@ -501,14 +501,14 @@ for (const phase of ["local", "online-express", "online-empty", "missing-code", 
 
 for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code",
   "local-meal", "online-meal", "luckin-draft", "luckin-auto", "luckin-auto-versioned", "luckin-auto-status-bar", "luckin-auto-with-image-array",
-  "luckin-auto-no-banner", "luckin-online-follow-up", "luckin-local-follow-up", "luckin-online-unrelated",
+  "luckin-auto-no-banner", "luckin-online-follow-up", "luckin-online-qr-only", "luckin-local-follow-up", "luckin-online-unrelated",
   "local-meal-no-activity", "chayan-redemption"] as const) {
   const calls: string[] = [];
   const notices: string[] = [];
   const scope = "synthetic-scope";
   const diagnostic: {event: string; details: Record<string, unknown>}[] = [];
   const brandId = phase === "chayan-redemption" ? "chayanyuese" : "ruixing";
-  const followUp = phase === "luckin-online-follow-up" || phase === "luckin-local-follow-up";
+  const followUp = phase === "luckin-online-qr-only" || phase === "luckin-online-follow-up" || phase === "luckin-local-follow-up";
   const retryCodePage = phase === "luckin-online-unreadable-qr" || phase === "luckin-online-missing-code";
   const hasPendingDraft = followUp || retryCodePage || phase === "luckin-online-unrelated";
   const qrPayload = followUp || phase === "luckin-online-missing-code" ? "a1234567AA0=" : undefined;
@@ -538,16 +538,18 @@ for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code"
       config: {}, isCurrent: () => true }),
     ONLINE_BUDGET_MS: 25_000,
     mealCredentialScope: () => scope,
-    currentLuckinDraft: () => hasPendingDraft ? { ...observation, automaticRescan: followUp || retryCodePage } : undefined,
+    currentLuckinDraft: () => hasPendingDraft ? { ...observation,
+      payload: { ...observation.payload, code: "" }, pendingCode: phase === "luckin-online-qr-only" ? "0123" : undefined, automaticRescan: followUp || retryCodePage } : undefined,
     readLuckinPickupQR: async () => { qrChecks++; return qrPayload; },
-    requestOnlineRecognition: async () => { onlineCalls++; return { family: "pickup", fields: {} }; },
+    requestOnlineRecognition: async () => { onlineCalls++; return { family: "pickup",
+      fields: phase === "luckin-online-follow-up" ? { pickupCode: "0123" } : {} }; },
     onlineRecognitionIdentity: () => ({}),
     loadCachedMealRules: () => ({}),
     ensureMealRules: async () => {
       assert.equal(followUp || retryCodePage, false, "the scheduled code page only reads the stored rule pack");
       return {};
     },
-    onlineMealRequiresQR: () => false,
+    prepareOnlineMeal: () => ({ requiresQr: false, meal: observation }),
     mealFromModel: () => observation,
     recognizeMealImage: async (...args: unknown[]) => {
       if (followUp) assert.equal(args[5], qrPayload);
@@ -626,7 +628,7 @@ for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code"
     }
   }
   if (retryCodePage) {
-    assert.equal(onlineCalls, 0, "the automatic second capture stays on-device even without a usable QR");
+    assert.equal(onlineCalls, phase === "luckin-online-missing-code" ? 1 : 0);
     assert.deepEqual(calls, ["notification"]);
     assert.match(final, /瑞幸取餐码/);
     assert.deepEqual(notices, [final]);
@@ -642,7 +644,10 @@ for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code"
   assert.deepEqual(calls, orderDraft ? ["draft", "notification"] :
     ["save", "notification", "activity", "sync"]);
   if (hasPendingDraft) assert.equal(qrChecks, 1);
-  if (followUp) assert.equal(onlineCalls, 0);
+  if (followUp) {
+    assert.equal(onlineCalls, phase === "luckin-online-follow-up" ? 1 : 0);
+    if (phase.startsWith("luckin-online-")) assert.ok(!diagnostic.some(row => row.details.stage === "vision_ocr"));
+  }
   if (phase === "luckin-online-unrelated") assert.equal(onlineCalls, 1);
 }
 

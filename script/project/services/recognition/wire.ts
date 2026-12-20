@@ -1,6 +1,6 @@
 import { asPlainObject, isPlainObject } from "../value-guards";
 import {
-  IMAGE_INSTRUCTION, MERCHANT_EXAMPLES, MERCHANT_NAME_INSTRUCTION, MERCHANT_RULE,
+  CAPTURE_INSTRUCTION, FIVE_FAMILIES, SEVEN_FAMILIES, IMAGE_INSTRUCTION, MERCHANT_EXAMPLES, MERCHANT_NAME_INSTRUCTION, MERCHANT_RULE,
   PICKUP_BRAND_CONTEXT_INSTRUCTION, SCHEMA_EXAMPLES, SCHEMA_HINT,
 } from "../meal/merchant-brand.generated";
 import type { RecognitionConfig, Protocol } from "./settings";
@@ -11,13 +11,13 @@ const FAMILIES = {
   movie: ["showName", "showDate", "showStartTime", "showEndTime", "showAddress", "hallName",
     "seatInfo", "ticketCount", "ticketCode", "reservationNo", "price", "ticketStatus"],
   train: ["dateRaw", "trainNo", "depStation", "arrStation", "seat"],
-  flight: ["dateRaw", "flightNo"],
+  flight: ["dateRaw", "flightNo"], takeout: ["pageText"], taxi: ["pageText"],
 } as const;
 type Family = keyof typeof FAMILIES;
 const OPTIONAL = { pickup: ["brandContext", "productSpec", "waitTime", "itemCount", "totalAmount"], express: ["pickupLocation", "parcelCodeText"],
-  movie: [], train: [], flight: [] };
+  movie: [], train: [], flight: [], takeout: [], taxi: [] };
 const REQUIRED = { pickup: [], express: [], movie: ["showName"],
-  train: ["dateRaw", "trainNo", "depStation", "arrStation"], flight: ["dateRaw", "flightNo"] };
+  train: ["dateRaw", "trainNo", "depStation", "arrStation"], flight: ["dateRaw", "flightNo"], takeout: ["pageText"], taxi: ["pageText"] };
 const SCHEMA_NAME = "pipi_credential";
 
 function schemaObject(properties: Record<string, unknown>) {
@@ -36,8 +36,10 @@ export const recognitionSchema = schemaObject(Object.fromEntries(Object.entries(
 
 export function recognitionRequest(config: RecognitionConfig, prompt: string, image: string, lowThinking = true) {
   const structured = config.outputFormat === "json_schema";
-  const rules = structured ? prompt.replace(SCHEMA_EXAMPLES, SCHEMA_HINT) : prompt;
-  const suffix = PICKUP_BRAND_CONTEXT_INSTRUCTION + " " + MERCHANT_NAME_INSTRUCTION
+  const rules = (structured ? prompt.replace(SCHEMA_EXAMPLES, SCHEMA_HINT) : prompt)
+    .replace(FIVE_FAMILIES, SEVEN_FAMILIES).replace("五项全部为 null", "七项全部为 null")
+    .replace("高铁票和航班的指定字段", "高铁票、航班、外卖和打车的指定字段");
+  const suffix = CAPTURE_INSTRUCTION + "\n" + PICKUP_BRAND_CONTEXT_INSTRUCTION + " " + MERCHANT_NAME_INSTRUCTION
     + (rules.includes(MERCHANT_RULE) ? "\n" + MERCHANT_EXAMPLES : "");
   const instructions = IMAGE_INSTRUCTION + "\n\n" + rules + "\n\n" + suffix;
   const dataURL = "data:image/jpeg;base64," + image;
@@ -131,6 +133,10 @@ export function providerRecognitionText(protocol: Protocol, body: string): strin
 
 export function parseRecognitionResult(text: string): { family: Family; fields: Record<string, unknown> } | null {
   const result = object(strictJSON(text));
+  if (!Object.hasOwn(result, "takeout") && !Object.hasOwn(result, "taxi")) {
+    result.takeout = null;
+    result.taxi = null;
+  }
   const families = Object.keys(FAMILIES) as Family[];
   if (Object.keys(result).length !== families.length || !families.every(name => Object.hasOwn(result, name))) invalid();
   const matching = families.filter(name => result[name] !== null);
@@ -154,6 +160,10 @@ export function parseRecognitionResult(text: string): { family: Family; fields: 
     }
   }
   for (const field of REQUIRED[family]) if (!string(fields[field]).trim()) invalid();
+  if (family === "takeout" || family === "taxi") {
+    const page = string(fields.pageText);
+    if (page.length > 2048 || page.split("\n").length > 48) invalid();
+  }
   if (family === "pickup" && ["brand", "productName", "merchantName", "pickupCode"].every(key => fields[key] === null)) invalid();
   if (family === "express") {
     if (fields.waybill !== null && /^1[3-9]\d{9}$/u.test(string(fields.waybill).trim())) invalid();

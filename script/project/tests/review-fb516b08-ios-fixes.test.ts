@@ -35,7 +35,7 @@ const { GatewayError } = await import("../services/gateway.ts");
 const { mealCredentialScope } = await import("../services/meal/rules.ts");
 const { createPickupRuntime } = await import("../services/meal/pickup-runtime.ts");
 const { resolvePickupVisualStyle } = await import("../services/meal/pickup-artwork.ts");
-const { mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText } = await import("../services/meal/recognize.ts");
+const { mealFromModel, prepareOnlineMeal, onlineMealRequiresQR, readLuckinPickupQR, readMealBarcodes, recognizeMealImage, recognizeMealText } = await import("../services/meal/recognize.ts");
 const { currentMeal, currentLuckinDraft, putMealObservations, readMeals } = await import("../services/meal/records.ts");
 const {
   PARCEL_CLOUD_QUARANTINE_MAX_REJECTIONS,
@@ -1186,7 +1186,7 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
         mealCredentialScope: () => scope,
         ensureMealRules: async () => rules,
         waitForRefresh: (work: unknown) => work,
-        onlineMealRequiresQR,
+        prepareOnlineMeal,
         mealFromModel,
         recognizeMealImage,
         putMealObservations: (targetScope: string, entries: typeof savedObservations) => {
@@ -1196,7 +1196,7 @@ test("I6-1 & I2-5 empty-OCR loophole: QR redemption cues only gate redemption-co
         readMeals,
         currentMeal,
         currentLuckinDraft,
-        readLuckinPickupQR,
+        readLuckinPickupQR, readMealBarcodes, recognizeMealText,
         stageLuckinDraft: () => {},
         MEAL_SHORTCUT_RECORD_PARAMETER: "mealPickupRecord",
         PARCEL_SHORTCUT_RECORD_PARAMETER: "parcelCodeRecord",

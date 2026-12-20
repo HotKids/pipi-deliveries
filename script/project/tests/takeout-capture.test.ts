@@ -30,7 +30,7 @@ const sentAt = 1780000000000;
 
 async function shortcut(options: {
   mode?: "local" | "online"; lines?: string[]; input?: "text" | "sms" | "rescan" | "old";
-  observations?: ReturnType<typeof candidates>;
+  observations?: ReturnType<typeof candidates>; model?: "takeout" | "taxi" | "miss";
   auth?: "missing" | "rejected" | "switched" | "blocked"; changed?: boolean; delayed?: boolean;
   responses?: string[]; visionFailed?: boolean; notification?: "rejected" | "failed";
 } = {}) {
@@ -104,6 +104,12 @@ async function shortcut(options: {
     recognitionOperation: () => ({ mode: options.mode ?? "local", isCurrent: () => current, config: {} }),
     requestOnlineRecognition: async () => {
       requests++;
+      assert.equal(reads, 0, "No local OCR before the configured image provider");
+      if (options.model === "miss") return null;
+      if (!options.visionFailed) {
+        const pageText = (options.observations?.map(row => row.content) ?? lines).join("\n");
+        return { family: options.model ?? "takeout", fields: { pageText } };
+      }
       return options.visionFailed ? { family: "express", fields: { waybill: "TEST81234567" } } : null;
     },
     submitScreenShortcut: ({ waybill }: { waybill: string }) => waybill,
@@ -115,7 +121,7 @@ async function shortcut(options: {
     }, flushDiagnostics() {},
     beginDiagnosticOperation: () => () => {},
   });
-  assert.equal(ocr.length, reads, "Vision preflight is logged only once, even on reuse");
+  assert.equal(ocr.length, reads, "Each local Vision read has exactly one diagnostic event");
   if (options.visionFailed) {
     assert.equal(ocr[0]?.result, "failed");
     assert.equal(ocr[0]?.errorCategory, "unknown");
@@ -141,7 +147,7 @@ for (const mode of ["local", "online"] as const) {
     { content: "旦 进商家粉丝群", boundingBox: { x: 0.73, y: 0.25, width: 0.22, height: 0.018 } },
   );
   const joinedResult = await shortcut({ mode, observations });
-  assert.equal(joinedResult.requests, 0);
+  assert.equal(joinedResult.requests, mode === "online" ? 1 : 0);
   assert.deepEqual(joinedResult.payloads, [{ eventId, sentAt, ...joined.expected }]);
   recognized(joinedResult, "美团外卖", "meituan", "🏪 示例桃•手作酸奶铺（东街广场店）\n🛵 预计 12:30–12:45 送达");
   for (const name of ["taobao_edit_address_before_merchant", "taobao_edit_action_without_merchant",
@@ -152,15 +158,16 @@ for (const mode of ["local", "online"] as const) {
     "taobao_rider", "meituan_rider", "meituan_coverage"]) {
     const row = captures.find(c => c.name === name)!;
     const request = await shortcut({ mode, lines: row.lines });
-    assert.equal(request.requests, 0);
+    assert.equal(request.requests, mode === "online" ? 1 : 0);
+    assert.equal(request.reads, mode === "online" ? 0 : 1, name);
     assert.deepEqual(request.routes, ["/api/takeout/capture"]);
     assert.deepEqual(request.payloads, [{ eventId, sentAt, ...row.expected }]);
   }
   const received = await shortcut({ mode });
   assert.deepEqual(received.routes, ["/api/takeout/capture"]);
   assert.deepEqual(received.payloads, [{ eventId, sentAt, ...captures[0].expected }]);
-  assert.equal(received.requests, 0, "a delivery screenshot stays off the image provider");
-  assert.equal(received.reads, 1);
+  assert.equal(received.requests, mode === "online" ? 1 : 0);
+  assert.equal(received.reads, mode === "online" ? 0 : 1);
   recognized(received, "美团外卖", "meituan", "🏪 MNO coffee（东街店）\n🛵 预计 12:30–12:45 送达");
 }
 const retried = await shortcut({ responses: ["timeout", "accepted"], lines: ["淘宝闪购", "已送出"] });
@@ -219,19 +226,25 @@ assert.match(localFailure.exit!, /处理截屏识别结果失败，请稍后重�
 
 const pickupLines = ["司机距您 1.6公里 5分钟", "专车 司机正在赶来", "粤BDA0001 · 灰", "比亚迪汉EV"];
 for (const mode of ["local", "online"] as const) {
-  const ride = await shortcut({ mode, lines: pickupLines });
+  const ride = await shortcut({ mode, lines: pickupLines, model: "taxi" });
   assert.deepEqual(ride.routes, ["/api/taxi/capture"]);
   assert.deepEqual(ride.payloads, [{ eventId, action: "publish", payload: {
     plate: "粤BDA0001", title: "粤BDA0001 · 灰色", vehicle: "滴滴专车 · 比亚迪汉EV",
     state: "PICKUP", pickupStartedAt: sentAt, pickupExpectedAt: sentAt + 300_000,
     arrivalExpectedAt: 0, expectedAt: sentAt + 300_000, expiresAt: sentAt + 2_100_000, capturedAt: sentAt,
   } }]);
-  assert.equal(ride.reads, 1);
-  assert.equal(ride.requests, 0);
+  assert.equal(ride.reads, mode === "online" ? 0 : 1);
+  assert.equal(ride.requests, mode === "online" ? 1 : 0);
   recognized(ride, "滴滴", "didi", "粤 BDA0001 · 灰色\n🚖 滴滴专车 · 比亚迪汉 EV");
 }
 recognized(await shortcut({ lines: ["司机距您 5分钟", "粤BDA0001"] }), "滴滴", "didi", "粤 BDA0001");
 const endLines = ["滴滴专车", "粤BDA0001", "行程结束"];
+const onlineEnd = await shortcut({ mode: "online", model: "taxi", lines: endLines });
+assert.equal(onlineEnd.reads, 0);
+assert.deepEqual(onlineEnd.payloads, [{ eventId, action: "cancel", payload: { plate: "粤BDA0001", capturedAt: sentAt } }]);
+const missed = await shortcut({ mode: "online", model: "miss", lines: pickupLines });
+assert.equal(missed.reads, 1);
+assert.deepEqual(missed.routes, ["/api/taxi/capture"]);
 const ended = await shortcut({ lines: endLines, responses: ["timeout", "accepted"] });
 assert.deepEqual(ended.routes, ["/api/taxi/capture", "/api/taxi/capture"]);
 assert.deepEqual(ended.payloads, Array(2).fill({ eventId, action: "cancel", payload: { plate: "粤BDA0001", capturedAt: sentAt } }));
@@ -242,10 +255,11 @@ const unmatched = await shortcut({ lines: endLines, responses: ["no_match"] });
 assert.match(unmatched.exit!, /未找到/);
 assert.doesNotMatch(unmatched.exit!, /已提交/);
 assert.doesNotMatch(unmatched.exit!, /已识别/);
-const incomplete = await shortcut({ mode: "online", lines: [
+const incomplete = await shortcut({ mode: "online", model: "taxi", lines: [
   "专车 司机正在赶来", "您可在 21:44 前免费取消", "粤BDA0001 · 灰", "比亚迪汉EV", "取消订单",
 ] });
-assert.equal(incomplete.requests, 0);
+assert.equal(incomplete.requests, 1);
+assert.equal(incomplete.reads, 1);
 assert.equal(incomplete.routes.length, 0);
 assert.match(incomplete.exit!, /接驾或到达时间/);
 const ad = await shortcut({ mode: "online", lines: ["滴滴专车", "今日优惠"] });

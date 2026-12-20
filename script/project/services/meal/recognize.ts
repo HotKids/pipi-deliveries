@@ -123,14 +123,15 @@ function resolveOnlineBrand(
   const spec = modelText(fields, "productSpec");
   const code = modelText(fields, "pickupCode", 256);
   const strippedProduct = stripOnlineImageFilenameLines(runtime, stripOnlineMealGreeting(runtime, product));
-  const candidateLines = (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
   return resolveOnlineTextBrand(runtime, {
     brandName: rawBrand,
     brandContext,
     merchantName: merchant,
     productName: product,
     productSpec: spec,
-    candidateLines,
+    get candidateLines() {
+      return (candidates ?? []).map(item => normalizePickupText(item.content)).filter(Boolean);
+    },
     redemptionFallback: () => resolveRedemptionBrand(runtime, fields, candidates),
     codeFallback: code
       ? (contextText) => inferBrandFromCode(
@@ -184,6 +185,12 @@ export function onlineMealRequiresQR(
   return mealEvidence(rules, fields, candidates).onlineRequiresQr;
 }
 
+export function prepareOnlineMeal(fields: Record<string, unknown>, capturedAt: number, rules: MealRules) {
+  const evidence = mealEvidence(rules, fields);
+  const requiresQr = evidence.onlineRequiresQr;
+  return { requiresQr, onlineLuckin: evidence.onlineLuckin, meal: requiresQr ? null : mealFromModel(fields, capturedAt, rules, undefined, evidence) };
+}
+
 export function mealFromModel(
   fields: Record<string, unknown>,
   capturedAt: number,
@@ -201,8 +208,18 @@ export function mealFromModel(
   const product = cleanField("productName");
   const spec = cleanField("productSpec");
   const brand = evidence ? evidence.onlineBrandHint : resolveOnlineBrand(rules.parsed, fields, candidates);
-  const strippedBrand = stripOnlineImageFilenameLines(rules.parsed, name);
   const strippedProduct = stripOnlineImageFilenameLines(rules.parsed, product);
+  const merchantName = chineseParentheses(cleanMerchant(merchant, rules.parsed));
+  const common = {
+    code, merchantName,
+    productName: productTitle(product), createdAt: capturedAt, expiresAt: capturedAt + rules.parsed.ttlSeconds * 1000,
+    ...onlineMetadata(fields),
+  };
+  const specEvidence = spec ? (strippedProduct ? `${strippedProduct}\n${spec}` : spec) : "";
+  if (brand) {
+    return mealObservation({ ...common, brandId: brand.id, brandName: brand.name }, rules.raw, strippedProduct, specEvidence);
+  }
+  const strippedBrand = stripOnlineImageFilenameLines(rules.parsed, name);
   const strippedSpec = stripOnlineImageFilenameLines(rules.parsed, spec);
   const preservedUnlisted = isValidUnlistedBrandName(rules.parsed, strippedBrand)
     ? (ONLINE_MEAL_LINE_BREAK.test(name) ? strippedBrand : name)
@@ -212,20 +229,12 @@ export function mealFromModel(
     onlineCategoryEvidence(rules.parsed, name, brandContext, product, spec),
   );
   const fallbackBrandName = rules.parsed.genericNameByCategory[onlineCat] ?? rules.parsed.genericBrandName;
-  const merchantName = chineseParentheses(cleanMerchant(merchant, rules.parsed));
-  const useMerchant = !brand && (!preservedUnlisted || chineseParentheses(preservedUnlisted) === merchantName);
+  const useMerchant = !preservedUnlisted || chineseParentheses(preservedUnlisted) === merchantName;
   const prefix = useMerchant ? unlistedMealBrand(rules.parsed, merchantName) : "";
   const payload: MealPayload = {
-    brandId: brand?.id ?? rules.parsed.genericBrandId,
-    brandName: brand?.name ?? (prefix || preservedUnlisted || fallbackBrandName),
-    code, merchantName,
-    productName: productTitle(product), createdAt: capturedAt, expiresAt: capturedAt + rules.parsed.ttlSeconds * 1000,
-    ...onlineMetadata(fields),
+    ...common, brandId: rules.parsed.genericBrandId,
+    brandName: prefix || preservedUnlisted || fallbackBrandName,
   };
-  const specEvidence = spec ? (strippedProduct ? `${strippedProduct}\n${spec}` : spec) : "";
-  if (brand) {
-    return mealObservation(payload, rules.raw, strippedProduct, specEvidence);
-  }
   const rawTemp = recognizeMealTemperature(
     (rules.raw as Record<string, unknown>).hotColdKeywords,
     strippedProduct,
@@ -272,22 +281,24 @@ export async function readLuckinPickupQR(image: UIImage, rules: MealRules): Prom
   return raw;
 }
 
+export async function readMealBarcodes(image: UIImage, rules: MealRules): Promise<string[]> {
+  const value = await readNativeMealQR(image);
+  if (!value) return [];
+  return rules.parsed.brandsById.get("ruixing")?.qrPattern?.matches(value.trim())
+    ? nativeAndDecodedMealQRs(image, value)
+    : [value];
+}
+
 export async function recognizeMealImage(image: UIImage, candidates: readonly Candidate[], capturedAt: number,
-  rules: MealRules, model?: Record<string, unknown>, verifiedQR?: string) {
+  rules: MealRules, model?: Record<string, unknown>, verifiedQR?: string | readonly string[]) {
   const width = image.width * image.scale, height = image.height * image.scale;
   const evidence = mealEvidence(rules, model, candidates);
   const { explicitRedemption, requiresQr } = evidence;
   if (!verifiedQR && model && !requiresQr && modelText(model, "pickupCode", 256)) {
     return recognizeMealText(candidates, width, height, capturedAt, [], rules, model, evidence);
   }
-  const qrPayloads = verifiedQR ? [verifiedQR] : explicitRedemption
-    ? readMealQRs(image)
-    : await readNativeMealQR(image).then(value => {
-        if (!value) return [];
-        return rules.parsed.brandsById.get("ruixing")?.qrPattern?.matches(value.trim())
-          ? nativeAndDecodedMealQRs(image, value)
-          : [value];
-      });
+  const qrPayloads = typeof verifiedQR === "string" ? [verifiedQR]
+    : verifiedQR ?? (explicitRedemption ? readMealQRs(image) : await readMealBarcodes(image, rules));
   return recognizeMealText(candidates, width, height, capturedAt, qrPayloads, rules, model, evidence);
 }
 
@@ -295,7 +306,7 @@ export function recognizeMealText(
   candidates: readonly Candidate[], width: number, height: number, capturedAt: number,
   qrPayloads: readonly string[], rules: MealRules, model?: Record<string, unknown>,
   evidence = mealEvidence(rules, model, candidates),
-): { meals: MealObservation[]; draft?: MealObservation } {
+): { meals: MealObservation[]; draft?: MealObservation; pendingCode?: string } {
   const { modelRedemptionBrand, onlineBrandHint, onlineLuckin, explicitRedemptionCues, requiresQr } = evidence;
   if (model && !requiresQr) {
     const fromModel = mealFromModel(model, capturedAt, rules, candidates, evidence);
@@ -380,7 +391,11 @@ export function recognizeMealText(
     const onlineCode = resolvedLuckin
       ? cleanValidatedOnlineCode(stripOnlineMealGreeting(rules.parsed, modelText(model, "pickupCode", 256)), rules.parsed)
       : "";
-    if (resolvedLuckin && onlineCode && uniqueLuckinQr && !hasCancellationStatus(blocks, rules.parsed)) {
+    if (resolvedLuckin && onlineCode && !hasCancellationStatus(blocks, rules.parsed)) {
+      if (!uniqueLuckinQr) {
+        if (!draft) return { meals: [] };
+        return { meals: [], draft: observation(draft, true), ...(!qrPayloads.length ? { pendingCode: onlineCode } : {}) };
+      }
       const localFields = draft ?? extractLocalOrderFields(input, rules.parsed);
       const onlineProduct = stripOnlineImageFilenameLines(
         rules.parsed,

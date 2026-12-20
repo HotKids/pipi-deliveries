@@ -44,8 +44,15 @@ const pickup = { brand: "Synthetic", pickupCode: "0123", productName: null, merc
 const result = { pickup, express: null, train: null, flight: null, movie: null };
 const extraction = JSON.stringify(result);
 const credential = (family: string, fields: object) => parseRecognitionResult(JSON.stringify({
-  ...result, pickup: null, [family]: fields,
+  ...result, pickup: null, takeout: null, taxi: null, [family]: fields,
 }));
+for (const family of ["takeout", "taxi"]) {
+  const pageText = "Example\nExample";
+  assert.equal(credential(family, { pageText })?.fields.pageText, pageText);
+  for (const fields of [{}, { pageText: "" }, { pageText: "x".repeat(2049) }, { pageText: "x\n".repeat(49) },
+    { pageText, action: "cancel" }]) assert.throws(() => credential(family, fields));
+  assert.throws(() => parseRecognitionResult(JSON.stringify({ ...result, takeout: null, taxi: null, [family]: { pageText } })));
+}
 for (const trainNo of ["S4836", "X1", "6063", "v25"]) {
   assert.equal(credential("train", { trainNo, depStation: "甲站", arrStation: "乙站", dateRaw: "12-12", seat: null })?.fields.trainNo, trainNo);
 }

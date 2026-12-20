@@ -79,7 +79,7 @@ export type MealSnapshot = {
   edits: Record<string, MealEdit>;
   style: Record<string, PickupVisualStyle>;
   batch?: MealBatch;
-  luckinDraft?: MealObservation & { automaticRescan?: true };
+  luckinDraft?: MealObservation & { automaticRescan?: true; pendingCode?: string };
 };
 type MealPartitions = Record<string, MealSnapshot>;
 
@@ -130,9 +130,9 @@ export function currentLuckinDraft(scope: string, capturedAt: number): MealSnaps
   return draftIsCurrent(draft, capturedAt) ? draft : undefined;
 }
 
-export function stageLuckinDraft(scope: string, draft: MealObservation, automaticRescan = false): void {
+export function stageLuckinDraft(scope: string, draft: MealObservation, automaticRescan = false, pendingCode?: string): void {
   updateMeals(scope, state => state.luckinDraft && state.luckinDraft.payload.createdAt > draft.payload.createdAt
-    ? state : { ...state, luckinDraft: automaticRescan ? { ...draft, automaticRescan: true } : draft });
+    ? state : { ...state, luckinDraft: automaticRescan ? { ...draft, automaticRescan: true, pendingCode } : draft });
 }
 
 export function mergeLuckinDraft(entry: MealObservation, draft: MealObservation | undefined): MealObservation {

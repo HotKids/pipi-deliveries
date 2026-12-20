@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 import { installSharedFileMock } from "./shared-file-mock";
 import { uniqueVisionCandidates } from "../services/meal/ocr-geometry";
 import { createPickupRuntime } from "../services/meal/pickup-runtime";
-import { contentBrand, isUnmaskedHit, normalizePickupText, parsePickupCredentials, onlineBrand, trimOnlineMealField } from "../services/meal/pickup-parser";
+import { contentBrand, isUnmaskedHit, normalizePickupText, parsePickupCredentials, onlineBrand, resolveOnlineTextBrand, trimOnlineMealField } from "../services/meal/pickup-parser";
 import { chineseParentheses, mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText }
   from "../services/meal/recognize";
 import { decodeMealQRs } from "../services/meal/qr";
@@ -29,6 +29,19 @@ import { mealCompactCode } from "../services/parcel-pickup";
 
 const raw = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
 const rules = { raw, parsed: createPickupRuntime(raw) };
+
+{
+  let supplementalReads = 0;
+  const hit = resolveOnlineTextBrand(rules.parsed, {
+    brandName: "JPG Coffee", brandContext: "", merchantName: "示例广场店",
+    productName: "冰美式", productSpec: "",
+    get candidateLines() { supplementalReads++; return ["瑞幸咖啡"]; },
+    codeFallback: () => { throw new Error("Unexpected code fallback"); },
+    redemptionFallback: () => { throw new Error("Unexpected redemption fallback"); },
+  });
+  assert.equal(hit?.id, "jpgcoffee");
+  assert.equal(supplementalReads, 0, "A strong explicit brand does not prepare OCR fallback slots");
+}
 const jpgCoffee = (evidenceText: string) => resolvePickupVisualStyle(raw, {
   brandId: "jpgcoffee", productName: "美式", evidenceText,
 });
@@ -1446,6 +1459,8 @@ assert.equal(emptyBrandFallsBackToSupplemental.payload.brandId, "xingbake");
   assert.deepEqual(zeroQrs.meals, []);
   assert.equal(zeroQrs.draft?.payload.brandId, "ruixing");
   assert.equal(zeroQrs.draft?.payload.code, "");
+  assert.equal(zeroQrs.pendingCode, onlineLuckinWithCode.pickupCode);
+  assert.equal(twoQrsOnlineOnly.pendingCode, undefined);
 
   // Excluded/invalid online pickupCode or cancelled page never emits a complete Luckin card
   const excludedOnlineCode = recognizeMealText(

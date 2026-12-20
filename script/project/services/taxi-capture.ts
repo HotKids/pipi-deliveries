@@ -101,21 +101,23 @@ function arrival(blocks: Block[], capturedAt: number): number {
   return 0;
 }
 
-export function taxiCapture(rows: readonly ParcelRow[], capturedAt: number): TaxiCapture | "missing_eta" | undefined {
+export function taxiCapture(rows: readonly ParcelRow[], capturedAt: number, transcript = false): TaxiCapture | "missing_eta" | undefined {
   if (!Number.isSafeInteger(capturedAt) || capturedAt <= 0) return;
   const blocks: Block[] = [];
   for (const row of rows) {
-    if (!row.bounds) continue;
+    // Equal-height rows encode adjacency without assigning prominence to any one plate.
+    const bounds = transcript ? { left: 0, right: 1, top: blocks.length, bottom: blocks.length + 1 } : row.bounds;
+    if (!bounds) continue;
     const text = row.text.normalize("NFKC").replace(/[\u200b-\u200f\ufeff]/g, "")
       .replace(/[•・‧∙⋅]/g, "·").replace(/\s+/g, " ").trim();
-    if (text) blocks.push({ text, bounds: row.bounds });
+    if (text) blocks.push({ text, bounds });
   }
   const plateMatches = new RegExp(platePattern.source, "g");
   const plates = blocks.flatMap(row => Array.from(row.text.matchAll(plateMatches), match => {
     const plate = (provinces[match[1]] ?? match[1]) + match[2] + match[3].replace(/O/g, "0");
     return { row, plate, suffix: row.text.slice((match.index ?? 0) + match[0].length) };
   })).sort((a, b) => height(b.row) - height(a.row) || a.row.bounds.top - b.row.bounds.top);
-  if (!plates.length) return;
+  if (!plates.length || (transcript && new Set(plates.map(value => value.plate)).size !== 1)) return;
   const { row, plate, suffix } = plates[0];
   const all = blocks.map(block => block.text).join(" ");
   if (/取餐码|取件码|寄件码|快递单号|运单号|淘宝闪购|美团外卖/.test(all)) return;

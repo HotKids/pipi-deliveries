@@ -19,7 +19,7 @@ import { isParcelWaybill, parcelImageRows, parcelTextRows, type ParcelRow } from
 import { refreshDueWatchShipments, insertRecognizedParcelCode } from "./services/storage";
 import { ensureMealRules, loadCachedMealRules } from "./services/carrier-authority";
 import { uniqueVisionCandidates } from "./services/meal/ocr-geometry";
-import { mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText } from "./services/meal/recognize";
+import { mealFromModel, prepareOnlineMeal, readLuckinPickupQR, readMealBarcodes, recognizeMealImage, recognizeMealText } from "./services/meal/recognize";
 import { currentMeal, currentLuckinDraft, putMealObservations, readMeals, stageLuckinDraft } from "./services/meal/records";
 import { mealCredentialScope } from "./services/meal/rules";
 import { synchronizeMeals } from "./services/meal/cloud";
@@ -70,8 +70,7 @@ type ScreenNote = {
   skipReason?: "no_meal_rules";
 };
 
-// Record the work where it actually runs. A preflight may be reused after
-// an online attempt, and the final Shortcut event only reports its last stage.
+// The final Shortcut event only reports its last stage.
 async function traceRecognition<T>(note: ScreenNote, stage: "vision_ocr" | "meal_recognition",
   read: () => Promise<T>, count: (value: T) => number): Promise<T> {
   const started = Date.now();
@@ -152,19 +151,20 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     return false;
   };
   const scope = mealCredentialScope();
+  let barcodes: readonly string[] | undefined;
   let onlineQR: Record<string, unknown> | undefined;
   let onlineParcel: ParcelLookup | undefined;
   let onlineRequiresLocalOcr = false;
   let onlineFallbackNotice = "";
   const draft = scope ? currentLuckinDraft(scope, capturedAtMs) : undefined;
   // The installed Shortcut opts in on the first capture and passes only the image on its scheduled follow-up.
-  const localFollowUp = draft?.automaticRescan === true && !automaticRescan;
+  const scheduledFollowUp = draft?.automaticRescan === true && !automaticRescan;
   if (draft) note.stage = "meal_recognition";
-  const draftRules = draft ? (localFollowUp ? loadCachedMealRules() : await ensureMealRules()) : undefined;
+  const draftRules = draft ? (scheduledFollowUp ? loadCachedMealRules() : await ensureMealRules()) : undefined;
   if (!isCurrent()) return { ...none, cancelled: true };
   const draftQR = draftRules ? await readLuckinPickupQR(image, draftRules) : undefined;
   if (!isCurrent()) return { ...none, cancelled: true };
-  if (localFollowUp && !draftQR) {
+  if (scheduledFollowUp && !draftQR) {
     if (!draftRules) note.skipReason = "no_meal_rules";
     return { ...none, retryLuckinCode: true };
   }
@@ -189,40 +189,50 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
       })) : observations;
     return { candidates, rows: parcelImageRows(candidates, width, height) };
   }
-  // Match orders and rides locally before a configured image provider can receive the screenshot.
-  let preflight: ReturnType<typeof readVision> | undefined;
-  if (generation !== null && !localFollowUp && !draftQR) {
-    note.stage = "vision_ocr";
-    preflight = readVision();
-    // An unavailable Vision engine must still allow online parcel and pickup recognition.
-    const local = await preflight.catch(() => undefined);
-    if (!isCurrent()) return { ...none, cancelled: true };
-    const delivery = local && takeoutHint(local.rows);
-    // A valid pickup without a visible code label still belongs to the configured meal flow.
-    const cached = delivery && scope ? loadCachedMealRules() : null;
-    const pickup = cached && local && recognizeMealText(local.candidates, image.width * image.scale,
-      image.height * image.scale, capturedAtMs, [], cached);
-    const capture = local && !pickup?.meals.length && !pickup?.draft
-      ? delivery ?? taxiCapture(local.rows, capturedAtMs) : undefined;
-    if (capture === "missing_eta") return { ...none, taxi: "missing_eta" };
-    if (capture) {
-      const result = await submitCapture(capture, capturedAtMs, generation, isCurrent, deadline);
-      if (result === "cancelled") return { ...none, cancelled: true };
-      if (result === "accepted") {
-        if ("action" in capture && capture.action === "cancel") return { ...none, taxi: "ended" };
-        return { ...none, recognized: capture };
-      }
-      if ("action" in capture) return { ...none, taxi: result === "no_match" ? "no_match" : "failed" };
-      return { ...none, takeout: result === "no_subscriber" ? "no_subscriber" : "failed" };
+  async function handoff(capture: TakeoutHint | TaxiCapture, owner: number): Promise<ScreenResult> {
+    const result = await submitCapture(capture, capturedAtMs, owner, isCurrent, deadline);
+    if (result === "cancelled") return { ...none, cancelled: true };
+    if (result === "accepted") {
+      if ("action" in capture && capture.action === "cancel") return { ...none, taxi: "ended" };
+      return { ...none, recognized: capture };
     }
+    if ("action" in capture) return { ...none, taxi: result === "no_match" ? "no_match" : "failed" };
+    return { ...none, takeout: result === "no_subscriber" ? "no_subscriber" : "failed" };
   }
-  if (operation.mode === "online" && !draftQR) {
+  async function completeLuckin(fields: Record<string, unknown>): Promise<ScreenResult | undefined> {
+    if (!scope || !draftQR || !draftRules || !draft || !fields.pickupCode) return;
+    const result = await recognizeMealImage(image, [], capturedAtMs, draftRules, fields, draftQR);
+    if (!isCurrent() || mealCredentialScope() !== scope ||
+        currentLuckinDraft(scope, capturedAtMs)?.payload.createdAt !== draft.payload.createdAt) {
+      return { ...none, cancelled: true };
+    }
+    const matches = result.meals.filter(value => value.payload.brandId === "ruixing" &&
+      value.payload.code && value.payload.qrPayload === draftQR);
+    if (matches.length === 1) return { ...none, meals: { ids: putMealObservations(scope, matches, true), scope } };
+  }
+  if (scheduledFollowUp && draftQR && draft?.pendingCode) {
+    const completed = await completeLuckin({ brand: "瑞幸咖啡", pickupCode: draft.pendingCode });
+    if (completed) return completed;
+  }
+  if (operation.mode === "online") {
     note.stage = "online_recognition";
     const onlineDeadline = Math.min(deadline - 20_000, Date.now() + ONLINE_BUDGET_MS);
     try {
       const result = operation.config ? await requestOnlineRecognition(operation.config, image, onlineDeadline, undefined, "shortcut") : null;
       if (!isCurrent()) return { ...none, cancelled: true };
-      if (result?.family === "express" && Date.now() < onlineDeadline) {
+      if (draftQR) {
+        if (result?.family === "pickup" && Date.now() < onlineDeadline) {
+          const completed = await completeLuckin(result.fields);
+          if (completed) return completed;
+        }
+      } else if (generation !== null && Date.now() < onlineDeadline &&
+          (result?.family === "takeout" || result?.family === "taxi")) {
+        const rows = parcelTextRows(String(result.fields.pageText ?? ""));
+        // Transcribed lines carry reading order only. Never mix evidence from different images.
+        const capture = result.family === "takeout" ? takeoutHint(rows) : taxiCapture(rows, capturedAtMs, true);
+        if (capture && capture !== "missing_eta") return handoff(capture, generation);
+      }
+      if (!draftQR && result?.family === "express" && Date.now() < onlineDeadline) {
         onlineParcel = modelParcel(result.fields, capturedAtMs);
         const evidence = result.fields.parcelCodeText;
         if (typeof evidence === "string" && (!result.fields.waybill || onlineParcel)) {
@@ -235,44 +245,55 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
           if (parcel.lookup?.pickup?.code !== code || !onlineParcel) onlineParcel = undefined;
         }
       }
-      if (result?.family === "pickup" && scope && mealCredentialScope() === scope) {
+      if (!draftQR && result?.family === "pickup" && scope && mealCredentialScope() === scope) {
         const rules = await ensureMealRules();
         if (!isCurrent()) return { ...none, cancelled: true };
         if (rules && mealCredentialScope() === scope && Date.now() < onlineDeadline) {
-          if (onlineMealRequiresQR(result.fields, rules)) onlineQR = result.fields;
-          else {
-            const meal = mealFromModel(result.fields, capturedAtMs, rules);
-            if (meal) {
-              const rawBrand = typeof result.fields.brand === "string" ? result.fields.brand.trim() : "";
-              const isRedemptionBrand = Boolean(rules.parsed?.brandsById?.get(meal.payload.brandId)?.redemption);
-              const isGenericUnnamedBrand = Boolean(
-                rules.parsed && !rawBrand && meal.payload.brandId === rules.parsed.genericBrandId,
-              );
-              const brandRule = rawBrand ? rules.parsed?.brandsById?.get(meal.payload.brandId) : undefined;
-              const weakSet = rules.parsed?.weakBrandKeywords;
-              const lowerRaw = rawBrand.toLowerCase();
-              const isStrongRawBrand = Boolean(
-                brandRule &&
-                  ((!weakSet?.has(brandRule.name.trim().toLowerCase()) &&
-                    brandRule.name.toLowerCase().includes(lowerRaw)) ||
-                    [brandRule.id, ...brandRule.keywords, ...brandRule.miniLabels].some(
-                      alias => !weakSet?.has(alias.trim().toLowerCase()) && alias.toLowerCase() === lowerRaw,
-                    )),
-              );
-              const isWeakOnlyOnlineBrand = Boolean(
-                brandRule &&
-                  !isStrongRawBrand &&
-                  mealFromModel({ brand: rawBrand, pickupCode: meal.payload.code }, capturedAtMs, rules)?.payload.brandId ===
-                    meal.payload.brandId,
-              );
-              if (isRedemptionBrand || isWeakOnlyOnlineBrand) {
-                onlineQR = result.fields;
-              } else if (isGenericUnnamedBrand) {
-                onlineQR = result.fields;
-                onlineRequiresLocalOcr = true;
-              } else {
-                return { ...none, meals: { ids: putMealObservations(scope, [meal], true), scope } };
+          const { requiresQr, onlineLuckin, meal } = prepareOnlineMeal(result.fields, capturedAtMs, rules);
+          if (requiresQr) {
+            onlineQR = result.fields;
+            if (onlineLuckin && result.fields.pickupCode) {
+              barcodes = await readMealBarcodes(image, rules);
+              if (!isCurrent() || mealCredentialScope() !== scope) return { ...none, cancelled: true };
+              if (barcodes.length) {
+                const decoded = recognizeMealText([], image.width * image.scale, image.height * image.scale,
+                  capturedAtMs, barcodes, rules, result.fields);
+                if (decoded.meals.length === 1 && decoded.meals[0].payload.brandId === "ruixing" &&
+                    decoded.meals[0].payload.qrPayload) {
+                  return { ...none, meals: { ids: putMealObservations(scope, decoded.meals, true), scope } };
+                }
               }
+            }
+          } else if (meal) {
+            const rawBrand = typeof result.fields.brand === "string" ? result.fields.brand.trim() : "";
+            const isRedemptionBrand = Boolean(rules.parsed?.brandsById?.get(meal.payload.brandId)?.redemption);
+            const isGenericUnnamedBrand = Boolean(
+              rules.parsed && !rawBrand && meal.payload.brandId === rules.parsed.genericBrandId,
+            );
+            const brandRule = rawBrand ? rules.parsed?.brandsById?.get(meal.payload.brandId) : undefined;
+            const weakSet = rules.parsed?.weakBrandKeywords;
+            const lowerRaw = rawBrand.toLowerCase();
+            const isStrongRawBrand = Boolean(
+              brandRule &&
+                ((!weakSet?.has(brandRule.name.trim().toLowerCase()) &&
+                  brandRule.name.toLowerCase().includes(lowerRaw)) ||
+                  [brandRule.id, ...brandRule.keywords, ...brandRule.miniLabels].some(
+                    alias => !weakSet?.has(alias.trim().toLowerCase()) && alias.toLowerCase() === lowerRaw,
+                  )),
+            );
+            const isWeakOnlyOnlineBrand = Boolean(
+              brandRule &&
+                !isStrongRawBrand &&
+                mealFromModel({ brand: rawBrand, pickupCode: meal.payload.code }, capturedAtMs, rules)?.payload.brandId ===
+                  meal.payload.brandId,
+            );
+            if (isRedemptionBrand || isWeakOnlyOnlineBrand) {
+              onlineQR = result.fields;
+            } else if (isGenericUnnamedBrand) {
+              onlineQR = result.fields;
+              onlineRequiresLocalOcr = true;
+            } else {
+              return { ...none, meals: { ids: putMealObservations(scope, [meal], true), scope } };
             }
           }
         }
@@ -296,13 +317,13 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     }
   }
   if (!isCurrent()) return { ...none, cancelled: true };
-  if (onlineFallbackNotice && typeof scheduleScreenShortcutStatus === "function") {
+  if (!scheduledFollowUp && onlineFallbackNotice && typeof scheduleScreenShortcutStatus === "function") {
     try { await scheduleScreenShortcutStatus(onlineFallbackNotice); } catch { /* Best-effort fallback toast */ }
   }
   note.stage = "vision_ocr";
   let vision: Awaited<ReturnType<typeof readVision>>;
   try {
-    vision = await (preflight ?? readVision());
+    vision = await readVision();
   } catch (error) {
     if (!isCurrent()) return { ...none, cancelled: true };
     if (onlineParcel) return { parcel: { lookup: onlineParcel } };
@@ -311,6 +332,16 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
   }
   if (!isCurrent()) return { ...none, cancelled: true };
   const { candidates, rows } = vision;
+  if (generation !== null && !draftQR && !scheduledFollowUp && !onlineQR && !onlineParcel) {
+    const delivery = takeoutHint(rows);
+    // A cropped pickup without a visible code label still belongs to the meal flow.
+    const cached = delivery && scope ? loadCachedMealRules() : null;
+    const pickup = cached && recognizeMealText(candidates, image.width * image.scale,
+      image.height * image.scale, capturedAtMs, [], cached);
+    const capture = !pickup?.meals.length && !pickup?.draft ? delivery ?? taxiCapture(rows, capturedAtMs) : undefined;
+    if (capture === "missing_eta") return { ...none, taxi: "missing_eta" };
+    if (capture) return handoff(capture, generation);
+  }
   // The online express family has no sender role. The visible template decides which card owns its code.
   const parcel = recognizeParcelCodes(rows, capturedAtMs, onlineParcel);
   if (onlineParcel) return { parcel };
@@ -329,10 +360,13 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     return { parcel };
   }
   const meal = await traceRecognition(note, "meal_recognition",
-    () => recognizeMealImage(image, candidates, capturedAtMs, rules, onlineQR, draftQR),
+    () => recognizeMealImage(image, candidates, capturedAtMs, rules, onlineQR, draftQR ?? barcodes),
     value => value.meals.length + (value.draft ? 1 : 0));
   if (!isCurrent() || mealCredentialScope() !== scope) return { ...none, cancelled: true };
   if (draftQR) {
+    if (currentLuckinDraft(scope, capturedAtMs)?.payload.createdAt !== draft?.payload.createdAt) {
+      return { ...none, cancelled: true };
+    }
     const completions = meal.meals.filter(value => value.payload.brandId === "ruixing" &&
       value.payload.code && value.payload.qrPayload);
     return completions.length === 1
@@ -340,7 +374,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
       : { ...none, retryLuckinCode: true };
   }
   if (meal.draft) {
-    stageLuckinDraft(scope, meal.draft, automaticRescan);
+    stageLuckinDraft(scope, meal.draft, automaticRescan, meal.pendingCode);
     return { parcel, draft: true };
   }
   if (!meal.meals.length) return { parcel };

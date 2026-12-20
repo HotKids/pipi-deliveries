@@ -6,7 +6,7 @@ import { postGateway, scriptingAuthHeaders } from "../services/gateway";
 import { SCRIPT_BUILD_TRACK } from "../services/build-track";
 import { loadScriptingActivation, scriptingInstallationDigest } from "../services/scripting-activation";
 import { clearDiagnostics, readDiagnostics, setDiagnosticsEnabled, type DiagnosticEntry } from "../services/logger";
-import { MERCHANT_NAME_INSTRUCTION, MERCHANT_RULE, SCHEMA_EXAMPLES, SCHEMA_HINT } from "../services/meal/merchant-brand.generated";
+import { CAPTURE_INSTRUCTION, MERCHANT_NAME_INSTRUCTION, MERCHANT_RULE, SCHEMA_EXAMPLES, SCHEMA_HINT } from "../services/meal/merchant-brand.generated";
 import { recognitionRequest } from "../services/recognition/wire";
 import { GEMINI_URL, prepareRecognitionConfig, providerDefaults } from "../services/recognition/settings";
 
@@ -108,6 +108,7 @@ for (const protocol of ["responses", "chat_completions", "gemini"] as const) {
   for (const outputFormat of ["json", "json_schema"] as const) {
     const rules = ["synthetic policy", MERCHANT_RULE, SCHEMA_EXAMPLES, "keep validation"].join("\n");
     const body = recognitionRequest({ ...config, protocol, outputFormat }, rules, "synthetic").body;
+    assert.ok(body.includes("takeout") && body.includes("taxi") && body.includes("pageText"));
     assert.ok(body.includes("synthetic policy") && body.includes("keep validation"));
     for (const instruction of [MERCHANT_RULE, MERCHANT_NAME_INSTRUCTION]) {
       assert.equal(body.split(instruction).length - 1, 1);
@@ -247,7 +248,7 @@ saveGatewayToken(SCRIPT_KEY);
     const sent = JSON.parse(init.body!);
     assert.equal(sent.contents[0].parts[0].inlineData.data, jpeg.toString("base64"));
     assert.equal(
-      sent.systemInstruction.parts[0].text.endsWith("\n\n" + prompt + "\n\n" + PICKUP_BRAND_CONTEXT_INSTRUCTION),
+      sent.systemInstruction.parts[0].text.endsWith("\n\n" + prompt + "\n\n" + CAPTURE_INSTRUCTION + "\n" + PICKUP_BRAND_CONTEXT_INSTRUCTION),
       true,
     );
     assert.deepEqual(sent.generationConfig.thinkingConfig, thinking ? { thinkingLevel: "low" } : undefined);

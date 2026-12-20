@@ -682,8 +682,11 @@ export function resolveOnlineTextBrand(
     stripOnlineImageFilenameLines(runtime, stripOnlineMealGreeting(runtime, source))
 
   const cleanBrand = matchText(input.brandName)
-  const weakExplicit = onlineBrand(runtime, cleanBrand, true)
   const isWeak = (candidate: string) => runtime.weakBrandKeywords.has(collapseHorizontalSpaces(candidate).toLowerCase())
+
+  const explicit = onlineBrand(runtime, cleanBrand, true)
+  const strongExplicit = isWeak(cleanBrand) ? undefined : explicit
+  if (spec.evaluationSteps[0] === "explicit_brand_name" && strongExplicit) return strongExplicit
 
   const makeSlot = (field: string, text: string, isMerchant: boolean): OnlineTextSlot => {
     const lowerText = text.toLowerCase()
@@ -795,7 +798,6 @@ export function resolveOnlineTextBrand(
   for (const step of spec.evaluationSteps) {
     switch (step) {
       case "explicit_brand_name": {
-        const strongExplicit = onlineBrand(runtime, cleanBrand, false)
         if (strongExplicit) return strongExplicit
         break
       }
@@ -854,7 +856,7 @@ export function resolveOnlineTextBrand(
         break
       }
       case "code_prefix_fallback": {
-        if (weakExplicit && input.codeFallback) {
+        if (explicit && input.codeFallback) {
           const fullContext = allSlots.map((slot) => slot.text).filter(Boolean).join("\n")
           const codeMatched = input.codeFallback(fullContext)
           if (codeMatched) return codeMatched
@@ -878,7 +880,7 @@ export function resolveOnlineTextBrand(
         break
       }
       case "explicit_weak_brand_name": {
-        if (weakExplicit) return weakExplicit
+        if (explicit) return explicit
         break
       }
       case "weak_brand_keywords": {
