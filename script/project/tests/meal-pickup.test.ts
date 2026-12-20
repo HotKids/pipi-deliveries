@@ -9,7 +9,7 @@ import { contentBrand, isUnmaskedHit, normalizePickupText, parsePickupCredential
 import { chineseParentheses, mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText }
   from "../services/meal/recognize";
 import { decodeMealQRs } from "../services/meal/qr";
-import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
+import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, refreshMealCode, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
 import { PARCEL_STATUS_CAPSULE_TONES } from "../services/status-tones.generated";
 import { completeMeal, currentLuckinDraft, currentMeal, putMealObservations, readMeals, stageLuckinDraft, updateMeals,
   type MealEnvelope, type MealSession } from "../services/meal/records";
@@ -397,19 +397,20 @@ const localArtworkScope = "c".repeat(64);
 const artworkObservation = {
   payload: { brandId: "jpgcoffee", productName: "美式", code: "S123",
     createdAt: now, expiresAt: now + 60_000 },
-  artwork: defaultCoffee,
+  artwork: { ...defaultCoffee, brandColor: undefined, codeColor: "#BD6D60" },
 };
 const [artworkId] = putMealObservations(localArtworkScope, [artworkObservation], true);
 const cardsFile = readFileSync(new URL("../services/meal/cards.ts", import.meta.url), "utf8");
 const cardsService = stripTypeScriptTypes(cardsFile, {mode: "transform"})
   .replace(/^import[\s\S]*?;\n/gm, "").replace(/^export /gm, "");
 const cards = runInNewContext(cardsService + "\n;({ mealCard, mealRedemption, toggleMealCup });", {
-  currentMeal, readMeals, updateMeals, alternateMealArtwork, resolvePickupVisualStyle, mealCompactCode,
+  currentMeal, readMeals, updateMeals, alternateMealArtwork, refreshMealCode, resolvePickupVisualStyle, mealCompactCode,
   trimOnlineMealField,
   mealCredentialScope: () => localArtworkScope, cachedMealRules: () => rules,
 }) as typeof import("../services/meal/cards");
 const firstCup = cards.mealCard(localArtworkScope, artworkId, readMeals(localArtworkScope), now)!;
 assert.equal(firstCup.mealStyle?.artworkAsset, defaultCoffee.artworkAsset);
+assert.equal(firstCup.mealStyle?.codeColor, defaultCoffee.codeColor);
 assert.equal(firstCup.artworkSwitchable, true);
 assert.equal(cards.toggleMealCup(firstCup, now), true);
 assert.equal(readMeals(localArtworkScope).style[artworkId].artworkAsset, hotCoffee);

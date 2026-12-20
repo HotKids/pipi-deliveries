@@ -7,6 +7,7 @@ export type PickupVisualStyle = {
   readonly artworkAsset: string
   readonly stickerAsset: string
   readonly stickerScale: number
+  readonly brandColor?: string
   readonly buttonColor: string
   readonly buttonForegroundColor: string
   readonly codeColor: string
@@ -73,15 +74,11 @@ export function resolvePickupVisualStyle(
 
   const unknownColors = optionalObject(unknown.colors)
   const unknownButton = androidColor(unknownColors.buttonBg, 0xff000000)
-  const unknownCode = androidColor(unknownColors.codeColor, 0xffffffff)
   const unknownCard = androidColor(unknownColors.cardBg, 0x00000000)
   const brandPalette = brand ? optionalObjectOrNull(brand.palette) : null
   const button = brandPalette
     ? androidColor(brandPalette.buttonBg, 0xff000000)
     : unknownButton
-  const code = brandPalette
-    ? androidColor(brandPalette.codeColor, 0xffffffff)
-    : unknownCode
   const card = brandPalette
     ? androidColor(brandPalette.cardBg, 0x00000000)
     : unknownCard
@@ -100,9 +97,10 @@ export function resolvePickupVisualStyle(
     artworkAsset,
     stickerAsset,
     stickerScale: stickerScale(assets.stickerScale),
+    brandColor: rgbHex(button),
     buttonColor: rgbHex(clampCapsuleBackground(button)),
     buttonForegroundColor: "#FFFFFF",
-    codeColor: rgbHex(code),
+    codeColor: mealCodeColor(button, start, end),
     gradientStartColor: rgbHex(start),
     gradientEndColor: rgbHex(end),
     category,
@@ -399,7 +397,7 @@ function alphaBlend(foreground: number, background: number): number {
 
 export const MAX_CAPSULE_LUMINANCE = 0.4857
 
-function srgbToOklab(color: number): readonly [number, number, number] {
+export function srgbToOklab(color: number): readonly [number, number, number] {
   const lr = linearize(channel(color, 16) / 255)
   const lg = linearize(channel(color, 8) / 255)
   const lb = linearize(channel(color, 0) / 255)
@@ -411,6 +409,70 @@ function srgbToOklab(color: number): readonly [number, number, number] {
     1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
     0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
   ]
+}
+
+function inOklchSrgbGamut(L: number, c: number, cosH: number, sinH: number): boolean {
+  const a = c * cosH
+  const b = c * sinH
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b
+  const s_ = L - 0.0894841775 * a - 1.2914855480 * b
+  if (l_ < 0 || m_ < 0 || s_ < 0) return false
+  const l = l_ * l_ * l_
+  const m = m_ * m_ * m_
+  const s = s_ * s_ * s_
+  const lr = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s
+  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s
+  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+  return lr >= 0 && lr <= 1 && lg >= 0 && lg <= 1 && lb >= 0 && lb <= 1
+}
+
+export function oklchToRgbInt(L: number, C: number, cosH: number, sinH: number): number {
+  let cUse = C
+  if (!inOklchSrgbGamut(L, C, cosH, sinH)) {
+    let lo = 0
+    let hi = C
+    for (let step = 0; step < 24; step++) {
+      const mid = 0.5 * (lo + hi)
+      if (inOklchSrgbGamut(L, mid, cosH, sinH)) lo = mid
+      else hi = mid
+    }
+    cUse = lo
+  }
+  return oklabToOpaqueArgb(L, cUse * cosH, cUse * sinH) & 0xffffff
+}
+
+// Match Android CardCapsuleContrast.mealCodeColor before the white-ink capsule clamp.
+function mealCodeColor(brand: number, start: number, end: number): string {
+  if ((brand & 0xffff) === ((brand >>> 8) & 0xffff)) return "#FFFFFF"
+  const surface = Math.max(computeLuminance(start), computeLuminance(end))
+  const ratio = (computeLuminance(brand) + 0.05) / (surface + 0.05)
+  if (ratio >= 3.2 && ratio <= 3.5) return rgbHex(brand)
+
+  const [L, a, b] = srgbToOklab(brand)
+  const chroma = Math.hypot(a, b)
+  const target = (ratio < 3.2 ? 3.2 : 3.5) * (surface + 0.05) - 0.05
+  let lo = ratio < 3.2 ? L : 0
+  let hi = ratio < 3.2 ? 1 : L
+  let result = 0xffffff
+  for (let step = 0; step < 24; step++) {
+    const mid = (lo + hi) * 0.5
+    const scale = mid / L
+    const c = chroma * (scale > 1 ? Math.sqrt(scale) : scale)
+    const candidate = oklchToRgbInt(mid, c, a / chroma, b / chroma)
+    const luminance = computeLuminance(candidate)
+    if (luminance >= target) hi = mid
+    else lo = mid
+    if (ratio < 3.2 ? luminance >= target : luminance <= target) result = candidate
+  }
+  return rgbHex(result)
+}
+
+export function refreshMealCode(style: PickupVisualStyle): PickupVisualStyle {
+  const codeColor = mealCodeColor(androidColor(style.brandColor ?? style.buttonColor, 0xff000000),
+    androidColor(style.gradientStartColor, CARD_GRADIENT_START),
+    androidColor(style.gradientEndColor, CARD_GRADIENT_END))
+  return codeColor === style.codeColor ? style : { ...style, codeColor }
 }
 
 export function oklabChroma(color: number): number {

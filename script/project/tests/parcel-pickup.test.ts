@@ -14,6 +14,7 @@ import {
   isCapsuleTooCloseToSurface,
   oklabChroma,
   oklabDistance,
+  refreshMealCode,
   resolvePickupVisualStyle,
 } from "../services/meal/pickup-artwork";
 import { recognizeParcelCodes } from "../services/parcel-code-ocr";
@@ -183,6 +184,23 @@ for (const [carrierIcon, expectedBrandHex] of [
   assert.equal(pickupCardAppearance(pal, "white").code, pal.code, `${carrierIcon} white lockscreen keeps lifted code instead of #111111`);
 }
 const mealRules = JSON.parse(readFileSync(new URL("../../../pickup-rules.json", import.meta.url), "utf8"));
+for (const brand of mealRules.brands) {
+  const input = { brandId: brand.id, productName: "Latte", evidenceText: "" };
+  const style = resolvePickupVisualStyle(mealRules, input);
+  assert.equal(refreshMealCode({ ...style, codeColor: "#00FFFF" }).codeColor, style.codeColor);
+  if (!brand.palette || brand.palette.buttonBg === "#000000") {
+    assert.equal(style.codeColor, "#FFFFFF", brand.id);
+    continue;
+  }
+  const ratio = Math.min(...[style.gradientStartColor, style.gradientEndColor].map(surface =>
+    testWcagContrast(parseInt(style.codeColor.slice(1), 16), parseInt(surface.slice(1), 16))));
+  assert.ok(ratio >= 3.2 && ratio <= 3.5, `${brand.id}: ${ratio}`);
+  const palette = { ...brand.palette, codeColor: "#00FFFF" };
+  const runtime = { ...mealRules, brands: [{ ...brand, palette }] };
+  assert.equal(resolvePickupVisualStyle(runtime, input).codeColor, style.codeColor);
+  palette.cardBg = "#1FFFFFFF";
+  assert.notEqual(resolvePickupVisualStyle(runtime, input).codeColor, style.codeColor);
+}
 const coffee = resolvePickupVisualStyle(mealRules, { brandId: "xingbake", productName: "Latte", evidenceText: "" });
 assert.deepEqual([coffee.gradientStartColor, coffee.gradientEndColor], ["#1E2E2F", "#312B2F"]);
 assert.deepEqual(parcelCardPalette("#00643c").gradient,
@@ -191,21 +209,21 @@ const jpgStyle = resolvePickupVisualStyle(mealRules, {
   brandId: brandedMeal.mealBrandId, productName: brandedMeal.title, evidenceText: "",
 });
 const jpgPalette = pickupCardPalette({ ...brandedMeal, mealStyle: jpgStyle });
-assert.equal(jpgPalette.code, "#BD6D60", "JPG uses Pipi's Revision 14 pickup code color");
+assert.equal(jpgPalette.code, "#BE5B4C", "JPG uses the same derived ink as Android");
 assert.equal("brandCapsule" in jpgPalette ? jpgPalette.brandCapsule : "", clampCapsuleBackgroundHex(jpgStyle.buttonColor));
 assert.equal(jpgPalette.capsule, clampCapsuleBackgroundHex(jpgStyle.buttonColor), "§3.3: JPG #6E261D evaluated against #000000 keeps brand capsule");
 assert.equal(jpgPalette.capsuleForeground, "#FFFFFF");
 
-// 6.6 #1 (Revision 14): kawangka, qilindakoucha, taikechayuan, and jpgcoffee palettes
+// Keep the original buttons while deriving the number from the card.
 for (const [brandId, expectedButton, expectedCode] of [
-  ["kawangka", "#5E3D52", "#9E7990"],
-  ["qilindakoucha", "#112A8E", "#5C85F0"],
-  ["taikechayuan", "#41200D", "#A47C67"],
-  ["jpgcoffee", "#6E261D", "#BD6D60"],
+  ["kawangka", "#5E3D52", "#986D88"],
+  ["qilindakoucha", "#112A8E", "#3D6CF7"],
+  ["taikechayuan", "#41200D", "#A1694B"],
+  ["jpgcoffee", "#6E261D", "#BE5B4C"],
 ] as const) {
-  const rev14Style = resolvePickupVisualStyle(mealRules, { brandId, productName: "测试饮品", evidenceText: "" });
-  assert.equal(rev14Style.buttonColor, expectedButton, `${brandId} Revision 14 buttonColor`);
-  assert.equal(rev14Style.codeColor, expectedCode, `${brandId} Revision 14 codeColor`);
+  const brandStyle = resolvePickupVisualStyle(mealRules, { brandId, productName: "测试饮品", evidenceText: "" });
+  assert.equal(brandStyle.buttonColor, expectedButton, `${brandId} Revision 14 buttonColor`);
+  assert.equal(brandStyle.codeColor, expectedCode, `${brandId} derived codeColor`);
 }
 assert.equal(parcelCardPalette("#C1E801").capsule.toLowerCase(), "#a2c700", "§3.3: express capsule clamps luminance <= 0.4857");
 
