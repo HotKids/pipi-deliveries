@@ -182,17 +182,6 @@ public final class SamsungNowBarCompat {
 
     private SamsungNowBarCompat() {}
 
-    // Measured on Fold8: this yellow keeps white text and icons above the usual safety margin.
-    public static final int WEATHER_ALERT_YELLOW = 0xFFDFB700;
-
-    public static void applyWeatherAlertIfAllowed(Context context, Notification.Builder builder,
-            int smallIcon, CharSequence primary, CharSequence secondary, int color) {
-        if (!shouldTrySamsungEnhancement(context)) return;
-        int background = color == WEATHER_ALERT_YELLOW ? color : clampChipBackgroundForWhiteText(color);
-        addChipBackground(builder, background);
-        applyNowBar(builder, Icon.createWithResource(context, smallIcon), primary, secondary, background);
-    }
-
     public static boolean applyIfAllowed(Context context, Notification.Builder builder,
                                          int smallIcon, CharSequence chipText,
                                          CharSequence primary, CharSequence secondary,
