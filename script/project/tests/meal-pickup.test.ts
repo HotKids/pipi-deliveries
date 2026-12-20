@@ -64,6 +64,25 @@ function candidates(rows: readonly [string, number, number?, number?][]) {
   }));
 }
 
+{
+  const store = { brand: "KFC", pickupCode: "T1234", merchantName: "。 示例。广场店", productName: "示例套餐" };
+  assert.equal(mealFromModel(store, now, rules)?.payload.merchantName, "示例。广场店");
+  const storePage = candidates([["订单详情", 40], ["取餐号", 90], [store.pickupCode, 140], ["可取餐", 220],
+    ["。 示例广场店", 280], [store.productName, 340], ["¥18", 340, 920, 1040]]);
+  assert.equal(recognizeMealText(storePage, width, height, now, [], rules).meals[0]?.payload.merchantName, "示例广场店");
+  const order = { pickupCode: "S1234", merchantName: "示例广场店", productName: "富士", productSpec: "冷" };
+  for (const brandContext of ["会员J股优惠", "会员 J 股优惠"]) {
+    const page = candidates([["订单详情", 40], ["取餐号", 90], [order.pickupCode, 140],
+      ["可取餐", 220], [order.merchantName, 280], [order.productName, 340], ["¥18", 340, 920, 1040], [brandContext, 420]]);
+    assert.equal(recognizeMealText(page, width, height, now, [], rules).meals[0]?.payload.brandId, "jpgcoffee");
+    assert.equal(mealFromModel({ ...order, brandContext }, now, rules)?.payload.brandId, "jpgcoffee");
+  }
+  for (const brandContext of ["", "会员优惠"]) {
+    assert.equal(mealFromModel({ ...order, brandContext }, now, rules)?.payload.brandId, "pickup");
+  }
+  assert.equal(mealFromModel({ ...order, brand: "M Stand", brandContext: "会员J股优惠" }, now, rules)?.payload.brandId, "mstand");
+}
+
 const firstPage = candidates([
   ["瑞幸咖啡", 40], ["精心制作中", 90, 30, 250], ["取餐码", 90, 900, 1050],
   ["万丰海岸城2楼平台店 (NO.17221)", 260, 30, 620],

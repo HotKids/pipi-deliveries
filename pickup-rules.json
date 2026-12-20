@@ -3399,7 +3399,7 @@
       "(?:合计|总计)\\s*[：:]?\\s*[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.A-Za-z]|[,，][0-9])(?:\\s*元)?",
       "(?<!商品)(?<!商品\\s)(?<!商品\\s\\s)总价\\s*[：:]?\\s*[¥￥]?\\s*([0-9]+(?:\\.[0-9]{1,2})?)(?![0-9.A-Za-z]|[,，][0-9])(?:\\s*元)?"
     ],
-    "onlinePrompt": "Copy optional waitTime, itemCount, and totalAmount only from explicitly visible evidence for this same order. waitTime is the stated estimated pickup time; never use order/payment/system clocks, never calculate a clock from a duration. Preserve legacy literal waitTime values. itemCount is an explicit total number of ordered items, not a pickup code, queue position, points, or a product specification. 单品数量不计入整单总件数，无明确总数时 itemCount 为 null。 totalAmount is the explicitly labelled RMB paid total (prefer 实付/实付款, then 合计/总计, then 总价 (never 商品总价)), never a unit price, original price, coupon, delivery fee, or a computed sum. Keep its visible decimal places; zero is a valid price. Missing or contradictory values are null. Never combine separate orders. Return waitTime and totalAmount as JSON strings and itemCount as a JSON integer.",
+    "onlinePrompt": "Copy optional waitTime, itemCount, and totalAmount only from explicitly visible evidence for this same order. waitTime is the stated estimated pickup time; never use order/payment/system clocks, never calculate a clock from a duration. Preserve legacy literal waitTime values. itemCount is an explicit total number of ordered items, not a pickup code, queue position, points, or a product specification. 单品数量不计入整单总件数，无明确总数时 itemCount 为 null。 totalAmount is the explicitly labelled RMB paid total (prefer 实付/实付款, then 合计/总计, then 总价 (never 商品总价)), never a unit price, original price, coupon, delivery fee, or a computed sum. Keep its visible decimal places; zero is a valid price. Missing or contradictory values are null. Never combine separate orders. Return waitTime and totalAmount as JSON strings and itemCount as a JSON integer. For pickup orders, copy a visible loyalty name such as J股 from 会员J股优惠 into brandContext even on a discount row. Only copy the name if printed on this order. Exclude amounts, balances and account details from brandContext.",
     "nonOrderTotalLinePatterns": [
       "^\\s*(?:单价|配送费|运费|原价|优惠(?:券|金额)?|积分)"
     ]
@@ -3549,7 +3549,7 @@
         "maxLength": 20
       },
       "merchant": {
-        "edgePrefixRegex": "^(?:\\s*[@＠©ⓒ®·●○◯〇◎◉⊙日口囗回田□■▣]|\\s*(?:自取|外带|堂食|自提|到店自提|到店自取|外送|配送)(?=\\s))+\\s*",
+        "edgePrefixRegex": "^(?:\\s*[@＠©ⓒ®·。●○◯〇◎◉⊙日口囗回田□■▣]|\\s*(?:自取|外带|堂食|自提|到店自提|到店自取|外送|配送)(?=\\s))+\\s*",
         "ocrLetterPrefixRegex": "^[A-Za-z0-9](?=[\\u3400-\\u9fff]{2,}(?:市|区|县|镇|乡|街道|路|街|商场|广场|天地|城|中心)[\\u3400-\\u9fff]{0,20}(?:门店|餐厅|餐馆|档口|取餐点|店)[）)>›》〉]*$)",
         "edgeSuffixRegex": "\\s*(?:[>›»》〉→©ⓒ®☎📞🧭●○◎◉⊙□■▣]+|[（(]\\s*No(?:[.．]\\s*(?:[A-Za-z]\\d*|\\d*)\\s*[）)]?|\\s*(?:\\.{2,}|…+)?)|[（(]\\s*(?:\\.{2,}|…+)?|\\.{3,}|…+|(?<=[店）)])\\s*提取)\\s*$",
         "embeddedStoreRegex": "[（(]([^（）()]{2,28}(?:(?:门店|餐厅|餐馆|档口|取餐点|店)|\\S{2,12}(?:汇|城|天地|中心)))[）)]",
@@ -3850,10 +3850,12 @@
       "雪王币": "mixuebingcheng",
       "甜蜜值": "mixuebingcheng",
       "茶多分": "bawangchaji",
-      "累积星星": "xingbake"
+      "累积星星": "xingbake",
+      "J股": "jpgcoffee",
+      "J 股": "jpgcoffee"
     },
     "_secondaryOnly": "「取茶码」目前只见茶百道在用，但**不单独定案**——标签词跨品牌风险高（前车之鉴：`T` 前缀被霸王茶姬/混果汁两家共用），只作佐证。",
-    "_overrideSource": "用户 2026-12-02 §10.4 原话「还有那句 可累计星星 也可以加入」「按页面写累积星星」（仅收「累积星星」，不收「累计星星」）"
+    "_overrideSource": "用户 2026-12-02 §10.4 原话「还有那句 可累计星星 也可以加入」「按页面写累积星星」（仅收「累积星星」，不收「累计星星」）。Owner 2026-12-20 approved J股 for JPG, including OCR spacing."
   },
   "brandProductCueWords": {
     "_what": "**品牌产品名 / 系列名 / 专有配料词 / 专属文案·吉祥物口癖**——页面不写品牌名时的兜底判据（用户定）。",
