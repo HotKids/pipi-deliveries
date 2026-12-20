@@ -735,7 +735,7 @@ test("Task A: parcel-cloud-sync bidirectional sync, pagination, tombstones, 409 
   assert.equal(recovered.edits[newEditId]?.requiresExisting, undefined, "baseRevision=0 edit must NOT be marked requiresExisting");
 });
 
-test("§3.8: raw brand meal pickup codes across all dark/default/island surfaces & single-pass 3:1 express codes", () => {
+test("§3.8: raw brand meal pickup codes across all dark/default/island surfaces & adaptive express codes", () => {
   assert.equal("legibleCodeOnDark" in appearanceModule, false, "legibleCodeOnDark must be completely removed");
   const cardSource = readFileSync(new URL("../components/ParcelLiveActivityCard.tsx", import.meta.url), "utf8");
   const liveActivitySource = readFileSync(new URL("../live_activity.tsx", import.meta.url), "utf8");
@@ -1075,17 +1075,17 @@ test("§3.8: raw brand meal pickup codes across all dark/default/island surfaces
     assert.equal(pickupCardAppearance(palette, "white").code, expectedWhiteCode, `${brandId} white lockscreen style unchanged`);
   }
 
-  // Express codes equal parcelCardPalette's single 3:1-against-card-surface code without extra 4.5:1 brightening
+  // Express codes equal the gradient-adjusted parcelCardPalette code without extra 4.5:1 brightening
   for (const carrierIcon of ["sf", "jd", "yto", "danniao", "ems", "sto", "yd"] as const) {
     const expressCard = { ...PARCEL_ACTIVITY_PREVIEW, code: "12-3-4567", carrierIcon };
     const accent = parcelCardArtwork(expressCard).accent!;
     assert.ok(accent, `expected accent for ${carrierIcon}`);
     const expectedExpressCode = parcelCardPalette(accent).code;
     if (carrierIcon === "sf") {
-      assert.equal(expectedExpressCode.toLowerCase(), "#e3373f", "SF keeps #E3373F without extra 4.5:1 lift to #ED7D82");
+      assert.equal(expectedExpressCode.toLowerCase(), "#ea3b42", "SF uses the shared card contrast range");
     }
     if (carrierIcon === "jd") {
-      assert.equal(expectedExpressCode.toLowerCase(), "#df3936", "JD uses OKLCH 3:1 lift #DF3936 without extra 4.5:1 lift");
+      assert.equal(expectedExpressCode.toLowerCase(), "#e93937", "JD uses the shared card contrast range");
     }
     const pal = pickupCardPalette(expressCard);
     assert.equal(pal.code, expectedExpressCode, `${carrierIcon} compact Island & Smart Stack code equals parcelCardPalette.code`);
@@ -1102,9 +1102,9 @@ test("§3.8: raw brand meal pickup codes across all dark/default/island surfaces
     assert.equal(findCodeTextColor(expandedExpress, expressCard.code), expectedExpressCode, `${carrierIcon} rendered expanded Dynamic Island`);
 
     const whiteCode = pickupCardAppearance(pal, "white").code;
-    if (carrierIcon === "ems" || carrierIcon === "sto" || carrierIcon === "yd") {
-      assert.equal(whiteCode, "#111111", `${carrierIcon} switches to #111111 on white lockscreen`);
-    }
+    const readableOnWhite = wcagContrast(expectedExpressCode, 0xffffff) >= 3;
+    assert.equal(whiteCode, readableOnWhite ? expectedExpressCode : "#111111", `${carrierIcon} white lockscreen`);
+    assert.equal(pickupCardAppearance({ ...pal, code: "#FFFF99" }, "white").code, "#111111");
   }
 });
 

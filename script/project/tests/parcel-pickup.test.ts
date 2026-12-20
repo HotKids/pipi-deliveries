@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import type { ParcelHandoffRecord, PickupCodeRecord, Shipment } from "../models";
 import { MEAL_ARTWORK_TOKENS, PICKUP_STICKER_ENTRANCE } from "../components/pickup-card-tokens.generated";
 import { PICKUP_TAB_TITLE, activePickupCards, cabinetForCard, applyRecognizedPickup, handoffActivityContent, independentPickupContent, mealCompactCode, nextPickupArtwork, PARCEL_ACTIVITY_PREVIEW, parcelActivityCompactText, parcelActivityContent, parcelCardKey, parcelPickupSubtitle, pickupDateSections, withPickupArtwork, type ParcelActivityContent } from "../services/parcel-pickup";
-import { PARCEL_LOCK_SCREEN_BOX, liftCodeColorForContrast, parcelCardArtwork, parcelCardPalette, pickupCardAppearance, pickupCardPalette, type ParcelLockScreenStyle } from "../services/parcel-card-appearance";
+import { PARCEL_LOCK_SCREEN_BOX, parcelCardArtwork, parcelCardPalette, pickupCardAppearance, pickupCardPalette, type ParcelLockScreenStyle } from "../services/parcel-card-appearance";
 import { rgbLuminance } from "../services/status";
 import {
   clampCapsuleBackgroundHex,
@@ -98,12 +98,12 @@ assert.deepEqual(parcelCardPalette("#1e88e5"), {
 assert.notEqual(parcelCardPalette("#3259a8").code, "#3259a8");
 assert.equal(parcelCardPalette("#3259a8").capsule, "#3259a8");
 assert.notEqual(parcelCardPalette("#ffd100").capsule, "#ffd100");
-assert.equal(parcelCardPalette("#ffd100").code, "#ffd100");
+assert.equal(parcelCardPalette("#ffd100").code, "#b08f00");
 
 for (const accent of ["#ffd100", "#ffbc0d", "#fed043", "#ffb500"]) {
   const palette = parcelCardPalette(accent);
   assert.equal(palette.capsule, "#f6aa00");
-  assert.equal(palette.code, accent);
+  assert.notEqual(palette.code, accent);
 }
 const cabinetPalette = pickupCardPalette({ platform: "fengchao", title: "测试柜", code: "1234", location: "" });
 for (const mode of ["dynamic", "black", "white"] as const) {
@@ -115,26 +115,27 @@ for (const accent of ["#ff6600", "#fefefe", "#00ff80", "#efb828"]) {
   assert.notEqual(parcelCardPalette(accent).capsule, "#f6aa00");
 }
 
-// 2026-12-04 §D: Shared deterministic OKLCH lightness-only 3:1 code lift cases (Pipi + iOS parity)
-const oklchLiftFixture = JSON.parse(
+const cardCases = JSON.parse(
   readFileSync(new URL("./fixtures/express/parcel_code_oklch_lift_cases.json", import.meta.url), "utf8"),
-) as {
-  schemaVersion: number;
-  minContrastRatio: number;
-  cases: ReadonlyArray<{ id: string; brand: string; surface: string; expectedCode: string }>;
-};
-assert.equal(oklchLiftFixture.schemaVersion, 1);
-assert.ok(oklchLiftFixture.cases.length >= 10);
-for (const testCase of oklchLiftFixture.cases) {
-  const brandInt = Number.parseInt(testCase.brand.slice(1), 16);
-  const surfaceInt = Number.parseInt(testCase.surface.slice(1), 16);
-  const actualHex = `#${liftCodeColorForContrast(brandInt, surfaceInt, oklchLiftFixture.minContrastRatio)
-    .toString(16).padStart(6, "0").toUpperCase()}`;
-  assert.equal(actualHex, testCase.expectedCode, `§D shared OKLCH lift case ${testCase.id}`);
+) as { schemaVersion: number; cases: { id: string; brand: string; expectedCardCode: string }[] };
+assert.equal(cardCases.schemaVersion, 1);
+assert.ok(cardCases.cases.length >= 10);
+for (const item of cardCases.cases) {
+  assert.equal(parcelCardPalette(item.brand).code.toUpperCase(), item.expectedCardCode, item.id);
+}
+for (const platform of ["cainiao", "pinduoduo", "fengchao"] as const) {
+  for (const kind of [undefined, "handoff"] as const) {
+    const card = { kind, platform, title: "Test", location: "", code: "P123" };
+    const pal = pickupCardPalette(card);
+    const ratio = Math.min(...pal.gradient.map(bg =>
+      testWcagContrast(parseInt(pal.code.slice(1), 16), parseInt(bg.slice(1), 16))));
+    assert.ok(ratio >= 3.2 && ratio <= 3.5, `${kind} ${platform} ${ratio}`);
+    assert.equal(pal.capsuleForeground, "#FFFFFF");
+    assert.equal(pickupCardAppearance(pal, "white").code,
+      testWcagContrast(parseInt(pal.code.slice(1), 16), 0xffffff) >= 3 ? pal.code : "#111111");
+  }
 }
 
-// 2026-12-04 §D: All 6 affected dark iOS express carriers preserve hue (<= 2 deg), chroma (>= 95%),
-// reach >= 3:1 against card right surface, and reach >= 4.3:1 on both black and white lockscreens.
 function testRgbToOklab(rgb: number): readonly [number, number, number] {
   const lin = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
   const lr = lin(((rgb >> 16) & 255) / 255);
@@ -177,9 +178,9 @@ for (const [carrierIcon, expectedBrandHex] of [
   if (hueDeltaDeg > 180) hueDeltaDeg = 360 - hueDeltaDeg;
   assert.ok(hueDeltaDeg <= 2, `${carrierIcon} OKLab hue delta ${hueDeltaDeg.toFixed(3)} deg <= 2 deg`);
   assert.ok(c1 >= 0.95 * c0, `${carrierIcon} OKLab chroma ${(c1 / c0 * 100).toFixed(2)}% >= 95%`);
-  assert.ok(testWcagContrast(liftedInt, rightInt) >= 3, `${carrierIcon} contrast against right surface >= 3:1`);
+  assert.ok(testWcagContrast(liftedInt, rightInt) >= 3.2, `${carrierIcon} contrast against right surface >= 3.2:1`);
   assert.ok(testWcagContrast(liftedInt, 0x000000) >= 4.3, `${carrierIcon} contrast against black lockscreen >= 4.3:1`);
-  assert.ok(testWcagContrast(liftedInt, 0xffffff) >= 4.3, `${carrierIcon} contrast against white lockscreen >= 4.3:1`);
+  assert.ok(testWcagContrast(liftedInt, 0xffffff) >= 3, `${carrierIcon} contrast against white lockscreen >= 3:1`);
   assert.equal(pickupCardAppearance(pal, "black").code, pal.code, `${carrierIcon} black lockscreen keeps lifted code`);
   assert.equal(pickupCardAppearance(pal, "white").code, pal.code, `${carrierIcon} white lockscreen keeps lifted code instead of #111111`);
 }

@@ -100,7 +100,7 @@ export function resolvePickupVisualStyle(
     brandColor: rgbHex(button),
     buttonColor: rgbHex(clampCapsuleBackground(button)),
     buttonForegroundColor: "#FFFFFF",
-    codeColor: mealCodeColor(button, start, end),
+    codeColor: cardAccentTextColor(button, start, end),
     gradientStartColor: rgbHex(start),
     gradientEndColor: rgbHex(end),
     category,
@@ -397,7 +397,7 @@ function alphaBlend(foreground: number, background: number): number {
 
 export const MAX_CAPSULE_LUMINANCE = 0.4857
 
-export function srgbToOklab(color: number): readonly [number, number, number] {
+function srgbToOklab(color: number): readonly [number, number, number] {
   const lr = linearize(channel(color, 16) / 255)
   const lg = linearize(channel(color, 8) / 255)
   const lb = linearize(channel(color, 0) / 255)
@@ -427,7 +427,7 @@ function inOklchSrgbGamut(L: number, c: number, cosH: number, sinH: number): boo
   return lr >= 0 && lr <= 1 && lg >= 0 && lg <= 1 && lb >= 0 && lb <= 1
 }
 
-export function oklchToRgbInt(L: number, C: number, cosH: number, sinH: number): number {
+function oklchToRgbInt(L: number, C: number, cosH: number, sinH: number): number {
   let cUse = C
   if (!inOklchSrgbGamut(L, C, cosH, sinH)) {
     let lo = 0
@@ -442,8 +442,8 @@ export function oklchToRgbInt(L: number, C: number, cosH: number, sinH: number):
   return oklabToOpaqueArgb(L, cUse * cosH, cUse * sinH) & 0xffffff
 }
 
-// Match Android CardCapsuleContrast.mealCodeColor before the white-ink capsule clamp.
-function mealCodeColor(brand: number, start: number, end: number): string {
+// Match Android CardCapsuleContrast.cardAccentTextColor before the white-ink capsule clamp.
+export function cardAccentTextColor(brand: number, start: number, end: number): string {
   if ((brand & 0xffff) === ((brand >>> 8) & 0xffff)) return "#FFFFFF"
   const surface = Math.max(computeLuminance(start), computeLuminance(end))
   const ratio = (computeLuminance(brand) + 0.05) / (surface + 0.05)
@@ -469,7 +469,7 @@ function mealCodeColor(brand: number, start: number, end: number): string {
 }
 
 export function refreshMealCode(style: PickupVisualStyle): PickupVisualStyle {
-  const codeColor = mealCodeColor(androidColor(style.brandColor ?? style.buttonColor, 0xff000000),
+  const codeColor = cardAccentTextColor(androidColor(style.brandColor ?? style.buttonColor, 0xff000000),
     androidColor(style.gradientStartColor, CARD_GRADIENT_START),
     androidColor(style.gradientEndColor, CARD_GRADIENT_END))
   return codeColor === style.codeColor ? style : { ...style, codeColor }
