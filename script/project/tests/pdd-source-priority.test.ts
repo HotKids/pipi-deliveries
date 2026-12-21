@@ -11,7 +11,7 @@ import { setDiagnosticsEnabled } from "../services/logger";
 import { parseCloudPddShipmentPage } from "../services/pdd-cloud-records";
 import { pddParcelAppURL } from "../services/platform-parcel-data";
 import {
-  adoptCloudPddParcelSource, displayedPlatformFields, hasPddParcelSource, pddParcelProductImage,
+  adoptCloudPddParcelSource, enrichPlatformParcel, displayedPlatformFields, hasPddParcelSource, pddParcelProductImage,
 } from "../services/platform-parcel-merge";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
 import { applyAccountShipment } from "../services/shipment-policy";
@@ -157,7 +157,8 @@ const accountApp = () => "菜鸟";
 // source keeps the status and timeline, the manual history is merged as before and the note follows as before.
 {
   const waybill = "YT8200000000001";
-  const manual = pddManual(waybill, "import", { note: "synthetic note" });
+  const manual = enrichPlatformParcel(pddManual(waybill, "import", { note: "synthetic note" }),
+    { source: "pinduoduo", waybill, estimate: "预计明天送达" }, NOW);
   seed([manual]);
   assert.equal(pddParcelProductImage(byId(manual.identity.id)!), IMAGE, "fixture: the manual row shows the PDD image");
   await listRound([transit(waybill)], NOW);
@@ -171,6 +172,20 @@ const accountApp = () => "菜鸟";
   assert.equal(account.note, "synthetic note", "the note follows as before");
   assert.equal(hasPddParcelSource(account), true, "the confirmed PDD source follows the parcel");
   assert.deepEqual(account.pddImport, manual.pddImport);
+  assert.equal(displayedPlatformFields(account, NOW).estimate, "预计明天送达");
+  const native = enrichPlatformParcel(account,
+    { source: "cainiao", waybill, estimate: "预计今天送达", title: "Synthetic title" }, NOW + 1000);
+  const observation = { source: "pinduoduo", waybill, estimate: "预计明天送达", title: "Other title" } as const;
+  const latest = enrichPlatformParcel(native, observation, NOW + 2000);
+  assert.equal(displayedPlatformFields(latest, NOW + 2000).estimate, observation.estimate);
+  assert.equal(latest.platformFields?.title?.text, "Synthetic title");
+  for (const rejected of [{ ...observation, waybill: "YT8200000000099" },
+    { ...observation, shippingId: "9393" }, { ...observation, orderIds: ["other"] },
+    { ...observation, estimate: undefined }]) {
+    assert.deepEqual(enrichPlatformParcel(native, rejected, NOW + 3000).platformFields?.estimate,
+      native.platformFields?.estimate);
+  }
+  assert.deepEqual(enrichPlatformParcel(native, observation, NOW).platformFields?.estimate, native.platformFields?.estimate);
   assert.equal(pddParcelProductImage(account), IMAGE, "the PDD product image stays linked");
   assert.deepEqual(account.platformFields?.title, PDD_TITLE, "the PDD product name stays linked");
   assert.equal(displayedPlatformFields(account, NOW).title, EDITED_TITLE, "the edited product name is kept");

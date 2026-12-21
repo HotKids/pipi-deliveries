@@ -134,7 +134,8 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       const estimate = deliveryEstimateApplies(owner);
       const image = !owner.identity.productImageURL && !pddParcelProductImage(owner);
       await read("pinduoduo", pddSession, (eligible) =>
-        fetchPddParcelDetails(pddSession, shippingId, waybill, !hasLocalParcelTitle(owner), estimate, image, eligible, signal));
+        fetchPddParcelDetails(pddSession, shippingId, waybill, !hasLocalParcelTitle(owner), estimate, image,
+          eligible, signal, false, undefined, pdd.orderId));
     }
     if (jd) await read("jingdong", jd, (eligible) => fetchJdParcelDetails(jd, jdOrder, waybill, eligible, signal));
   } finally {

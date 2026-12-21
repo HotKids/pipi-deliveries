@@ -183,7 +183,7 @@ export function adoptCloudPddParcelSource(shipment: Shipment, parcel: CloudPddPa
  * product. The automatic source keeps its status, timeline and pickup data.
  *
  * The caller has already decided that the two rows are one parcel and not a reused waybill. The survivor's own values
- * are never replaced. A sender row or a JingDong business source never takes the source. `stored` is the survivor's
+ * keep priority except for a newer delivery forecast. A sender row or a JingDong business source never takes the source. `stored` is the survivor's
  * saved row; its platform fields count as the survivor's own, as storage keeps them (`keepPlatformFields`).
  */
 export function withAbsorbedPddParcelSource(survivor: Shipment, absorbed: Shipment, stored?: Shipment): Shipment {
@@ -201,13 +201,21 @@ export function withAbsorbedPddParcelSource(survivor: Shipment, absorbed: Shipme
   const association = pddImport ? pddProductAssociation({ ...target, pddImport }) : "";
   const title = !own?.title && carried?.title?.source === "pinduoduo" ? carried.title : undefined;
   const named = !own?.manualTitle && carried?.manualTitle ? carried : undefined;
+  const sameOrder = !target.pddImport || !!absorbed.pddImport &&
+    target.pddImport.ownerKey === absorbed.pddImport.ownerKey &&
+    target.pddImport.orderId === absorbed.pddImport.orderId &&
+    (!target.pddImport.shippingId || !absorbed.pddImport.shippingId ||
+      target.pddImport.shippingId === absorbed.pddImport.shippingId);
+  const estimate = sameOrder && carried?.estimate?.source === "pinduoduo" &&
+    (!own?.estimate || carried.estimate.capturedAtMs > own.estimate.capturedAtMs) ? carried.estimate : undefined;
   const pddImage = !own?.pddImage && association && carried?.pddImage?.association === association
     ? carried.pddImage : undefined;
-  const platformFields = title || named || pddImage ? {
+  const platformFields = title || named || estimate || pddImage ? {
     ...own,
     waybill: displayWaybill(target),
     waybillGeneration: generation,
     ...(title ? { title } : {}),
+    ...(estimate ? { estimate } : {}),
     ...(named ? { manualTitle: named.manualTitle } : {}),
     ...(named?.manualTitleEditedAtMs !== undefined ? { manualTitleEditedAtMs: named.manualTitleEditedAtMs } : {}),
     ...(pddImage ? { pddImage } : {}),
@@ -290,8 +298,7 @@ export function withAbsorbedParcelFields(
     const nonPddTitle = !own?.title && carried.title && carried.title.source !== "pinduoduo"
       ? carried.title
       : undefined;
-    const allowEstimate = carried.estimate &&
-      (carried.estimate.source !== "pinduoduo" || (!options.skipPddSource && acceptsPddParcelSource(target)));
+    const allowEstimate = carried.estimate && carried.estimate.source !== "pinduoduo";
     const estimate = !own?.estimate && allowEstimate ? carried.estimate : undefined;
     const cainiaoImage = !own?.cainiaoImage && carried.cainiaoImage ? carried.cainiaoImage : undefined;
     if (manualTitleNewer || cloudTitleNewer || nonPddTitle || estimate || cainiaoImage) {
@@ -505,7 +512,7 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
 }
 
 export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel, now: number,
-  cainiaoGeneration?: string, cainiaoOwner?: string): Shipment {
+  cainiaoGeneration?: string, platformOwner?: string): Shipment {
   let next = shipment;
   if (unprojectedAccountOrder(next) && parcel.source === "cainiao" &&
     eligiblePickup(next) && parcel.waybill) {
@@ -538,7 +545,12 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
     const prefer = (source: string) => source === parcel.source || parcel.source === "cainiao";
     const title = parcel.title && (!fields?.title || prefer(fields.title.source))
       ? { text: parcel.title, source: parcel.source } : fields?.title;
-    const estimate = parcel.estimate && (!fields?.estimate || prefer(fields.estimate.source))
+    const saved = next.pddImport;
+    const matched = parcel.source !== "pinduoduo" || !!waybill && parcel.waybill === waybill &&
+      (!saved || (!platformOwner || saved.ownerKey === platformOwner) &&
+        (!parcel.orderIds?.length || !saved.orderId || parcel.orderIds.length === 1 && parcel.orderIds[0] === saved.orderId) &&
+        (!parcel.shippingId || !saved.shippingId || parcel.shippingId === saved.shippingId));
+    const estimate = parcel.estimate && matched && (!fields?.estimate || now >= fields.estimate.capturedAtMs)
       ? {
         text: parcel.estimate, source: parcel.source,
         capturedAtMs: fields?.estimate?.text === parcel.estimate ? fields.estimate.capturedAtMs : now,
@@ -574,8 +586,8 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
   const sourceMatches = !previous?.platform || previous.platform === platform;
   const code = parcel.code || previous!.code;
   const locationName = sourceMatches ? (parcel.name || previous?.locationName) : previous?.locationName;
-  const arrival = sourceMatches && parcel.source === "cainiao" && cainiaoOwner && parcel.code && parcel.name && parcel.stationArrivedAtMs
-    ? { owner: cainiaoOwner, atMs: parcel.stationArrivedAtMs }
+  const arrival = sourceMatches && parcel.source === "cainiao" && platformOwner && parcel.code && parcel.name && parcel.stationArrivedAtMs
+    ? { owner: platformOwner, atMs: parcel.stationArrivedAtMs }
     : previous?.code === code && previous.locationName === locationName ? previous.cainiaoArrival : undefined;
   const pickup = {
     code, waybill, waybillGeneration,

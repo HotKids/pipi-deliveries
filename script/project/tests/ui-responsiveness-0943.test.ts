@@ -10,7 +10,7 @@ import type { Shipment } from "../models";
 import { memory, NOW } from "./state-storage-mock";
 import { clearPlatformLogin, platformSession, savePlatformLogin } from "../services/platform-accounts";
 import { cainiaoParcelDetails, cainiaoRecipientParcels } from "../services/platform-parcel-data";
-import { fetchJdParcelDetails, fetchJdParcels, fetchPddOrders } from "../services/platform-web-parcels";
+import { fetchJdParcelDetails, fetchJdParcels, fetchPddOrders, fetchPddParcelDetails } from "../services/platform-web-parcels";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
 import { listHeadline, shipmentPresentationStatus, statusTextTint } from "../services/status";
 import { sameShipmentItemList, sameShipmentRowPresentation } from "../services/ui-state";
@@ -81,6 +81,7 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
               order_sn: "261127-000111222333",
               shipping_id: "73000999",
               tracking_number: pddWaybill,
+              timeForecast: { timeForecastDesc: "预计明天送达" },
               order_goods: [
                 { goods_name: "第一件拼多多商品", thumb_url: "https://img.pddpic.com/a.jpg" },
                 { goods_name: "第二件拼多多商品", thumb_url: "https://img.pddpic.com/b.jpg" },
@@ -161,7 +162,22 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
   try {
     const pddRecords = await fetchPddOrders(pddSession);
     assert.equal(pddRecords.length, 1);
+    assert.equal(pddRecords[0]?.estimate, "预计明天送达");
     assert.equal(pddRecords[0]?.title, "最后一件拼多多商品");
+    pddWin.rawData = { stores: { store: { traceData: { shipping: {
+      trackingNumber: pddWaybill, shippingId: "4242", timeForecast: { timeForecastDesc: "预计明天送达" },
+    } } } } };
+    const detail = await fetchPddParcelDetails(pddSession, "4242", pddWaybill, false, true, false, () => true);
+    assert.equal(detail?.estimate, "预计明天送达");
+    pddWin.rawData.stores.store.traceData.shipping.trackingNumber = "SFOTHER12345";
+    pddWin.rawData.store = { traceData: { shipping: {
+      tracking_number: pddWaybill, shipping_id: "4242", time_forecast: { time_forecast_desc: "预计后天送达" },
+    } } };
+    const other = await fetchPddParcelDetails(pddSession, "4242", pddWaybill, false, true, false,
+      () => true, undefined, false, undefined, "260101-123456789000001");
+    assert.equal(other?.estimate, "预计后天送达");
+    assert.equal(pddPage.searchParams.get("_t_module_name"), "goods_express");
+    delete pddWin.rawData;
 
     // 6.2 #3 & #5: When /orders.html renders no tab elements (`querySelectorAll: () => []`), pagination advances
     // and settles instead of waiting 30s on an unconfirmed receipt tab.

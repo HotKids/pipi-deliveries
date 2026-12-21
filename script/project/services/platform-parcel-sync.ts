@@ -501,7 +501,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       let detailParcel: PlatformParcel | undefined;
       if (!item.traces?.length && item.shippingId && item.orderIds?.length === 1) {
         detailParcel = await fetchPddParcelDetails(
-          session, item.shippingId, item.waybill, !item.title, !item.estimate, true, current, abort.signal, true, background,
+          session, item.shippingId, item.waybill, !item.title, !item.estimate, true, current, abort.signal, true, background, item.orderIds[0],
         ).catch(() => undefined);
       }
       if (!current()) break;
