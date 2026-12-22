@@ -160,6 +160,17 @@ assert.equal(onlineMealRequiresQR({ brand: "星巴克" }, rules), false);
   }
 }
 assert.equal(mealFromModel({ brand: "星巴克", productName: "馥芮白®", pickupCode: "0123", productSpec: "大杯冰" }, now, rules)?.payload.productName, "馥芮白");
+for (const [brand, brandContext, merchantName, expected] of [
+  ["Blue Bottle", "取餐门店", "云桥示例店", "bluebottle"],
+  ["M Stand", "", "云桥示例店", "mstand"],
+  ["", "加入皮粉群", "云桥示例店", "peetscoffee"],
+  ["麦当劳", "", "麦当劳云桥示例餐厅", "maidanglao"],
+]) {
+  const fields = { brand, brandContext, merchantName, pickupCode: "S4567", productName: "冷萃咖啡" };
+  const payload = prepareOnlineMeal(fields, now, rules).meal?.payload;
+  assert.equal(payload?.brandId, expected);
+  assert.equal(payload?.merchantName, merchantName);
+}
 assert.equal(chineseParentheses("咖啡 (大杯) (L)"), "咖啡 （大杯） (L)");
 
 const chayanOrdinaryScreen = [
