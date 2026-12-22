@@ -35,6 +35,8 @@ assert.match(vision, /未读到文字/);
 assert.doesNotMatch(vision, /缓存无轨迹|有效记录/);
 assert.match(render({ event: "recognition.online.fallback", details: { skipReason: "missing_pickup_code" } }),
   /在线未返回取餐码，已转本地识别/);
+assert.match(render({ event: "recognition.online.completed", details: { stage: "result_parse", skipReason: "format_totalAmount" } }),
+  /实付金额格式不符/);
 const hasChinese = /[一-鿿]/;
 for (const code of [...SAFE_FAILURE_CODES, ...ACCOUNT_FAILURE_CODES]) {
   const text = render({ event: "refresh.stage.failed", details: { failureCode: code } });

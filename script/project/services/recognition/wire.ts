@@ -17,22 +17,40 @@ type Family = keyof typeof FAMILIES;
 const OPTIONAL = { pickup: ["brandContext", "productSpec", "waitTime", "itemCount", "totalAmount"], express: ["pickupLocation", "parcelCodeText"],
   movie: [], train: [], flight: [], takeout: [], taxi: [] };
 const REQUIRED = { pickup: [], express: [], movie: ["showName"],
-  train: ["dateRaw", "trainNo", "depStation", "arrStation"], flight: ["dateRaw", "flightNo"], takeout: ["pageText"], taxi: ["pageText"] };
+  train: ["dateRaw", "trainNo", "depStation", "arrStation"], flight: ["dateRaw", "flightNo"], takeout: ["pageText"], taxi: ["pageText"] } as const;
 const SCHEMA_NAME = "pipi_credential";
 
 function schemaObject(properties: Record<string, unknown>) {
   return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
 }
 
-export const recognitionSchema = schemaObject(Object.fromEntries(Object.entries(FAMILIES).map(([name, values]) => {
-  const mandatory: readonly string[] = REQUIRED[name as Family];
-  const properties = Object.fromEntries(values.map(field => [field,
-    field === "seatInfo" ? { type: "array", items: { type: "string" } } :
-    field === "ticketCount" || field === "itemCount" ? { type: ["integer", "null"] } :
-    mandatory.includes(field) ? { type: "string" } : { type: ["string", "null"] },
-  ]));
-  return [name, { anyOf: [schemaObject(properties), { type: "null" }] }];
-})));
+// Reflect the client's existing limits in the provider schema without changing other providers' dialects.
+const amountPattern = "^([0-9]{1,32}|[0-9]{1,30}\\.[0-9]|[0-9]{1,29}\\.[0-9]{2})$";
+const amountFormat = new RegExp(amountPattern);
+const maxCount = 2_147_483_647;
+function fieldSchema(field: string, mandatory: readonly string[], strictPickup: boolean) {
+  if (strictPickup) {
+    const present = field === "itemCount"
+      ? { type: "integer", minimum: 1, maximum: maxCount }
+      : { type: "string", pattern: field === "totalAmount" ? amountPattern : "\\S" };
+    return { anyOf: [present, { type: "null" }] };
+  }
+  if (field === "seatInfo") return { type: "array", items: { type: "string" } };
+  if (field === "ticketCount" || field === "itemCount") return { type: ["integer", "null"] };
+  return mandatory.includes(field) ? { type: "string" } : { type: ["string", "null"] };
+}
+
+function buildSchema(strictPickup: boolean) {
+  return schemaObject(Object.fromEntries(Object.entries(FAMILIES).map(([name, values]) => {
+    const mandatory = REQUIRED[name as Family];
+    const properties = Object.fromEntries(values.map(field => [field,
+      fieldSchema(field, mandatory, strictPickup && name === "pickup"),
+    ]));
+    return [name, { anyOf: [schemaObject(properties), { type: "null" }] }];
+  })));
+}
+export const recognitionSchema = buildSchema(false);
+const solSchema = buildSchema(true);
 
 export function recognitionRequest(config: RecognitionConfig, prompt: string, image: string, lowThinking = true) {
   const structured = config.outputFormat === "json_schema";
@@ -41,7 +59,11 @@ export function recognitionRequest(config: RecognitionConfig, prompt: string, im
     .replace("高铁票和航班的指定字段", "高铁票、航班、外卖和打车的指定字段");
   const suffix = CAPTURE_INSTRUCTION + "\n" + PICKUP_BRAND_CONTEXT_INSTRUCTION + " " + MERCHANT_NAME_INSTRUCTION
     + (rules.includes(MERCHANT_RULE) ? "\n" + MERCHANT_EXAMPLES : "");
-  const instructions = IMAGE_INSTRUCTION + "\n\n" + rules + "\n\n" + suffix;
+  const sol = config.provider === "openai" && config.protocol === "responses" && config.model === "gpt-6.2-sol";
+  const instructions = IMAGE_INSTRUCTION + "\n\n" + rules + "\n\n" + suffix
+    + (sol && !structured
+      ? "\nFor pickup, use null for unknown values, never blank strings. When present, totalAmount is a decimal string with up to two decimal places and no currency symbol, and itemCount is a positive integer."
+      : "");
   const dataURL = "data:image/jpeg;base64," + image;
   const headers: Record<string, string> = { "Content-Type": "application/json", "Accept": "application/json" };
   let body: unknown;
@@ -58,11 +80,12 @@ export function recognitionRequest(config: RecognitionConfig, prompt: string, im
     };
   } else {
     headers["Authorization"] = "Bearer " + config.apiKey;
-    const schema = { name: SCHEMA_NAME, strict: true, schema: recognitionSchema };
+    const schema = { name: SCHEMA_NAME, strict: true, schema: sol ? solSchema : recognitionSchema };
     if (config.protocol === "responses") {
       path = "/responses";
       body = {
         model: config.model, store: false, instructions,
+        ...(sol ? { reasoning: { effort: "low" } } : {}),
         input: [{ role: "user", content: [{ type: "input_image", image_url: dataURL }] }],
         text: { format: structured ? { type: "json_schema", ...schema } : { type: "json_object" } },
       };
@@ -79,11 +102,25 @@ export function recognitionRequest(config: RecognitionConfig, prompt: string, im
   return { url: config.baseUrl + path, headers, body: JSON.stringify(body) };
 }
 
-function invalid(): never { throw new Error("Invalid online recognition outcome"); }
+type Field = (typeof FAMILIES)[Family][number];
+type Rejection = "invalid_shape" | "malformed_json" | "duplicate_field" | "unexpected_field" |
+  "missing_family" | "multiple_families" | "empty_pickup" |
+  `${"missing" | "type" | "blank" | "format" | "masked"}_${Field}`;
+
+export class RecognitionValidationError extends Error {
+  readonly code = "invalid_response";
+  constructor(readonly reason: Rejection) {
+    super("Invalid online recognition outcome");
+    this.name = "RecognitionValidationError";
+  }
+}
+
+function invalid(reason: Rejection = "invalid_shape"): never { throw new RecognitionValidationError(reason); }
 
 // JSON.parse validates syntax first. Tokenize only object keys to catch duplicate keys before using the result.
 function strictJSON(text: string): unknown {
-  const parsed: unknown = JSON.parse(text);
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { invalid("malformed_json"); }
   const stack: (Set<string> | null)[] = [];
   let key = "";
   for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}\[\]:]/gsu)) {
@@ -94,7 +131,7 @@ function strictJSON(text: string): unknown {
       const seen = stack.at(-1);
       if (!seen) invalid();
       const name = JSON.parse(key) as string;
-      if (seen.has(name)) invalid();
+      if (seen.has(name)) invalid("duplicate_field");
       seen.add(name);
     } else key = token;
   }
@@ -138,45 +175,56 @@ export function parseRecognitionResult(text: string): { family: Family; fields: 
     result.taxi = null;
   }
   const families = Object.keys(FAMILIES) as Family[];
-  if (Object.keys(result).length !== families.length || !families.every(name => Object.hasOwn(result, name))) invalid();
+  if (Object.keys(result).some(name => !Object.hasOwn(FAMILIES, name))) invalid("unexpected_field");
+  if (!families.every(name => Object.hasOwn(result, name))) invalid("missing_family");
   const matching = families.filter(name => result[name] !== null);
   if (!matching.length) return null;
-  if (matching.length !== 1) invalid();
+  if (matching.length !== 1) invalid("multiple_families");
   const family = matching[0], fields = object(result[family]);
   const known: readonly string[] = FAMILIES[family];
   const optional: readonly string[] = OPTIONAL[family];
-  if (Object.keys(fields).some(key => !known.includes(key)) ||
-      known.some(key => !optional.includes(key) && !Object.hasOwn(fields, key))) invalid();
-  for (const [key, value] of Object.entries(fields)) {
+  if (Object.keys(fields).some(key => !known.includes(key))) invalid("unexpected_field");
+  // Only a schema constant may become a diagnostic field name.
+  for (const key of FAMILIES[family]) {
+    if (!Object.hasOwn(fields, key)) {
+      if (!optional.includes(key)) invalid(`missing_${key}`);
+      continue;
+    }
+    const value = fields[key];
     if (key === "seatInfo") {
-      if (list(value).some(item => !string(item).trim())) invalid();
+      if (!Array.isArray(value) || value.some(item => typeof item !== "string" || !item.trim())) invalid("format_seatInfo");
     } else if (key === "itemCount" || key === "ticketCount") {
-      if (value !== null && (typeof value !== "number" || !Number.isInteger(value) || value > 2_147_483_647 ||
-          value < (key === "itemCount" ? 1 : -2_147_483_648))) invalid();
+      if (value === null) continue;
+      if (typeof value !== "number" || !Number.isInteger(value)) invalid(`type_${key}`);
+      if (value > maxCount || value < (key === "itemCount" ? 1 : -2_147_483_648)) invalid(`format_${key}`);
     } else if (value !== null) {
-      if (!string(value).trim()) invalid();
-      if (key === "totalAmount" && (string(value).length > 32 || !/^[0-9]+(?:\.[0-9]{1,2})?$/u.test(string(value)))) invalid();
-      if (["pickupCode", "waybill", "ticketCode", "reservationNo"].includes(key) && /[＊*]{2,}/u.test(string(value))) invalid();
+      if (typeof value !== "string") invalid(`type_${key}`);
+      if (!value.trim()) invalid(`blank_${key}`);
+      if (key === "totalAmount" && !amountFormat.test(value)) invalid("format_totalAmount");
+      if (["pickupCode", "waybill", "ticketCode", "reservationNo"].includes(key) && /[＊*]{2,}/u.test(value)) invalid(`masked_${key}`);
     }
   }
-  for (const field of REQUIRED[family]) if (!string(fields[field]).trim()) invalid();
+  for (const field of REQUIRED[family]) if (fields[field] === null) invalid(`missing_${field}`);
   if (family === "takeout" || family === "taxi") {
     const page = string(fields.pageText);
-    if (page.length > 2048 || page.split("\n").length > 48) invalid();
+    if (page.length > 2048 || page.split("\n").length > 48) invalid("format_pageText");
   }
-  if (family === "pickup" && ["brand", "productName", "merchantName", "pickupCode"].every(key => fields[key] === null)) invalid();
+  if (family === "pickup" && ["brand", "productName", "merchantName", "pickupCode"].every(key => fields[key] === null)) invalid("empty_pickup");
   if (family === "express") {
-    if (fields.waybill !== null && /^1[3-9]\d{9}$/u.test(string(fields.waybill).trim())) invalid();
-    if (fields.waybill === null && (!fields.pickupCode || !fields.parcelCodeText)) invalid();
-    if (fields.parcelCodeText && (string(fields.parcelCodeText).length > 1024 ||
-        !fields.pickupCode || /^1[3-9]\d{9}$/.test(string(fields.pickupCode).replace(/\s+/g, "")))) invalid();
+    if (fields.waybill !== null && /^1[3-9]\d{9}$/u.test(string(fields.waybill).trim())) invalid("format_waybill");
+    if (fields.waybill === null && (!fields.pickupCode || !fields.parcelCodeText)) invalid("missing_waybill");
+    if (fields.parcelCodeText) {
+      if (string(fields.parcelCodeText).length > 1024) invalid("format_parcelCodeText");
+      if (!fields.pickupCode) invalid("missing_pickupCode");
+      if (/^1[3-9]\d{9}$/.test(string(fields.pickupCode).replace(/\s+/g, ""))) invalid("format_pickupCode");
+    }
   }
   if (family === "movie") {
     const seats = list(fields.seatInfo);
-    if (seats.length === 0 && fields.showStartTime === null) invalid();
-    if (fields.ticketCount !== null && seats.length > 0 && fields.ticketCount !== seats.length) invalid();
+    if (seats.length === 0 && fields.showStartTime === null) invalid("missing_showStartTime");
+    if (fields.ticketCount !== null && seats.length > 0 && fields.ticketCount !== seats.length) invalid("format_ticketCount");
   }
-  if (family === "train" && !/^(?:[A-Z]\d{1,4}|[1-8]\d{3})$/iu.test(string(fields.trainNo).trim())) invalid();
-  if (family === "flight" && !/^[A-Za-z0-9][A-Za-z]{1,2}\d{3,4}$/u.test(string(fields.flightNo).trim())) invalid();
+  if (family === "train" && !/^(?:[A-Z]\d{1,4}|[1-8]\d{3})$/iu.test(string(fields.trainNo).trim())) invalid("format_trainNo");
+  if (family === "flight" && !/^[A-Za-z0-9][A-Za-z]{1,2}\d{3,4}$/u.test(string(fields.flightNo).trim())) invalid("format_flightNo");
   return { family, fields };
 }

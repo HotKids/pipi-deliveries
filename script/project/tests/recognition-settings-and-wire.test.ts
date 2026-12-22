@@ -88,6 +88,29 @@ assert.ok(pickupSchemaArm.required?.includes("brandContext"), "I-10: pickup json
 assert.deepEqual(pickupSchemaArm.properties?.brandContext, { type: ["string", "null"] });
 
 const config = prepareRecognitionConfig(online, "");
+for (const outputFormat of ["json", "json_schema"] as const) {
+  const direct = { ...config, ...providerDefaults("openai"), model: "gpt-6.2-sol", outputFormat };
+  const body = JSON.parse(recognitionRequest(direct, "Synthetic", "SYNTHETIC_DATA").body);
+  assert.deepEqual(body.reasoning, { effort: "low" });
+  assert.equal(body.store, false);
+  assert.equal(body.text.format.type, outputFormat === "json" ? "json_object" : "json_schema");
+  if (outputFormat === "json_schema") {
+    const fields = body.text.format.schema.properties.pickup.anyOf[0].properties;
+    const amount = new RegExp(fields.totalAmount.anyOf[0].pattern);
+    assert.ok(amount.test("00.50") && amount.test("3"));
+    for (const value of ["¥3", "3.141", " ", "-1", "1".repeat(33)]) assert.ok(!amount.test(value));
+    assert.equal(fields.itemCount.anyOf[0].minimum, 1);
+    assert.equal(fields.itemCount.anyOf[0].maximum, 2147483647);
+    assert.ok(amount.test("1".repeat(29) + ".25") && !amount.test("1".repeat(30) + ".25"));
+    assert.equal(fields.totalAmount.anyOf[1].type, "null");
+    assert.ok(!new RegExp(fields.pickupCode.anyOf[0].pattern).test("  "));
+  } else {
+    assert.match(body.instructions, /totalAmount is a decimal string.*itemCount is a positive integer/);
+  }
+  for (const other of [{ ...direct, model: "unknown" }, { ...direct, provider: "compatible" as const }]) {
+    assert.equal(JSON.parse(recognitionRequest(other, "Synthetic", "DATA").body).reasoning, undefined);
+  }
+}
 const chat = recognitionRequest(config, "Synthetic prompt", "SYNTHETIC_DATA");
 assert.equal(chat.url, online.baseUrl + "/chat/completions");
 const chatBody = JSON.parse(chat.body);

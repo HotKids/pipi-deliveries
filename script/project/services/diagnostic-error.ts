@@ -39,6 +39,7 @@ const PLATFORM_WIRE_CATEGORIES: Readonly<Record<string, string>> = {
 export function classifyDiagnosticError(error: unknown): string {
   if (error instanceof RefreshInvalidatedError) return error.reason;
   const name = error instanceof Error ? error.name.toLowerCase() : "";
+  if (name === "recognitionvalidationerror") return "validation";
   if (name === "platformwireerror") {
     const reason = (error as { reason?: unknown }).reason;
     const code = (error as { code?: unknown }).code;

@@ -679,7 +679,28 @@ function eventTitle(item: DiagnosticEntry): string {
 }
 
 function reasonText(value: string): string {
+  const issue = /^(missing|type|blank|format|masked)_([a-zA-Z]+)$/.exec(value);
+  if (issue) {
+    const field = ({
+      brand: "品牌", brandContext: "品牌线索", pickupCode: "取餐码或取件码", productName: "商品名", merchantName: "门店名",
+      productSpec: "商品规格", waitTime: "预计取餐时间", itemCount: "商品件数", totalAmount: "实付金额",
+      waybill: "运单号", pickupLocation: "取件地点", parcelCodeText: "取件码原文", pageText: "页面文字",
+      showName: "片名", showDate: "放映日期", showStartTime: "开场时间", showEndTime: "结束时间",
+      showAddress: "影院", hallName: "影厅", seatInfo: "座位", ticketCount: "票数", ticketCode: "取票码",
+      reservationNo: "订单号", price: "票价", ticketStatus: "票务状态", dateRaw: "日期", trainNo: "车次",
+      depStation: "出发站", arrStation: "到达站", seat: "座位", flightNo: "航班号",
+    } as Record<string, string>)[issue[2]];
+    const problem = ({ missing: "缺失", type: "类型不符", blank: "为空", format: "格式不符", masked: "已脱敏" } as Record<string, string>)[issue[1]];
+    if (typeof field === "string") return field + problem;
+  }
   return ({
+    invalid_shape: "返回结构不符",
+    malformed_json: "返回内容不是有效的 JSON",
+    duplicate_field: "返回字段重复",
+    unexpected_field: "包含未定义的字段",
+    missing_family: "缺少凭证类别",
+    multiple_families: "同时返回多类凭证",
+    empty_pickup: "取餐信息为空",
     no_tracks: "没有有效时间节点",
     status_unknown: "当前状态未知",
     latest_unknown: "最新节点状态无法识别",
@@ -1309,7 +1330,9 @@ function detailsText(item: DiagnosticEntry): string {
     details.detailTimelineProvider
       ? `详情轨迹 ${providerText(details.detailTimelineProvider)}`
       : null,
-    details.skipReason ? `跳过原因 ${reasonText(details.skipReason)}` : null,
+    details.skipReason && item.event === "recognition.online.completed"
+      ? `校验失败 ${reasonText(details.skipReason)}`
+      : details.skipReason ? `跳过原因 ${reasonText(details.skipReason)}` : null,
     details.alignmentReason ? `对不上 ${reasonText(details.alignmentReason)}` : null,
     details.headlineAligned != null
       ? `头条${details.headlineAligned ? "已换成状态那一包的最新节点" : "未换"}`

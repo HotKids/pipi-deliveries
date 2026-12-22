@@ -7,7 +7,7 @@ import { savedKeyActivatedElsewhere } from "../scripting-activation";
 import { beginDiagnosticOperation, diagnosticErrorDetails, type DiagnosticDetails } from "../logger";
 import { sha256Hex, utf8Data } from "../scripting-data";
 import type { RecognitionConfig } from "./settings";
-import { parseRecognitionResult, providerRecognitionText, recognitionRequest } from "./wire";
+import { parseRecognitionResult, providerRecognitionText, recognitionRequest, RecognitionValidationError } from "./wire";
 
 const PROMPT_ROUTE = "/api/recognition/prompt";
 const PROMPT_LIMIT = 64 * 1024;
@@ -276,6 +276,7 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
     try {
       const cancelled = signal?.aborted === true;
       const details = diagnosticErrorDetails(error);
+      if (!cancelled && error instanceof RecognitionValidationError) details.skipReason = error.reason;
       const category = cancelled ? undefined : failureCategory(error, stage, facts, details.errorCategory);
       if (category && error && typeof error === "object") failures.set(error, category);
       finish(cancelled ? "cancelled" : "failed", {

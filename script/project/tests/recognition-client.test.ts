@@ -455,6 +455,48 @@ for (const model of ["models/gemini-4-hydrogen", "m".repeat(65), KEY]) {
   assert.equal(completed.details.errorCategory, "network");
 }
 
+// Exercise the direct Responses path with no local recognizer or retry available.
+for (const amount of ["3.00", "¥3"]) {
+  clearDiagnostics();
+  requests.length = 0;
+  const direct = prepareRecognitionConfig({ ...providerDefaults("openai"), mode: "online", model: "gpt-6.2-sol" }, KEY);
+  const fields = { ...pickup, brandContext: null, productSpec: null, waitTime: null, itemCount: 1, totalAmount: amount };
+  const text = JSON.stringify({ ...JSON.parse(extraction(fields)), takeout: null, taxi: null });
+  queue.push(reply(200, promptPayload()), reply(200, JSON.stringify({
+    status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }],
+  })));
+  const run = requestOnlineRecognition(direct, image, Date.now() + CONNECTION_TEST_BUDGET_MS, undefined, "shortcut");
+  if (amount === "3.00") assert.deepEqual(await run, { family: "pickup", fields });
+  else await assert.rejects(run, error => onlineRecognitionFailure(error) === "invalid_response");
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].url, direct.baseUrl + "/responses");
+  assert.equal(JSON.parse(requests[1].init.body!).reasoning.effort, "low");
+  const details = readDiagnostics().find(entry => entry.event === "recognition.online.completed")!.details;
+  assert.equal(details.result, amount === "3.00" ? "succeeded" : "failed");
+  assert.equal(details.skipReason, amount === "3.00" ? undefined : "format_totalAmount");
+  assert.ok(!JSON.stringify(details).includes(amount));
+}
+
+// Preserve the reason without retaining a field value, arbitrary key or response text.
+for (const [text, reason] of [
+  [extraction({ ...pickup, totalAmount: "¥3" }), "format_totalAmount"],
+  [extraction({ ...pickup, itemCount: "1" }), "type_itemCount"],
+  [extraction({ ...pickup, productSpec: "  " }), "blank_productSpec"],
+  [extraction({ ...pickup, pickupCode: undefined }), "missing_pickupCode"],
+  [extraction({ ...pickup, syntheticPrivateKey: "syntheticPrivateValue" }), "unexpected_field"],
+  [extraction().replace('"brand":', '"brand":null,"brand":'), "duplicate_field"],
+  [JSON.stringify({ ...JSON.parse(extraction()), taxi: { pageText: "syntheticPrivateValue" }, takeout: null }), "multiple_families"],
+  ["syntheticPrivateValue", "malformed_json"],
+]) {
+  const { completed, failure } = await attempt([reply(200, gemini(text))]);
+  assert.equal(failure, "invalid_response");
+  assert.equal(completed.details.stage, "result_parse");
+  assert.equal(completed.details.errorCategory, "validation");
+  assert.equal(completed.details.failureCode, "invalid_response");
+  assert.equal(completed.details.skipReason, reason);
+  assert.doesNotMatch(JSON.stringify(completed), /syntheticPrivate|¥3/);
+}
+
 // Provider envelope, result validation and an empty result.
 {
   const { error, completed, failure } = await attempt([reply(200, gemini(extraction(), "MAX_TOKENS"))]);
