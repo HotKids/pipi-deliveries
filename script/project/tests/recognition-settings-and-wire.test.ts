@@ -110,6 +110,7 @@ for (const outputFormat of ["json", "json_schema"] as const) {
   for (const model of ["gpt-6.1-terra", "gpt-6-luna"]) {
     const fast = JSON.parse(recognitionRequest({ ...direct, model }, "Synthetic", "DATA").body);
     assert.equal(fast.model, model);
+    assert.match(fast.instructions, /啡快.*pickupCode.*58\.美好如初.*不可填null/u); // cjk-spacing-raw
     assert.equal(fast.reasoning.effort, "none");
     assert.deepEqual(fast.text.format, body.text.format);
     assert.equal(fast.service_tier, undefined);

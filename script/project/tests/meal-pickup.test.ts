@@ -6,7 +6,7 @@ import { installSharedFileMock } from "./shared-file-mock";
 import { uniqueVisionCandidates } from "../services/meal/ocr-geometry";
 import { createPickupRuntime } from "../services/meal/pickup-runtime";
 import { contentBrand, isUnmaskedHit, normalizePickupText, parsePickupCredentials, onlineBrand, resolveOnlineTextBrand, trimOnlineMealField } from "../services/meal/pickup-parser";
-import { chineseParentheses, mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText }
+import { chineseParentheses, prepareOnlineMeal, mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText }
   from "../services/meal/recognize";
 import { decodeMealQRs } from "../services/meal/qr";
 import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, refreshMealCode, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
@@ -149,6 +149,16 @@ assert.equal(onlineMealRequiresQR({ productName: "幽兰拿铁" }, rules), true)
 assert.equal(onlineMealRequiresQR({ brand: "茶颜悦色", pickupCode: "983", productName: "烟火易冷" }, rules), false);
 assert.equal(onlineMealRequiresQR({ brand: "茶颜悦色", pickupCode: "   ", productName: "烟火易冷" }, rules), true);
 assert.equal(onlineMealRequiresQR({ brand: "星巴克" }, rules), false);
+{
+  const order = { brand: "星巴克", productName: "示例拿铁", merchantName: "云桥示例店" };
+  const phrase = "58.美好如初"; // cjk-spacing-raw
+  for (const pickupCode of [null, "", phrase]) {
+    const { meal, requiresQr } = prepareOnlineMeal({ ...order, pickupCode }, now, rules);
+    assert.equal(requiresQr, false);
+    assert.equal(meal?.payload.code, pickupCode || undefined);
+    if (pickupCode) assert.equal(meal?.payload.brandId, "xingbake");
+  }
+}
 assert.equal(mealFromModel({ brand: "星巴克", productName: "馥芮白®", pickupCode: "0123", productSpec: "大杯冰" }, now, rules)?.payload.productName, "馥芮白");
 assert.equal(chineseParentheses("咖啡 (大杯) (L)"), "咖啡 （大杯） (L)");
 
