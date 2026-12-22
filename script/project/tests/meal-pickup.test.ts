@@ -65,6 +65,31 @@ function candidates(rows: readonly [string, number, number?, number?][]) {
 }
 
 {
+  const fields = { brand: "奈雪", pickupCode: "5631", productName: "茉莉初雪" };
+  const page = candidates([["订单详情", 40], ["取餐成功，祝您用餐愉快", 90], ["云桥示例店", 140],
+    ["不加糖巴西莓美颜杯", 220], ["¥20", 260], ["茉莉初雪/中杯500ml/少少冰沙 x1", 320],
+    ["实付 ¥20", 400], ["取单号 5631", 460]]);
+  const meal = recognizeMealText(page, width, height, now, [], rules, fields).meals[0];
+  assert.equal(meal?.payload.productName, "不加糖巴西莓美颜杯");
+}
+{
+  const fields = { brand: "麦当劳", pickupCode: "5621", merchantName: "云桥示例餐厅", productName: "鸡翅", totalAmount: "14" };
+  const page = candidates([["订单详情", 40], ["取餐码", 90], ["5621", 140], ["可取餐", 220],
+    ["麦当劳云桥示例餐厅", 280], ["鸡翅-2块 1份 ¥14", 340]]);
+  const check = (rows: typeof page) => recognizeMealText(rows, width, height, now, [], rules, fields).meals[0]?.payload;
+  assert.equal(check(page)?.merchantName, "麦当劳云桥示例餐厅");
+  assert.equal(check(page)?.productName, "鸡翅-2块");
+  assert.equal(check(page)?.totalAmount, "14");
+  const combo = [...page.slice(0, 5), ...candidates([["超值双人套餐", 340], ["1 x 鸡翅", 380], ["1份 ¥25", 420]])];
+  assert.equal(check(combo)?.productName, "超值双人套餐");
+  const other = page.map(line => line.content === "5621" ? { ...line, content: "5622" } : line);
+  for (const rows of [[], other, [...page, ...candidates([["取餐码", 550], ["5622", 600]])]]) {
+    assert.equal(check(rows)?.merchantName, fields.merchantName);
+    assert.equal(check(rows)?.productName, fields.productName);
+    assert.equal(check(rows)?.code, fields.pickupCode);
+  }
+}
+{
   const store = { brand: "KFC", pickupCode: "T1234", merchantName: "。 示例。广场店", productName: "示例套餐" };
   assert.equal(mealFromModel(store, now, rules)?.payload.merchantName, "示例。广场店");
   const storePage = candidates([["订单详情", 40], ["取餐号", 90], [store.pickupCode, 140], ["可取餐", 220],

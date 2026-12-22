@@ -616,6 +616,11 @@ for (const phase of ["luckin-online-unreadable-qr", "luckin-online-missing-code"
     writeDiagnostic(event: string, details: Record<string, unknown>) { diagnostic.push({ event, details }); },
     flushDiagnostics() {},
   });
+  if (phase === "online-meal") {
+    assert.equal(onlineCalls, 1);
+    assert.equal(diagnostic.filter(row => row.details.stage === "vision_ocr").length, 1);
+    assert.equal(calls.filter(value => value === "save").length, 1);
+  }
   if (phase === "local-meal") {
     const stages = diagnostic.filter(row => row.event.startsWith("recognition."));
     assert.deepEqual(stages.map(({event, details}) => [event, details.stage, details.result, details.flowId]), [

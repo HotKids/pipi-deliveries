@@ -306,19 +306,73 @@ export async function recognizeMealImage(image: UIImage, candidates: readonly Ca
   return recognizeMealText(candidates, width, height, capturedAt, qrPayloads, rules, model, evidence);
 }
 
+function compareText(text = "") {
+  return normalizePickupText(text.normalize("NFKC")).replace(/[\s®™]/gu, "").toLowerCase();
+}
+
+function checkMealFields(online: MealObservation, local: ReturnType<typeof parsePickupCredentials>,
+  lines: string[], fields: Record<string, unknown>, rules: MealRules): MealObservation {
+  const original = online.payload;
+  const item = local[0];
+  if (local.length !== 1 || !item.code || compareText(item.code) !== compareText(original.code)) return online;
+  const runtime = rules.parsed;
+  const visible = lines.join("\n");
+  const rows = lines.map(compareText);
+  const seen = (value: string) => !!value && rows.some(row => row.includes(compareText(value)));
+  const strong = contentBrand(runtime, visible, false);
+  const named = runtime.brandsById.get(original.brandId);
+  const rawBrand = modelText(fields, "brand");
+  let brand = named;
+  // A visible product or loyalty cue may contradict a guessed brand. Preserve literal unlisted names.
+  if (strong?.id === item.brandId && !seen(rawBrand) && (named || !rawBrand)) brand = strong;
+  if (!strong && named?.id === "jpgcoffee" && !seen(rawBrand) &&
+      rows.some(row => /^取[餐饗]门店$/u.test(row)) && modelText(fields, "brandContext").includes("取餐门店")) {
+    brand = inferBrandFromCode(item.code, item.productName, "取餐门店", runtime, false) ?? named;
+  }
+  if (brand?.requireQrCode || brand?.redemption) return online;
+  let merchant = original.merchantName ?? "";
+  const store = item.merchantName;
+  if (store && seen(store) && (!seen(merchant) ||
+      (brand && compareText(store) === compareText(brand.name + merchant)) ||
+      (brand && compareText(merchant) === compareText(brand.name + "(" + store + ")")))) merchant = store;
+  // A misread restaurant suffix can prevent the local parser selecting a complete branch row.
+  if (brand && merchant.endsWith("餐厅") && !merchant.startsWith(brand.name)) {
+    const full = brand.name + merchant;
+    if (rows.some(row => row.replace(/飺厅$/u, "餐厅") === compareText(full))) merchant = full;
+  }
+  let product = original.productName ?? "";
+  const longerTitle = !!product && compareText(item.productName).startsWith(compareText(product)) &&
+    /^[·(\-]/u.test(compareText(item.productName).slice(compareText(product).length));
+  const priced = rows.some(row => row.includes(compareText(item.productName)) && /[¥￥]\d/u.test(row));
+  const titleRow = rows.indexOf(compareText(item.productName));
+  const flavor = titleRow >= 0 && !!product && /^¥\d+(?:\.\d+)?$/u.test(rows[titleRow + 1] ?? "") &&
+    rows.slice(titleRow + 2, titleRow + 6).some(row => row.startsWith(compareText(product) + "/") && /[x×]\d+$/u.test(row));
+  const component = titleRow >= 0 && item.productName.includes("套") && !!product &&
+    rows.slice(titleRow + 1, titleRow + 4).some(row => /^\d+[x×]/u.test(row) && row.includes(compareText(product)));
+  if (item.productName && seen(item.productName) &&
+      (!seen(product) || longerTitle || component || flavor ||
+        (priced && !rows.some(row => row.includes(compareText(product)) && /[¥￥]\d/u.test(row))))) {
+    product = item.productName;
+  }
+  if (brand === named && merchant === original.merchantName && product === original.productName) return online;
+  const { drinkTemperature: _, ...payload } = original;
+  return mealObservation({ ...payload, ...(brand ? { brandId: brand.id, brandName: brand.name } : {}),
+    merchantName: merchant, productName: productTitle(product) }, rules.raw, product,
+    [product, modelText(fields, "productSpec")].filter(Boolean).join("\n"));
+}
+
 export function recognizeMealText(
   candidates: readonly Candidate[], width: number, height: number, capturedAt: number,
   qrPayloads: readonly string[], rules: MealRules, model?: Record<string, unknown>,
   evidence = mealEvidence(rules, model, candidates),
 ): { meals: MealObservation[]; draft?: MealObservation; pendingCode?: string } {
   const { modelRedemptionBrand, onlineBrandHint, onlineLuckin, explicitRedemptionCues, requiresQr } = evidence;
-  if (model && !requiresQr) {
-    const fromModel = mealFromModel(model, capturedAt, rules, candidates, evidence);
-    if (fromModel) return { meals: [fromModel] };
-  }
+  const online = model && !requiresQr ? mealFromModel(model, capturedAt, rules, candidates, evidence) : null;
+  if (online && !candidates.length) return { meals: [online] };
   const blocks = candidates.map(candidate => visionBoundingBoxToOcrBlock(candidate.content, candidate.boundingBox, width, height));
   const input = { blocks, screenWidth: width, recognizedAtMs: capturedAt, rawBarcodes: qrPayloads };
   const parsed = parsePickupCredentials(input, rules.parsed);
+  if (online && model) return { meals: [checkMealFields(online, parsed, blocks.map(b => b.text), model, rules)] };
   const evidenceText = blocks.map(block => block.text).join("\n");
   function observation(result: ReturnType<typeof parsePickupCredentials>[number], metadata: boolean): MealObservation {
     const verifiedOnlineQR = (result.brandId === "chayanyuese" || result.brandId === "ruixing") && result.qrPayload

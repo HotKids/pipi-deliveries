@@ -19,7 +19,7 @@ import { isParcelWaybill, parcelImageRows, parcelTextRows, type ParcelRow } from
 import { refreshDueWatchShipments, insertRecognizedParcelCode } from "./services/storage";
 import { ensureMealRules, loadCachedMealRules } from "./services/carrier-authority";
 import { uniqueVisionCandidates } from "./services/meal/ocr-geometry";
-import { mealFromModel, prepareOnlineMeal, readLuckinPickupQR, readMealBarcodes, recognizeMealImage, recognizeMealText } from "./services/meal/recognize";
+import { prepareOnlineMeal, readLuckinPickupQR, readMealBarcodes, recognizeMealImage, recognizeMealText } from "./services/meal/recognize";
 import { currentMeal, currentLuckinDraft, putMealObservations, readMeals, stageLuckinDraft } from "./services/meal/records";
 import { mealCredentialScope } from "./services/meal/rules";
 import { synchronizeMeals } from "./services/meal/cloud";
@@ -152,7 +152,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
   };
   const scope = mealCredentialScope();
   let barcodes: readonly string[] | undefined;
-  let onlineQR: Record<string, unknown> | undefined;
+  let onlineMealFields: Record<string, unknown> | undefined;
   let onlineParcel: ParcelLookup | undefined;
   let onlineRequiresLocalOcr = false;
   let onlineFallbackNotice = "";
@@ -251,7 +251,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
         if (rules && mealCredentialScope() === scope && Date.now() < onlineDeadline) {
           const { requiresQr, onlineLuckin, meal } = prepareOnlineMeal(result.fields, capturedAtMs, rules);
           if (requiresQr) {
-            onlineQR = result.fields;
+            onlineMealFields = result.fields;
             if (onlineLuckin && result.fields.pickupCode) {
               barcodes = await readMealBarcodes(image, rules);
               if (!isCurrent() || mealCredentialScope() !== scope) return { ...none, cancelled: true };
@@ -266,39 +266,14 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
             }
           } else if (meal) {
             const rawBrand = typeof result.fields.brand === "string" ? result.fields.brand.trim() : "";
-            const isRedemptionBrand = Boolean(rules.parsed?.brandsById?.get(meal.payload.brandId)?.redemption);
-            const isGenericUnnamedBrand = Boolean(
+            onlineMealFields = result.fields;
+            onlineRequiresLocalOcr = Boolean(
               rules.parsed && !rawBrand && meal.payload.brandId === rules.parsed.genericBrandId,
             );
-            const brandRule = rawBrand ? rules.parsed?.brandsById?.get(meal.payload.brandId) : undefined;
-            const weakSet = rules.parsed?.weakBrandKeywords;
-            const lowerRaw = rawBrand.toLowerCase();
-            const isStrongRawBrand = Boolean(
-              brandRule &&
-                ((!weakSet?.has(brandRule.name.trim().toLowerCase()) &&
-                  brandRule.name.toLowerCase().includes(lowerRaw)) ||
-                  [brandRule.id, ...brandRule.keywords, ...brandRule.miniLabels].some(
-                    alias => !weakSet?.has(alias.trim().toLowerCase()) && alias.toLowerCase() === lowerRaw,
-                  )),
-            );
-            const isWeakOnlyOnlineBrand = Boolean(
-              brandRule &&
-                !isStrongRawBrand &&
-                mealFromModel({ brand: rawBrand, pickupCode: meal.payload.code }, capturedAtMs, rules)?.payload.brandId ===
-                  meal.payload.brandId,
-            );
-            if (isRedemptionBrand || isWeakOnlyOnlineBrand) {
-              onlineQR = result.fields;
-            } else if (isGenericUnnamedBrand) {
-              onlineQR = result.fields;
-              onlineRequiresLocalOcr = true;
-            } else {
-              return { ...none, meals: { ids: putMealObservations(scope, [meal], true), scope } };
-            }
           }
         }
       }
-      if (!onlineQR && !onlineParcel) {
+      if (!onlineMealFields && !onlineParcel) {
         writeDiagnostic("recognition.online.fallback", operation.config
           ? { ...onlineRecognitionIdentity(operation.config), flowId: note.flowId, result: "no_match",
             ...(result?.family === "pickup" && !String(result.fields.pickupCode ?? "").trim()
@@ -327,12 +302,12 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
   } catch (error) {
     if (!isCurrent()) return { ...none, cancelled: true };
     if (onlineParcel) return { parcel: { lookup: onlineParcel } };
-    if (onlineRequiresLocalOcr || !onlineQR) throw error;
+    if (onlineRequiresLocalOcr || !onlineMealFields) throw error;
     vision = { candidates: [], rows: [] };
   }
   if (!isCurrent()) return { ...none, cancelled: true };
   const { candidates, rows } = vision;
-  if (generation !== null && !draftQR && !scheduledFollowUp && !onlineQR && !onlineParcel) {
+  if (generation !== null && !draftQR && !scheduledFollowUp && !onlineMealFields && !onlineParcel) {
     const delivery = takeoutHint(rows);
     // A cropped pickup without a visible code label still belongs to the meal flow.
     const cached = delivery && scope ? loadCachedMealRules() : null;
@@ -346,9 +321,9 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
   const parcel = recognizeParcelCodes(rows, capturedAtMs, onlineParcel);
   if (onlineParcel) return { parcel };
   if (onlineRequiresLocalOcr && !candidates.length) {
-    onlineQR = undefined;
+    onlineMealFields = undefined;
   }
-  if ((!draftQR && !onlineQR && (parcel.lookup || parcel.independent || !candidates.length)) ||
+  if ((!draftQR && !onlineMealFields && (parcel.lookup || parcel.independent || !candidates.length)) ||
       !scope || mealCredentialScope() !== scope) {
     return { parcel };
   }
@@ -360,7 +335,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     return { parcel };
   }
   const meal = await traceRecognition(note, "meal_recognition",
-    () => recognizeMealImage(image, candidates, capturedAtMs, rules, onlineQR, draftQR ?? barcodes),
+    () => recognizeMealImage(image, candidates, capturedAtMs, rules, onlineMealFields, draftQR ?? barcodes),
     value => value.meals.length + (value.draft ? 1 : 0));
   if (!isCurrent() || mealCredentialScope() !== scope) return { ...none, cancelled: true };
   if (draftQR) {
