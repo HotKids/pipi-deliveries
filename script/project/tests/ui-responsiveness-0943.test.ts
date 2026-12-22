@@ -169,6 +169,11 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
     } } } } };
     const detail = await fetchPddParcelDetails(pddSession, "4242", pddWaybill, false, true, false, () => true);
     assert.equal(detail?.estimate, "预计明天送达");
+    const scans = [{ time: "2026-11-09 14:30:00", info: "Synthetic dispatch" }];
+    pddWin.rawData.stores.store.traceData.shipping.traces = scans;
+    const history = await fetchPddParcelDetails(pddSession, "4242", pddWaybill, false, false, false,
+      () => true, undefined, true);
+    assert.deepEqual(history?.traces, scans);
     pddWin.rawData.stores.store.traceData.shipping.trackingNumber = "SFOTHER12345";
     pddWin.rawData.store = { traceData: { shipping: {
       tracking_number: pddWaybill, shipping_id: "4242", time_forecast: { time_forecast_desc: "预计后天送达" },

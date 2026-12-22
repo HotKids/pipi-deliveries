@@ -276,6 +276,9 @@ export function savePlatformParcelData(input: {
             estimate: deliveryEstimateApplies(latest) ? parcel.estimate : undefined,
             productImageURL,
             shippingId: parcel.shippingId,
+            traces: parcel.source === "pinduoduo" && latest.identity.manuallyAdded &&
+              saved?.ownerKey === input.owner && saved?.shippingId && saved.shippingId === parcel.shippingId &&
+              parcel.waybill === displayWaybill(latest) ? parcel.traces : undefined,
           }, now, input.cainiaoGeneration);
         } else {
           next = enrichPlatformParcel(latest, { ...parcel, productImageURL }, now, undefined, input.owner);

@@ -388,6 +388,13 @@ export function replacePlatformCookies(
   return true;
 }
 
+export function pddQueryPhoneTails(ownerKey: string, supplied: string | undefined, bound: readonly string[],
+  session: PlatformSession | null, fetched: readonly string[] = []): string[] {
+  const cached = ownerKey && session?.ownerKey === ownerKey && session.credentials.kind === "web"
+    ? [...fetched, ...(session.credentials.pddPhoneTails || [])] : [];
+  return [...new Set([supplied?.trim() || "", ...cached, ...bound].filter(tail => /^\d{4}$/.test(tail)))];
+}
+
 export function savePddPhoneTails(generation: string, tails: readonly string[]): void {
   const current = currentPlatformSession("pinduoduo", generation);
   if (current?.credentials.kind !== "web") return;

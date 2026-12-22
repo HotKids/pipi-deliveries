@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { memory, NOW } from "./state-storage-mock";
 
+import { pddQueryPhoneTails, type PlatformSession } from "../services/platform-accounts";
 import type { Shipment, TimelinePackage } from "../models";
 import { parseAccountSyncResponse } from "../services/account-parser";
 import { parcelToShipment } from "../services/account-sync";
@@ -486,4 +487,13 @@ const accountApp = () => "菜鸟";
     ["YT8200000000022", NOW], ["YT8200000000023", 0], ["YT8200000000024", NOW - HOUR], ["YT8200000000025", 0],
     ["YT8200000000026", NOW], ["YT8200000000027", 0], ["YT8200000000028", 0],
   ]);
+}
+
+{
+  const same: PlatformSession = { ownerKey: OWNER, generation: "synthetic", label: "", state: "active", credentials: { kind: "web",
+    cookies: [], pddPhoneTails: ["2222", "3333"] } };
+  assert.deepEqual(pddQueryPhoneTails(OWNER, "3333", ["1111", "2222"], same), ["3333", "2222", "1111"]);
+  assert.deepEqual(pddQueryPhoneTails(OWNER, "", ["1111"], same, ["0000"]), ["0000", "2222", "3333", "1111"]);
+  assert.deepEqual(pddQueryPhoneTails("other", "", ["1111"], same), ["1111"]);
+  assert.deepEqual(pddQueryPhoneTails(OWNER, "3333", ["1111"], null), ["3333", "1111"]);
 }

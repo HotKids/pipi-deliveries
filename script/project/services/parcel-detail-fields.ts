@@ -104,7 +104,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
     try {
       if (!eligible()) return;
       const parcel = await fetch(eligible);
-      if (parcel?.waybill !== waybill || !(parcel.title || parcel.estimate || parcel.productImageURL)) {
+      if (parcel?.waybill !== waybill || !(parcel.title || parcel.estimate || parcel.productImageURL || parcel.traces?.length)) {
         if (eligible()) {
           settledRead = true;
           end("empty");
@@ -135,7 +135,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       const image = !owner.identity.productImageURL && !pddParcelProductImage(owner);
       await read("pinduoduo", pddSession, (eligible) =>
         fetchPddParcelDetails(pddSession, shippingId, waybill, !hasLocalParcelTitle(owner), estimate, image,
-          eligible, signal, false, undefined, pdd.orderId));
+          eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId));
     }
     if (jd) await read("jingdong", jd, (eligible) => fetchJdParcelDetails(jd, jdOrder, waybill, eligible, signal));
   } finally {

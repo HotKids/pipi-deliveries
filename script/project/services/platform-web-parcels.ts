@@ -1578,6 +1578,15 @@ const pddCaptureRules = String.raw`
     return String(bill || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === waybill &&
       (carrier == null || String(carrier) === shippingId) && (!order || !sn || sn === order);
   }
+  function waybillTraces(shipping) {
+    if (!byBill || !matches(shipping) || String(shipping.shipping_id ?? shipping.shippingId) !== shippingId ||
+        !Array.isArray(shipping.traces) || shipping.traces.length > 100) return [];
+    const field = v => typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
+    return shipping.traces.flatMap(row => {
+      const time = field(row?.time), info = field(row?.info);
+      return time && info && time.length <= 64 && info.length <= 2000 ? [{ time, info }] : [];
+    });
+  }
   function matchesRequest(rawUrl) {
     try {
       const request = new URL(rawUrl, location.href);
@@ -1617,17 +1626,15 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
           window.__pipiDeliveriesParcelForecast = forecastValues(shipping);
           return;
         }
-        if (String(shipping.shipping_id) !== shippingId) return;
+        if (String(shipping.shipping_id ?? shipping.shippingId) !== shippingId) return;
         const thumb = shipping.thumb_url ?? shipping.thumbUrl;
         if (${needsImage} && typeof thumb === 'string' && thumb.trim() && thumb.length <= 2048)
           window.__pipiDeliveriesPddProductImage = thumb;
         window.__pipiDeliveriesParcelForecast = forecastValues(shipping);
-        if (${needsTraces} && Array.isArray(shipping.traces)) {
-          window.__pipiDeliveriesPddTraces = shipping.traces.slice(0, 100).flatMap(row => {
-            const time = typeof row?.time === 'string' ? row.time.trim().slice(0, 64) : '';
-            const info = typeof row?.info === 'string' ? row.info.trim().slice(0, 2000) : '';
-            return time && info ? [{ time, info }] : [];
-          });
+        if (${needsTraces}) {
+          const traces = waybillTraces(shipping);
+          if (traces.length >= (window.__pipiDeliveriesPddTraces?.length || 0))
+            window.__pipiDeliveriesPddTraces = traces;
         }
       }
       const fetchPage = window.fetch;
@@ -1666,7 +1673,9 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
         node => (node.textContent || '').trim()).filter(Boolean);
       const title = titles.length ? titles[titles.length - 1] : '';
       const image = window.__pipiDeliveriesPddProductImage;
-      const traces = window.__pipiDeliveriesPddTraces;
+      const embedded = ${needsTraces} ? waybillTraces(initial) : [];
+      const captured = window.__pipiDeliveriesPddTraces || [];
+      const traces = embedded.length > captured.length ? embedded : captured;
       if (!title && !forecasts.length && !image && !traces?.length && (!order || document.readyState !== 'complete')) return null;
       const pending = (${needsTitle} && !title) || (${needsEstimate} && !forecasts?.length) || (${needsImage} && !image) || (${needsTraces} && !traces?.length);
       return { state: pending ? 'pending' : 'complete', waybill, shippingId, title, forecasts, image, traces };

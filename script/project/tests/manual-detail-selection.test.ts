@@ -6,6 +6,8 @@ import {
   withDetailSelection,
 } from "../services/shipment-policy";
 
+import { pddTimelineFromTraces } from "../services/platform-parcel-data";
+
 const NOW = Date.UTC(2026, 8, 1, 10, 0, 0);
 
 function timeline(
@@ -413,3 +415,38 @@ assert.notEqual(
 }
 
 console.log("manual detail timeline selection tests passed");
+
+{
+  const old = { ...timeline("kdniao", 3), structuredStatus: true };
+  function pick(offset: number, change: boolean) {
+    const extra = { ...old.tracks[0]!, timeMs: NOW + offset, detail: "Synthetic arrival" };
+    const next = { ...timeline("pdd_h5", 4), statusEventAtMs: extra.timeMs, latestDetail: extra.detail,
+      tracks: [extra, ...old.tracks.map((row, index) => index ? row : {
+        ...row, detail: change ? "Different dispatch" : row.detail.replace(/ /g, ""),
+      })] };
+    return selectShipmentDetailTimeline({
+      ...baseShipment({ manuallyAdded: true, manuals: [old, next] }),
+      detailSelection: { provider: "kdniao", selectedAtMs: NOW },
+    }).provider;
+  }
+  assert.equal(pick(1000, false), "pdd_h5");
+  assert.equal(pick(1000, true), "kdniao");
+  assert.equal(pick(0, false), "kdniao");
+}
+
+{
+  const old = { ...timeline("kdniao", 3), structuredStatus: true };
+  const fresh = pddTimelineFromTraces(old.waybill!, "SF", "顺丰速运", [
+    { time: "2026-09-02 02:00:00", info: "Synthetic arrival" },
+    ...old.tracks.map(row => ({ time: new Date(row.timeMs! + 8 * 3600000).toISOString()
+      .slice(0, 19).replace("T", " "), info: row.detail })),
+  ], NOW + 9 * 3600000)!;
+  const item = { ...baseShipment({ manuallyAdded: true, manuals: [old, fresh] }),
+    detailSelection: { provider: "kdniao", selectedAtMs: NOW } };
+  for (const selected of [selectShipmentTimeline(item), selectShipmentDetailTimeline(item)]) {
+    assert.equal(selected.provider, "pdd_h5");
+    assert.equal(selected.semantic, "TRANSIT");
+    assert.equal(selected.statusEventAtMs, old.statusEventAtMs);
+    assert.equal(selected.latestDetail, "Synthetic arrival");
+  }
+}

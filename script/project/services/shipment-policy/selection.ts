@@ -46,7 +46,7 @@ import {
   cainiaoSamsungPackage,
   storedTimelineWithoutInactiveSamsungTerminal,
 } from "./timelines";
-import { rankShipmentDetailCandidates, capturedAtOrAfterCompletion } from "./ranking";
+import { rankShipmentDetailCandidates, capturedAtOrAfterCompletion, fullyExtends } from "./ranking";
 import {
   type ShipmentSelectionEvidence,
   manualStructuredStatusOverRetainedSigning,
@@ -355,6 +355,11 @@ export function withStatusPackageHeadline(
   }
   const donor = sameStateHeadline(shipment, presented, reading);
   if (!donor) return presented;
+  if (headAhead && Hs === "UNKNOWN" && shipment.identity.manuallyAdded && H <= Date.now() &&
+      ["PICKED", "TRANSIT", "DELIVERY"].includes(presented.semantic) &&
+      reading.packages.some(history => history.provider === donor.provider && fullyExtends(presented, history))) {
+    return presented;
+  }
   if (evidence) evidence.headlineProvider = donor.provider;
   return { ...presented, latestDetail: donor.track.detail, latestTimeText: donor.track.timeText };
 }

@@ -128,6 +128,24 @@ export function captureCompletionAt(shipment: Shipment): number {
   return source?.structuredStatus === true && source.semantic === "COMPLETED" ? source.statusEventAtMs || 0 : 0;
 }
 
+export function fullyExtends(candidate: TimelinePackage, previous: TimelinePackage): boolean {
+  const latest = timelineLatestTrackAt(previous);
+  if (latest <= 0 || timelineLatestTrackAt(candidate) <= latest) return false;
+  const available = new Map<string, number>();
+  const key = (track: TimelinePackage["tracks"][number]) => track.timeMs + ":" + track.detail.replace(/\s+/g, "");
+  for (const row of timedTracks(candidate.tracks)) {
+    const id = key(row);
+    available.set(id, (available.get(id) || 0) + 1);
+  }
+  return timedTracks(previous.tracks).every(row => {
+    const id = key(row);
+    const remaining = available.get(id) || 0;
+    if (!remaining) return false;
+    available.set(id, remaining - 1);
+    return true;
+  });
+}
+
 function rankDetailPackages(
   shipment: Shipment,
   candidates: readonly TimelinePackage[],
@@ -181,8 +199,6 @@ function rankDetailPackages(
     ? ranked.filter(candidate => isAccountCandidate(candidate) && latestTrackAt(candidate) === newestAccountAt)
     : ranked;
   const winner = finalists[0];
-  // 粘性选包（用户定 2026-09-05 晚，三端同口径）：上一轮显示过的包还在（没被判串包、没被清掉）
-  // 就默认还显示它；只有它自己不完整、而排第一的包已完整时才换。
   const preferredProvider = String(shipment.detailSelection?.provider || "")
     .trim()
     .toLowerCase();
@@ -190,6 +206,9 @@ function rankDetailPackages(
     ? finalists.find((timeline) => timeline.provider.trim().toLowerCase() === preferredProvider)
     : undefined;
   if (preferred && preferred !== winner) {
+    if (complete(preferred) && complete(winner) && fullyExtends(view(winner), view(preferred))) {
+      return [winner, "track_coverage"];
+    }
     // Older Online coverage cannot replace the newer manual packet already shown for this SF lifecycle.
     const olderOnline = sourceIsCoarseFallback && normalizeTimelineSlot(winner.provider) === TIMELINE_SLOT.V6_QUERY &&
       isShunFengManualTimeline(preferred) && normalizeTimelineSlot(preferred.provider) !== TIMELINE_SLOT.V6_QUERY &&

@@ -4,7 +4,7 @@ import type { PlatformBackgroundRun } from "./platform-web-parcels";
 import type { AppState, ParcelHandoffRecord, Shipment } from "../models";
 import { detectManualCarrier } from "./manual-query";
 import {
-  currentPlatformSession, notePlatformSync, onPlatformAccountsChanged, platformSession, saveCainiaoNickname, savePddPhoneTails, PLATFORM_NAMES, PLATFORM_SOURCES,
+  currentPlatformSession, notePlatformSync, onPlatformAccountsChanged, platformSession, saveCainiaoNickname, savePddPhoneTails, pddQueryPhoneTails, PLATFORM_NAMES, PLATFORM_SOURCES,
   type ExpressPlatform, type PlatformSession,
 } from "./platform-accounts";
 import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, CAINIAO_STATION_PACKAGES,
@@ -490,11 +490,10 @@ async function importPddParcels(session: PlatformSession, observations: readonly
           if (!current()) throw new PlatformWireError("changed");
           if (fetched.length) savePddPhoneTails(session.generation, fetched);
           const live = currentPlatformSession("pinduoduo", session.generation);
-          const cached = live?.credentials.kind === "web" ? live.credentials.pddPhoneTails || [] : [];
           const localBound = readAppStateSnapshot().state.bindings
             .filter(binding => binding.source === SCRIPT_BINDING_SOURCE)
             .map(binding => binding.phone.slice(-4));
-          resolvedPhoneTails = [...new Set([...fetched, ...cached, ...localBound].filter(tail => /^\d{4}$/.test(tail)))];
+          resolvedPhoneTails = pddQueryPhoneTails(session.ownerKey, "", localBound, live, fetched);
         }
         phoneTails = resolvedPhoneTails;
       }

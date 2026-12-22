@@ -1,6 +1,8 @@
 /** Serialized H5 WebView controller and Cainiao / Kuaidi100 / JT H5 timeline capture helpers. */
 import type { AbortSignal } from "scripting";
 import { normalizeTimelineSlot } from "../timeline-slot";
+import { resolveParcelCodeCarrier } from "../carrier-query";
+import { pddQueryPhoneTails, platformSession } from "../platform-accounts";
 import type { Shipment } from "../../models";
 import { loadOrderProjectionReference, loadShipmentRoute } from "../routes";
 import { applySameSourceTimeline, displayWaybill, unprojectedAccountOrder, withFirstCainiaoDetailPolicy } from "../shipment-policy";
@@ -104,18 +106,24 @@ export async function refreshWebTimeline(
   // Stage eligibility belongs to callers; an order number is never a K100 waybill.
   if (unprojectedAccountOrder(shipment)) return null;
   const now = Date.now();
-  const timeline = await withH5Controller(runtimeState, () => scrapeWebTimeline({
-    waybill: displayWaybill(shipment),
-    courierCode: shipment.identity.courierCode,
-    companyName: shipment.identity.companyName,
-    phoneTail: shipment.identity.phoneTail,
-    phoneTails: boundPhoneTails,
-    deadlineAtMs,
-    signal,
-    onQueryAttempted,
-    beforeQuery,
-    ...(isJingDongAutomaticShipment(shipment) ? { projectedJdOrder: true as const } : {}),
-  }, observe), deadlineAtMs, signal);
+  const timeline = await withH5Controller(runtimeState, () => {
+    const pdd = shipment.identity.manuallyAdded && shipment.pddImport &&
+      resolveParcelCodeCarrier(shipment.identity.courierCode, displayWaybill(shipment))?.requiresPhoneTail;
+    const phones = pdd ? pddQueryPhoneTails(shipment.pddImport!.ownerKey, shipment.identity.phoneTail,
+      boundPhoneTails, platformSession("pinduoduo")) : boundPhoneTails;
+    return scrapeWebTimeline({
+      waybill: displayWaybill(shipment),
+      courierCode: shipment.identity.courierCode,
+      companyName: shipment.identity.companyName,
+      phoneTail: pdd ? undefined : shipment.identity.phoneTail,
+      phoneTails: phones,
+      deadlineAtMs,
+      signal,
+      onQueryAttempted,
+      beforeQuery,
+      ...(isJingDongAutomaticShipment(shipment) ? { projectedJdOrder: true as const } : {}),
+    }, observe);
+  }, deadlineAtMs, signal);
   if (!timeline) return null;
   const enriched = applySameSourceTimeline(shipment, timeline, now);
   const captured = enriched.manualTimelines?.find(candidate =>
