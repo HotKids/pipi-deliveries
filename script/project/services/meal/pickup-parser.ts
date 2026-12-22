@@ -383,6 +383,10 @@ export function onlineBrand(
   return undefined
 }
 
+export function normalizePickupDots(value: string): string {
+  return value.replace(/[•・‧∙⋅]/gu, "·")
+}
+
 export function normalizePickupText(value: string): string {
   let normalized = ""
   for (const original of value) {
@@ -392,12 +396,11 @@ export function normalizePickupText(value: string): string {
     else if (code >= 0xff41 && code <= 0xff5a) character = String.fromCodePoint(0x61 + code - 0xff41)
     else if (code >= 0xff10 && code <= 0xff19) character = String.fromCodePoint(0x30 + code - 0xff10)
     else if (code === 0x3000) character = " "
-    if ("·•・‧∙⋅".includes(character)) character = "·"
     const current = character.codePointAt(0) ?? 0
     if ((current >= 0x200b && current <= 0x200f) || current === 0xfeff) continue
     normalized += character
   }
-  return collapseHorizontalSpaces(normalized)
+  return collapseHorizontalSpaces(normalizePickupDots(normalized))
 }
 
 function clusterPickupRows(blocks: readonly PickupOcrBlock[]): number[][] {

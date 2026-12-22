@@ -10,6 +10,7 @@ import {
   inferBrandFromCode,
   isValidUnlistedBrandName,
   unlistedMealBrand,
+  normalizePickupDots,
   normalizePickupText,
   onlineBrand,
   onlineCategoryEvidence,
@@ -44,7 +45,8 @@ export function chineseParentheses(value: string): string {
   return characters.join("");
 }
 
-function productTitle(value: string): string {
+function productTitle(source: string): string {
+  const value = normalizePickupDots(source);
   return chineseParentheses(/[®™]/u.test(value)
     ? value.replace(/(?<= )[®™] /gu, "").replace(/[®™]/gu, "").trim() : value);
 }

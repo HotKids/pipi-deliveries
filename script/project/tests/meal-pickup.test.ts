@@ -239,6 +239,12 @@ assert.equal(onlineMealRequiresQR({ brand: "星巴克" }, rules), false);
     if (pickupCode) assert.equal(meal?.payload.brandId, "xingbake");
   }
 }
+{
+  const fields = { brand: "混果汁", pickupCode: "T057", productName: "清心青提・青柑•鲜果‧青茶∙果汁⋅果冻·1.5L®" };
+  const prepared = prepareOnlineMeal(fields, now, rules);
+  assert.equal(prepared.meal?.payload.productName, "清心青提·青柑·鲜果·青茶·果汁·果冻·1.5L");
+  assert.equal(fields.productName, "清心青提・青柑•鲜果‧青茶∙果汁⋅果冻·1.5L®");
+}
 assert.equal(mealFromModel({ brand: "星巴克", productName: "馥芮白®", pickupCode: "0123", productSpec: "大杯冰" }, now, rules)?.payload.productName, "馥芮白");
 for (const [brand, brandContext, merchantName, expected] of [
   ["Blue Bottle", "取餐门店", "云桥示例店", "bluebottle"],
