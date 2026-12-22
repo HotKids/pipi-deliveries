@@ -82,9 +82,19 @@ function candidates(rows: readonly [string, number, number?, number?][]) {
     ["Q4631", "茉莉轻乳茶", "", "quchashan"],
     ["B4631", "老红糖珍珠", "", "baozhugong"],
     ["T4631", "椰子水", "取单号", "yee3"],
-  ]) assert.equal(checkedBrand(code, product, label), expected, code + label);
+  ]) {
+    assert.equal(checkedBrand(code, product, label), expected, code + label);
+    const conflict = expected === "manner" ? "M Stand" : "Manner";
+    assert.equal(checkedBrand(code, product, label, conflict), expected, code + label);
+  }
   assert.equal(checkedBrand("S4631", "冷萃咖啡", "取饗门店"), "bluebottle");
-  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "M Stand"), "mstand");
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "M Stand"), "bluebottle");
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取饗门店", "Manner"), "bluebottle");
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "M Stand", "S4631", "M Stand"), "mstand");
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "Manner", "S4632"), "manner");
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "Manner", "S4631", "取餐码 S4632"), "manner");
+  assert.equal(checkedBrand("S4631", "示例果汁", "取餐门店", "Manner"), "manner");
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "茶颜悦色"), "chayanyuese");
   assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "云桥小馆"), "pickup");
   assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", null, "S4632"), "pickup");
   assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", null, "S4631", "取餐码 S4632"), "pickup");

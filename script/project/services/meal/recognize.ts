@@ -322,20 +322,24 @@ function checkMealFields(online: MealObservation, local: ReturnType<typeof parse
   const strong = contentBrand(runtime, visible, false);
   const named = runtime.brandsById.get(original.brandId);
   const rawBrand = modelText(fields, "brand");
+  if (named?.requireQrCode || named?.redemption) return online;
   let brand = named;
-  // A visible product or loyalty cue may contradict a guessed brand. Preserve literal unlisted names.
-  if (strong?.id === item.brandId && !seen(rawBrand) && (named || !rawBrand)) brand = strong;
-  const missingBrand = !named && !rawBrand;
-  if (missingBrand && !brand) {
-    // Local fallback also accepts weak keywords. Only transfer a rule confirmed by the same order.
-    const inferred = inferBrandFromCode(item.code, item.productName, visible, runtime, false);
-    if (inferred?.id === item.brandId) brand = inferred;
-  }
-  if (!strong && brand?.id === "jpgcoffee" && !seen(rawBrand)) {
-    const context = modelText(fields, "brandContext");
-    const cue = runtime.codeBrandRules.find(rule => rule.brandId === "bluebottle")?.requiredText;
-    const label = rows.map(row => row.replace("饗", "餐")).find(row => cue?.matches(row) && (missingBrand || context.includes(row)));
-    if (label) brand = inferBrandFromCode(item.code, item.productName, label, runtime, false) ?? brand;
+  // A model label alone cannot displace matching local evidence. Keep visible and unlisted names.
+  if (!seen(rawBrand) && (named || !rawBrand)) {
+    if (strong?.id === item.brandId) brand = strong;
+    else if (!strong && (!named || rawBrand)) {
+      // Reject weak keyword matches unless the order independently passes the complete code rule.
+      const inferred = inferBrandFromCode(item.code, item.productName, visible, runtime, false);
+      if (inferred && inferred.id === item.brandId) {
+        // A misread store heading can select the more general S-code rule.
+        const cue = runtime.codeBrandRules.find(rule => rule.brandId === "bluebottle")?.requiredText;
+        const heading = rows.filter(row => row.includes("饗")).map(row => row.replaceAll("饗", "餐"))
+          .find(row => cue?.matches(row));
+        brand = heading
+          ? inferBrandFromCode(item.code, item.productName, visible + "\n" + heading, runtime, false) ?? inferred
+          : inferred;
+      }
+    }
   }
   if (brand?.requireQrCode || brand?.redemption) return online;
   let merchant = original.merchantName ?? "";
