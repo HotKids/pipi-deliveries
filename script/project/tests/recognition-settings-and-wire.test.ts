@@ -113,6 +113,10 @@ for (const outputFormat of ["json", "json_schema"] as const) {
     assert.match(fast.instructions, /啡快.*pickupCode.*58\.美好如初.*不可填null/u); // cjk-spacing-raw
     assert.match(fast.instructions, /分享口令.*七项全为null.*独立订单.*七项全为null.*无标签.*四位数字/u); // cjk-spacing-raw
     assert.match(fast.instructions, /分行.*独立价格正上方.*规格组首段.*后续商品.*赠品/u);
+    assert.match(fast.instructions, /套餐主标题.*子项.*标题内括号/u);
+    assert.match(fast.instructions, /取单号.*上方.*已完成/u);
+    assert.match(fast.instructions, /Manner.*取餐门店.*Blue Bottle.*无此标签.*JPG Coffee/u);
+    assert.match(fast.instructions, /去茶山.*取单号.*椰子.*三号椰/u);
     assert.match(fast.instructions, /只见规格.*productName=null/u); // cjk-spacing-raw
     assert.match(fast.instructions, /品牌已确认.*括号内.*连写.*保留全名/u);
     assert.match(fast.instructions, /咖啡.*GC.*GRID Coffee.*M Stand.*Manner.*取餐门店.*Blue Bottle.*JPG Coffee/u); // cjk-spacing-raw
