@@ -97,7 +97,8 @@ test("VM status belongs only to its returned identity, carrier and own result ro
       await assert.rejects(() => scrapeWebTimeline(input), WebTimelinePhoneError);
     } else {
       const value = await scrapeWebTimeline(input);
-      assert.equal(value?.structuredStatus, Object.keys(change).length === 0);
+      if ("nu" in change || "lastnum" in change) assert.equal(value, null);
+      else assert.equal(value?.structuredStatus, Object.keys(change).length === 0);
     }
   }
 });

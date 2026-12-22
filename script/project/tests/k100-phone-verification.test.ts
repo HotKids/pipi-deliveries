@@ -13,6 +13,9 @@ try {
   for (const scene of [
     { name: "accepted", phoneTail: tail, url: fixed, show: true, accepted: true, calls: 1 },
     { name: "preview still challenged", phoneTail: tail, url: fixed, show: true, accepted: true, preview: true, calls: 1 },
+    { name: "unverified preview", phoneTail: tail, url: fixed, show: true, preview: true, calls: 1 },
+    { name: "foreign challenge", phoneTail: tail, url: fixed, show: true, returned: "SF000000000000", calls: 0 },
+    { name: "foreign tracks", phoneTail: tail, url: fixed, show: false, returned: "SF000000000000", preview: true, calls: 0 },
     { name: "rejected", phoneTail: tail, url: fixed, show: true, accepted: false, calls: 1 },
     { name: "missing", phoneTail: "", url: fixed, show: true, calls: 0 },
     { name: "invalid", phoneTail: "12345", url: fixed, show: true, calls: 0 },
@@ -36,11 +39,14 @@ try {
       get() { assert.fail("client code must not read back the verification input"); },
       set(value) { assert.equal(value, tail); writes++; },
     });
-    const vue = { num: scene.vueWaybill ?? waybill, checkCode, $data: { lists: (scene.preview
+    const vue = { nu: scene.returned ?? "", lastnum: waybill, num: scene.vueWaybill ?? waybill, checkCode, $data: { lists: (scene.preview
       ? [{ time: "2026-09-08 18:59:00", context: "Partial preview" }] : []) as object[], checkCode }, doCheckCode() {
       calls++;
       if (scene.throws) throw new Error(tail);
-      if (scene.accepted) this.$data.lists = [
+      if (!scene.accepted) return;
+      this.checkCode.show = false;
+      this.nu = waybill;
+      this.$data.lists = [
         { time: "2026-09-09 18:51:23", context: "Parcel arrived" },
         { time: "2026-09-08 18:59:00", context: "快件已揽收" },
       ];
@@ -70,6 +76,7 @@ try {
     assert.equal(calls, scene.calls, `${scene.name}: only the eligible normal page action is called, at most once`);
     assert.equal(writes, scene.calls, `${scene.name}: no input is written unless it can be submitted`);
     assert.equal(result?.tracks.length || 0, scene.accepted ? 2 : 0, scene.name);
+    if (scene.returned) assert.equal(snapshots[0]?.exitReason, "identity_mismatch");
     if (scene.calls) assert.equal(snapshots[0]?.phoneVerificationAttempted, true,
       "an attempt flag does not claim that the page accepted the tail");
     assert.equal(JSON.stringify(snapshots).includes(tail), false);

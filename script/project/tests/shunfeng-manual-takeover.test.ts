@@ -183,8 +183,10 @@ try {
     get() { assert.fail("the client must not read the tail back"); },
     set(value) { assert.equal(value, phoneOwner.identity.phoneTail, "the same ticket tail wins over unrelated bindings"); },
   });
-  const vue = { num: waybill, checkCode, $data: { lists: [] as object[], checkCode }, doCheckCode() {
+  const vue = { num: waybill, nu: "", checkCode, $data: { lists: [] as object[], checkCode }, doCheckCode() {
     phoneSubmissions++;
+    this.checkCode.show = false;
+    this.nu = waybill;
     this.$data.lists = [
       { time: "2026-09-08 14:00:00", context: "Parcel arrived" },
       { time: "2026-09-07 14:00:00", context: "顺丰速运 已收取快件" },

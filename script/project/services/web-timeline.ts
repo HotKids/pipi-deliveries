@@ -96,6 +96,13 @@ export function trustedWebTimelineRoute(value: string): boolean {
   }
 }
 
+// K100 leaves nu blank until showList. The phone challenge belongs to the current query.
+const k100IdentityCheck = `
+  const conflicts = (value) => value != null && String(value).trim() !== "" &&
+    String(value).toUpperCase().replace(/[^A-Z0-9]/g, "") !== expectedWaybill;
+  const foreignQuery = vm && (conflicts(vm.num) || conflicts(vm.lastnum) || conflicts(vm.nu));
+`;
+
 function extractionJavaScript(waybill: string, kuaidi100Com: string, projectedJdOrder: boolean): string {
   return `
     return (() => {
@@ -142,7 +149,9 @@ function extractionJavaScript(waybill: string, kuaidi100Com: string, projectedJd
       const vm = main && main.__vue__;
       const expectedWaybill = ${JSON.stringify(waybill)};
       try {
-        page.locationNuMatches = new URL(location.href).searchParams.get("nu") === expectedWaybill;
+        const numbers = new URL(location.href).searchParams.getAll("nu");
+        page.locationNuMatches = numbers.length === 1 && numbers[0] === expectedWaybill;
+        if (numbers.length > 1 || (numbers[0] && !page.locationNuMatches)) page.identityMismatch = true;
       } catch { /* a malformed location supplies no diagnostic evidence */ }
       if (vm) {
         // The official query sets lastnum before auto recognition; compare identities without returning them.
@@ -159,6 +168,11 @@ function extractionJavaScript(waybill: string, kuaidi100Com: string, projectedJd
       }
       const checkCode = vm && vm.checkCode;
       if (checkCode && typeof checkCode.show === "boolean") page.phoneChallengeVisible = checkCode.show;
+      ${k100IdentityCheck}
+      if (foreignQuery || page.identityMismatch) return { tracks: [], page: { ...page, identityMismatch: true } };
+      if (page.phoneChallengeVisible || (vm && typeof vm.nu === "string" && !vm.nu.trim())) {
+        return { tracks: [], page };
+      }
       const timeKeys = ["time", "ftime", "timeText", "datetime", "date"];
       const detailKeys = ["context", "desc", "detail", "remark", "status", "text"];
       const tracks = [];
@@ -283,13 +297,14 @@ function phoneVerificationJavaScript(waybill: string, phoneTail: string): string
   return `
     return (() => {
       const page = new URL(location.href);
-      const waybill = ${JSON.stringify(waybill)};
+      const expectedWaybill = ${JSON.stringify(waybill)};
       if (page.protocol !== "https:" || page.hostname !== "m.kuaidi100.com" ||
           page.pathname !== "/app/query/" || page.searchParams.getAll("nu").length !== 1 ||
-          page.searchParams.get("nu") !== waybill) return;
+          page.searchParams.get("nu") !== expectedWaybill) return;
       const main = document.querySelector("#main");
       const vm = main && main.__vue__;
-      if (!vm || vm.num !== waybill || !vm.checkCode || vm.checkCode.show !== true ||
+      ${k100IdentityCheck}
+      if (!vm || foreignQuery || vm.num !== expectedWaybill || !vm.checkCode || vm.checkCode.show !== true ||
           typeof vm.doCheckCode !== "function") return;
       vm.checkCode.value = ${JSON.stringify(phoneTail)};
       vm.doCheckCode();
@@ -519,6 +534,10 @@ export async function scrapeWebTimeline(
           ? page.queryErrorType as string : undefined;
         readyState = ["loading", "interactive", "complete", "unknown"].includes(String(page.readyState))
           ? String(page.readyState) : undefined;
+        if (!jt && page.identityMismatch === true) {
+          exitReason = "identity_mismatch";
+          return null;
+        }
         stalledSnapshots = !jt && readyState === "loading" && mainPresent &&
           lastParsedScript === "baidinet" && vuePresent === false && jqueryPresent === false && locationNuMatches
           ? stalledSnapshots + 1 : 0;
@@ -568,10 +587,6 @@ export async function scrapeWebTimeline(
               Math.min(EVALUATION_TIMEOUT_MS, deadlineAtMs - Date.now()),
             );
             phoneAttemptStarted = object(submitted).started === true;
-          } else if (timeline) {
-            trackCount = timeline.tracks.length;
-            exitReason = "timed_tracks";
-            return timeline;
           }
         } else if (timeline) {
           trackCount = timeline.tracks.length;
