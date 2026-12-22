@@ -37,6 +37,20 @@ assert.match(render({ event: "recognition.online.fallback", details: { skipReaso
   /在线未返回取餐码，已转本地识别/);
 assert.match(render({ event: "recognition.online.completed", details: { stage: "result_parse", skipReason: "format_totalAmount" } }),
   /实付金额格式不符/);
+const miss = render({ event: "recognition.online.fallback", details: {
+  onlineFamily: "takeout", onlineMissReason: "takeout_platform_conflict", result: "no_match",
+} });
+assert.match(miss, /在线业务 外卖/);
+assert.match(miss, /未命中原因 同时出现美团和淘宝标识/);
+const exchange = render({ event: "recognition.online.completed", details: {
+  requestBuildMs: 15, responseHeadersAfterMs: 810, providerProcessingMs: 300,
+  responseFirstChunkAfterMs: 820, responseBodyAfterMs: 840,
+} });
+assert.match(exchange, /响应头前其余耗时 510 ms/);
+assert.match(exchange, /读取响应内容 30 ms/);
+assert.doesNotMatch(render({ event: "recognition.online.completed", details: {
+  responseHeadersAfterMs: 200, providerProcessingMs: 355,
+} }), /响应头前其余耗时/);
 const hasChinese = /[一-鿿]/;
 for (const code of [...SAFE_FAILURE_CODES, ...ACCOUNT_FAILURE_CODES]) {
   const text = render({ event: "refresh.stage.failed", details: { failureCode: code } });

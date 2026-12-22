@@ -1,4 +1,5 @@
 import { Intent, Script } from "scripting";
+import type { OnlineMissReason } from "./services/diagnostic-recognition";
 import type { PickupCodeRecord } from "./models";
 import { refreshIntentMessage } from "./services/refresh-result";
 import { enrichPendingCloudShipments, refreshAllShipments } from "./services/sync";
@@ -220,8 +221,12 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     try {
       const result = operation.config ? await requestOnlineRecognition(operation.config, image, onlineDeadline, undefined, "shortcut") : null;
       if (!isCurrent()) return { ...none, cancelled: true };
+      let miss: OnlineMissReason = !result ? "empty_result" : "unsupported_family";
+      const recordMiss = (reason: OnlineMissReason) => { miss = reason; };
       if (draftQR) {
+        if (result) miss = result.family === "pickup" ? "online_deadline" : "luckin_draft_requires_pickup";
         if (result?.family === "pickup" && Date.now() < onlineDeadline) {
+          miss = result.fields.pickupCode ? "luckin_draft_mismatch" : "missing_pickup_code";
           const completed = await completeLuckin(result.fields);
           if (completed) return completed;
         }
@@ -229,11 +234,15 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
           (result?.family === "takeout" || result?.family === "taxi")) {
         const rows = parcelTextRows(String(result.fields.pageText ?? ""));
         // Transcribed lines carry reading order only. Never mix evidence from different images.
-        const capture = result.family === "takeout" ? takeoutHint(rows) : taxiCapture(rows, capturedAtMs, true);
+        const capture = result.family === "takeout" ? takeoutHint(rows, recordMiss) : taxiCapture(rows, capturedAtMs, true, recordMiss);
+        if (capture === "missing_eta") miss = "taxi_missing_eta";
         if (capture && capture !== "missing_eta") return handoff(capture, generation);
+      } else if (result?.family === "takeout" || result?.family === "taxi") {
+        miss = generation === null ? "capture_unavailable" : "online_deadline";
       }
       if (!draftQR && result?.family === "express" && Date.now() < onlineDeadline) {
         onlineParcel = modelParcel(result.fields, capturedAtMs);
+        miss = "express_invalid_waybill";
         const evidence = result.fields.parcelCodeText;
         if (typeof evidence === "string" && (!result.fields.waybill || onlineParcel)) {
           const parcel = recognizeParcelCodes(parcelTextRows(evidence), capturedAtMs, onlineParcel);
@@ -242,13 +251,19 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
             return { parcel };
           }
           // Mismatched evidence cannot turn a sender code into a recipient lookup.
-          if (parcel.lookup?.pickup?.code !== code || !onlineParcel) onlineParcel = undefined;
+          if (parcel.lookup?.pickup?.code !== code || !onlineParcel) {
+            miss = "express_code_mismatch";
+            onlineParcel = undefined;
+          }
         }
+      } else if (!draftQR && result?.family === "express") {
+        miss = "online_deadline";
       }
       if (!draftQR && result?.family === "pickup" && scope && mealCredentialScope() === scope) {
         const rules = await ensureMealRules();
         if (!isCurrent()) return { ...none, cancelled: true };
         if (rules && mealCredentialScope() === scope && Date.now() < onlineDeadline) {
+          miss = result.fields.pickupCode ? "pickup_rejected" : "missing_pickup_code";
           const { requiresQr, onlineLuckin, meal } = prepareOnlineMeal(result.fields, capturedAtMs, rules);
           if (requiresQr) {
             onlineMealFields = result.fields;
@@ -271,11 +286,16 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
               rules.parsed && !rawBrand && meal.payload.brandId === rules.parsed.genericBrandId,
             );
           }
+        } else {
+          miss = !rules ? "no_meal_rules" : Date.now() >= onlineDeadline ? "online_deadline" : "pickup_scope_changed";
         }
+      } else if (!draftQR && result?.family === "pickup") {
+        miss = scope ? "pickup_scope_changed" : "pickup_scope_unavailable";
       }
       if (!onlineMealFields && !onlineParcel) {
         writeDiagnostic("recognition.online.fallback", operation.config
           ? { ...onlineRecognitionIdentity(operation.config), flowId: note.flowId, result: "no_match",
+            onlineFamily: result?.family ?? "none", onlineMissReason: miss,
             ...(result?.family === "pickup" && !String(result.fields.pickupCode ?? "").trim()
               ? { skipReason: "missing_pickup_code" } : {}) }
           : { flowId: note.flowId, result: "configuration" });

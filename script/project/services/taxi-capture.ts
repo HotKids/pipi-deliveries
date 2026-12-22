@@ -1,3 +1,4 @@
+import type { OnlineMissReason } from "./diagnostic-recognition";
 import type { ParcelRow } from "./parcel-waybill-ocr";
 
 type TaxiState = "PICKUP" | "IN_TRIP";
@@ -101,8 +102,13 @@ function arrival(blocks: Block[], capturedAt: number): number {
   return 0;
 }
 
-export function taxiCapture(rows: readonly ParcelRow[], capturedAt: number, transcript = false): TaxiCapture | "missing_eta" | undefined {
-  if (!Number.isSafeInteger(capturedAt) || capturedAt <= 0) return;
+export function taxiCapture(rows: readonly ParcelRow[], capturedAt: number, transcript = false,
+  onMiss?: (reason: OnlineMissReason) => void): TaxiCapture | "missing_eta" | undefined {
+  function reject(reason: OnlineMissReason) {
+    onMiss?.(reason);
+    return undefined;
+  }
+  if (!Number.isSafeInteger(capturedAt) || capturedAt <= 0) return reject("taxi_invalid_time");
   const blocks: Block[] = [];
   for (const row of rows) {
     // Equal-height rows encode adjacency without assigning prominence to any one plate.
@@ -117,21 +123,22 @@ export function taxiCapture(rows: readonly ParcelRow[], capturedAt: number, tran
     const plate = (provinces[match[1]] ?? match[1]) + match[2] + match[3].replace(/O/g, "0");
     return { row, plate, suffix: row.text.slice((match.index ?? 0) + match[0].length) };
   })).sort((a, b) => height(b.row) - height(a.row) || a.row.bounds.top - b.row.bounds.top);
-  if (!plates.length || (transcript && new Set(plates.map(value => value.plate)).size !== 1)) return;
+  if (!plates.length) return reject("taxi_plate_missing");
+  if (transcript && new Set(plates.map(value => value.plate)).size !== 1) return reject("taxi_plate_conflict");
   const { row, plate, suffix } = plates[0];
   const all = blocks.map(block => block.text).join(" ");
-  if (/取餐码|取件码|寄件码|快递单号|运单号|淘宝闪购|美团外卖/.test(all)) return;
+  if (/取餐码|取件码|寄件码|快递单号|运单号|淘宝闪购|美团外卖/.test(all)) return reject("taxi_excluded_page");
   const state = inTrip.test(all) ? "IN_TRIP" : pickup.test(all) ? "PICKUP" : undefined;
   if (!state && (/行程结束/.test(all) || ending.test(all) && context.test(all))) {
-    if (plates.some(other => other.plate !== plate)) return;
+    if (plates.some(other => other.plate !== plate)) return reject("taxi_plate_conflict");
     return { action: "cancel", payload: { plate, capturedAt } };
   }
   const minutes = etaMinutes(blocks, state);
   const explicit = state === "IN_TRIP" ? arrival(blocks, capturedAt) : 0;
-  if (!minutes && !explicit) return state && context.test(all) ? "missing_eta" : undefined;
+  if (!minutes && !explicit) return state && context.test(all) ? "missing_eta" : reject("taxi_trip_context_missing");
   const expectedAt = explicit || capturedAt + minutes * minuteMs;
   const expiresAt = expectedAt + (state === "IN_TRIP" ? 15 : 30) * minuteMs;
-  if (expectedAt <= 0 || !Number.isSafeInteger(expiresAt)) return;
+  if (expectedAt <= 0 || !Number.isSafeInteger(expiresAt)) return reject("taxi_invalid_time");
   const { color, vehicle } = vehicleDetails(blocks, row, suffix);
   return { action: "publish", payload: {
     plate, title: color ? plate + " · " + color : plate, vehicle, state: state ?? "PICKUP",

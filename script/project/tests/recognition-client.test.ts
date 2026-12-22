@@ -488,6 +488,10 @@ for (const amount of ["3.00", "¥3"]) {
   assert.equal(details.imageBytes, jpeg.length);
   assert.equal(details.requestBytes, Buffer.byteLength(requests[1].init.body!));
   assert.equal(details.providerProcessingMs, 456);
+  assert.equal(details.onlineFamily, "pickup");
+  assert.ok(details.requestBuildMs! >= 0 && details.fetchDispatchMs! >= 0);
+  assert.ok(details.responseFirstChunkAfterMs! >= details.responseHeadersAfterMs!);
+  assert.ok(details.responseFirstChunkAfterMs! <= details.responseBodyAfterMs!);
   assert.equal(details.imageWidth, 588);
   assert.equal(details.imageHeight, 1280);
   assert.ok(!JSON.stringify(details).includes("private-tier"));
@@ -532,6 +536,7 @@ for (const [text, reason] of [
   assert.equal(error, undefined);
   assert.equal(value, null);
   assert.equal(completed.details.result, "empty");
+  assert.equal(completed.details.onlineFamily, "none");
   assert.equal(completed.level, "info");
 }
 

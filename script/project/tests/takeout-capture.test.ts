@@ -30,10 +30,11 @@ const sentAt = 1780000000000;
 
 async function shortcut(options: {
   mode?: "local" | "online"; lines?: string[]; input?: "text" | "sms" | "rescan" | "old";
-  observations?: ReturnType<typeof candidates>; model?: "takeout" | "taxi" | "miss";
+  observations?: ReturnType<typeof candidates>; model?: "takeout" | "taxi" | "miss" | "train"; transcript?: string;
   auth?: "missing" | "rejected" | "switched" | "blocked"; changed?: boolean; delayed?: boolean;
   responses?: string[]; visionFailed?: boolean; notification?: "rejected" | "failed";
 } = {}) {
+  const fallbacks: Record<string, unknown>[] = [];
   const ocr: Record<string, unknown>[] = [];
   let clock = sentAt;
   let generation = 4;
@@ -107,7 +108,7 @@ async function shortcut(options: {
       assert.equal(reads, 0, "No local OCR before the configured image provider");
       if (options.model === "miss") return null;
       if (!options.visionFailed) {
-        const pageText = (options.observations?.map(row => row.content) ?? lines).join("\n");
+        const pageText = options.transcript ?? (options.observations?.map(row => row.content) ?? lines).join("\n");
         return { family: options.model ?? "takeout", fields: { pageText } };
       }
       return options.visionFailed ? { family: "express", fields: { waybill: "TEST81234567" } } : null;
@@ -117,6 +118,7 @@ async function shortcut(options: {
     onlineRecognitionIdentity: () => ({}), ONLINE_BUDGET_MS: 15000,
     writeRuntimeCapabilities() {}, diagnosticErrorDetails: () => ({ errorCategory: "unknown" }),
     writeDiagnostic(event: string, details: Record<string, unknown>) {
+      if (event === "recognition.online.fallback") fallbacks.push(details);
       if (event === "recognition.ocr.completed") ocr.push(details);
     }, flushDiagnostics() {},
     beginDiagnosticOperation: () => () => {},
@@ -127,8 +129,30 @@ async function shortcut(options: {
     assert.equal(ocr[0]?.errorCategory, "unknown");
     assert.doesNotMatch(JSON.stringify(ocr), /Unavailable synthetic Vision/);
   }
-  return { exit, notices, noticeResults, reads, requests, routes, payloads, uuidCalls };
+  return { exit, notices, fallbacks, noticeResults, reads, requests, routes, payloads, uuidCalls };
 }
+
+// Local Vision can find an order even when the provider returned a different or incomplete page.
+for (const [model, transcript, reason] of [
+  ["miss", "", "empty_result"],
+  ["train", "", "unsupported_family"],
+  ["takeout", "SyntheticPrivate", "takeout_platform_missing"],
+  ["takeout", "美团外卖\n淘宝闪购", "takeout_platform_conflict"],
+  ["takeout", "美团外卖\n取餐码", "takeout_excluded_page"],
+  ["taxi", "司机距您 5分钟", "taxi_plate_missing"],
+  ["taxi", "粤BDA0001\n粤BDA0002", "taxi_plate_conflict"],
+  ["taxi", "粤BDA0001\n取件码", "taxi_excluded_page"],
+  ["taxi", "粤BDA0001", "taxi_trip_context_missing"],
+] as const) {
+  const result = await shortcut({ mode: "online", lines: ["美团外卖"], model, transcript });
+  assert.deepEqual([result.requests, result.reads, result.routes.length, result.fallbacks.length], [1, 1, 1, 1]);
+  const [fallback] = result.fallbacks;
+  assert.equal(fallback.result, "no_match");
+  assert.equal(fallback.onlineFamily, model === "miss" ? "none" : model);
+  assert.equal(fallback.onlineMissReason, reason);
+  assert.doesNotMatch(JSON.stringify(fallback), /SyntheticPrivate|粤BDA/);
+}
+assert.equal((await shortcut({ mode: "online", lines: ["美团外卖"] })).fallbacks.length, 0);
 
 function recognized(result: Awaited<ReturnType<typeof shortcut>>, platform: string, icon: string, body: string) {
   const title = platform + " · 已识别";
@@ -258,6 +282,7 @@ assert.doesNotMatch(unmatched.exit!, /已识别/);
 const incomplete = await shortcut({ mode: "online", model: "taxi", lines: [
   "专车 司机正在赶来", "您可在 21:44 前免费取消", "粤BDA0001 · 灰", "比亚迪汉EV", "取消订单",
 ] });
+assert.equal(incomplete.fallbacks[0].onlineMissReason, "taxi_missing_eta");
 assert.equal(incomplete.requests, 1);
 assert.equal(incomplete.reads, 1);
 assert.equal(incomplete.routes.length, 0);

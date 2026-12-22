@@ -22,7 +22,7 @@ export type OnlineRecognitionTrigger = "connection_test" | "shortcut";
 
 /** Timing and status of the latest HTTP exchange; never its URL, headers, key or body. */
 type ExchangeFacts = Pick<DiagnosticDetails, "httpStatus" | "requestPhase" | "requestBudgetMs" |
-  "providerProcessingMs" | "requestElapsedMs" | "responseHeadersAfterMs" | "responseBodyAfterMs" | "timeoutOrigin">;
+  "fetchDispatchMs" | "responseFirstChunkAfterMs" | "providerProcessingMs" | "requestElapsedMs" | "responseHeadersAfterMs" | "responseBodyAfterMs" | "timeoutOrigin">;
 
 /** The code and status only feed the diagnostic record; callers still see an ordinary failure. */
 class OnlineRecognitionError extends Error {
@@ -113,6 +113,7 @@ async function readResponse(url: string, response: Awaited<ReturnType<typeof fet
         return text;
       }
       if (!value) throw new OnlineRecognitionError("Recognition response exceeds limit", "invalid_response");
+      if (value.size && facts.responseFirstChunkAfterMs == null) facts.responseFirstChunkAfterMs = Date.now() - startedAt;
       if (data.size + value.size > limit) {
         throw new OnlineRecognitionError("Recognition response exceeds limit", "body_too_large");
       }
@@ -135,10 +136,13 @@ async function providerResponse(url: string, headers: Record<string, string>, bo
   try {
     return await waitForRefresh((async () => {
       if (request.signal.aborted) throw new Error("Recognition request expired");
-      const response = await fetch(url, {
+      const dispatch = Date.now();
+      const pending = fetch(url, {
         method: "POST", headers: { ...headers, "Accept-Encoding": "identity" }, body,
         timeout: timeoutMs / 1000, signal: request.signal, handleRedirect: async () => null,
       });
+      facts.fetchDispatchMs = Date.now() - dispatch;
+      const response = await pending;
       const ms = response.headers?.get?.("openai-processing-ms");
       if (ms && /^[0-9]{1,10}$/.test(ms)) facts.providerProcessingMs = metricCount(Number(ms));
       const text = await readResponse(url, response, request.signal, RESPONSE_LIMIT, startedAt, facts);
@@ -242,10 +246,12 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
     async function exchange(thinkingLow: boolean, number: 1 | 2) {
       stage = "request";
       attempt = number;
+      const buildStarted = Date.now();
       const request = recognitionRequest(config, prompt, encoded, thinkingLow);
       timing.reasoningEffort = request.effort;
       timing.promptChars = request.promptChars;
       timing.requestBytes = utf8Data(request.body).size;
+      timing.requestBuildMs = Date.now() - buildStarted;
       if (timing.requestBytes > REQUEST_LIMIT) {
         throw new OnlineRecognitionError("Recognition request exceeds limit", "body_too_large");
       }
@@ -275,7 +281,7 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
     try {
       const text = providerRecognitionText(config.protocol, response.text, timing);
       stage = "result_parse";
-      result = parseRecognitionResult(text);
+      result = parseRecognitionResult(text, timing);
     } finally {
       timing.decodeMs = Math.max(0, Date.now() - decodeStarted);
     }

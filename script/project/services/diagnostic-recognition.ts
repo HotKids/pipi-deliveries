@@ -2,13 +2,25 @@ import { asPlainObject } from "./value-guards";
 
 export const RECOGNITION_COUNTS = [
   "imageWidth", "imageHeight", "imageBytes", "requestBytes", "promptChars", "providerProcessingMs",
+  "requestBuildMs", "fetchDispatchMs", "responseFirstChunkAfterMs",
   "inputTokens", "cachedTokens", "outputTokens", "reasoningTokens",
 ] as const;
 export const RECOGNITION_OPTIONS = {
+  onlineFamily: ["none", "multiple", "pickup", "express", "takeout", "taxi", "movie", "train", "flight"],
+  onlineMissReason: [
+    "empty_result", "unsupported_family", "online_deadline", "capture_unavailable",
+    "takeout_excluded_page", "takeout_platform_missing", "takeout_platform_conflict",
+    "taxi_plate_missing", "taxi_plate_conflict", "taxi_excluded_page", "taxi_trip_context_missing",
+    "taxi_missing_eta", "taxi_invalid_time", "express_invalid_waybill", "express_code_mismatch",
+    "pickup_scope_unavailable", "pickup_scope_changed", "no_meal_rules", "missing_pickup_code",
+    "pickup_rejected", "luckin_draft_requires_pickup", "luckin_draft_mismatch",
+  ],
   onlineFormat: ["json", "json_schema"],
   reasoningEffort: ["none", "low"],
   serviceTier: ["default", "auto", "flex", "priority", "scale", "ultrafast"],
 } as const;
+
+export type OnlineMissReason = typeof RECOGNITION_OPTIONS.onlineMissReason[number];
 
 type Options = typeof RECOGNITION_OPTIONS;
 type Metrics = Partial<Record<typeof RECOGNITION_COUNTS[number], number>> &

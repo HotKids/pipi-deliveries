@@ -1,3 +1,4 @@
+import type { OnlineMissReason } from "./diagnostic-recognition";
 import type { ParcelRow } from "./parcel-waybill-ocr";
 
 export type TakeoutHint = {
@@ -62,10 +63,13 @@ function validInterval(start: string, end: string): boolean {
   return duration > 0 && duration <= 720;
 }
 
-export function takeoutHint(rows: readonly ParcelRow[]): TakeoutHint | undefined {
+export function takeoutHint(rows: readonly ParcelRow[], onMiss?: (reason: OnlineMissReason) => void): TakeoutHint | undefined {
   const lines = rows.map(row => row.text.trim());
   const compact = lines.map(line => line.normalize("NFKC").replace(/\s/g, ""));
-  if (compact.some(line => unrelated.test(line))) return;
+  if (compact.some(line => unrelated.test(line))) {
+    onMiss?.("takeout_excluded_page");
+    return;
+  }
   const headings = lines.map(line => merchantHeading(line.replace(taobaoBadge, "")));
   const evidence = compact.filter((_, index) => !headings[index]);
   let meituan = evidence.some(line => meituanMarker.test(line));
@@ -75,7 +79,10 @@ export function takeoutHint(rows: readonly ParcelRow[]): TakeoutHint | undefined
     meituan = evidence.some(line => line.includes("骑手"));
     taobao = evidence.some(line => line.includes("骑士"));
   }
-  if (meituan === taobao) return;
+  if (meituan === taobao) {
+    onMiss?.(meituan ? "takeout_platform_conflict" : "takeout_platform_missing");
+    return;
+  }
   const provider = meituan ? "meituan" : "taobao";
   const merchants = new Set<string>();
   const arrivals = new Set<string>();

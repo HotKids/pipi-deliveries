@@ -172,7 +172,7 @@ export function providerRecognitionText(protocol: Protocol, body: string, metric
     .map(part => string(part.text)).join("");
 }
 
-export function parseRecognitionResult(text: string): { family: Family; fields: Record<string, unknown> } | null {
+export function parseRecognitionResult(text: string, diagnostics?: Pick<RecognitionDetails, "onlineFamily">): { family: Family; fields: Record<string, unknown> } | null {
   const result = object(strictJSON(text));
   if (!Object.hasOwn(result, "takeout") && !Object.hasOwn(result, "taxi")) {
     result.takeout = null;
@@ -182,6 +182,8 @@ export function parseRecognitionResult(text: string): { family: Family; fields: 
   if (Object.keys(result).some(name => !Object.hasOwn(FAMILIES, name))) invalid("unexpected_field");
   if (!families.every(name => Object.hasOwn(result, name))) invalid("missing_family");
   const matching = families.filter(name => result[name] !== null);
+  // Record only known keys, even when a field in the selected family fails validation.
+  if (diagnostics) diagnostics.onlineFamily = matching.length > 1 ? "multiple" : matching[0] ?? "none";
   if (!matching.length) return null;
   if (matching.length !== 1) invalid("multiple_families");
   const family = matching[0], fields = object(result[family]);

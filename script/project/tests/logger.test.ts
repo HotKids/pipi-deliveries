@@ -781,3 +781,16 @@ for (const [key, value] of [["onlineProvider", "Synthetic Provider"], ["onlinePr
   assert.equal((readDiagnostics()[0].details as Record<string, unknown>)[key], undefined, `${key} rejects ${String(value).slice(0, 20)}`);
 }
 console.log("online recognition identity sanitizer checks passed");
+
+writeDiagnostic("recognition.online.fallback", {
+  result: "no_match", onlineFamily: "takeout", onlineMissReason: "takeout_platform_missing",
+});
+const missLine = diagnosticText([readDiagnostics()[0]]);
+assert.match(missLine, /onlineFamily=takeout/);
+assert.match(missLine, /onlineMissReason=takeout_platform_missing/);
+writeDiagnostic("recognition.online.fallback", {
+  onlineFamily: "SyntheticPrivate", onlineMissReason: "SyntheticPrivate", fetchDispatchMs: -1,
+  responseFirstChunkAfterMs: "SyntheticPrivate", requestBuildMs: 1.2,
+} as never);
+assert.doesNotMatch(diagnosticText([readDiagnostics()[0]]),
+  /SyntheticPrivate|onlineFamily=|onlineMissReason=|fetchDispatchMs=|responseFirstChunkAfterMs=|requestBuildMs=/);

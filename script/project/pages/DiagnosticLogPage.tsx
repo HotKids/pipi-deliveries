@@ -881,6 +881,26 @@ function reasonText(value: string): string {
     connection_test: "测试连接",
     shortcut: "快捷指令识别",
     no_match: "识别结果不符",
+    empty_result: "在线未返回任何业务",
+    unsupported_family: "截图快捷指令不支持该业务",
+    online_deadline: "已超过在线识别时限",
+    capture_unavailable: "没有可用的转发凭据",
+    takeout_excluded_page: "命中外卖页面排除规则",
+    takeout_platform_missing: "缺少美团或淘宝标识",
+    takeout_platform_conflict: "同时出现美团和淘宝标识",
+    taxi_plate_missing: "未找到有效车牌",
+    taxi_plate_conflict: "出现多个不同车牌",
+    taxi_excluded_page: "含有其他业务的凭证或平台标识",
+    taxi_trip_context_missing: "缺少行程信息和有效预计时间",
+    taxi_missing_eta: "行程缺少有效预计时间",
+    taxi_invalid_time: "行程时间无效",
+    express_invalid_waybill: "运单号不可用",
+    express_code_mismatch: "取件码原文无法核对",
+    pickup_scope_unavailable: "没有可用的取餐账号",
+    pickup_scope_changed: "取餐账号已变化",
+    pickup_rejected: "取餐信息未通过本地规则校验",
+    luckin_draft_requires_pickup: "瑞幸补扫需要取餐结果",
+    luckin_draft_mismatch: "瑞幸补扫未匹配到唯一订单",
     image_unavailable: "测试图片不可用",
     configuration: "在线识别配置不可用",
     // 2026-11-24 诊断日志：新增结果与原因。
@@ -989,6 +1009,13 @@ function bindingsCount(details: DiagnosticDetails): number | null {
 function recognitionParts(item: DiagnosticEntry): Array<string | null> {
   if (!item.event.startsWith("recognition.online.")) return [];
   const details = item.details;
+  const family = details.onlineFamily && ({
+    pickup: "取餐", express: "快递", takeout: "外卖", taxi: "打车", movie: "电影", train: "火车",
+    flight: "航班", none: "无", multiple: "多种业务",
+  })[details.onlineFamily];
+  const headers = details.responseHeadersAfterMs;
+  const body = details.responseBodyAfterMs;
+  const processing = details.providerProcessingMs;
   const provider = details.onlineProvider
     ? ({ openai: "OpenAI", gemini: "Gemini", compatible: "OpenAI-Compat" } as Record<string, string>)[details.onlineProvider]
     : undefined;
@@ -1014,10 +1041,18 @@ function recognitionParts(item: DiagnosticEntry): Array<string | null> {
   return [
     provider ? `服务商 ${provider}` : null,
     protocol ? `协议 ${protocol}` : null,
+    family ? `在线业务 ${family}` : null,
+    details.onlineMissReason ? `未命中原因 ${reasonText(details.onlineMissReason)}` : null,
     details.onlineModel ? `模型 ${details.onlineModel}` : null,
     details.onlineFormat != null ? `输出格式 ${details.onlineFormat}` : null,
     details.reasoningEffort != null ? `推理强度 ${details.reasoningEffort}` : null,
     details.serviceTier != null ? `服务等级 ${details.serviceTier}` : null,
+    details.requestBuildMs != null ? `构造请求 ${details.requestBuildMs} ms` : null,
+    details.fetchDispatchMs != null ? `同步发起请求 ${details.fetchDispatchMs} ms` : null,
+    headers != null ? `收到响应头 ${headers} ms` : null,
+    headers != null && processing != null && headers >= processing ? `响应头前其余耗时 ${headers - processing} ms` : null,
+    details.responseFirstChunkAfterMs != null ? `读到首块数据 ${details.responseFirstChunkAfterMs} ms` : null,
+    headers != null && body != null && body >= headers ? `读取响应内容 ${body - headers} ms` : null,
     details.providerProcessingMs != null ? `服务端处理毫秒数 ${details.providerProcessingMs}` : null,
     details.inputTokens != null ? `输入 Token ${details.inputTokens}` : null,
     details.cachedTokens != null ? `缓存命中 Token ${details.cachedTokens}` : null,
@@ -1345,7 +1380,7 @@ function detailsText(item: DiagnosticEntry): string {
       : null,
     details.skipReason && item.event === "recognition.online.completed"
       ? `校验失败 ${reasonText(details.skipReason)}`
-      : details.skipReason ? `跳过原因 ${reasonText(details.skipReason)}` : null,
+      : details.skipReason && details.skipReason !== details.onlineMissReason ? `跳过原因 ${reasonText(details.skipReason)}` : null,
     details.alignmentReason ? `对不上 ${reasonText(details.alignmentReason)}` : null,
     details.headlineAligned != null
       ? `头条${details.headlineAligned ? "已换成状态那一包的最新节点" : "未换"}`
