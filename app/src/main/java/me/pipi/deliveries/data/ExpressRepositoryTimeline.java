@@ -419,7 +419,7 @@ final class ExpressRepositoryTimeline {
                             new ManualTimelineAuthorityPolicy.Candidate(
                                     provider, result, successAt, complete);
                     ManualTimelineAuthorityPolicy.Candidate merged =
-                            ManualTimelineAuthorityPolicy.mergeSameProvider(cached, refreshed);
+                            ManualTimelineAuthorityPolicy.mergeSameProvider(cached, refreshed, previous);
                     if (merged == null) return expectedOwner;
                     ContentValues values = manualTimelineValues(
                             locked, merged, ExpressRepository.preferNonEmpty(phone, locked.phone),
@@ -471,9 +471,13 @@ final class ExpressRepositoryTimeline {
 
     ManualTimelineAuthorityPolicy.Candidate manualTimelineAuthority(
             SQLiteDatabase db, ExpressItem owner) {
-        return ManualTimelineAuthorityPolicy.selectForOwner(
-                repo.eligibleManualCandidates(owner, ExpressRepositoryDetails.manualTimelineCandidates(db, owner)),
-                owner != null && owner.manuallyAdded);
+        List<ManualTimelineAuthorityPolicy.Candidate> candidates =
+                repo.eligibleManualCandidates(owner, ExpressRepositoryDetails.manualTimelineCandidates(db, owner));
+        ManualTimelineAuthorityPolicy.Candidate selected =
+                ManualTimelineAuthorityPolicy.selectForOwner(candidates, owner != null && owner.manuallyAdded);
+        ManualTimelineAuthorityPolicy.Candidate dispatch =
+                ExpressRepositoryAttribution.stationOverride(owner, selected, candidates);
+        return dispatch == null ? selected : dispatch;
     }
 
     /** Returns Meizu's presentation route without projecting it into the shipment owner. */

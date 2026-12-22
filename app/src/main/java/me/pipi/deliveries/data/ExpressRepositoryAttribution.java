@@ -428,12 +428,23 @@ final class ExpressRepositoryAttribution {
             candidates.add(new ManualTimelineAuthorityPolicy.Candidate(
                     TimelineSlot.V5_QUERY, query, 1L, false));
         }
+        ManualTimelineAuthorityPolicy.Candidate dispatch = stationOverride(owner, statusPresentation, candidates);
+        if (dispatch != null) return dispatch;
         boolean preserveSigned = owner != null && owner.signedRetainedAt > 0L;
         if (!preserveSigned && hasOwnedManualStatusPresentation(owner, statusPresentation)) {
             candidates.removeIf(candidate -> candidate == null || candidate.result == null
                     || candidate.result.semantic != statusPresentation.result.semantic);
         }
         return ManualTimelineAuthorityPolicy.selectStructuredStatus(candidates, preserveSigned);
+    }
+
+    static ManualTimelineAuthorityPolicy.Candidate stationOverride(ExpressItem owner,
+            ManualTimelineAuthorityPolicy.Candidate selected,
+            List<ManualTimelineAuthorityPolicy.Candidate> candidates) {
+        if (owner == null) return null;
+        ExpressQueryResult status = owner.manuallyAdded || owner.isShunFengSource()
+                ? selected == null ? null : selected.result : ExpressRepositoryMerge.sourcePackage(owner);
+        return ManualTimelineAuthorityPolicy.stationDonor(status, candidates);
     }
 
     /** Newer account evidence advances Home without rewriting the independent feed slot. */
@@ -690,7 +701,10 @@ final class ExpressRepositoryAttribution {
                 structuredTerminalAuthority);
         ManualTimelineAuthorityPolicy.Candidate statusAuthority = statusPresentationAuthority(
                 owner, structuredTerminalAuthority, statusPresentation);
-        if (owner != null && owner.semantic == StatusSemantic.UNKNOWN
+        boolean dispatch = isStationOverride(owner, statusPresentation, statusAuthority);
+        if (dispatch) {
+            owner = withBorrowedStatus(owner, statusAuthority.result).withSignedRetainedAt(0L);
+        } else if (owner != null && owner.semantic == StatusSemantic.UNKNOWN
                 && hasStructuredStatus(statusAuthority)) {
             owner = withBorrowedStatus(owner, statusAuthority.result);
         }
@@ -743,7 +757,7 @@ final class ExpressRepositoryAttribution {
             headlinePacket = ExpressRepositoryMerge.sourcePackage(owner);
         }
         ManualTimelineAuthorityPolicy.Candidate descriptionAuthority =
-                statusPresentation == null ? authority : statusPresentation;
+                dispatch ? statusAuthority : statusPresentation == null ? authority : statusPresentation;
         boolean unstructuredH5 = !hasStructuredStatus(descriptionAuthority)
                 && (TimelineSlot.K100_H5.equals(TimelineSlot.normalize(descriptionAuthority.provider))
                 || TimelineSlot.isAutomaticH5(descriptionAuthority.provider));
@@ -852,9 +866,16 @@ final class ExpressRepositoryAttribution {
         return false;
     }
 
+    static boolean isStationOverride(ExpressItem owner, ManualTimelineAuthorityPolicy.Candidate selected,
+            ManualTimelineAuthorityPolicy.Candidate candidate) {
+        return candidate != null && candidate.result != null && ManualTimelineAuthorityPolicy.isStation(candidate.result.workerStatus)
+                && stationOverride(owner, selected, java.util.Collections.singletonList(candidate)) != null;
+    }
+
     static ManualTimelineAuthorityPolicy.Candidate statusPresentationAuthority(ExpressItem owner,
             ManualTimelineAuthorityPolicy.Candidate structuredTerminalAuthority,
             ManualTimelineAuthorityPolicy.Candidate statusPresentation) {
+        if (isStationOverride(owner, statusPresentation, structuredTerminalAuthority)) return structuredTerminalAuthority;
         ManualTimelineAuthorityPolicy.Candidate statusAuthority =
                 owner != null && owner.semantic == StatusSemantic.UNKNOWN
                         && !hasOwnedManualStatusPresentation(owner, statusPresentation)

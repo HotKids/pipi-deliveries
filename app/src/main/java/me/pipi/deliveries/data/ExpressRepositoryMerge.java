@@ -177,7 +177,7 @@ final class ExpressRepositoryMerge {
                         new ManualTimelineAuthorityPolicy.Candidate(
                                 provider, result, Math.max(1L, successfulAt), complete);
                 ManualTimelineAuthorityPolicy.Candidate merged =
-                        ManualTimelineAuthorityPolicy.mergeSameProvider(cached, refreshed);
+                        ManualTimelineAuthorityPolicy.mergeSameProvider(cached, refreshed, previous);
                 if (merged == null) {
                     throw new IllegalStateException("Manual timeline is not authoritative");
                 }

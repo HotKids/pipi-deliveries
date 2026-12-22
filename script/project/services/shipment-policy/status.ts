@@ -1,9 +1,11 @@
 import { timelineNormalizedStatus, statusPriority, statusProjectionFields } from "../worker-status";
-import { preservesTerminalStatus } from "../terminal-clock-policy";
+import { isValidNonFutureStatusClock, preservesTerminalStatus } from "../terminal-clock-policy";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, StatusSemantic, TimelinePackage } from "../../models";
 import {
+  compareTimelineProviderOrder,
   isNonEventDetail,
+  mergeTimelineAuthorities,
   normalizedProjectedWaybill,
   normalizeWaybill,
   parseProviderTime,
@@ -46,6 +48,76 @@ export type ShipmentSelectionEvidence = {
   statusProvider: string;
   selectionReason: string;
 };
+
+function stationDelivery(timeline: TimelinePackage): boolean {
+  const status = timelineNormalizedStatus(timeline);
+  return status?.scope === "SHIPMENT" && status.structured && status.semantic === "DELIVERY" &&
+    status.code === "STA_DELIVERING";
+}
+
+/** A station dispatch and a coarse reading can describe the same scan. Keep the chosen history intact. */
+export function resolveStationDelivery(
+  shipment: Shipment, selected: TimelinePackage, evidence?: ShipmentSelectionEvidence,
+): TimelinePackage {
+  if (shipment.forcedCompletedAtMs || !selected.structuredStatus ||
+      !isValidNonFutureStatusClock(selected.statusEventAtMs) || unprojectedAccountOrder(shipment)) return selected;
+  const station = stationDelivery(selected);
+  if (!station && selected.semantic !== "COMPLETED" &&
+      !(selected.semantic === "TRANSIT" && !statusPriority(selected))) return selected;
+  if (!station && !shipment.manualTimelines?.some(stationDelivery) &&
+      !(shipment.sourceTimeline && stationDelivery(shipment.sourceTimeline)) &&
+      !shipment.attachedCarrierStatus?.normalizedStatus) return selected;
+  const waybill = displayWaybill(shipment);
+  if (!waybill || normalizeWaybill(selected.waybill) !== waybill ||
+      timelineNormalizedStatus(selected)?.scope === "ORDER") return selected;
+  const source = sourceTimeline(shipment);
+  const candidates = [...(source ? [source] : []), ...selectedManualTimelines(shipment)];
+  const carrier = shipment.attachedCarrierStatus;
+  if (carrier && shipment.identity.accountOrder && !shipment.identity.manuallyAdded &&
+      normalizedProjectedWaybill(shipment.identity) === waybill) {
+    candidates.push({ ...selected, provider: "attached_carrier", semantic: carrier.semantic,
+      statusEventAtMs: carrier.statusEventAtMs, normalizedStatus: carrier.normalizedStatus });
+  }
+  const eligible = candidates.filter(pkg => normalizeWaybill(pkg.waybill) === waybill &&
+    pkg.structuredStatus && isValidNonFutureStatusClock(pkg.statusEventAtMs) &&
+    timelineNormalizedStatus(pkg)?.scope !== "ORDER");
+  const provider = normalizeTimelineSlot(evidence?.statusProvider === "retained_terminal"
+    ? shipment.timeline.provider : evidence?.statusProvider || selected.provider);
+  const dispatch = station ? selected : eligible.filter(pkg => pkg.statusEventAtMs === selected.statusEventAtMs &&
+    normalizeTimelineSlot(pkg.provider) !== provider && stationDelivery(pkg)).sort(compareTimelineProviderOrder)[0];
+  if (!dispatch) return selected;
+  // A sticky station history must not hide the next real signing.
+  const later = eligible.filter(pkg => pkg.semantic === "COMPLETED" && pkg.statusEventAtMs! > dispatch.statusEventAtMs! &&
+    !eligible.some(other => stationDelivery(other) && other.statusEventAtMs === pkg.statusEventAtMs &&
+      normalizeTimelineSlot(other.provider) !== normalizeTimelineSlot(pkg.provider)))
+    .sort((a, b) => b.statusEventAtMs! - a.statusEventAtMs! || compareTimelineProviderOrder(a, b))[0];
+  const donor = later || dispatch;
+  if (donor === selected) return selected;
+  if (evidence) evidence.statusProvider = donor.provider;
+  return { ...selected, semantic: donor.semantic, statusEventAtMs: donor.statusEventAtMs,
+    ...statusProjectionFields(donor, selected) };
+}
+
+/** A disputed signing cannot lock its provider's completion clock against a later confirmation. */
+export function beforeSigningMerge(
+  shipment: Shipment | undefined, previous: TimelinePackage | null, incoming: TimelinePackage,
+): TimelinePackage | null {
+  if (!shipment || previous?.semantic !== "COMPLETED" || incoming.semantic !== "COMPLETED" ||
+      normalizeTimelineSlot(incoming.provider) !== normalizeTimelineSlot(previous.provider) ||
+      !incoming.structuredStatus || timelineNormalizedStatus(incoming)?.scope === "ORDER" ||
+      !isValidNonFutureStatusClock(incoming.statusEventAtMs) || incoming.statusEventAtMs! <= (previous.statusEventAtMs || 0) ||
+      normalizeWaybill(previous.waybill) !== normalizeWaybill(incoming.waybill) ||
+      resolveStationDelivery(shipment, previous) === previous) return previous;
+  return { ...previous, semantic: "UNKNOWN", statusEventAtMs: null, structuredStatus: false, normalizedStatus: undefined };
+}
+
+export function mergeManualStatus(
+  shipment: Shipment, packages: TimelinePackage[], incoming: TimelinePackage,
+): TimelinePackage[] {
+  const current = incoming.semantic === "COMPLETED"
+    ? packages.map(pkg => beforeSigningMerge(shipment, pkg, incoming)!) : packages;
+  return mergeTimelineAuthorities(current, incoming);
+}
 
 /**
  * Owner 2026-12-09 (「我们只能从 status 跟 statusdesc 获取状态」, then 「A」, 尾号 5716): on a manual row, a 已签收 kept

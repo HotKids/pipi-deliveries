@@ -1206,7 +1206,8 @@ async function pageResult(platform: WebPlatform, session: PlatformSession, web: 
         });
       }
     }
-    await pauseWhileActive(250, signal);
+    const pollMs = platform === "pinduoduo" && !pddOrders ? Math.min(250, pageDeadline - Date.now()) : 250;
+    if (pollMs > 0) await pauseWhileActive(pollMs, signal);
   }
   if (partial !== undefined) {
     assertCurrent(platform, session, signal, background);
@@ -1558,6 +1559,38 @@ function sanitizePddTraces(value: unknown): PddTrace[] | undefined {
   return out.length ? out : undefined;
 }
 
+// Shared with PddH5Client via tools/sync_pdd_capture.py.
+const pddCaptureRules = String.raw`
+  const doc = new URL(location.href);
+  const trusted = (!window.top || window === window.top) && !doc.username && !doc.password &&
+    doc.origin === 'https://mobile.yangkeduo.com' && doc.pathname === '/psnl_goods_help.html';
+  const single = (key, value) => doc.searchParams.getAll(key).length === 1 && doc.searchParams.get(key) === value;
+  const byOrder = trusted && !!order && single('_t_module_name', 'goods_express') && single('order_sn', order);
+  const byBill = trusted && single('_t_module_name', 'assistant_waybill') &&
+    single('tracking_number', waybill) && single('shipping_id', shippingId);
+  function firstShipping() {
+    return (byOrder ? window.rawData?.store : window.rawData?.stores?.store)?.traceData?.shipping;
+  }
+  function matches(shipping) {
+    const bill = shipping?.tracking_number ?? shipping?.trackingNumber;
+    const carrier = shipping?.shipping_id ?? shipping?.shippingId;
+    const sn = shipping?.order_sn ?? shipping?.orderSn;
+    return String(bill || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === waybill &&
+      (carrier == null || String(carrier) === shippingId) && (!order || !sn || sn === order);
+  }
+  function matchesRequest(rawUrl) {
+    try {
+      const request = new URL(rawUrl, location.href);
+      if (request.origin !== doc.origin || request.username || request.password) return false;
+      if (byOrder) return request.pathname === '/proxy/api/order/' + order + '/shipping';
+      return byBill && request.pathname === '/proxy/api/api/express/shipping/track' &&
+        request.searchParams.getAll('shipping_id').length === 1 && request.searchParams.get('shipping_id') === shippingId &&
+        request.searchParams.getAll('tracking_number').length === 1 &&
+        (request.searchParams.get('tracking_number') || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === waybill;
+    } catch (_) { return false; }
+  }
+`;
+
 export function fetchPddParcelDetails(session: PlatformSession, shippingId: string, waybill: string,
   needsTitle: boolean, needsEstimate: boolean, needsImage: boolean,
   eligible: () => boolean, signal?: AbortSignal, needsTraces = false,
@@ -1568,36 +1601,16 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
   const order = needsEstimate && orderId && /^[0-9]{6}-[0-9]{8,24}$/.test(orderId) ? orderId : "";
   const orderURL = "https://mobile.yangkeduo.com/psnl_goods_help.html?_t_module_name=goods_express&order_sn=" + order;
   const route = String.raw`
-    if (window !== window.top || location.origin !== 'https://mobile.yangkeduo.com' ||
-        location.pathname !== '/psnl_goods_help.html') return;
-    const query = new URLSearchParams(location.search);
     const waybill = ${JSON.stringify(waybill)}, shippingId = ${JSON.stringify(shippingId)}, order = ${JSON.stringify(order)};
-    const single = (key, value) => query.getAll(key).length === 1 && query.get(key) === value;
-    const byOrder = !!order && single('_t_module_name', 'goods_express') && single('order_sn', order);
-    const byBill = single('_t_module_name', 'assistant_waybill') &&
-      single('tracking_number', waybill) && single('shipping_id', shippingId);
+    ${pddCaptureRules}
     if (!byOrder && !byBill) return;
     ${pddForecastScript}
-    function matches(shipping) {
-      const bill = shipping?.tracking_number ?? shipping?.trackingNumber;
-      const carrier = shipping?.shipping_id ?? shipping?.shippingId;
-      const sn = shipping?.order_sn ?? shipping?.orderSn;
-      return String(bill || '').toUpperCase().replace(/[^A-Z0-9]/g, '') === waybill &&
-        (carrier == null || String(carrier) === shippingId) && (!order || !sn || sn === order);
-    }
   `;
   return withProviderPage("pinduoduo", session, async (web, deadline) => {
     if (!eligible()) return undefined;
     if (needsEstimate || needsImage || needsTraces) await addPddCapture(web, `(() => { ${route}` + String.raw`
-      function keep(address, body) {
-        const request = new URL(address, location.href);
-        if (request.origin !== location.origin || request.username || request.password ||
-            typeof body !== 'string' || body.length > 2097152) return;
-        if (byOrder ? request.pathname !== '/proxy/api/order/' + order + '/shipping' :
-          (request.pathname !== '/proxy/api/api/express/shipping/track' ||
-          request.searchParams.getAll('shipping_id').length !== 1 || request.searchParams.get('shipping_id') !== shippingId ||
-          request.searchParams.getAll('tracking_number').length !== 1 ||
-          (request.searchParams.get('tracking_number') || '').toUpperCase().replace(/[^A-Z0-9]/g, '') !== waybill)) return;
+      function keep(body) {
+        if (typeof body !== 'string' || body.length > 2097152) return;
         const shipping = JSON.parse(body).shipping;
         if (!matches(shipping)) return;
         if (byOrder) {
@@ -1620,29 +1633,32 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
       const fetchPage = window.fetch;
       window.fetch = function (...args) {
         return fetchPage.apply(this, args).then(response => {
-          if (response.ok && (byOrder || response.url.includes('/express/shipping/track')))
-            response.clone().text().then(text => keep(response.url, text)).catch(() => {});
+          if (response.ok && matchesRequest(response.url)) {
+            try { response.clone().text().then(keep).catch(() => {}); } catch (_) {}
+          }
           return response;
         });
       };
       const send = XMLHttpRequest.prototype.send;
       XMLHttpRequest.prototype.send = function (...args) {
         this.addEventListener('load', () => {
-          if (this.status < 200 || this.status >= 300 || !byOrder && !this.responseURL.includes('/express/shipping/track')) return;
-          try { keep(this.responseURL, this.responseType === 'json' ? JSON.stringify(this.response) : this.responseText); } catch (_) {}
+          if (this.status < 200 || this.status >= 300 || !matchesRequest(this.responseURL)) return;
+          try { keep(this.responseType === 'json' ? JSON.stringify(this.response) : this.responseText); } catch (_) {}
         }, { once: true });
         return send.apply(this, args);
       };
     })();`, deadline, signal);
     if (!eligible()) return undefined;
     const end = Math.min(deadline, Date.now() + 8_000);
+    // Only the waybill page has title, image and traces. Reserve the last two seconds for the order estimate.
+    const waybillEnd = order ? Math.min(end, Date.now() + (needsTitle || needsImage || needsTraces ? 6_000 : 3_000)) : end;
     const readPage = async (orderPage: boolean) => asPlainObject(await pageResult("pinduoduo", session, web,
       orderPage ? orderURL : url, String.raw`
       if (location.origin === 'https://mobile.yangkeduo.com' && /login\.html|passport/.test(location.pathname)) return { state: 'expired' };
     ` + route + String.raw`
       if (/安全验证|滑动验证/.test(document.body?.innerText || '')) return { state: 'verification' };
       if (byOrder !== ${orderPage}) return;
-      const initial = (byOrder ? window.rawData?.store : window.rawData?.stores?.store)?.traceData?.shipping;
+      const initial = firstShipping();
       const forecasts = window.__pipiDeliveriesParcelForecast?.length ? window.__pipiDeliveriesParcelForecast :
         matches(initial) ? forecastValues(initial) : [];
       if (byOrder) return { state: forecasts.length ? 'complete' : 'pending', waybill, shippingId, forecasts };
@@ -1654,17 +1670,27 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
       if (!title && !forecasts.length && !image && !traces?.length && (!order || document.readyState !== 'complete')) return null;
       const pending = (${needsTitle} && !title) || (${needsEstimate} && !forecasts?.length) || (${needsImage} && !image) || (${needsTraces} && !traces?.length);
       return { state: pending ? 'pending' : 'complete', waybill, shippingId, title, forecasts, image, traces };
-    `, order && !orderPage ? Math.min(end, Date.now() + 3_000) : end, undefined, (value) => {
+    `, orderPage ? end : waybillEnd, undefined, (value) => {
       const row = asPlainObject(value);
       return row.waybill === waybill && row.shippingId === shippingId &&
         (Boolean(order) || Boolean(productTitle(row.title) || pddProductImageURL(row.image)) ||
           Array.isArray(row.forecasts) && row.forecasts.length > 0 ||
           Array.isArray(row.traces) && row.traces.length > 0);
     }, signal, undefined, undefined, background));
-    const row = await readPage(false);
-    if (row.waybill !== waybill || row.shippingId !== shippingId) return undefined;
+    const canReadOrder = () => order && !signal?.aborted && eligible() && Date.now() < end;
+    let row: Record<string, unknown> = {};
+    let primaryTimeout: OperationTimeoutError | PlatformWireError | undefined;
+    try {
+      row = await readPage(false);
+      if (row.waybill !== waybill || row.shippingId !== shippingId) return undefined;
+    } catch (error) {
+      // A poll that expires between evaluations ends as unavailable, unlike a timed-out navigation.
+      if (!(error instanceof OperationTimeoutError || error instanceof PlatformWireError &&
+          error.reason === "unavailable" && Date.now() >= waybillEnd) || !canReadOrder()) throw error;
+      primaryTimeout = error;
+    }
     let estimate = uniqueDeliveryForecast(Array.isArray(row.forecasts) ? row.forecasts : [], Date.now());
-    if (order && !estimate && eligible() && Date.now() < end) {
+    if (!estimate && canReadOrder()) {
       try {
         const other = await readPage(true);
         if (other.waybill === waybill && other.shippingId === shippingId && eligible()) {
@@ -1675,6 +1701,7 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
           error instanceof PlatformWireError && error.reason === "unavailable")) throw error;
       }
     }
+    if (primaryTimeout && !estimate) throw primaryTimeout;
     const traces = sanitizePddTraces(row.traces);
     return { source: "pinduoduo", waybill, shippingId, title: productTitle(row.title), estimate,
       productImageURL: pddProductImageURL(row.image), ...(traces ? { traces } : {}) };

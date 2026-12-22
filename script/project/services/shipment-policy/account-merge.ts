@@ -34,6 +34,7 @@ import {
   storedTimelineWithoutInactiveSamsungTerminal,
 } from "./timelines";
 import { selectShipmentTimeline } from "./selection";
+import { beforeSigningMerge, mergeManualStatus, resolveStationDelivery } from "./status";
 import { automaticSourceOf } from "./ownership";
 
 export function sameCanonicalWaybill(
@@ -214,7 +215,7 @@ export function mergeAccountShipmentPackage(
     ? currentSource!
     : rebuildsFeedSlot
     ? withoutFeedRebuildFlag(splitJingDongH5Nodes(incomingSource).feed)
-    : mergeAutomaticSourceTimeline(currentSource, incomingSource);
+    : mergeAutomaticSourceTimeline(beforeSigningMerge(current, currentSource, incomingSource), incomingSource);
   const anchorShipment: Shipment = {
     ...(current || incoming),
     identity: { ...(current || incoming).identity, accountOrder },
@@ -237,7 +238,7 @@ export function mergeAccountShipmentPackage(
   }
   for (const timeline of incoming.manualTimelines || []) {
     if (isForeignManualPackage(anchorShipment, timeline)) continue;
-    manuals = mergeTimelineAuthorities(manuals,
+    manuals = mergeManualStatus(anchorShipment, manuals,
       withoutJingDongOrderCompletion(timeline, incoming.identity, false, jingDongSignedAnchorAtMs(current),
         jingDongAnchorEvidence(current)));
   }
@@ -400,13 +401,13 @@ export function mergeAccountShipmentPackage(
   return {
     ...candidate,
     timeline: protectsManualTerminal
-      ? preservesTerminalStatus(
+      ? resolveStationDelivery(candidate, preservesTerminalStatus(
           currentBaseline ? withoutJingDongOrderCompletion(currentBaseline, current!.identity,
             false, jingDongSignedAnchorAtMs(current), jingDongAnchorEvidence(current)) : null,
           selected,
           isFrozenJingDongShipment(current),
           isFrozenJingDongShipment(current),
-        )
+        ))
       : selected,
   };
 }

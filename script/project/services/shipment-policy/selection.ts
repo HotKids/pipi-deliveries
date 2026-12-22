@@ -50,6 +50,7 @@ import { rankShipmentDetailCandidates, capturedAtOrAfterCompletion } from "./ran
 import {
   type ShipmentSelectionEvidence,
   manualStructuredStatusOverRetainedSigning,
+  resolveStationDelivery,
   withAttachedCarrierStatus,
   structuredStatusOverride,
 } from "./status";
@@ -617,7 +618,7 @@ export function selectUnalignedShipmentTimeline(
       presented.statusEventAtMs !== resolved.statusEventAtMs)) {
     evidence.statusProvider = shipment.forcedCompletedAtMs ? "forced_completion" : "retained_terminal";
   }
-  return displayedTimelinePresentation(shipment, presented);
+  return displayedTimelinePresentation(shipment, resolveStationDelivery(shipment, presented, evidence));
 }
 
 /**

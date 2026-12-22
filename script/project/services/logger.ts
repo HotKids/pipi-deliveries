@@ -1397,7 +1397,7 @@ export function createDiagnosticFlowId(_kind?: string): string {
 /** The runtime this script session writes from (D103); entrypoints set it before their first line. */
 let runtimeHost: DiagnosticRuntimeHost | undefined;
 
-export function setDiagnosticRuntimeHost(host: DiagnosticRuntimeHost): void {
+function setDiagnosticRuntimeHost(host: DiagnosticRuntimeHost): void {
   runtimeHost = host;
 }
 

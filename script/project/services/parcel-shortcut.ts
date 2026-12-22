@@ -186,7 +186,7 @@ export function readScreenShortcutLookup(token: unknown): ParcelLookup | undefin
   }
 }
 
-export async function queryScreenShortcut(lookup: ParcelLookup, phoneTail?: string): Promise<ScreenShortcutQueryResult> {
+async function queryScreenShortcut(lookup: ParcelLookup, phoneTail?: string): Promise<ScreenShortcutQueryResult> {
   const waybill = normalizeWaybill(lookup.waybill);
   const find = (state: AppState) => visibleShipments(state).find(shipment => displayWaybill(shipment) === waybill);
   backgroundHostBootstrap();

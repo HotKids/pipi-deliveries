@@ -183,6 +183,17 @@ final class ExpressRepositoryNotifications {
             ExpressItem merged, Map<String, ExpressQueryResult> storedBefore, ExpressItem persistedBefore) {
         if (!db.inTransaction()) throw new IllegalStateException("Notification requires transaction");
         repo.rememberOrderWaybill(db, current);
+        if (previous != null && current != null && previous.rowId == current.rowId
+                && previous.semantic == StatusSemantic.COMPLETED && previous.signedRetainedAt > 0L
+                && current.semantic == StatusSemantic.DELIVERY && previous.statusEventTime == current.statusEventTime
+                && current.signedRetainedAt == 0L && ManualTimelineAuthorityPolicy.isStation(
+                        me.pipi.deliveries.model.WorkerStatusProjection.cached(current.tracksJson))) {
+            // Retention for a subsequent real signature must start at that later event.
+            ContentValues reset = new ContentValues();
+            reset.put("signedRetainedAt", 0L);
+            db.update(ExpressDatabase.EXPRESS_TABLE, reset, "_id=? AND signedRetainedAt=?",
+                    new String[]{Long.toString(current.rowId), Long.toString(previous.signedRetainedAt)});
+        }
         current = repo.anchorSignedRetention(db, current, System.currentTimeMillis());
         ExpressItem shownAfter = merged == null ? current : merged;
         ExpressItem rawBefore = previous;

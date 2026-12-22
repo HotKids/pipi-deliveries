@@ -271,7 +271,7 @@ final class ExpressRepositoryDetailStore {
                                     write.provider, write.result,
                                     write.successAt, write.complete);
                     ManualTimelineAuthorityPolicy.Candidate merged =
-                            ManualTimelineAuthorityPolicy.mergeSameProvider(cached, refreshed);
+                            ManualTimelineAuthorityPolicy.mergeSameProvider(cached, refreshed, previous);
                     if (merged == null) {
                         throw new IllegalStateException(
                                 "Manual timeline is not authoritative");

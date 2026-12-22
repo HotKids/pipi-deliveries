@@ -127,11 +127,7 @@ export type SettingsOverviewSummary = Readonly<{
 
 let cachedSettingsOverview: SettingsOverviewSummary | undefined;
 
-export function resetSettingsOverviewCacheForTests(): void {
-  cachedSettingsOverview = undefined;
-}
-
-export function resolveAuthorizationSummary(): Pick<SettingsOverviewSummary, "authorization" | "authorizationNotice"> {
+function resolveAuthorizationSummary(): Pick<SettingsOverviewSummary, "authorization" | "authorizationNotice"> {
   try {
     const { status: credentialStatus, verification } = gatewayAccessKeyState();
     const next = authorizationState(credentialStatus, verification);
@@ -152,7 +148,7 @@ export function resolveAuthorizationSummary(): Pick<SettingsOverviewSummary, "au
   }
 }
 
-export function resolveAllActivePlatformCount(): number {
+function resolveAllActivePlatformCount(): number {
   let count = 0;
   for (const platform of PLATFORM_SOURCES) {
     try {

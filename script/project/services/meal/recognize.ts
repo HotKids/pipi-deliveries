@@ -28,7 +28,6 @@ import {
 import { recognizeMealTemperature, resolvePickupVisualStyle } from "./pickup-artwork";
 import { mealOrderMetadata } from "./order-metadata";
 import type { MealObservation, MealPayload } from "./records";
-import { readMealQRs } from "./qr";
 
 export function chineseParentheses(value: string): string {
   const characters = value.split("");
@@ -253,6 +252,11 @@ export function mealFromModel(
   };
 }
 
+async function scanMealQRs(image: UIImage): Promise<string[]> {
+  const { readMealQRs } = await import("./qr");
+  return readMealQRs(image);
+}
+
 function readNativeMealQR(image: UIImage): Promise<string | null> {
   return QRCode.parseImage(image).catch(() => null);
 }
@@ -262,9 +266,9 @@ function readNativeMealQR(image: UIImage): Promise<string | null> {
  * counts it together with every symbol jsQR decodes, so a second QR that only jsQR reads still counts.
  * Values are distinct after trimming; the native value keeps its original text.
  */
-function nativeAndDecodedMealQRs(image: UIImage, native: string): string[] {
+async function nativeAndDecodedMealQRs(image: UIImage, native: string): Promise<string[]> {
   const seen = new Set([native.trim()]);
-  const others = readMealQRs(image).filter(value => {
+  const others = (await scanMealQRs(image)).filter(value => {
     const trimmed = value.trim();
     if (!trimmed || seen.has(trimmed)) return false;
     seen.add(trimmed);
@@ -277,7 +281,7 @@ export async function readLuckinPickupQR(image: UIImage, rules: MealRules): Prom
   const raw = await readNativeMealQR(image);
   const luckin = rules.parsed.brandsById.get("ruixing");
   if (!raw || !luckin?.qrPattern?.matches(raw.trim())) return undefined;
-  if (!uniqueMatchingBarcode(luckin, nativeAndDecodedMealQRs(image, raw))) return undefined;
+  if (!uniqueMatchingBarcode(luckin, await nativeAndDecodedMealQRs(image, raw))) return undefined;
   return raw;
 }
 
@@ -298,7 +302,7 @@ export async function recognizeMealImage(image: UIImage, candidates: readonly Ca
     return recognizeMealText(candidates, width, height, capturedAt, [], rules, model, evidence);
   }
   const qrPayloads = typeof verifiedQR === "string" ? [verifiedQR]
-    : verifiedQR ?? (explicitRedemption ? readMealQRs(image) : await readMealBarcodes(image, rules));
+    : verifiedQR ?? (explicitRedemption ? await scanMealQRs(image) : await readMealBarcodes(image, rules));
   return recognizeMealText(candidates, width, height, capturedAt, qrPayloads, rules, model, evidence);
 }
 

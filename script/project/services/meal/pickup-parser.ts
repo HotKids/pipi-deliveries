@@ -53,13 +53,6 @@ const NEGATIVE_PRICE = /^[-−－]/u
 const SECTION_BOUNDARY = /^(?:支付方式|商品小计|商品总价|商品总额|用餐信息|用餐方式|就餐方式|就餐信息|实付|优惠明细|优惠合计|优惠卡券|总优惠|(?:产品)?小计)/u
 const SPEC_SEPARATORS = ["/", "、", "，", ",", " + "] as const
 
-export function parsePickupCredential(
-  input: PickupParseInput,
-  runtime: PickupRuntime,
-): PickupCredential | undefined {
-  return parsePickupCredentials(input, runtime)[0]
-}
-
 export function parsePickupCredentials(
   input: PickupParseInput,
   runtime: PickupRuntime,
@@ -407,7 +400,7 @@ export function normalizePickupText(value: string): string {
   return collapseHorizontalSpaces(normalized)
 }
 
-export function clusterPickupRows(blocks: readonly PickupOcrBlock[]): number[][] {
+function clusterPickupRows(blocks: readonly PickupOcrBlock[]): number[][] {
   const order = blocks
     .map((_, index) => index)
     .sort((left, right) => blocks[left].top - blocks[right].top || blocks[left].left - blocks[right].left)
@@ -591,7 +584,7 @@ export function contentBrand(
   return includeWeak ? weakContentBrandFromLower(runtime, lowerText, guardSpans, isWeak) : undefined
 }
 
-export function weakContentBrand(
+function weakContentBrand(
   runtime: PickupRuntime,
   text: string,
 ): PickupBrandRule | undefined {
@@ -1865,7 +1858,7 @@ function codeBrandRuleMatches(
     && (!rule.forbiddenText || !rule.forbiddenText.finds(text))
 }
 
-export function genericBrandNameForText(runtime: PickupRuntime, productName: string, extraText = ""): string {
+function genericBrandNameForText(runtime: PickupRuntime, productName: string, extraText = ""): string {
   const category = classifyMealCategory(runtime, productName.trim() || extraText.trim())
   return runtime.genericNameByCategory[category] ?? runtime.genericBrandName
 }

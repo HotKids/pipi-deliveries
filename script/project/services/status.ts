@@ -556,10 +556,10 @@ export function meizuFailedDescriptionProjection(
  * spelling `logsiticsStatus` and `status` / `state` (docs/EXPRESS_OWNERSHIP_PLAN_FINAL_20260830.md §6.4
  * amendment), as the Worker, Lite and the Bot read them.
  */
-export const MEIZU_COARSE_STATUS_FIELDS = ["logsiticsStatus", "logisticsStatus", "status", "state"] as const;
+const MEIZU_COARSE_STATUS_FIELDS = ["logsiticsStatus", "logisticsStatus", "status", "state"] as const;
 
 /** An exact upper-case whitelisted Meizu enum (§6.4), or UNKNOWN. */
-export function exactMeizuCoarseSemantic(value: unknown): StatusSemantic {
+function exactMeizuCoarseSemantic(value: unknown): StatusSemantic {
   if (typeof value !== "string" || value !== value.trim().toUpperCase()) return "UNKNOWN";
   return semanticFromStored(value, "");
 }
@@ -626,7 +626,7 @@ function rederivedMeizuOnlineTrack(track: TrackNode, packageFailedAtMs = 0): Tra
  * so the cached node no longer waits for the incoming answer to carry it. Nothing changes for an event the
  * incoming answer still reads as something other than TRANSIT (an older Worker).
  */
-export function rederivedMeizuOnlinePackage(
+function rederivedMeizuOnlinePackage(
   current: TimelinePackage,
   incoming: TimelinePackage,
 ): TimelinePackage {

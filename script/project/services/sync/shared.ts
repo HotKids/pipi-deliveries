@@ -328,13 +328,13 @@ export function homeAccountQueryEligible(shipment: Shipment, cainiaoFollowup: bo
     selectShipmentTimeline(shipment).semantic !== "CANCELLED";
 }
 
-export function safeWaybillTail(shipment: Shipment): string {
+function safeWaybillTail(shipment: Shipment): string {
   const waybill = normalizeWaybill(displayWaybill(shipment));
   return waybill.length > 4 ? waybill.slice(-4) : "";
 }
 
 /** 日志里的包名统一用槽名：feed 是 v5_list，其余按槽名（用户定 2026-09-05）。 */
-export function diagnosticTimelineProvider(provider: string): string {
+function diagnosticTimelineProvider(provider: string): string {
   const raw = String(provider || "").trim().toLowerCase();
   if (raw === "interface5" || raw === "account") return "v5_list";
   return normalizeTimelineSlot(raw) || timelineCapability(raw);
@@ -471,7 +471,7 @@ export function projectionOwnerFingerprint(ownerId: string): string {
  * detail repair always did; any other row takes the carrier on its identity. A JD result on a non-JD waybill of a
  * JD business row stays refused (R-20). Returns the row unchanged when nothing matched.
  */
-export function withRecognizedCarrier(
+function withRecognizedCarrier(
   shipment: Shipment,
   recognition: CarrierRecognitionResult,
 ): Shipment {

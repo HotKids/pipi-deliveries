@@ -186,7 +186,7 @@ export function adoptCloudPddParcelSource(shipment: Shipment, parcel: CloudPddPa
  * keep priority except for a newer delivery forecast. A sender row or a JingDong business source never takes the source. `stored` is the survivor's
  * saved row; its platform fields count as the survivor's own, as storage keeps them (`keepPlatformFields`).
  */
-export function withAbsorbedPddParcelSource(survivor: Shipment, absorbed: Shipment, stored?: Shipment): Shipment {
+function withAbsorbedPddParcelSource(survivor: Shipment, absorbed: Shipment, stored?: Shipment): Shipment {
   if (absorbed.identity.sender || !hasPddParcelSource(absorbed) || !acceptsPddParcelSource(survivor)) return survivor;
   const waybill = normalizeWaybill(displayWaybill(survivor));
   if (!waybill || waybill !== normalizeWaybill(displayWaybill(absorbed))) return survivor;

@@ -934,6 +934,13 @@ final class ExpressRepositoryProviders {
                 || aligned.semantic == StatusSemantic.CANCELLED) return aligned;
         CainiaoAlignedBaseline baseline = cainiaoAlignedBaseline(db, raw, sidecars);
         if (baseline == null) return aligned;
+        if (aligned.statusEventTime == baseline.statusEventTime && aligned.statusEventTime > 0L
+                && aligned.statusEventTime <= System.currentTimeMillis()
+                && aligned.semantic == StatusSemantic.DELIVERY
+                && ManualTimelineAuthorityPolicy.isStation(WorkerStatusProjection.cached(aligned.tracksJson))
+                && ManualTimelineAuthorityPolicy.stationCanCorrect(baseline.semantic, baseline.workerStatus)) {
+            return aligned;
+        }
         if (baseline.semantic == aligned.semantic && aligned.statusEventTime <= baseline.statusEventTime) {
             return aligned;
         }

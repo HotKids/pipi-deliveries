@@ -128,7 +128,7 @@ export function alternateMealArtwork(style: PickupVisualStyle | undefined): stri
   return style?.artworkAsset === pair.cold ? pair.hot : undefined
 }
 
-export function shouldOverlayPickupBrand(brandId: string, artAsset: string): boolean {
+function shouldOverlayPickupBrand(brandId: string, artAsset: string): boolean {
   const brand = clean(brandId).toLowerCase()
   const asset = clean(artAsset).toLowerCase()
   if (EMBEDDED_BRAND_IDS.has(brand)) return false
@@ -311,7 +311,7 @@ function defaultTemperature(runtime: JsonObject): MealTemperature {
   return raw === "hot" ? "hot" : "cold"
 }
 
-export function unknownCupTemperature(
+function unknownCupTemperature(
   rawRuntime: unknown,
   category: string,
   styleText: string,
@@ -503,7 +503,7 @@ export function isCapsuleTooCloseToSurface(
   )
 }
 
-export function clampCapsuleBackground(color: number): number {
+function clampCapsuleBackground(color: number): number {
   const opaque = 0xff000000 + (channel(color, 16) * 0x10000) + (channel(color, 8) * 0x100) + channel(color, 0)
   if (computeLuminance(opaque) <= MAX_CAPSULE_LUMINANCE) return opaque
   const [okL, okA, okB] = srgbToOklab(opaque)

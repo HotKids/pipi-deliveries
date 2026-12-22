@@ -71,7 +71,7 @@ export function shouldRequestDetailProductImage(
 
 const defaultAccountDetailRuntimeState = createSyncRuntimeState();
 
-export function requestAccountDetail(
+function requestAccountDetail(
   runtimeState: SyncRuntimeState,
   shipment: Shipment, state: AppState, query: typeof refreshAccountParcel,
   deadlineAtMs: number | undefined, signal?: AbortSignal,

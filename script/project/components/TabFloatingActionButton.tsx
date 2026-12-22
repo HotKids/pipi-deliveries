@@ -4,23 +4,19 @@ export const TAB_FAB_DIAMETER = 58;
 export const TAB_FAB_SCROLL_INSET = 104;
 export const TAB_FAB_PADDING = { trailing: 20, bottom: 20 } as const;
 
-export function tabFabPadding(): { trailing: number; bottom: number } {
-  return TAB_FAB_PADDING;
-}
-
-export function dyn(light: Color, dark: Color): DynamicShapeStyle {
+function dyn(light: Color, dark: Color): DynamicShapeStyle {
   return { light, dark };
 }
 
 export const ROOT_PAGE_BG = dyn("#F1F1F5", "#000000");
-export const ROUND_BUTTON_FG = dyn("#1C1C1E", "#FFFFFF");
+const ROUND_BUTTON_FG = dyn("#1C1C1E", "#FFFFFF");
 const CAPSULE_SHAPE = { type: "capsule", style: "continuous" } as const;
 
-export function glassFill(): DynamicShapeStyle {
+function glassFill(): DynamicShapeStyle {
   return dyn("rgba(255,255,255,0.55)", "rgba(0,0,0,0.34)");
 }
 
-export function clearInteractiveGlass() {
+function clearInteractiveGlass() {
   if (
     typeof Device !== "undefined" &&
     Number.parseInt(Device.systemVersion, 10) >= 26 &&

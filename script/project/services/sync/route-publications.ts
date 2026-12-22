@@ -29,15 +29,15 @@ export function safelyRemoveRoutes(ids: readonly string[]): void {
   }
 }
 
-export function routeMutationKey(owner: DeferredRouteOwner, targetId: string): string {
+function routeMutationKey(owner: DeferredRouteOwner, targetId: string): string {
   return `${owner}:${targetId}`;
 }
 
-export function shipmentRouteVersion(shipment: Shipment): string {
+function shipmentRouteVersion(shipment: Shipment): string {
   return `${shipment.identity.id}:${shipment.updatedAtMs}`;
 }
 
-export function pendingRouteVersion(pending: PendingManualQuery): string {
+function pendingRouteVersion(pending: PendingManualQuery): string {
   return `${pending.id}:${pending.lastAttemptAtMs}:${pending.attempts}:${pending.createdAtMs}:${pending.rawCourierCode || ""}:${Boolean(pending.awaitingRoundCompletion)}`;
 }
 
@@ -57,7 +57,7 @@ export function pendingGenerationVersion(pending: PendingManualQuery): string {
   });
 }
 
-export function queueRouteMutation(
+function queueRouteMutation(
   mutations: DeferredRouteMutations,
   mutation: DeferredRouteMutationInput,
 ): void {
@@ -152,7 +152,7 @@ export function deferPendingRoute(
   return merged;
 }
 
-export function stateWithRoutePublications(
+function stateWithRoutePublications(
   state: AppState,
   publications: readonly ShipmentRoutePublication[],
   mutations: DeferredRouteMutations,

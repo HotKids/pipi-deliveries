@@ -16,7 +16,7 @@ import { nodeNormalizedStatus } from "./worker-status";
  * 2. 一旦承运商物流轨迹已存在，隐藏订单侧冗余的订单完成/评价伪节点（`ORDER` 作用域 `COMPLETED`、`订单已完成` 等），
  *    未揽收前（尚无承运商轨迹时）完整保留下单/拣货节点。
  */
-export function isRedundantOrderCompletionTrack(
+function isRedundantOrderCompletionTrack(
   track: TrackNode,
   ownerTimeline?: TimelinePackage | null,
   ownerShipment?: Shipment,

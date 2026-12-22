@@ -85,7 +85,7 @@ type MealPartitions = Record<string, MealSnapshot>;
 
 let readCache: { ref: string; data: MealPartitions } | undefined;
 
-export function mealRevision(): string { return sharedData().mealStateRef ?? ""; }
+function mealRevision(): string { return sharedData().mealStateRef ?? ""; }
 
 function partitions(): MealPartitions {
   const ref = mealRevision();

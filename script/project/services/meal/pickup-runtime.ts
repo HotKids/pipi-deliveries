@@ -263,7 +263,7 @@ const CACHED_MERCHANT_FIELDS = {
 } as const
 // END GENERATED CACHED MEAL RULE PROJECTIONS
 
-export const KNOWN_ONLINE_EVALUATION_STEPS: ReadonlySet<string> = new Set(
+const KNOWN_ONLINE_EVALUATION_STEPS: ReadonlySet<string> = new Set(
   DEFAULT_ONLINE_BRAND_MATCHING_FALLBACK.evaluationSteps,
 )
 

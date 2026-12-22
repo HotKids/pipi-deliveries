@@ -50,7 +50,7 @@ function numericFlowId(value: string | undefined): string | undefined {
 }
 
 /** What the list and detail page show for a row: the facts `express.row.*` compares between commits. */
-export function rowPresentationDetails(shipment: Shipment, now = Date.now()): DiagnosticDetails {
+function rowPresentationDetails(shipment: Shipment, now = Date.now()): DiagnosticDetails {
   const evidence = shipmentSelectionEvidence(shipment);
   const detail = selectShipmentDetailTimeline(shipment);
   return {

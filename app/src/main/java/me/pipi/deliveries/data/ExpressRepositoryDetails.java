@@ -349,7 +349,8 @@ final class ExpressRepositoryDetails {
         }
         ManualTimelineAuthorityPolicy.Candidate status = ExpressRepositoryAttribution.statusPresentationAuthority(owner,
                 repo.selectStatusAuthority(owner, eligible, query, statusPresentation), statusPresentation);
-        boolean borrowed = ExpressRepositoryAttribution.hasStructuredStatus(status)
+        boolean borrowed = ExpressRepositoryAttribution.isStationOverride(owner, statusPresentation, status)
+                || ExpressRepositoryAttribution.hasStructuredStatus(status)
                 && (owner.manuallyAdded || owner.isShunFengSource() || owner.semantic == StatusSemantic.UNKNOWN)
                 && !(owner.semantic.terminal() && !status.result.semantic.terminal());
         if (!owner.manuallyAdded && !owner.isShunFengSource() && query != null

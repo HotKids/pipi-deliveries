@@ -31,6 +31,7 @@ import {
   isCainiaoEnhancementActive,
 } from "./timelines";
 import { selectShipmentTimeline } from "./selection";
+import { beforeSigningMerge, mergeManualStatus, resolveStationDelivery } from "./status";
 
 /**
  * 用户自己写的字段不归任何来源：备注（用户定 2026-09-05 晚）跟着存着的那一行走，同步合并从不改它；
@@ -134,7 +135,7 @@ export function applySameSourceTimeline(
       )
     );
   }
-  manuals = mergeTimelineAuthorities(manuals, incomingTimeline);
+  manuals = mergeManualStatus(current, manuals, incomingTimeline);
   const candidate: Shipment = {
     ...current,
     detailSelection: current.detailSelection?.reason === "sf_refresh_failed" &&
@@ -199,7 +200,8 @@ function applyManualShipmentInner(
     return {
       ...incoming,
       route,
-      timeline: selectTimelineAuthority(null, manuals) || incoming.timeline,
+      timeline: resolveStationDelivery({ ...incoming, manualTimelines: manuals },
+        selectTimelineAuthority(null, manuals) || incoming.timeline),
       sourceTimeline: null,
       manualTimelines: manuals,
       updatedAtMs: now,
@@ -210,7 +212,7 @@ function applyManualShipmentInner(
   for (const timeline of timelines) {
     // R-29: a provider package from another parcel never enters the cache.
     if (isForeignManualPackage(current, timeline)) continue;
-    manuals = mergeTimelineAuthorities(manuals, timeline);
+    manuals = mergeManualStatus(current, manuals, timeline);
   }
   const identity = current.identity.manuallyAdded
     ? {
@@ -260,13 +262,13 @@ function applyManualShipmentInner(
   return {
     ...candidate,
     timeline: protectsManualTerminal
-      ? preservesTerminalStatus(
+      ? resolveStationDelivery(candidate, preservesTerminalStatus(
           withoutJingDongOrderCompletion(current.timeline, current.identity,
             false, jingDongSignedAnchorAtMs(current), jingDongAnchorEvidence(current)),
           selected,
           isFrozenJingDongShipment(current),
           isFrozenJingDongShipment(current),
-        )
+        ))
       : selected,
   };
 }
@@ -394,7 +396,7 @@ export function absorbHistoricalShipment(
       ...manuals.filter(
         (item) => item.provider.trim().toLowerCase() !== provider,
       ),
-      mergeTimelinePackage(previous, timeline),
+      mergeTimelinePackage(beforeSigningMerge(accountOwner, previous, timeline), timeline),
     ];
   }
   const candidate: Shipment = {
@@ -412,13 +414,13 @@ export function absorbHistoricalShipment(
   return {
     ...candidate,
     timeline: protectsManualTerminal
-      ? preservesTerminalStatus(
+      ? resolveStationDelivery(candidate, preservesTerminalStatus(
           withoutJingDongOrderCompletion(accountOwner.timeline, accountOwner.identity,
             false, jingDongSignedAnchorAtMs(accountOwner), jingDongAnchorEvidence(accountOwner)),
           selected,
           isFrozenJingDongShipment(accountOwner),
           isFrozenJingDongShipment(accountOwner),
-        )
+        ))
       : selected,
   };
 }

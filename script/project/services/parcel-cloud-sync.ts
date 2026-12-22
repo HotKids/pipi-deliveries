@@ -509,7 +509,7 @@ export function readCachedParcelCloudJdOrder(
   return pending && pending !== order ? "" : order;
 }
 
-export function sessionFromParcelResponse(value: Record<string, unknown>): ParcelCloudSession {
+function sessionFromParcelResponse(value: Record<string, unknown>): ParcelCloudSession {
   if (
     value.ok !== true ||
     value.schemaVersion !== 1 ||

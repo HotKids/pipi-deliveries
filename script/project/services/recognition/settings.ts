@@ -1,7 +1,7 @@
 import { writeDiagnostic } from "../logger";
 
 const SETTINGS_KEY = "pipi_deliveries_online_recognition_v1";
-export const OPENAI_URL = "https://api.openai.com/v1";
+const OPENAI_URL = "https://api.openai.com/v1";
 export const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta";
 
 export type Mode = "local" | "online";

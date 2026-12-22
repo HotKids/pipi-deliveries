@@ -149,10 +149,6 @@ function rememberWarmDetailEntry(entry: PrefetchedDetailEntry): void {
     warmDetailCloudCache.delete(oldest);
   }
 }
-export function clearWarmDetailCloudCacheForTests(): void {
-  warmDetailCloudCache.clear();
-  prefetchedDetailEntry = null;
-}
 let prefetchDetailController: AbortController | null = null;
 let prefetchDetailTimer: ReturnType<typeof setTimeout> | null = null;
 

@@ -287,6 +287,8 @@ public final class ManualTimelineAuthorityPolicy {
         if (accountStatus == null || accountStatus.semantic == StatusSemantic.UNKNOWN) {
             return presentationResult(history, candidates);
         }
+        Candidate dispatch = stationDonor(accountStatus, candidates);
+        if (dispatch != null) accountStatus = dispatch.result;
         return new ExpressQueryResult(history.waybill, history.courierCode, history.companyName,
                 accountStatus.semantic, accountStatus.statusEventTime, history.latestTime, history.latestDetail,
                 WorkerStatusProjection.attach(history.tracksJson, accountStatus.workerStatus),
@@ -458,6 +460,24 @@ public final class ManualTimelineAuthorityPolicy {
                 || PROVIDER_KUAIDI100.equals(candidate.provider));
     }
 
+    static Candidate mergeSameProvider(Candidate cached, Candidate refreshed, ExpressItem previous) {
+        // A signature dismissed by a same-event station dispatch cannot freeze a later real signature.
+        if (previous != null && previous.semantic == StatusSemantic.DELIVERY
+                && hasStructuredStatus(cached) && cached.result.semantic == StatusSemantic.COMPLETED
+                && previous.statusEventTime == cached.result.statusEventTime && previous.statusEventTime > 0L
+                && hasStructuredStatus(refreshed) && refreshed.result.semantic == StatusSemantic.COMPLETED
+                && refreshed.result.statusEventTime > previous.statusEventTime
+                && refreshed.result.statusEventTime <= System.currentTimeMillis()
+                && cached.provider.equals(refreshed.provider) && refreshed.successAt >= cached.successAt
+                && isStation(WorkerStatusProjection.cached(previous.tracksJson))) {
+            return new Candidate(refreshed.provider,
+                    Kuaidi100TimelinePolicy.mergeManualProvider(refreshed.result, cached.result),
+                    refreshed.successAt, cached.complete || refreshed.complete,
+                    refreshed.providerErrorMetadataInvalidated);
+        }
+        return mergeSameProvider(cached, refreshed);
+    }
+
     /**
      * Incrementally merges only one provider's successful cache. An unsuccessful refresh leaves
      * the previous success timestamp and result untouched.
@@ -590,7 +610,39 @@ public final class ManualTimelineAuthorityPolicy {
                 selected = candidate;
             }
         }
-        return selected;
+        Candidate dispatch = selected == null ? null : stationDonor(selected.result, candidates);
+        return dispatch == null ? selected : dispatch;
+    }
+
+    /** A dispatch refines a conflicting reading of the same event, never another shipment or clock. */
+    static Candidate stationDonor(ExpressQueryResult current, List<Candidate> candidates) {
+        if (current == null || candidates == null || candidates.isEmpty()
+                || current.statusEventTime <= 0L || current.statusEventTime > System.currentTimeMillis()
+                || !stationCanCorrect(current.semantic, current.workerStatus)
+                || !hasStructuredStatus(current)) return null;
+        String waybill = ExpressSourcePolicy.normalizeWaybill(current.waybill);
+        String provider = normalizeProvider(current.timelineProvider);
+        if (waybill.isEmpty() || provider.isEmpty()) return null;
+        Candidate best = null;
+        for (Candidate other : candidates) {
+            if (other == null || other.result == null || other.provider.equals(provider)
+                    || other.result.statusEventTime != current.statusEventTime
+                    || !isStation(other.result.workerStatus) || !hasStructuredStatus(other)
+                    || !waybill.equals(ExpressSourcePolicy.normalizeWaybill(other.result.waybill))) continue;
+            if (best == null || compareStatusTimeAndQuality(other, best) < 0) best = other;
+        }
+        return best;
+    }
+
+    static boolean stationCanCorrect(StatusSemantic semantic, WorkerStatusProjection projection) {
+        return (projection == null || "SHIPMENT".equals(projection.scope))
+                && (semantic == StatusSemantic.COMPLETED
+                || semantic == StatusSemantic.TRANSIT && (projection == null || projection.priority == 0));
+    }
+
+    static boolean isStation(WorkerStatusProjection projection) {
+        return projection != null && projection.structured && "SHIPMENT".equals(projection.scope)
+                && projection.semantic == StatusSemantic.DELIVERY && "STA_DELIVERING".equals(projection.code);
     }
 
     private static int compareStatusTimeAndQuality(Candidate left, Candidate right) {
@@ -618,6 +670,8 @@ public final class ManualTimelineAuthorityPolicy {
             if (candidate != null && candidate.result != null && waybill.equals(
                     ExpressSourcePolicy.normalizeWaybill(candidate.result.waybill))) sameWaybill.add(candidate);
         }
+        Candidate dispatch = stationDonor(selected, sameWaybill);
+        if (dispatch != null) return selected.withWorkerStatus(dispatch.result.workerStatus);
         if (selected.structuredStatusEvidence && selected.semantic != StatusSemantic.UNKNOWN) {
             sameWaybill.removeIf(candidate -> candidate.result.semantic != selected.semantic);
         }

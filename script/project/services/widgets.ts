@@ -1,7 +1,7 @@
 import { Widget } from "scripting";
 import { sharedData } from "./shared-file-transaction";
 
-export const WIDGET_RELOAD_COALESCE_MS = 1_500;
+const WIDGET_RELOAD_COALESCE_MS = 1_500;
 
 let lastReloadStateRef = "";
 let lastReloadAtMs = 0;

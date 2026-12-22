@@ -153,7 +153,7 @@ export async function projectAccountOrderWithCarrier(
 }
 
 /** An order projection whose carrier neither the recognizer nor the page named. */
-export function projectionWithoutCarrier(parcel: AccountParcelDto): boolean {
+function projectionWithoutCarrier(parcel: AccountParcelDto): boolean {
   if (!parcel.accountOrder ||
       normalizeWaybill(parcel.waybill) === normalizeWaybill(parcel.ownerId)) return false;
   return !projectedCarrierPresentation(parcel.waybill, parcel.courierCode, parcel.companyName).companyName;
@@ -277,7 +277,7 @@ export function projectionAttempt(
  * The completed orders 方案 A (user 2026-09-25) marks: an unprojected account order the list shows
  * as 已完成. Every other order keeps retrying under the ordinary rest.
  */
-export function completedUnprojectedOrder(shipment: Shipment | undefined): boolean {
+function completedUnprojectedOrder(shipment: Shipment | undefined): boolean {
   return Boolean(
     shipment &&
     unprojectedAccountOrder(shipment) &&
@@ -464,7 +464,7 @@ export function restoreEnhancementBlockedProjection(
   }).state;
 }
 
-export function recordProjectionFailure(
+function recordProjectionFailure(
   shipments: readonly Shipment[],
   ownerId: string,
   routeHash: string,
@@ -570,7 +570,7 @@ export const listParcelStructuredSemantic: ProjectionListSemantic = (parcel) =>
   accountParcelStructuredSemantic(parcel);
 
 /** A stored row no longer has that list parcel; its raw list state code answers instead. */
-export const storedRowStructuredSemantic: ProjectionListSemantic = (_parcel, owner) =>
+const storedRowStructuredSemantic: ProjectionListSemantic = (_parcel, owner) =>
   storedAccountListStructuredSemantic(owner);
 
 type AccountOrderProjectionDecision = Readonly<{
@@ -581,7 +581,7 @@ type AccountOrderProjectionDecision = Readonly<{
 type ProjectionRestReason = "active_attempt" | "confirmed_empty" | "cooldown";
 
 /** Why the union page stays closed for an order `shouldRetryAccountOrderProjectionUnprompted` refused. */
-export function projectionRestReason(
+function projectionRestReason(
   retry: Shipment["identity"]["orderProjectionRetry"],
   routeHash: string,
   now: number,
@@ -596,7 +596,7 @@ export function projectionRestReason(
  * both ask it, so the pickup gate and the per-order cooldown (AGENTS §9) cannot drift apart.
  * Pure: `skipped` names the reasons the list path logs; the stored-row pre-check stays silent.
  */
-export function accountOrderProjectionDecision(
+function accountOrderProjectionDecision(
   runtimeState: SyncRuntimeState,
   parcel: AccountParcelDto,
   shipments: readonly Shipment[],
@@ -1225,7 +1225,7 @@ export type StoredOrderProjectionResult = Readonly<{
 }>;
 
 /** An in-process full refresh, or a user's pull still waiting for another runtime's lease. */
-export function fullRefreshPendingInProcess(runtimeState: SyncRuntimeState, source: BindingSource): boolean {
+function fullRefreshPendingInProcess(runtimeState: SyncRuntimeState, source: BindingSource): boolean {
   return Boolean(runtimeState.refreshCoordinator.full(source) || runtimeState.interactiveFullRequests.has(source));
 }
 

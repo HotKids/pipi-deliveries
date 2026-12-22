@@ -272,7 +272,7 @@ export function normalizedPickupLocations(locationName?: string, address?: strin
   return new Set([name, addr, combined].filter(Boolean));
 }
 
-export function isCloudWaybillLessCainiaoPickup(record: PickupCodeRecord): boolean {
+function isCloudWaybillLessCainiaoPickup(record: PickupCodeRecord): boolean {
   return record.kind === "pickup" &&
     record.platform === "cainiao" &&
     !normalizeWaybill(record.waybill || "") &&
