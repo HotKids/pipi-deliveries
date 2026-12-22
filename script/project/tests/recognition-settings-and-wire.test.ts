@@ -107,6 +107,13 @@ for (const outputFormat of ["json", "json_schema"] as const) {
   } else {
     assert.match(body.instructions, /totalAmount is a decimal string.*itemCount is a positive integer/);
   }
+  for (const model of ["gpt-6.1-terra", "gpt-6-luna"]) {
+    const fast = JSON.parse(recognitionRequest({ ...direct, model }, "Synthetic", "DATA").body);
+    assert.equal(fast.model, model);
+    assert.equal(fast.reasoning.effort, "none");
+    assert.deepEqual(fast.text.format, body.text.format);
+    assert.equal(fast.service_tier, undefined);
+  }
   for (const other of [{ ...direct, model: "unknown" }, { ...direct, provider: "compatible" as const }]) {
     assert.equal(JSON.parse(recognitionRequest(other, "Synthetic", "DATA").body).reasoning, undefined);
   }

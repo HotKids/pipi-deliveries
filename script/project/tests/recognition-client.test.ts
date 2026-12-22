@@ -62,6 +62,7 @@ function reply(status: number, body: string | Buffer[], options: { url?: string;
     const chunks = typeof body === "string" ? [Buffer.from(body, "utf8")] : body;
     let index = 0;
     return {
+      headers: { get(name: string) { return name === "openai-processing-ms" ? "456" : null; } },
       status, ok: status >= 200 && status < 300, url: options.url ?? url, expectedContentLength: options.expected ?? -1,
       text: async () => Buffer.concat(chunks).toString("utf8"),
       dataStream: { getReader: () => ({
@@ -101,7 +102,7 @@ const PICKUP_BRAND_CONTEXT_INSTRUCTION = "For pickup, also include optional stri
 const promptPayload = (version = createHash("sha256").update(prompt).digest("hex")) =>
   JSON.stringify({ schemaVersion: 1, prompt, version });
 const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
-const image = { toJPEGData: (quality: number) => { assert.equal(quality, 0.9); return new FakeData(jpeg); } } as unknown as UIImage;
+const image = { width: 294, height: 640, scale: 2, toJPEGData: (quality: number) => { assert.equal(quality, 0.9); return new FakeData(jpeg); } } as unknown as UIImage;
 const KEY = "synthetic-gemini-key", MODEL = "gemini-4-hydrogen";
 const config = prepareRecognitionConfig({ ...providerDefaults("gemini"), mode: "online", model: MODEL }, KEY);
 for (const protocol of ["responses", "chat_completions", "gemini"] as const) {
@@ -464,6 +465,8 @@ for (const amount of ["3.00", "¥3"]) {
   const text = JSON.stringify({ ...JSON.parse(extraction(fields)), takeout: null, taxi: null });
   queue.push(reply(200, promptPayload()), reply(200, JSON.stringify({
     status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }],
+    usage: { input_tokens: 740, output_tokens: 124, input_tokens_details: { cached_tokens: 300 },
+      output_tokens_details: { reasoning_tokens: 4 } }, service_tier: amount === "3.00" ? "default" : "private-tier",
   })));
   const run = requestOnlineRecognition(direct, image, Date.now() + CONNECTION_TEST_BUDGET_MS, undefined, "shortcut");
   if (amount === "3.00") assert.deepEqual(await run, { family: "pickup", fields });
@@ -475,6 +478,19 @@ for (const amount of ["3.00", "¥3"]) {
   assert.equal(details.result, amount === "3.00" ? "succeeded" : "failed");
   assert.equal(details.skipReason, amount === "3.00" ? undefined : "format_totalAmount");
   assert.ok(!JSON.stringify(details).includes(amount));
+  assert.equal(details.onlineFormat, "json_schema");
+  assert.equal(details.reasoningEffort, "low");
+  assert.equal(details.inputTokens, 740);
+  assert.equal(details.cachedTokens, 300);
+  assert.equal(details.outputTokens, 124);
+  assert.equal(details.reasoningTokens, 4);
+  assert.equal(details.serviceTier, amount === "3.00" ? "default" : undefined);
+  assert.equal(details.imageBytes, jpeg.length);
+  assert.equal(details.requestBytes, Buffer.byteLength(requests[1].init.body!));
+  assert.equal(details.providerProcessingMs, 456);
+  assert.equal(details.imageWidth, 588);
+  assert.equal(details.imageHeight, 1280);
+  assert.ok(!JSON.stringify(details).includes("private-tier"));
 }
 
 // Preserve the reason without retaining a field value, arbitrary key or response text.

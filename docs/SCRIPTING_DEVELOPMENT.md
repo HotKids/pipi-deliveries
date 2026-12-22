@@ -40,7 +40,9 @@ For native API type checks, use declarations synchronized from the installed Scr
 
 ## Foreground diagnostics on iPhone
 
-Create a separately named diagnostic project with its own script directory and display name. Check the device's selected project and the server's sync directory before the first sync. Keep diagnostic entry points, synthetic records and placeholder account rows out of the installed formal script. Preserve its navigation, bindings, Shortcuts, widgets and host-managed update source. Ship reviewed formal changes through the normal package update.
+For live debugging, select the installed Pipi Deliveries project and verify its sync directory. Preserve the original files and remote update source. Temporarily overwrite the required files in place so the existing account, session, bindings, Shortcuts and widgets remain available. Restore the remote version and verify its update source when testing ends, including after failure. Keep diagnostics out of the published package. During debugging keep the internal script version unchanged. Use the normal remote update flow.
+
+### Standalone PDD probe only when explicitly requested
 
 For an account sync failure, start with the matching event in **诊断日志**. From the Deliveries directory run `python3 script/probes/prepare-pdd-diagnostics.py /path/to/scripting-workspace/scripts` to prepare **Pipi PDD Diagnostics**. Pass the Scripts directory that contains the individual projects. [Preparation tool](../script/probes/prepare-pdd-diagnostics.py)
 

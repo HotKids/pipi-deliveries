@@ -1,5 +1,7 @@
+import { recordProviderUsage, type RecognitionDetails } from "../diagnostic-recognition";
 import { asPlainObject, isPlainObject } from "../value-guards";
 import {
+  COMPACT_EXAMPLES, IMAGE_EFFORTS, PICKUP_AMOUNT_PATTERN, PICKUP_FORMAT,
   CAPTURE_INSTRUCTION, FIVE_FAMILIES, SEVEN_FAMILIES, IMAGE_INSTRUCTION, MERCHANT_EXAMPLES, MERCHANT_NAME_INSTRUCTION, MERCHANT_RULE,
   PICKUP_BRAND_CONTEXT_INSTRUCTION, SCHEMA_EXAMPLES, SCHEMA_HINT,
 } from "../meal/merchant-brand.generated";
@@ -25,7 +27,7 @@ function schemaObject(properties: Record<string, unknown>) {
 }
 
 // Reflect the client's existing limits in the provider schema without changing other providers' dialects.
-const amountPattern = "^([0-9]{1,32}|[0-9]{1,30}\\.[0-9]|[0-9]{1,29}\\.[0-9]{2})$";
+const amountPattern = PICKUP_AMOUNT_PATTERN;
 const amountFormat = new RegExp(amountPattern);
 const maxCount = 2_147_483_647;
 function fieldSchema(field: string, mandatory: readonly string[], strictPickup: boolean) {
@@ -50,20 +52,20 @@ function buildSchema(strictPickup: boolean) {
   })));
 }
 export const recognitionSchema = buildSchema(false);
-const solSchema = buildSchema(true);
+const extractionSchema = buildSchema(true);
 
 export function recognitionRequest(config: RecognitionConfig, prompt: string, image: string, lowThinking = true) {
   const structured = config.outputFormat === "json_schema";
-  const rules = (structured ? prompt.replace(SCHEMA_EXAMPLES, SCHEMA_HINT) : prompt)
+  const compact = prompt.includes(COMPACT_EXAMPLES);
+  const examples = compact ? COMPACT_EXAMPLES : SCHEMA_EXAMPLES;
+  const rules = (structured ? prompt.replace(examples, SCHEMA_HINT) : prompt)
     .replace(FIVE_FAMILIES, SEVEN_FAMILIES).replace("五项全部为 null", "七项全部为 null")
     .replace("高铁票和航班的指定字段", "高铁票、航班、外卖和打车的指定字段");
-  const suffix = CAPTURE_INSTRUCTION + "\n" + PICKUP_BRAND_CONTEXT_INSTRUCTION + " " + MERCHANT_NAME_INSTRUCTION
+  const suffix = compact ? CAPTURE_INSTRUCTION : CAPTURE_INSTRUCTION + "\n" + PICKUP_BRAND_CONTEXT_INSTRUCTION + " " + MERCHANT_NAME_INSTRUCTION
     + (rules.includes(MERCHANT_RULE) ? "\n" + MERCHANT_EXAMPLES : "");
-  const sol = config.provider === "openai" && config.protocol === "responses" && config.model === "gpt-6.2-sol";
+  const effort = config.provider === "openai" && config.protocol === "responses" ? IMAGE_EFFORTS.get(config.model) : undefined;
   const instructions = IMAGE_INSTRUCTION + "\n\n" + rules + "\n\n" + suffix
-    + (sol && !structured
-      ? "\nFor pickup, use null for unknown values, never blank strings. When present, totalAmount is a decimal string with up to two decimal places and no currency symbol, and itemCount is a positive integer."
-      : "");
+    + (effort && !structured && !compact ? "\n" + PICKUP_FORMAT : "");
   const dataURL = "data:image/jpeg;base64," + image;
   const headers: Record<string, string> = { "Content-Type": "application/json", "Accept": "application/json" };
   let body: unknown;
@@ -80,12 +82,12 @@ export function recognitionRequest(config: RecognitionConfig, prompt: string, im
     };
   } else {
     headers["Authorization"] = "Bearer " + config.apiKey;
-    const schema = { name: SCHEMA_NAME, strict: true, schema: sol ? solSchema : recognitionSchema };
+    const schema = { name: SCHEMA_NAME, strict: true, schema: effort ? extractionSchema : recognitionSchema };
     if (config.protocol === "responses") {
       path = "/responses";
       body = {
         model: config.model, store: false, instructions,
-        ...(sol ? { reasoning: { effort: "low" } } : {}),
+        ...(effort ? { reasoning: { effort } } : {}),
         input: [{ role: "user", content: [{ type: "input_image", image_url: dataURL }] }],
         text: { format: structured ? { type: "json_schema", ...schema } : { type: "json_object" } },
       };
@@ -99,7 +101,8 @@ export function recognitionRequest(config: RecognitionConfig, prompt: string, im
       };
     }
   }
-  return { url: config.baseUrl + path, headers, body: JSON.stringify(body) };
+  return { url: config.baseUrl + path, headers, body: JSON.stringify(body), promptChars: instructions.length,
+    effort: config.protocol === "gemini" && lowThinking ? "low" as const : effort };
 }
 
 type Field = (typeof FAMILIES)[Family][number];
@@ -142,8 +145,9 @@ function object(value: unknown): Record<string, unknown> { return isPlainObject(
 function list(value: unknown): unknown[] { return Array.isArray(value) ? value : invalid(); }
 function string(value: unknown): string { return typeof value === "string" ? value : invalid(); }
 
-export function providerRecognitionText(protocol: Protocol, body: string): string {
+export function providerRecognitionText(protocol: Protocol, body: string, metrics?: RecognitionDetails): string {
   const root = object(strictJSON(body));
+  if (metrics) recordProviderUsage(metrics, root, protocol);
   if (protocol === "responses") {
     if (root.status !== "completed" || root.error != null) invalid();
     return list(root.output).map(object).filter(item => item.type === "message").flatMap(item => {

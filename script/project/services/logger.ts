@@ -1,3 +1,4 @@
+import { RECOGNITION_COUNTS, RECOGNITION_OPTIONS, metricCount, ONLINE_PROVIDERS, ONLINE_PROTOCOLS, ONLINE_MODEL, type RecognitionDetails } from "./diagnostic-recognition";
 import { isAppLinkFailures } from "./account-app-links";
 import type { WebTimelineProbe } from "./web-timeline";
 import type { AbortSignal } from "scripting";
@@ -18,7 +19,7 @@ import {
 
 export type DiagnosticLevel = "info" | "warning" | "error";
 
-export type DiagnosticDetails = WebTimelineProbe & Partial<RequestTimeoutDetails & WaitTimeoutDetails> & {
+export type DiagnosticDetails = RecognitionDetails & WebTimelineProbe & Partial<RequestTimeoutDetails & WaitTimeoutDetails> & {
   cooldownRemainingMs?: number;
   projectionComplete?: boolean;
   commitProtocol?: "immutable_link";
@@ -365,14 +366,6 @@ export type DiagnosticDetails = WebTimelineProbe & Partial<RequestTimeoutDetails
   interface?: string;
   /** 统一用词（2026-09-05）：链上的哪一级，见 unifiedLevel()。 */
   level?: string;
-  /**
-   * recognition.online.*: the configured provider, protocol and model name, like Pipi (owner 2026-11-21: 记上（推荐）;
-   * the model name is the owner's own configuration). Closed enums; a model name outside 1–64 letters, digits,
-   * `.`, `_` or `-` is left out.
-   */
-  onlineProvider?: "openai" | "gemini" | "compatible";
-  onlineProtocol?: "responses" | "chat_completions" | "gemini";
-  onlineModel?: string;
 };
 
 export type DiagnosticRuntimeHost = "app" | "widget" | "app_intent" | "shortcut";
@@ -615,7 +608,8 @@ const DETAIL_KEYS = new Set<keyof DiagnosticDetails>([
   "stage",
   "stagePhase",
   "errorCategory",
-  "onlineProvider", "onlineProtocol", "onlineModel",
+  "onlineProvider", "onlineProtocol", "onlineModel", ...RECOGNITION_COUNTS,
+  ...Object.keys(RECOGNITION_OPTIONS) as (keyof typeof RECOGNITION_OPTIONS)[],
 ]);
 
 /**
@@ -699,9 +693,6 @@ const CLOUD_DOMAINS = new Set(["pdd", "parcel_metadata", "meal_pickup", "interna
 const JD_PAGE_KINDS = new Set(["jd_login", "jd_account", "jd_orders", "jd_other", "web_other", "error_page",
   "local_page", "other"]);
 
-const ONLINE_PROVIDERS = new Set(["openai", "gemini", "compatible"]);
-const ONLINE_PROTOCOLS = new Set(["responses", "chat_completions", "gemini"]);
-const ONLINE_MODEL = /^[A-Za-z0-9._-]{1,64}$/;
 
 const SOURCE_KEYS = new Set<keyof DiagnosticDetails>([
   "source",
@@ -1108,6 +1099,15 @@ function sanitizeDetails(value: DiagnosticDetails, event = ""): DiagnosticDetail
     }
     if (key === "listStatusScope") {
       if (rawValue === "ORDER" || rawValue === "SHIPMENT" || rawValue === "unknown") result[key] = rawValue;
+      continue;
+    }
+    if ((RECOGNITION_COUNTS as readonly string[]).includes(key)) {
+      if (metricCount(rawValue) !== undefined) (result as Record<string, unknown>)[key] = rawValue;
+      continue;
+    }
+    if (Object.hasOwn(RECOGNITION_OPTIONS, key)) {
+      const allowed: readonly string[] = RECOGNITION_OPTIONS[key as keyof typeof RECOGNITION_OPTIONS];
+      if (typeof rawValue === "string" && allowed.includes(rawValue)) (result as Record<string, unknown>)[key] = rawValue;
       continue;
     }
     if (key === "onlineProvider" || key === "onlineProtocol") {

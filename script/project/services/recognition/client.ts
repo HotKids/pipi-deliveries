@@ -1,3 +1,4 @@
+import { metricCount } from "../diagnostic-recognition";
 import { fetch, type AbortSignal } from "scripting";
 import { GATEWAY_ORIGIN } from "../build-track";
 import { linkedTimeoutSignal, remainingTimeoutMs, waitForRefresh } from "../deadline";
@@ -21,7 +22,7 @@ export type OnlineRecognitionTrigger = "connection_test" | "shortcut";
 
 /** Timing and status of the latest HTTP exchange; never its URL, headers, key or body. */
 type ExchangeFacts = Pick<DiagnosticDetails, "httpStatus" | "requestPhase" | "requestBudgetMs" |
-  "requestElapsedMs" | "responseHeadersAfterMs" | "responseBodyAfterMs" | "timeoutOrigin">;
+  "providerProcessingMs" | "requestElapsedMs" | "responseHeadersAfterMs" | "responseBodyAfterMs" | "timeoutOrigin">;
 
 /** The code and status only feed the diagnostic record; callers still see an ordinary failure. */
 class OnlineRecognitionError extends Error {
@@ -138,6 +139,8 @@ async function providerResponse(url: string, headers: Record<string, string>, bo
         method: "POST", headers: { ...headers, "Accept-Encoding": "identity" }, body,
         timeout: timeoutMs / 1000, signal: request.signal, handleRedirect: async () => null,
       });
+      const ms = response.headers?.get?.("openai-processing-ms");
+      if (ms && /^[0-9]{1,10}$/.test(ms)) facts.providerProcessingMs = metricCount(Number(ms));
       const text = await readResponse(url, response, request.signal, RESPONSE_LIMIT, startedAt, facts);
       return { status: response.status, text };
     })(), deadline, request.signal);
@@ -220,7 +223,7 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
     ...(trigger ? { trigger } : {}), ...onlineRecognitionIdentity(config), budgetMs: Math.max(0, deadline - Date.now()),
   });
   const facts: ExchangeFacts = {};
-  const timing: DiagnosticDetails = {};
+  const timing: DiagnosticDetails = { onlineFormat: config.outputFormat };
   const startedAt = Date.now();
   let stage = "prompt";
   let attempt: 1 | 2 | undefined;
@@ -232,12 +235,18 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
     const data = image.toJPEGData(0.9);
     if (!data) throw new OnlineRecognitionError("Recognition image exceeds limit", "invalid_input");
     if (data.size * 4 / 3 >= REQUEST_LIMIT) throw new OnlineRecognitionError("Recognition image exceeds limit", "body_too_large");
+    timing.imageWidth = Math.round(image.width * image.scale);
+    timing.imageHeight = Math.round(image.height * image.scale);
+    timing.imageBytes = data.size;
     const encoded = data.toBase64String();
     async function exchange(thinkingLow: boolean, number: 1 | 2) {
       stage = "request";
       attempt = number;
       const request = recognitionRequest(config, prompt, encoded, thinkingLow);
-      if (utf8Data(request.body).size > REQUEST_LIMIT) {
+      timing.reasoningEffort = request.effort;
+      timing.promptChars = request.promptChars;
+      timing.requestBytes = utf8Data(request.body).size;
+      if (timing.requestBytes > REQUEST_LIMIT) {
         throw new OnlineRecognitionError("Recognition request exceeds limit", "body_too_large");
       }
       checkAccess();
@@ -264,7 +273,7 @@ export async function requestOnlineRecognition(config: RecognitionConfig, image:
     const decodeStarted = Date.now();
     let result: ReturnType<typeof parseRecognitionResult>;
     try {
-      const text = providerRecognitionText(config.protocol, response.text);
+      const text = providerRecognitionText(config.protocol, response.text, timing);
       stage = "result_parse";
       result = parseRecognitionResult(text);
     } finally {
