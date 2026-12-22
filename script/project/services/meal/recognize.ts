@@ -325,9 +325,11 @@ function checkMealFields(online: MealObservation, local: ReturnType<typeof parse
   let brand = named;
   // A visible product or loyalty cue may contradict a guessed brand. Preserve literal unlisted names.
   if (strong?.id === item.brandId && !seen(rawBrand) && (named || !rawBrand)) brand = strong;
-  if (!strong && named?.id === "jpgcoffee" && !seen(rawBrand) &&
-      rows.some(row => /^取[餐饗]门店$/u.test(row)) && modelText(fields, "brandContext").includes("取餐门店")) {
-    brand = inferBrandFromCode(item.code, item.productName, "取餐门店", runtime, false) ?? named;
+  if (!strong && named?.id === "jpgcoffee" && !seen(rawBrand)) {
+    const context = modelText(fields, "brandContext");
+    const cue = runtime.codeBrandRules.find(rule => rule.brandId === "bluebottle")?.requiredText;
+    const label = rows.map(row => row.replace("饗", "餐")).find(row => cue?.matches(row) && context.includes(row));
+    if (label) brand = inferBrandFromCode(item.code, item.productName, label, runtime, false) ?? named;
   }
   if (brand?.requireQrCode || brand?.redemption) return online;
   let merchant = original.merchantName ?? "";
@@ -345,12 +347,21 @@ function checkMealFields(online: MealObservation, local: ReturnType<typeof parse
     /^[·(\-]/u.test(compareText(item.productName).slice(compareText(product).length));
   const priced = rows.some(row => row.includes(compareText(item.productName)) && /[¥￥]\d/u.test(row));
   const titleRow = rows.indexOf(compareText(item.productName));
-  const flavor = titleRow >= 0 && !!product && /^¥\d+(?:\.\d+)?$/u.test(rows[titleRow + 1] ?? "") &&
-    rows.slice(titleRow + 2, titleRow + 6).some(row => row.startsWith(compareText(product) + "/") && /[x×]\d+$/u.test(row));
+  const key = compareText(product);
+  const hasPriceBelow = (index: number) => /^(?:¥\d+(?:\.\d+)?)+$/u.test(rows[index + 1] ?? "");
+  // The first priced item owns the title. The model may copy a specification without its quantity.
+  const splitTitle = titleRow >= 0 && !!key && hasPriceBelow(titleRow);
+  const specification = splitTitle && rows.slice(titleRow + 2, titleRow + 6).some(line => {
+    const spec = line.replace(/[x×]\d+$/u, "");
+    return spec.includes("/") && (line !== spec || runtime.postV2.specLine.finds(spec)) &&
+      (spec === key || line === key || spec.startsWith(key + "/"));
+  });
+  const otherRow = rows.indexOf(key);
+  const laterItem = splitTitle && otherRow > titleRow + 1 && hasPriceBelow(otherRow);
   const component = titleRow >= 0 && item.productName.includes("套") && !!product &&
     rows.slice(titleRow + 1, titleRow + 4).some(row => /^\d+[x×]/u.test(row) && row.includes(compareText(product)));
   if (item.productName && seen(item.productName) &&
-      (!seen(product) || longerTitle || component || flavor ||
+      (!seen(product) || longerTitle || component || specification || laterItem ||
         (priced && !rows.some(row => row.includes(compareText(product)) && /[¥￥]\d/u.test(row))))) {
     product = item.productName;
   }

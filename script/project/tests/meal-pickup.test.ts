@@ -73,6 +73,20 @@ function candidates(rows: readonly [string, number, number?, number?][]) {
   assert.equal(meal?.payload.productName, "不加糖巴西莓美颜杯");
 }
 {
+  const spec = "茉莉初雪/100%甜味来自水果/中杯500ml/少少冰沙";
+  const page = candidates([["订单详情", 40], ["取餐成功，祝您用餐愉快", 90], ["云桥示例店", 140],
+    ["不加糖巴西莓美颜杯", 210], ["¥20", 250], ["SUPERFOOD", 290], ["超级", 330], [spec + " x1", 370],
+    ["牛奶软吐司", 420], ["¥15.8 ¥0", 460], ["实付 ¥20", 520], ["取单号 5631", 580]]);
+  const check = (productName: string, rows = page, pickupCode = "5631") => recognizeMealText(
+    rows, width, height, now, [], rules, { brand: "奈雪", pickupCode, productName },
+  ).meals[0]?.payload.productName;
+  for (const product of [spec, spec + " x1", "牛奶软吐司", "茉莉初雪"]) {
+    assert.equal(check(product), "不加糖巴西莓美颜杯");
+  }
+  assert.equal(check(spec, page, "5622"), spec);
+  assert.equal(check("牛奶软吐司", page.filter(row => !row.content.startsWith("¥15"))), "牛奶软吐司");
+}
+{
   const fields = { brand: "麦当劳", pickupCode: "5621", merchantName: "云桥示例餐厅", productName: "鸡翅", totalAmount: "14" };
   const page = candidates([["订单详情", 40], ["取餐码", 90], ["5621", 140], ["可取餐", 220],
     ["麦当劳云桥示例餐厅", 280], ["鸡翅-2块 1份 ¥14", 340]]);
