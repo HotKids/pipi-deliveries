@@ -65,6 +65,37 @@ function candidates(rows: readonly [string, number, number?, number?][]) {
 }
 
 {
+  const checkedBrand = (pickupCode: string, productName: string, label: string, brand: string | null = null,
+    onlineCode = pickupCode, other = "") => {
+    const lines = ["订单详情", (label === "取单号" ? label : "取餐码") + " " + pickupCode, "制作中",
+      label === "取单号" ? "" : label, "云桥示例店", productName, "¥20", other].filter(Boolean);
+    const page = candidates(lines.map((line, i) => [line, 40 + i * 50]));
+    const fields = { brand, pickupCode: onlineCode, productName, merchantName: "云桥示例店" };
+    return recognizeMealText(page, width, height, now, [], rules, fields).meals[0]?.payload.brandId;
+  };
+  for (const [code, product, label, expected] of [
+    ["S4631", "冷萃咖啡", "取餐门店", "bluebottle"],
+    ["GC4631", "冷萃咖啡", "", "gridcoffee"],
+    ["P4631", "冷萃咖啡", "", "mstand"],
+    ["M4631", "冷萃咖啡", "", "manner"],
+    ["S4631", "冷萃咖啡", "", "jpgcoffee"],
+    ["Q4631", "茉莉轻乳茶", "", "quchashan"],
+    ["B4631", "老红糖珍珠", "", "baozhugong"],
+    ["T4631", "椰子水", "取单号", "yee3"],
+  ]) assert.equal(checkedBrand(code, product, label), expected, code + label);
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取饗门店"), "bluebottle");
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "M Stand"), "mstand");
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "云桥小馆"), "pickup");
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", null, "S4632"), "pickup");
+  assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", null, "S4631", "取餐码 S4632"), "pickup");
+  for (const code of ["S4631", "P4631", "Q4631", "B4631", "T4631", "E4631"]) {
+    assert.equal(checkedBrand(code, "示例果汁", "取餐门店"), "pickup", code);
+  }
+  assert.equal(checkedBrand("T4631", "椰子水", ""), "pickup");
+  assert.equal(checkedBrand("T4631", "示例果汁", "取单号"), "pickup");
+}
+
+{
   const fields = { brand: "奈雪", pickupCode: "5631", productName: "茉莉初雪" };
   const page = candidates([["订单详情", 40], ["取餐成功，祝您用餐愉快", 90], ["云桥示例店", 140],
     ["不加糖巴西莓美颜杯", 220], ["¥20", 260], ["茉莉初雪/中杯500ml/少少冰沙 x1", 320],

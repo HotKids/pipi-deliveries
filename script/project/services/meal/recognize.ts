@@ -325,11 +325,17 @@ function checkMealFields(online: MealObservation, local: ReturnType<typeof parse
   let brand = named;
   // A visible product or loyalty cue may contradict a guessed brand. Preserve literal unlisted names.
   if (strong?.id === item.brandId && !seen(rawBrand) && (named || !rawBrand)) brand = strong;
-  if (!strong && named?.id === "jpgcoffee" && !seen(rawBrand)) {
+  const missingBrand = !named && !rawBrand;
+  if (missingBrand && !brand) {
+    // Local fallback also accepts weak keywords. Only transfer a rule confirmed by the same order.
+    const inferred = inferBrandFromCode(item.code, item.productName, visible, runtime, false);
+    if (inferred?.id === item.brandId) brand = inferred;
+  }
+  if (!strong && brand?.id === "jpgcoffee" && !seen(rawBrand)) {
     const context = modelText(fields, "brandContext");
     const cue = runtime.codeBrandRules.find(rule => rule.brandId === "bluebottle")?.requiredText;
-    const label = rows.map(row => row.replace("饗", "餐")).find(row => cue?.matches(row) && context.includes(row));
-    if (label) brand = inferBrandFromCode(item.code, item.productName, label, runtime, false) ?? named;
+    const label = rows.map(row => row.replace("饗", "餐")).find(row => cue?.matches(row) && (missingBrand || context.includes(row)));
+    if (label) brand = inferBrandFromCode(item.code, item.productName, label, runtime, false) ?? brand;
   }
   if (brand?.requireQrCode || brand?.redemption) return online;
   let merchant = original.merchantName ?? "";
