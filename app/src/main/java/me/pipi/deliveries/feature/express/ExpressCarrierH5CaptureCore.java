@@ -259,6 +259,8 @@ final class ExpressCarrierH5CaptureCore {
                 + "var clean=function(v){return String(v==null?'':v).trim().replace(/\\s+/g,' ');};"
                 // Vue component methods/filters often share names like time/context; accept scalars only.
                 + "var text=function(v){return (typeof v==='string'||typeof v==='number')?clean(v):'';};"
+                // A poll can run on the initial blank document before the query navigation commits.
+                + "if(location.href==='about:blank')return JSON.stringify({tracks:[],outcome:'pending'});"
                 + "var host=clean(location.hostname).toLowerCase();"
                 + "if(host!=='kuaidi100.com'&&!/\\.kuaidi100\\.com$/.test(host))return JSON.stringify({tracks:[],outcome:'untrusted_route'});"
                 + "var main=document.querySelector('#main'),privateCheck=main&&main.__vue__&&main.__vue__.checkCode;"
