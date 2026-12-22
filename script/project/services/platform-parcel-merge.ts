@@ -2,8 +2,8 @@ import type { AppState, CloudPddParcelTombstone, ParcelPlatformFields, PddCloudO
 import { projectedCarrierPresentation } from "./carrier-presentation";
 import { pendingManualPreviewExpired, pendingManualPreviewShipment } from "./manual-preview";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
-import { displayWaybill, selectShipmentTimeline, unprojectedAccountOrder } from "./shipment-policy";
-import { mergeTimelineAuthorities, normalizeWaybill, shipmentPresentationStatus } from "./status";
+import { displayWaybill, selectShipmentDetailPresentation, selectShipmentTimeline, unprojectedAccountOrder } from "./shipment-policy";
+import { mergeTimelineAuthorities, normalizeWaybill, shipmentDetailPresentationStatus, shipmentPresentationStatus } from "./status";
 import { matchesParcelMetadataLifecycle } from "./waybill-reuse";
 import { displayDeliveryEstimate, pddParcelNativeAppURL, pddTimelineFromTraces, type PlatformParcel } from "./platform-parcel-data";
 import { pddProductImageURL } from "./product-image-url";
@@ -16,7 +16,8 @@ export function eligiblePickup(shipment: Shipment): boolean {
 }
 
 export function deliveryEstimateApplies(shipment: Shipment): boolean {
-  return ["PICKED", "TRANSIT", "DELIVERY"].includes(shipmentPresentationStatus(shipment).semantic);
+  const status = shipmentDetailPresentationStatus(shipment, selectShipmentDetailPresentation(shipment));
+  return ["PICKED", "TRANSIT", "DELIVERY"].includes(status.semantic);
 }
 
 function orderMatches(shipment: Shipment, parcel: PlatformParcel, owner: string): boolean {

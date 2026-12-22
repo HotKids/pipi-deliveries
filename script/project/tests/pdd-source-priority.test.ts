@@ -14,7 +14,9 @@ import {
   adoptCloudPddParcelSource, enrichPlatformParcel, displayedPlatformFields, hasPddParcelSource, pddParcelProductImage,
 } from "../services/platform-parcel-merge";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
-import { applyAccountShipment } from "../services/shipment-policy";
+import { applyAccountShipment, selectShipmentDetailPresentation } from "../services/shipment-policy";
+import { shipmentDetailPresentationStatus } from "../services/status";
+import { needsParcelDetailFields } from "../services/parcel-detail-fields";
 import {
   emptyState, loadState, saveCloudPddParcels, saveCloudPddParcelSource, saveState, visibleShipments,
 } from "../services/storage";
@@ -152,6 +154,28 @@ const detailPresentation = new Function("shipment", "syncedInternational", "pddE
   `${page.slice(navigationStart, navigationEnd)}\nreturn { externalAppName, detailSource };`);
 const DETAIL_SOURCES = { pinduoduo: ["拼多多", "pinduoduo.png"], cainiao: ["菜鸟", "cainiao.png"] };
 const accountApp = () => "菜鸟";
+
+{
+  const waybill = "SF8100000000099";
+  const initial = { ...manualPackage(waybill, "UNKNOWN", NOW - DAY, ""), tracks: [], structuredStatus: false };
+  const transit = { ...manualPackage(waybill, "TRANSIT", NOW - HOUR, "Synthetic dispatch"),
+    provider: "kdniao" as const, courierCode: "SF", companyName: "SF" };
+  const imported = pddManual(waybill, "import", { pkg: initial });
+  const detail = { ...imported, identity: { ...imported.identity, courierCode: "SF", companyName: "SF", productImageURL: IMAGE },
+    manualTimelines: [transit] };
+  assert.equal(shipmentDetailPresentationStatus(detail, selectShipmentDetailPresentation(detail)).semantic, "TRANSIT");
+  assert.equal(needsParcelDetailFields(detail, true), true);
+  const enriched = enrichPlatformParcel(detail, { source: "pinduoduo", waybill, estimate: "预计明天送达" }, NOW);
+  assert.equal(displayedPlatformFields(enriched, NOW).estimate, "预计明天送达");
+  const signed = { ...enriched, timeline: transit, manualTimelines: [
+    { ...transit, semantic: "COMPLETED" as const, statusEventAtMs: NOW, successAtMs: NOW },
+  ] };
+  assert.equal(shipmentDetailPresentationStatus(signed, selectShipmentDetailPresentation(signed)).semantic, "COMPLETED");
+  assert.equal(displayedPlatformFields(signed, NOW).estimate, "");
+  const done = { ...enriched, forcedCompletedAtMs: NOW };
+  assert.equal(needsParcelDetailFields(done, true), false);
+  assert.equal(displayedPlatformFields(done, NOW).estimate, "");
+}
 
 // 1. The account row that takes over a manual PDD row keeps the PDD source, its product name and image. The automatic
 // source keeps the status and timeline, the manual history is merged as before and the note follows as before.
