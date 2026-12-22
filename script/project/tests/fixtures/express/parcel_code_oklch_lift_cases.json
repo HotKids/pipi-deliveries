@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "_source": "expectedCode preserves the 2026-12-04 lightness-only floor. expectedCardCode uses the same gradient contrast range as meal numbers.",
+  "_source": "expectedCode preserves the 2026-12-04 lightness-only floor. expectedCardCode matches the readable action fill or lifts it to the meal contrast floor.",
   "minContrastRatio": 3,
   "cases": [
     {
@@ -71,7 +71,7 @@
       "brand": "#FFD100",
       "surface": "#483129",
       "expectedCode": "#FFD100",
-      "expectedCardCode": "#B08F00"
+      "expectedCardCode": "#F6AA00"
     }
   ]
 }

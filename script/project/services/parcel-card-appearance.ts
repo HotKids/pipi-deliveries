@@ -168,7 +168,7 @@ export function parcelCardPalette(accent?: string) {
   const gradient = [asColor(left), asColor(right)] as const;
   if (!accent) return { gradient, code: "#FFFFFF",
     capsule: NEUTRAL_CAPSULE } as const;
-  const code = cardAccentTextColor(brand, left, right).toLowerCase() as ColorStringHex;
   const brandCapsule = expressBrandCapsule(brand);
+  const code = cardAccentTextColor(brand, left, right, parseRgb(brandCapsule, brand)).toLowerCase() as ColorStringHex;
   return { gradient, code, capsule: resolveCardCapsule(brandCapsule, 0xff000000) };
 }

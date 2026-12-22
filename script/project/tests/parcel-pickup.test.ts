@@ -98,12 +98,12 @@ assert.deepEqual(parcelCardPalette("#1e88e5"), {
 assert.notEqual(parcelCardPalette("#3259a8").code, "#3259a8");
 assert.equal(parcelCardPalette("#3259a8").capsule, "#3259a8");
 assert.notEqual(parcelCardPalette("#ffd100").capsule, "#ffd100");
-assert.equal(parcelCardPalette("#ffd100").code, "#b08f00");
+assert.equal(parcelCardPalette("#ffd100").code, "#f6aa00");
 
 for (const accent of ["#ffd100", "#ffbc0d", "#fed043", "#ffb500"]) {
   const palette = parcelCardPalette(accent);
   assert.equal(palette.capsule, "#f6aa00");
-  assert.notEqual(palette.code, accent);
+  assert.equal(palette.code, palette.capsule);
 }
 const cabinetPalette = pickupCardPalette({ platform: "fengchao", title: "测试柜", code: "1234", location: "" });
 for (const mode of ["dynamic", "black", "white"] as const) {
@@ -129,7 +129,7 @@ for (const platform of ["cainiao", "pinduoduo", "fengchao"] as const) {
     const pal = pickupCardPalette(card);
     const ratio = Math.min(...pal.gradient.map(bg =>
       testWcagContrast(parseInt(pal.code.slice(1), 16), parseInt(bg.slice(1), 16))));
-    assert.ok(ratio >= 3.2 && ratio <= 3.5, `${kind} ${platform} ${ratio}`);
+    assert.ok(ratio >= 3.2, `${kind} ${platform} ${ratio}`);
     assert.equal(pal.capsuleForeground, "#FFFFFF");
     assert.equal(pickupCardAppearance(pal, "white").code,
       testWcagContrast(parseInt(pal.code.slice(1), 16), 0xffffff) >= 3 ? pal.code : "#111111");
@@ -195,12 +195,27 @@ for (const brand of mealRules.brands) {
   }
   const ratio = Math.min(...[style.gradientStartColor, style.gradientEndColor].map(surface =>
     testWcagContrast(parseInt(style.codeColor.slice(1), 16), parseInt(surface.slice(1), 16))));
-  assert.ok(ratio >= 3.2 && ratio <= 3.5, `${brand.id}: ${ratio}`);
+  assert.ok(ratio >= 3.2, `${brand.id}: ${ratio}`);
+  const appearance = pickupCardPalette({ kind: "meal", title: "Latte", location: "", code: "123", mealStyle: style });
+  const fill = parseInt(style.buttonColor.slice(1), 16);
+  const readable = (surface: string) => testWcagContrast(fill, parseInt(surface.slice(1), 16)) >= 3.2;
+  if (appearance.capsule === style.buttonColor && [style.gradientStartColor, style.gradientEndColor].every(readable)) {
+    assert.equal(style.codeColor, style.buttonColor, brand.id);
+  } else {
+    assert.ok(ratio < 3.3, brand.id);
+  }
+  assert.equal(pickupCardAppearance(appearance, "white").code,
+    testWcagContrast(parseInt(style.codeColor.slice(1), 16), 0xffffff) >= 3 ? style.codeColor : "#111111");
   const palette = { ...brand.palette, codeColor: "#00FFFF" };
   const runtime = { ...mealRules, brands: [{ ...brand, palette }] };
   assert.equal(resolvePickupVisualStyle(runtime, input).codeColor, style.codeColor);
   palette.cardBg = "#1FFFFFFF";
-  assert.notEqual(resolvePickupVisualStyle(runtime, input).codeColor, style.codeColor);
+  const changed = resolvePickupVisualStyle(runtime, input);
+  if (style.codeColor !== style.buttonColor || ![changed.gradientStartColor, changed.gradientEndColor].every(readable)) {
+    assert.notEqual(changed.codeColor, style.codeColor, brand.id);
+  } else {
+    assert.equal(changed.codeColor, style.buttonColor, brand.id);
+  }
 }
 const coffee = resolvePickupVisualStyle(mealRules, { brandId: "xingbake", productName: "Latte", evidenceText: "" });
 assert.deepEqual([coffee.gradientStartColor, coffee.gradientEndColor], ["#1E2E2F", "#312B2F"]);
@@ -217,6 +232,8 @@ assert.equal(jpgPalette.capsuleForeground, "#FFFFFF");
 
 // Keep the original buttons while deriving the number from the card.
 for (const [brandId, expectedButton, expectedCode] of [
+  ["maidanglao", "#F0AD00", "#F0AD00"],
+  ["hunguozhi", "#A2C700", "#A2C700"],
   ["kawangka", "#5E3D52", "#986D88"],
   ["qilindakoucha", "#112A8E", "#3D6CF7"],
   ["taikechayuan", "#41200D", "#A1694B"],

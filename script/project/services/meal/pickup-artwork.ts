@@ -83,6 +83,7 @@ export function resolvePickupVisualStyle(
     ? androidColor(brandPalette.cardBg, 0x00000000)
     : unknownCard
   const [start, end] = pickupCardGradient(card)
+  const fill = clampCapsuleBackground(button)
 
   const assets = brand ? optionalObject(brand.assets) : {}
   const rawSticker = Object.prototype.hasOwnProperty.call(assets, "artworkSticker")
@@ -98,9 +99,9 @@ export function resolvePickupVisualStyle(
     stickerAsset,
     stickerScale: stickerScale(assets.stickerScale),
     brandColor: rgbHex(button),
-    buttonColor: rgbHex(clampCapsuleBackground(button)),
+    buttonColor: rgbHex(fill),
     buttonForegroundColor: "#FFFFFF",
-    codeColor: cardAccentTextColor(button, start, end),
+    codeColor: cardAccentTextColor(button, start, end, fill),
     gradientStartColor: rgbHex(start),
     gradientEndColor: rgbHex(end),
     category,
@@ -442,28 +443,31 @@ function oklchToRgbInt(L: number, C: number, cosH: number, sinH: number): number
   return oklabToOpaqueArgb(L, cUse * cosH, cUse * sinH) & 0xffffff
 }
 
-// Match Android CardCapsuleContrast.cardAccentTextColor before the white-ink capsule clamp.
-export function cardAccentTextColor(brand: number, start: number, end: number): string {
+// Use the same solid fill as the button. Neutral buttons retain the original accent for the lift.
+export function cardAccentTextColor(brand: number, start: number, end: number, fill = clampCapsuleBackground(brand)): string {
   if ((brand & 0xffff) === ((brand >>> 8) & 0xffff)) return "#FFFFFF"
+  const ink = isCapsuleTooCloseToSurface(fill, 0xff000000) ? brand : fill
   const surface = Math.max(computeLuminance(start), computeLuminance(end))
-  const ratio = (computeLuminance(brand) + 0.05) / (surface + 0.05)
-  if (ratio >= 3.2 && ratio <= 3.5) return rgbHex(brand)
+  const target = 3.2 * (surface + 0.05) - 0.05
+  if (computeLuminance(ink) >= target) return rgbHex(ink)
 
-  const [L, a, b] = srgbToOklab(brand)
+  const [L, a, b] = srgbToOklab(ink)
   const chroma = Math.hypot(a, b)
-  const target = (ratio < 3.2 ? 3.2 : 3.5) * (surface + 0.05) - 0.05
-  let lo = ratio < 3.2 ? L : 0
-  let hi = ratio < 3.2 ? 1 : L
+  if (chroma === 0) return "#FFFFFF"
+  let lo = L
+  let hi = 1
   let result = 0xffffff
   for (let step = 0; step < 24; step++) {
     const mid = (lo + hi) * 0.5
-    const scale = mid / L
-    const c = chroma * (scale > 1 ? Math.sqrt(scale) : scale)
+    const c = chroma * Math.sqrt(mid / L)
     const candidate = oklchToRgbInt(mid, c, a / chroma, b / chroma)
     const luminance = computeLuminance(candidate)
-    if (luminance >= target) hi = mid
-    else lo = mid
-    if (ratio < 3.2 ? luminance >= target : luminance <= target) result = candidate
+    if (luminance >= target) {
+      hi = mid
+      result = candidate
+    } else {
+      lo = mid
+    }
   }
   return rgbHex(result)
 }
@@ -471,7 +475,7 @@ export function cardAccentTextColor(brand: number, start: number, end: number): 
 export function refreshMealCode(style: PickupVisualStyle): PickupVisualStyle {
   const codeColor = cardAccentTextColor(androidColor(style.brandColor ?? style.buttonColor, 0xff000000),
     androidColor(style.gradientStartColor, CARD_GRADIENT_START),
-    androidColor(style.gradientEndColor, CARD_GRADIENT_END))
+    androidColor(style.gradientEndColor, CARD_GRADIENT_END), clampCapsuleBackground(androidColor(style.buttonColor, 0xff000000)))
   return codeColor === style.codeColor ? style : { ...style, codeColor }
 }
 
