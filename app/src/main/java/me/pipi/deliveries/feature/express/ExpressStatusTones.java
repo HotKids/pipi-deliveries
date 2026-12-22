@@ -9,38 +9,38 @@ final class ExpressStatusTones {
 
     static int capsule(String label, boolean dark) {
         return switch (label) {
-            case "已下单" -> dark ? 0xFF00A5BA : 0xFF00A7BF;
-            case "已发货" -> dark ? 0xFF0094DE : 0xFF0095DE;
-            case "已揽件" -> dark ? 0xFF1382DE : 0xFF0083DF;
-            case "运输中" -> dark ? 0xFF1A9F94 : 0xFF009388;
-            case "清关中" -> dark ? 0xFF007466 : 0xFF006B5E;
-            case "待上门" -> dark ? 0xFFF6AA00 : 0xFFE5A800;
-            case "派送中" -> dark ? 0xFFF38400 : 0xFFE78200;
-            case "待取件" -> dark ? 0xFFEC4912 : 0xFFE94000;
-            case "已签收" -> dark ? 0xFF5B7885 : 0xFF677F8A;
-            case "已完成" -> dark ? 0xFF4F6975 : 0xFF516E7C;
-            case "异常件" -> dark ? 0xFFDE312F : 0xFFDF2B22;
-            case "已取消" -> dark ? 0xFFA24949 : 0xFFAE5051;
-            case "暂无状态" -> dark ? 0xFF707070 : 0xFFA6A6A6;
+            case "已下单" -> dark ? 0xFF31BBCB : 0xFF00838F;
+            case "已发货" -> dark ? 0xFF35AFE1 : 0xFF0078AF;
+            case "已揽件" -> dark ? 0xFF539EF0 : 0xFF1565C0;
+            case "运输中" -> dark ? 0xFF4DB6AC : 0xFF00796B;
+            case "清关中" -> dark ? 0xFF26A69A : 0xFF00695C;
+            case "待上门" -> dark ? 0xFFDBA000 : 0xFFFF6F00;
+            case "派送中" -> dark ? 0xFFF49335 : 0xFFE65100;
+            case "待取件" -> dark ? 0xFFFF8A65 : 0xFFC9440B;
+            case "已签收" -> dark ? 0xFF90A4AE : 0xFF455A64;
+            case "已完成" -> dark ? 0xFFA0ADB3 : 0xFF546E7A;
+            case "异常件" -> dark ? 0xFFE57373 : 0xFFC5223A;
+            case "已取消" -> dark ? 0xFFD68A97 : 0xFF9C3E4C;
+            case "暂无状态" -> dark ? 0xFF929292 : 0xFF757575;
             default -> 0;
         };
     }
 
     static int text(String label, boolean dark) {
         return switch (label) {
-            case "已下单" -> dark ? 0xFF4DD0E1 : 0xFF00838F;
-            case "已发货" -> dark ? 0xFF4FC3F7 : 0xFF0277BD;
-            case "已揽件" -> dark ? 0xFF64B5F6 : 0xFF1565C0;
+            case "已下单" -> dark ? 0xFF31BBCB : 0xFF00838F;
+            case "已发货" -> dark ? 0xFF35AFE1 : 0xFF0078AF;
+            case "已揽件" -> dark ? 0xFF539EF0 : 0xFF1565C0;
             case "运输中" -> dark ? 0xFF4DB6AC : 0xFF00796B;
             case "清关中" -> dark ? 0xFF26A69A : 0xFF00695C;
-            case "待上门" -> dark ? 0xFFFFD54F : 0xFFFF6F00;
-            case "派送中" -> dark ? 0xFFFFB74D : 0xFFE65100;
-            case "待取件" -> dark ? 0xFFFF8A65 : 0xFFBF360C;
-            case "已签收" -> dark ? 0xFFB0BEC5 : 0xFF546E7A;
-            case "已完成" -> dark ? 0xFF90A4AE : 0xFF455A64;
-            case "异常件" -> dark ? 0xFFE57373 : 0xFFC62828;
-            case "已取消" -> dark ? 0xFFD98C8C : 0xFF7E3A3A;
-            case "暂无状态" -> dark ? 0xFFE0E0E0 : 0xFF757575;
+            case "待上门" -> dark ? 0xFFDBA000 : 0xFFFF6F00;
+            case "派送中" -> dark ? 0xFFF49335 : 0xFFE65100;
+            case "待取件" -> dark ? 0xFFFF8A65 : 0xFFC9440B;
+            case "已签收" -> dark ? 0xFF90A4AE : 0xFF455A64;
+            case "已完成" -> dark ? 0xFFA0ADB3 : 0xFF546E7A;
+            case "异常件" -> dark ? 0xFFE57373 : 0xFFC5223A;
+            case "已取消" -> dark ? 0xFFD68A97 : 0xFF9C3E4C;
+            case "暂无状态" -> dark ? 0xFF929292 : 0xFF757575;
             default -> 0;
         };
     }

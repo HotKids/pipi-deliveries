@@ -294,7 +294,7 @@ public final class ExpressNotificationsTest {
             assertTrue(ExpressNotifications.post(context, item, StatusSemantic.COMPLETED));
             Notification posted = Shadows.shadowOf(manager).getNotification((int) item.rowId);
             // Owner 2026-11-28 (修改 31, five-family): the light text pair, unadjusted.
-            assertEquals(item == signed ? 0xFF546E7A : 0xFF757575, posted.color);
+            assertEquals(item == signed ? 0xFF455A64 : 0xFF757575, posted.color);
         }
     }
 

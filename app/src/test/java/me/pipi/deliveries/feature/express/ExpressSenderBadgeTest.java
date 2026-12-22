@@ -18,7 +18,7 @@ public class ExpressSenderBadgeTest {
   ExpressSenderBadge.apply(view,reference(),true,StatusSemantic.DELIVERY,"派送中");
   assertEquals("寄",view.getText().toString()); assertEquals(View.VISIBLE,view.getVisibility());
   assertEquals(0xFFE65100,view.getCurrentTextColor());
-  assertEquals(0x1fe78200,((android.graphics.drawable.GradientDrawable) view.getBackground()).getColor().getDefaultColor());
+  assertEquals(0x1fe65100,((android.graphics.drawable.GradientDrawable) view.getBackground()).getColor().getDefaultColor());
   assertFalse(view.getIncludeFontPadding()); assertEquals(android.graphics.Typeface.BOLD,view.requestedStyle);
   ExpressSenderBadge.apply(view,reference(),false,StatusSemantic.DANGER,"异常件");
   assertEquals(View.GONE,view.getVisibility());
@@ -28,7 +28,7 @@ public class ExpressSenderBadgeTest {
   BadgeView view=new BadgeView();
   ExpressSenderBadge.apply(view,reference(),true,StatusSemantic.WAITING_PICKUP,"待取件");
   assertEquals(0xFFFF8A65,view.getCurrentTextColor());
-  assertEquals(0x38ec4912,((android.graphics.drawable.GradientDrawable) view.getBackground()).getColor().getDefaultColor());
+  assertEquals(0x38ff8a65,((android.graphics.drawable.GradientDrawable) view.getBackground()).getColor().getDefaultColor());
  }
  private TextView reference() {
   TextView status = new BadgeView();

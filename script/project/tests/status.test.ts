@@ -119,13 +119,13 @@ assert.equal(semanticFromAccountState("107", ""), "COMPLETED");
 assert.equal(widgetStatusLabel("DANGER"), "异常件");
 assert.equal(widgetStatusLabel("UNKNOWN"), "暂无状态");
 // Owner 2026-11-27/28 (修改 29 & 修改 31, five-family palette).
-assert.equal(statusTextAccent("COMPLETED"), 0x546e7a);
-assert.equal(statusCapsuleAccent("COMPLETED"), 0x677f8a);
-assert.equal(statusTextAccent("COMPLETED", "已完成", true), 0x90a4ae);
+assert.equal(statusTextAccent("COMPLETED"), 0x455a64);
+assert.equal(statusCapsuleAccent("COMPLETED"), 0x455a64);
+assert.equal(statusTextAccent("COMPLETED", "已完成", true), 0xa0adb3);
 assert.equal(statusTextAccent("DELIVERY"), 0xe65100);
-assert.equal(statusTextAccent("DELIVERY", "待上门", true), 0xffd54f);
+assert.equal(statusTextAccent("DELIVERY", "待上门", true), 0xdba000);
 assert.equal(statusTextAccent("ORDERED"), 0x00838f);
-assert.equal(statusTextAccent("CANCELLED"), 0x7e3a3a);
+assert.equal(statusTextAccent("CANCELLED"), 0x9c3e4c);
 assert.equal(statusTextAccent("TRANSIT", "清关中"), 0x00695c);
 assert.equal(
   containsTimelineStartTrack([

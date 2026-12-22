@@ -26,39 +26,38 @@ const hex = (value: number) => `#${value.toString(16).padStart(6, "0")}`;
 const mix = (from: number[], to: number[], amount: number) => from.map((c, i) => Math.round(c + (to[i] - c) * amount));
 const channelsHex = (channels: number[]) => "#" + channels.map(c => c.toString(16).padStart(2, "0")).join("");
 
-// Owner 2026-11-27 (修改 29) + 2026-11-28/29 Plan 2 capsule shift (A3) five-family 15-state palette
-// (13 client labels: [semantic, label, lightText, darkText, lightCapsule, darkCapsule]).
-const toneTable: Array<[StatusSemantic, string, number, number, number, number]> = [
-  ["ORDERED", "已下单", 0x00838f, 0x4dd0e1, 0x00a7bf, 0x00a5ba],
-  ["SHIPPED", "已发货", 0x0277bd, 0x4fc3f7, 0x0095de, 0x0094de],
-  ["PICKED", "已揽件", 0x1565c0, 0x64b5f6, 0x0083df, 0x1382de],
-  ["TRANSIT", "运输中", 0x00796b, 0x4db6ac, 0x009388, 0x1a9f94],
-  ["TRANSIT", "清关中", 0x00695c, 0x26a69a, 0x006b5e, 0x007466],
-  ["DELIVERY", "待上门", 0xff6f00, 0xffd54f, 0xe5a800, 0xf6aa00],
-  ["DELIVERY", "派送中", 0xe65100, 0xffb74d, 0xe78200, 0xf38400],
-  ["WAITING_PICKUP", "待取件", 0xbf360c, 0xff8a65, 0xe94000, 0xec4912],
-  ["COMPLETED", "已签收", 0x546e7a, 0xb0bec5, 0x677f8a, 0x5b7885],
-  ["COMPLETED", "已完成", 0x455a64, 0x90a4ae, 0x516e7c, 0x4f6975],
-  ["DANGER", "异常件", 0xc62828, 0xe57373, 0xdf2b22, 0xde312f],
-  ["CANCELLED", "已取消", 0x7e3a3a, 0xd98c8c, 0xae5051, 0xa24949],
-  ["UNKNOWN", "暂无状态", 0x757575, 0xe0e0e0, 0xa6a6a6, 0x707070],
+// Each client label has one approved light/dark pair for text and solid surfaces.
+const toneTable: Array<[StatusSemantic, string, number, number]> = [
+  ["ORDERED", "已下单", 0x00838f, 0x31bbcb],
+  ["SHIPPED", "已发货", 0x0078af, 0x35afe1],
+  ["PICKED", "已揽件", 0x1565c0, 0x539ef0],
+  ["TRANSIT", "运输中", 0x00796b, 0x4db6ac],
+  ["TRANSIT", "清关中", 0x00695c, 0x26a69a],
+  ["DELIVERY", "待上门", 0xff6f00, 0xdba000],
+  ["DELIVERY", "派送中", 0xe65100, 0xf49335],
+  ["WAITING_PICKUP", "待取件", 0xc9440b, 0xff8a65],
+  ["COMPLETED", "已签收", 0x455a64, 0x90a4ae],
+  ["COMPLETED", "已完成", 0x546e7a, 0xa0adb3],
+  ["DANGER", "异常件", 0xc5223a, 0xe57373],
+  ["CANCELLED", "已取消", 0x9c3e4c, 0xd68a97],
+  ["UNKNOWN", "暂无状态", 0x757575, 0x929292],
 ];
 
 assert.deepEqual(PARCEL_STATUS_BADGE_OPACITY, { light: 0.12, dark: 0.22 });
 
 // Lists, details, the 寄 badge and the small widget emit the text pair unchanged; light-capsule fills use 12% / 22%.
-for (const [semantic, label, light, dark, lightCap, darkCap] of toneTable) {
+for (const [semantic, label, light, dark] of toneTable) {
   assert.equal(statusTextAccent(semantic, label), light, `${label} light text`);
   assert.equal(statusTextAccent(semantic, label, true), dark, `${label} dark text`);
-  assert.equal(statusCapsuleAccent(semantic, label), lightCap, `${label} light capsule`);
-  assert.equal(statusCapsuleAccent(semantic, label, true), darkCap, `${label} dark capsule`);
+  assert.equal(statusCapsuleAccent(semantic, label), light, `${label} light capsule`);
+  assert.equal(statusCapsuleAccent(semantic, label, true), dark, `${label} dark capsule`);
   assert.deepEqual(statusTextTint(semantic, { label }), { light: hex(light), dark: hex(dark) }, label);
   const fill = statusBadgeFillTint(semantic, { label });
-  assert.equal(fill.light, `rgba(${rgb(lightCap).join(", ")}, 0.12)`);
-  assert.equal(fill.dark, `rgba(${rgb(darkCap).join(", ")}, 0.22)`);
+  assert.equal(fill.light, `rgba(${rgb(light).join(", ")}, 0.12)`);
+  assert.equal(fill.dark, `rgba(${rgb(dark).join(", ")}, 0.22)`);
 }
-assert.deepEqual(statusTextTint("DELIVERY"), { light: "#e65100", dark: "#ffb74d" }, "DELIVERY reads 派送中");
-assert.deepEqual(statusTextTint("COMPLETED"), { light: "#546e7a", dark: "#b0bec5" }, "COMPLETED reads 已签收");
+assert.deepEqual(statusTextTint("DELIVERY"), { light: "#e65100", dark: "#f49335" }, "DELIVERY reads 派送中");
+assert.deepEqual(statusTextTint("COMPLETED"), { light: "#455a64", dark: "#90a4ae" }, "COMPLETED reads 已签收");
 assert.deepEqual(
   statusTextTint("TRANSIT", { label: "清关中" }),
   { light: "#00695c", dark: "#26a69a" },
@@ -103,21 +102,20 @@ const brands = ["#3B2000", "#00519E", "#F39400", "#FF2600", "#D32B2C", "#FA0352"
   "#FFFFFF", "#FFCDD2"];
 const surfaces = { light: 0xffffff, dark: 0x1c1c1e } as const;
 function badge(semantic: StatusSemantic, label: string, brand: string, mode: "light" | "dark") {
-  const [, , light, dark, lightCap, darkCap] = toneTable.find(row => row[0] === semantic && row[1] === label)!;
+  const [, , light, dark] = toneTable.find(row => row[0] === semantic && row[1] === label)!;
   const raw = mode === "light" ? light : dark;
-  const cap = mode === "light" ? lightCap : darkCap;
   const opacity = PARCEL_STATUS_BADGE_OPACITY[mode];
-  const plain = mix(rgb(surfaces[mode]), rgb(cap), opacity);
-  const corner = mix(mix(rgb(surfaces[mode]), rgb(parseInt(brand.slice(1), 16)), 0x55 / 255), rgb(cap), opacity);
+  const plain = mix(rgb(surfaces[mode]), rgb(raw), opacity);
+  const corner = mix(mix(rgb(surfaces[mode]), rgb(parseInt(brand.slice(1), 16)), 0x55 / 255), rgb(raw), opacity);
   const shown = widgetStatusStyle(semantic, brand, label).foreground[mode];
   return { raw: hex(raw), plain, corner, shown, collides: contrast(hex(raw), corner) < 3 && contrast(hex(raw), corner) < contrast(hex(raw), plain) };
 }
 const counts = { light: { floored: 0, unchanged: 0 }, dark: { floored: 0, unchanged: 0 } };
-for (const [semantic, label, , , lightCap, darkCap] of toneTable) {
+for (const [semantic, label, light, dark] of toneTable) {
   for (const brand of brands) {
     const style = widgetStatusStyle(semantic, brand, label);
-    assert.equal(style.background.light, `rgba(${rgb(lightCap).join(", ")}, 0.12)`);
-    assert.equal(style.background.dark, `rgba(${rgb(darkCap).join(", ")}, 0.22)`);
+    assert.equal(style.background.light, `rgba(${rgb(light).join(", ")}, 0.12)`);
+    assert.equal(style.background.dark, `rgba(${rgb(dark).join(", ")}, 0.22)`);
     for (const mode of ["light", "dark"] as const) {
       const { raw, corner, shown, collides } = badge(semantic, label, brand, mode);
       if (!collides) {

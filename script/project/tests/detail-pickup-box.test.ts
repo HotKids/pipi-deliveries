@@ -448,12 +448,12 @@ test("2026-12-04 §C (lines 242 & 248): iOS unknown subtype label falls back by 
   assert.equal(statusTextAccent("DELIVERY", "未知待上门子类词", false), statusTextAccent("DELIVERY", "派送中", false));
   assert.equal(statusTextAccent("DELIVERY", "未知待上门子类词", true), statusTextAccent("DELIVERY", "派送中", true));
   assert.equal(statusTextAccent("DELIVERY", "未知待上门子类词", false), 0xe65100);
-  assert.equal(statusTextAccent("DELIVERY", "未知待上门子类词", true), 0xffb74d);
+  assert.equal(statusTextAccent("DELIVERY", "未知待上门子类词", true), 0xf49335);
   assert.equal(statusCapsuleAccent("DELIVERY", "未知待上门子类词", false), statusCapsuleAccent("DELIVERY", "派送中", false));
   assert.equal(statusCapsuleAccent("DELIVERY", "未知待上门子类词", true), statusCapsuleAccent("DELIVERY", "派送中", true));
   assert.deepEqual(
     statusTextTint("DELIVERY", { label: "未知待上门子类词" }),
-    { light: "#e65100", dark: "#ffb74d" },
+    { light: "#e65100", dark: "#f49335" },
   );
   assert.deepEqual(
     statusBadgeFillTint("DELIVERY", { label: "未知待上门子类词" }),

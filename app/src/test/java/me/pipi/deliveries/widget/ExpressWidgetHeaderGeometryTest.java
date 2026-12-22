@@ -202,7 +202,7 @@ public final class ExpressWidgetHeaderGeometryTest {
                                 status.getCurrentTextColor());
                         // Owner 2026-11-27 (修改 29), 已下单 text pair & 12% / 22% capsule badge fill:
                         // the 2×2 headline shows it as it is; the 4×2 badge keeps 3.0:1 on the brand gradient.
-                        int shared = hostMode == Configuration.UI_MODE_NIGHT_YES ? 0xFF4DD0E1 : 0xFF00838F;
+                        int shared = hostMode == Configuration.UI_MODE_NIGHT_YES ? 0xFF31BBCB : 0xFF00838F;
                         if (compact) {
                             assertEquals("The 2x2 headline follows the host's text pair", shared,
                                     status.getCurrentTextColor());
@@ -211,7 +211,7 @@ public final class ExpressWidgetHeaderGeometryTest {
                         int surface = host.getColor(R.color.widget_surface);
                         int tinted = androidx.core.graphics.ColorUtils.compositeColors(
                                 (accent & 0xffffff) | 0x55000000, surface);
-                        int badgeFill = hostMode == Configuration.UI_MODE_NIGHT_YES ? 0x3800A5BA : 0x1F00A7BF;
+                        int badgeFill = hostMode == Configuration.UI_MODE_NIGHT_YES ? 0x3831BBCB : 0x1F00838F;
                         for (int background : new int[]{surface, tinted}) {
                             background = androidx.core.graphics.ColorUtils.compositeColors(badgeFill, background);
                             assertTrue(androidx.core.graphics.ColorUtils.calculateContrast(

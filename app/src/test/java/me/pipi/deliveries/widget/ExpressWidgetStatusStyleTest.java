@@ -14,15 +14,15 @@ public final class ExpressWidgetStatusStyleTest {
     /** Owner 2026-11-27 (修改 29, five-family): light non-capsule text pair + dedicated 清关中 badge. */
     @Test
     public void widgetStatusColoursComeFromTheSharedTable() {
-        assertEquals(0xFFC62828, foreground(StatusSemantic.DANGER));
-        assertEquals(0xFFBF360C, foreground(StatusSemantic.WAITING_PICKUP));
+        assertEquals(0xFFC5223A, foreground(StatusSemantic.DANGER));
+        assertEquals(0xFFC9440B, foreground(StatusSemantic.WAITING_PICKUP));
         assertEquals(0xFFE65100, foreground(StatusSemantic.DELIVERY));
-        assertEquals(0xFF546E7A, foreground(StatusSemantic.COMPLETED));
+        assertEquals(0xFF455A64, foreground(StatusSemantic.COMPLETED));
         assertEquals(0xFF00796B, foreground(StatusSemantic.TRANSIT));
         assertEquals(0xFF1565C0, foreground(StatusSemantic.PICKED));
         assertEquals(0xFF00838F, foreground(StatusSemantic.ORDERED));
-        assertEquals(0xFF0277BD, foreground(StatusSemantic.SHIPPED));
-        assertEquals(0xFF7E3A3A, foreground(StatusSemantic.CANCELLED));
+        assertEquals(0xFF0078AF, foreground(StatusSemantic.SHIPPED));
+        assertEquals(0xFF9C3E4C, foreground(StatusSemantic.CANCELLED));
         assertEquals(0xFF757575, foreground(StatusSemantic.UNKNOWN));
         assertNotEquals(foreground(StatusSemantic.DELIVERY), foreground(StatusSemantic.COMPLETED));
     }

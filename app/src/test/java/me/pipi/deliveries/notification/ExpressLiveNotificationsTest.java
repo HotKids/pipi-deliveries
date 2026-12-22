@@ -254,14 +254,14 @@ public class ExpressLiveNotificationsTest {
 
     @Test public void liveUsesPlan2CapsuleColorAndMatchesSharedOklchClamp() {
         ExpressLiveNotifications.sync(context, List.of(item(1, StatusSemantic.WAITING_PICKUP)));
-        assertEquals(0xFFE94000, live().color);
+        assertEquals(0xFFC9440B, live().color);
         ExpressLiveNotifications.sync(context, List.of(item(2, StatusSemantic.DELIVERY)));
-        assertEquals(0xFFE78200, live().color);
-        assertEquals(0xFFF38400,
+        assertEquals(0xFFE65100, live().color);
+        assertEquals(0xFFF49335,
                 ExpressLivePresentation.from(
                         List.of(item(3, StatusSemantic.DELIVERY)),
                         true).accent);
-        assertEquals(0xFFF6AA00,
+        assertEquals(0xFFDBA000,
                 me.pipi.deliveries.feature.express.ExpressStatusColors.capsule(
                         StatusSemantic.DELIVERY, "待上门", true));
         assertEquals(0xFFF0AD00, SamsungNowBarCompat.clampChipBackgroundForWhiteText(0xFFFFBC0D));
