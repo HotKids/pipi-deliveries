@@ -74,6 +74,7 @@ export function savePlatformParcelData(input: {
   cabinets?: readonly CabinetParcel[];
   cainiaoStations?: CainiaoStationSnapshot;
   detailTarget?: Shipment;
+  userPull?: boolean;
   cainiaoGeneration?: string;
   current: () => boolean;
 }, now = Date.now()): { state: AppState; changed: boolean; cabinetLinks: { recordKey: string; parcel: CabinetParcel }[] } {
@@ -270,9 +271,11 @@ export function savePlatformParcelData(input: {
             input.detailTarget.forcedCompletedAtMs !== latest.forcedCompletedAtMs ||
             JSON.stringify(input.detailTarget.pddImport) !== JSON.stringify(latest.pddImport)) continue;
           const fields = displayedPlatformFields(latest, now);
+          const refreshTitle = input.userPull && !latest.platformFields?.manualTitle &&
+            latest.platformFields?.title?.source === parcel.source && parcel.waybill === displayWaybill(latest);
           next = enrichPlatformParcel(latest, {
             source: parcel.source, waybill: parcel.waybill,
-            title: fields.title ? undefined : parcel.title,
+            title: !fields.title || refreshTitle ? parcel.title : undefined,
             estimate: deliveryEstimateApplies(latest) ? parcel.estimate : undefined,
             productImageURL,
             shippingId: parcel.shippingId,

@@ -119,7 +119,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
         return;
       }
       if (!eligible()) return;
-      const saved = savePlatformParcelData({ observed, owner: session.ownerKey, detailTarget: owner,
+      const saved = savePlatformParcelData({ observed, owner: session.ownerKey, detailTarget: owner, userPull,
         cainiaoGeneration: platform === "cainiao" ? platformFieldGeneration(session) : undefined, parcels: [parcel], current: eligible }).state;
       settledRead = true;
       if (saved.revision !== observed.revision) changed = true;

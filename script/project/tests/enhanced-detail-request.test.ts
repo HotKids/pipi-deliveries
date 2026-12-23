@@ -6,7 +6,8 @@ import { parcelToShipment } from "../services/account-sync";
 import { ENHANCEMENT_ROUTE, loadEnhancementIdentity } from "../services/enhanced-account";
 import { readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
 import { saveGatewayToken } from "../services/credentials";
-import { emptyState, enableBindingEnhancement, loadState, saveState } from "../services/storage";
+import { emptyState, enableBindingEnhancement, loadState, savePlatformParcelData, saveState } from "../services/storage";
+import { displayedPlatformFields } from "../services/platform-parcel-merge";
 import { runShipmentRefreshForTesting } from "../services/sync";
 import { saveOrderProjectionReferences } from "../services/routes";
 
@@ -204,5 +205,24 @@ assert.equal(requests, 0, "an existing waybill does not query Samsung during a h
 assert.equal(h5Calls, 1, "an enhanced order with a retained real waybill keeps its permitted H5 history supplement");
 assert.equal(repaired.shipment.identity.projectedWaybill, WAYBILL);
 assert.ok(repaired.shipment.manualTimelines?.some(pack => pack.provider === "jd_h5"));
+
+for (const source of ["jingdong", "cainiao", "pinduoduo"] as const) {
+  const owner = "synthetic-owner";
+  const target = { ...projected, platformFields: { waybill: WAYBILL, waybillGeneration: 0,
+    title: { source, text: "Stored product" } } };
+  const observed = saveState({ ...loadState(), shipments: [target] }, NOW);
+  function refresh(title: string, userPull: boolean, waybill = WAYBILL) {
+    const state = savePlatformParcelData({ observed, owner, detailTarget: target, userPull,
+      parcels: [{ source, waybill, title }], current: () => true }, NOW).state;
+    return displayedPlatformFields(state.shipments[0], NOW).title;
+  }
+  assert.equal(refresh("Background change", false), "Stored product");
+  assert.equal(refresh("Unrelated", true, "JD0000000000002"), "Stored product");
+  assert.equal(refresh("Revised product", true), "Revised product", source);
+  assert.equal(refresh("", true), "Revised product");
+  const manual = { ...target, platformFields: { ...target.platformFields, manualTitle: "My label" } };
+  saveState({ ...loadState(), shipments: [manual] }, NOW);
+  assert.equal(refresh("Another product", true), "My label");
+}
 
 console.log("Enhanced visible-detail metadata and background request isolation tests passed");
