@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { memory } from "./state-storage-mock";
+import { clearDiagnostics, diagnosticText, readDiagnostics, setDiagnosticsEnabled, writeDiagnostic } from "../services/logger";
 import { GatewayError } from "../services/gateway";
-import { queryKdniaoShipment } from "../services/manual-query";
+import { queryKdniaoShipment, queryManualForSource } from "../services/manual-query";
 
 // User 2026-10-02 「补：全不对时提示重新输入」: the Worker gives a KDNiao phone-tail rejection the code
 // `phone_verification_required`. A rejected tail moves on to the next one; only when every tail was
@@ -160,6 +162,51 @@ for (const reason of ["收寄件人手机号后四位校验不通过", "手机�
   assert.deepEqual(shipment.timeline.tracks, []);
   assert.equal(shipment.identity.phoneTail, "");
   assert.deepEqual(tried, [""], "an empty result alone is not a request for phone verification");
+}
+
+{
+  memory.clear();
+  setDiagnosticsEnabled(true);
+  const attempts = () => readDiagnostics().filter(e => e.event === "manual.kdniao.request").reverse();
+  const tried: string[] = [];
+  await queryKdniaoShipment({
+    waybill: WAYBILL, rawCourierCode: "SF", phoneTails: ["1111", "1111", "2222", "3333"],
+    diagnosticFlowId: "synthetic-suffix",
+    dependencies: { post: async (_path, payload) => {
+      tried.push(String(payload.phone));
+      if (!payload.phone) throw rejection();
+      if (payload.phone === "1111") return { success: false, reason: "phone mismatch" };
+      return success();
+    } },
+  });
+  assert.deepEqual(tried, ["", "1111", "2222"]);
+  assert.deepEqual(attempts().map(({details: d}) => [d.flowId, d.phoneTailIncluded, d.phoneTailSource, d.phoneTailRetryCount]), [
+    ["synthetic-suffix", false, "none", 0], ["synthetic-suffix", true, "pipi_binding", 1],
+    ["synthetic-suffix", true, "pipi_binding", 2],
+  ]);
+  assert.doesNotMatch(diagnosticText(), /(?:phone(?:Tail)?|phoneTails)=(1111|2222|3333)/);
+  clearDiagnostics();
+  const failure = new Error("sensitive-1111");
+  await assert.rejects(queryKdniaoShipment({ waybill: WAYBILL, rawCourierCode: "SF",
+    phoneTail: "1111", phoneTails: ["1111", "2222"], dependencies: { post: async () => { throw failure; } },
+  }), error => error === failure);
+  assert.deepEqual(attempts().map(({details: d}) => [d.phoneTailSource, d.phoneTailRetryCount]), [["parcel", 0]]);
+  assert.ok(!diagnosticText().includes("sensitive-1111"));
+  clearDiagnostics();
+  const sent: string[] = [];
+  await queryManualForSource({ source: "interface5", bindings: [], waybill: WAYBILL, rawCourierCode: "SF",
+    phoneTail: "2222", importTailSource: "pdd_binding", fallbackOnly: true, includeKdniaoFallback: true,
+    dependencies: { post: async (_path, payload) => { sent.push(String(payload.phone)); return success(); } },
+  });
+  assert.deepEqual(sent, ["2222"]);
+  assert.deepEqual(attempts().map(({details: d}) => [d.phoneTailSource, d.phoneTailRetryCount]), [["pdd_binding", 0]]);
+  assert.match(diagnosticText(), /phoneTailSource=pdd_binding/);
+  clearDiagnostics();
+  writeDiagnostic("manual.kdniao.request", {
+    phoneTailSource: "2222", phoneTailIncluded: "2222", phoneTailRetryCount: "2222", phone: "2222",
+  } as never);
+  assert.ok(!Object.keys(attempts()[0]?.details ?? {}).some(key => key.startsWith("phone")));
+  setDiagnosticsEnabled(false);
 }
 
 console.log("KDNiao phone-tail rejection tests passed");

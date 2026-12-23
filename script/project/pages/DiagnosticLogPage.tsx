@@ -154,6 +154,7 @@ const EVENT_TITLES: Record<string, string> = {
   "gateway.credential.save_failed": "Access Key 保存失败",
   "gateway.request.wait_ended": "Worker 请求等待结束",
   "gateway.request.late_settled": "Worker 请求超时后返回",
+  "manual.kdniao.request": "快递鸟查询请求",
   "manual.meizu.response": "v6_query 回包",
   "order.projection.rejected": "运单号提取结果被拒绝",
   "order.projection.reference_failed": "订单关联读取失败",
@@ -1323,6 +1324,10 @@ function detailsText(item: DiagnosticEntry): string {
     details.firstContextPresent != null ? `首行内容${details.firstContextPresent ? "存在" : "缺失"}` : null,
     details.firstRowOutcome ? `首行结果 ${reasonText(details.firstRowOutcome)}` : null,
     details.startupRecovery ? `启动恢复 ${reasonText(details.startupRecovery)}` : null,
+    details.phoneTailIncluded != null ? `携带尾号 ${details.phoneTailIncluded ? "是" : "否"}` : null,
+    details.phoneTailSource ? `尾号来源 ${({ none: "无", parcel: "本票", pdd_binding: "拼多多绑定账号",
+      pipi_binding: "派派绑定账号" })[details.phoneTailSource] ?? "未知"}` : null,
+    details.phoneTailRetryCount != null ? `尾号重试次数 ${details.phoneTailRetryCount}` : null,
     details.phoneVerificationAttempted != null ? `尾号验证${details.phoneVerificationAttempted ? "已尝试" : "未尝试"}` : null,
     details.timedTrackCount != null ? `页面有效轨迹 ${details.timedTrackCount}` : null,
     details.evaluationAttempts != null

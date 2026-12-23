@@ -33,7 +33,7 @@ export const DIAGNOSTIC_EVENTS: ReadonlySet<string> = new Set([
   "gateway.credential.missing", "gateway.credential.read_failed", "gateway.credential.removed",
   "gateway.credential.save_failed", "gateway.credential.saved", "gateway.request.late_settled",
   "gateway.request.wait_ended", "home.query.completed", "intent.run.completed", "manager.platform_status.unavailable",
-  "manual.meizu.response", "manual.query.completed", "manual.source.failed", "manual.source.skipped",
+  "manual.kdniao.request", "manual.meizu.response", "manual.query.completed", "manual.source.failed", "manual.source.skipped",
   "manual.source.succeeded", "meal.cards.loaded", "meal.cards.refresh.failed", "meal.cards.unavailable",
   "note.edit.completed", "notification.decision", "notification.fengchao.reminder.completed",
   "notification.fengchao.reminder.failed", "notification.replay.completed", "notification.replay.deferred",

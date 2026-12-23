@@ -465,6 +465,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
   const imported = new Set<string>();
   let knownWaybills: Set<string> | undefined;
   let resolvedPhoneTails: string[] | undefined;
+  let pddTails = new Set<string>();
   try {
     for (const item of observations) {
       if (!knownWaybills) {
@@ -493,6 +494,8 @@ async function importPddParcels(session: PlatformSession, observations: readonly
           const localBound = readAppStateSnapshot().state.bindings
             .filter(binding => binding.source === SCRIPT_BINDING_SOURCE)
             .map(binding => binding.phone.slice(-4));
+          // PDD precedes local bindings when both accounts contribute the same suffix.
+          pddTails = new Set(pddQueryPhoneTails(session.ownerKey, "", [], live, fetched));
           resolvedPhoneTails = pddQueryPhoneTails(session.ownerKey, "", localBound, live, fetched);
         }
         phoneTails = resolvedPhoneTails;
@@ -588,7 +591,11 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         const committed = commitManualShipmentPreview(tagged);
         publish(committed);
         const final = !background && preview && preview.roundComplete === false && !basePreview.hasTimedResult && !pddTimeline && current()
-          ? (await continueManualShipmentPreview(tagged, { signal: abort.signal })).state : committed;
+          ? (await continueManualShipmentPreview(tagged, {
+              signal: abort.signal,
+              importTailSource: !tagged.pending?.phoneTail ? undefined
+                : pddTails.has(tagged.pending.phoneTail) ? "pdd_binding" : "pipi_binding",
+            })).state : committed;
         publish(final);
         const saved = final.shipments.find(row => displayWaybill(row) === item.waybill);
         if (saved) {

@@ -559,6 +559,7 @@ export async function queryKuaidi100Shipment(input: {
 type ManualSourceShipmentInput = Readonly<{
   waybill: string;
   diagnosticFlowId?: string;
+  importTailSource?: "pdd_binding" | "pipi_binding";
   phoneTail?: string;
   phoneTails?: readonly string[];
   rawCourierCode?: string;
@@ -823,8 +824,11 @@ export async function queryKdniaoShipment(
     : [""];
   if (carrier.requiresPhoneTail && !explicitTail) tails.unshift("");
   let lastPhoneError: ManualQueryError | null = null;
-  for (const phoneTail of tails) {
+  const flowId = input.diagnosticFlowId || createDiagnosticFlowId("manual-query");
+  for (const [retryCount, phoneTail] of tails.entries()) {
     assertWithinDeadline(input.deadlineAtMs);
+    const startedAt = Date.now();
+    let received = false;
     let root: JsonObject;
     try {
       root = await sourcePost(input.dependencies)(
@@ -840,11 +844,13 @@ export async function queryKdniaoShipment(
           signal: input.signal,
         },
       );
+      received = true;
     } catch (error) {
       // User 2026-10-02 「补：全不对时提示重新输入」: the Worker names a KDNiao phone-tail rejection, so a
       // wrong tail moves on to the next one and only a run of wrong tails asks for the tail again.
       if (carrier.requiresPhoneTail && error instanceof GatewayError
         && error.gatewayCode === "phone_verification_required") {
+        received = true;
         lastPhoneError = new ManualQueryError(
           phoneTail ? "手机尾号不正确，请重新输入" : "请输入手机尾号",
           true,
@@ -853,6 +859,14 @@ export async function queryKdniaoShipment(
         continue;
       }
       throw error;
+    } finally {
+      writeDiagnostic("manual.kdniao.request", {
+        flowId, stage: TIMELINE_SLOT.KDNIAO, timelineProvider: TIMELINE_SLOT.KDNIAO,
+        phoneTailIncluded: Boolean(phoneTail),
+        phoneTailSource: !phoneTail ? "none" : retryCount === 0 ? input.importTailSource ?? "parcel" : "pipi_binding",
+        phoneTailRetryCount: retryCount, durationMs: Date.now() - startedAt,
+        result: received ? "received" : "request_failed",
+      }, received ? "info" : "warning");
     }
     const reason = firstText(root, "reason", "message", "msg");
     const requiresPhone = carrier.requiresPhoneTail
@@ -966,6 +980,7 @@ export async function queryManualForSource(input: {
   bindings: readonly AccountBinding[];
   waybill: string;
   phoneTail?: string;
+  importTailSource?: ManualSourceShipmentInput["importTailSource"];
   rawCourierCode?: string;
   courierCode?: string;
   companyName?: string;
@@ -1033,6 +1048,7 @@ export async function queryManualForSource(input: {
     waybill,
     diagnosticFlowId,
     phoneTail,
+    importTailSource: input.importTailSource,
     phoneTails,
     rawCourierCode: rawCarrierCode,
     courierCode: input.presentation?.courierCode || input.courierCode,

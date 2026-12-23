@@ -287,6 +287,9 @@ export type DiagnosticDetails = RecognitionDetails & WebTimelineProbe & Partial<
   loadSettled?: boolean;
   loadCompleted?: boolean;
   phoneVerificationAttempted?: boolean;
+  phoneTailIncluded?: boolean;
+  phoneTailSource?: "none" | "parcel" | "pdd_binding" | "pipi_binding";
+  phoneTailRetryCount?: number;
   timedTrackCount?: number;
   captureSeen?: boolean;
   replayAttempted?: boolean;
@@ -538,13 +541,10 @@ const DETAIL_KEYS = new Set<keyof DiagnosticDetails>([
   "listsCount",
   "queryErrorType",
   "rawExtractedCount",
-  "firstTimePresent",
-  "firstFtimePresent",
-  "firstContextPresent",
-  "firstRowOutcome",
+  "firstTimePresent", "firstFtimePresent", "firstContextPresent", "firstRowOutcome",
   "startupRecovery",
-  "phoneVerificationAttempted",
-  "timedTrackCount",
+  "phoneVerificationAttempted", "timedTrackCount",
+  "phoneTailIncluded", "phoneTailSource", "phoneTailRetryCount",
   "captureSeen",
   "replayAttempted",
   "replaySucceeded",
@@ -780,8 +780,7 @@ const BOOLEAN_KEYS = new Set<keyof DiagnosticDetails>([
   "firstFtimePresent",
   "firstContextPresent",
   "carrierSelected",
-  "phoneVerificationAttempted",
-  "redirectPresent",
+  "phoneVerificationAttempted", "phoneTailIncluded", "redirectPresent",
   "structuredStatus",
   "missingStatusRefresh",
   "unprojectedOrder",
@@ -1148,7 +1147,7 @@ function sanitizeDetails(value: DiagnosticDetails, event = ""): DiagnosticDetail
       if (["loading", "interactive", "complete", "unknown"].includes(rawValue as string)) result.readyState = rawValue as string;
       continue;
     }
-    if (key === "timedTrackCount" || key === "parsedScriptCount" ||
+    if (key === "phoneTailRetryCount" || key === "timedTrackCount" || key === "parsedScriptCount" ||
         key === "carrierCandidateCount" || key === "allListsCount" || key === "listsCount" || key === "rawExtractedCount") {
       if (typeof rawValue === "number" && Number.isInteger(rawValue) && rawValue >= 0 && rawValue <= 100) result[key] = rawValue;
       continue;
@@ -1277,6 +1276,7 @@ export const CLOSED_TEXT_VALUES: Readonly<Partial<Record<keyof DiagnosticDetails
   statusSemantic: STATUS_SEMANTIC_WORDS,
   detailStatusSemantic: STATUS_SEMANTIC_WORDS,
   latestTrackSemantic: STATUS_SEMANTIC_WORDS,
+  phoneTailSource: new Set(["none", "parcel", "pdd_binding", "pipi_binding"]),
   // latest_unknown is an older reason that stored lines may still hold.
   incompleteReason: new Set(["no_tracks", "status_unknown", "status_mismatch", "sf_active", "missing_source_time",
     "missing_pickup", "time_mismatch", "latest_unknown"]),

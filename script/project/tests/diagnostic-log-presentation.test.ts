@@ -236,3 +236,13 @@ const rejectedLink = renderDetails({ event: "detail.external.routes", details: {
   result: "links_rejected", appLinkFailures: "cainiao.source,taobao.action,alipay.app",
 } });
 assert.ok(rejectedLink.includes("cainiao.source,taobao.action,alipay.app"), rejectedLink);
+
+for (const [source, label] of [
+  ["none", "无"], ["parcel", "本票"], ["pdd_binding", "拼多多绑定账号"], ["pipi_binding", "派派绑定账号"],
+]) {
+  const details = renderDetails({ event: "manual.kdniao.request", details: {
+    phoneTailIncluded: source !== "none", phoneTailSource: source, phoneTailRetryCount: 0,
+  } });
+  assert.ok(details.includes(source === "none" ? "携带尾号 否" : "携带尾号 是"), details);
+  assert.ok(details.includes("尾号来源 " + label) && details.includes("尾号重试次数 0"), details);
+}
