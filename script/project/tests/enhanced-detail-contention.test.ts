@@ -28,7 +28,10 @@ globalThis.fetch = (async (url: string, options: { body: string }) => {
   assert.equal(holderActive, false, "metadata must wait until the actual detail lease is available");
   assert.equal(new URL(url).pathname, ENHANCEMENT_ROUTE,
     "the public image-only entry cannot query a timeline after waiting for its lease");
-  assert.deepEqual(JSON.parse(options.body).orders, [{ phone: PHONE, orderId: ORDER }]);
+  const payload = JSON.parse(options.body);
+  assert.equal(payload.purpose, "image");
+  const waybill = loadState().shipments[0]?.identity.projectedWaybill;
+  assert.deepEqual(payload.orders, [{ phone: PHONE, orderId: ORDER, ...(waybill ? { waybill } : {}) }]);
   requests++;
   requestStarted?.();
   if (metadataGate) await metadataGate;

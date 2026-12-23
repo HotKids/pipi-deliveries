@@ -186,6 +186,12 @@ export function withCurrentAccountEnhancement(parcel: AccountParcelDto, bindings
   };
 }
 
+function imageWaybill(value: unknown, orderId: string): string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9-]{6,64}$/.test(value)) return "";
+  const number = normalizeWaybill(value);
+  return number.length >= 6 && number !== orderId ? number : "";
+}
+
 export function enhancementRequested(parcel: AccountParcelDto, purpose: "waybill" | "image"): boolean {
   if (!parcel.enhancedMode) return false;
   if (purpose === "image") return !parcel.productImageURL;
@@ -307,7 +313,10 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
   });
   const orders = marked.flatMap(parcel => {
     const phone = enhancementPhone(parcel, bindings);
-    return phone && enhancementRequested(parcel, purpose) ? [{ phone, orderId: parcel.orderId || parcel.ownerId }] : [];
+    if (!phone || !enhancementRequested(parcel, purpose)) return [];
+    const orderId = parcel.orderId || parcel.ownerId;
+    const waybill = purpose === "image" ? imageWaybill(parcel.waybill, orderId) : "";
+    return [{ phone, orderId, ...(waybill ? { waybill } : {}) }];
   });
   const seen = new Set<string>();
   const distinctOrders = orders.filter(order => {
@@ -374,6 +383,7 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
       operation: "sync",
       identity,
       orders: distinctOrders,
+      ...(purpose === "image" ? { purpose } : {}),
       ...(distinctParcels.length ? { parcels: distinctParcels } : {}),
     });
     if (options.signal?.aborted) throw new Error("增强模式同步已取消");
@@ -414,23 +424,32 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
       const sameOrder = responseRecords.filter(record => record && typeof record === "object" &&
         (record as Record<string, unknown>).orderId === orderId);
       if (purpose === "waybill" && uniqueOrder && !sameOrder.length) return withWaybillMiss(parcel, bindings);
+      if (purpose === "image") {
+        const number = imageWaybill(parcel.waybill, orderId);
+        const records = sameOrder.length ? sameOrder : number ? responseRecords.filter(record =>
+          record && typeof record === "object" && imageWaybill((record as Record<string, unknown>).realWaybill, orderId) === number) : [];
+        if (records.length !== 1) return parcel;
+        const pair = `${phone}\0${orderId}`;
+        matched.add(pair);
+        const image = normalizedProductImageMetadataURL((records[0] as Record<string, unknown>).imageUrl);
+        if (!image) return parcel;
+        images.add(pair);
+        return { ...parcel, productImageURL: image };
+      }
       const records = sameOrder.filter(record =>
         ((record as Record<string, unknown>).phone === phone ||
           (uniqueOrder && (record as Record<string, unknown>).phone === ""))) as Record<string, unknown>[];
       if (records.length !== 1) return parcel;
       const record = records[0];
       const waybill = typeof record.realWaybill === "string" ? record.realWaybill.trim() : "";
-      const image = purpose === "image" ? (normalizedProductImageMetadataURL(record.imageUrl) || "") : "";
       const pair = `${phone}\0${orderId}`;
       matched.add(pair);
-      if (image) images.add(pair);
-      const enhancedWaybill = purpose === "waybill" && waybill && waybill !== orderId &&
+      const enhancedWaybill = waybill && waybill !== orderId &&
         waybill.length >= 6 && waybill.length <= 64 && !/[\u0000-\u0020\u007f]/.test(waybill) ? waybill : "";
       if (enhancedWaybill) waybills.add(pair);
-      if (purpose === "waybill" && uniqueOrder && sameOrder.length === 1 &&
+      if (uniqueOrder && sameOrder.length === 1 &&
           (record.realWaybill == null || record.realWaybill === "")) return withWaybillMiss(parcel, bindings);
-      return { ...parcel, ...(image ? { productImageURL: image } : {}),
-        ...(enhancedWaybill ? { enhancedWaybill } : {}) };
+      return enhancedWaybill ? { ...parcel, enhancedWaybill } : parcel;
     });
     writeDiagnostic("account.enhanced.completed", { ...diagnostic, result: "completed", durationMs: Date.now() - startedAt,
       requestedOrderCount: distinctOrders.length, records: responseRecords.length,

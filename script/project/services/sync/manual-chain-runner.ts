@@ -637,6 +637,8 @@ export type ManualShipmentPreview = {
   hasTimedResult: boolean;
   /** True only after every source required for this manual round has settled. */
   roundComplete?: boolean;
+  /** Recheck automatic import eligibility against the same state used for the write. */
+  canCommit?: (state: AppState, now: number) => boolean;
   commitBase?: {
     shipment: Shipment | null;
     pending: PendingManualQuery | null;
@@ -745,6 +747,7 @@ export function commitManualShipmentPreview(
   // after its business state and provider packages have been accepted together.
   const committed = withSharedFileTransaction(() => {
     const state = loadState(now);
+    if (preview.canCommit && !preview.canCommit(state, now)) return state;
     const canonical = preview.shipment
       ? displayWaybill(preview.shipment)
       : normalizeWaybill(preview.pending?.waybill || "");

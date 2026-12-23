@@ -13,7 +13,7 @@ import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, C
 import {
   cainiaoBoundMobile, cainiaoHandoffId, cainiaoHandoffs, cainiaoPackageRows, cainiaoRecipientPageHasMore,
   cainiaoRecipientParcels, cainiaoStationArrivals,
-  cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces, recentPddDiscovery,
+  cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces, recentPddDiscovery, oldPddDiscoveryAnchor,
   type CainiaoStationArrival, type CainiaoStationSnapshot, type PlatformParcel,
 } from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening } from "./fengchao-account";
@@ -21,7 +21,7 @@ import {
   fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, isJdOrderEstimateCoolingDown, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
 } from "./platform-web-parcels";
 import {
-  capturedJdOrder, deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel, hasPddParcelSource, mayDiscoverJdOrder,
+  capturedJdOrder, deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder,
 } from "./platform-parcel-merge";
 import { projectionSceneActive } from "./projection-viewport";
 import { needsParcelDetailFields } from "./parcel-detail-fields";
@@ -463,19 +463,25 @@ async function importPddParcels(session: PlatformSession, observations: readonly
   let added = 0;
   let deferred = false;
   const imported = new Set<string>();
-  let knownWaybills: Set<string> | undefined;
+  let known: { state: AppState; waybills: Set<string> } | undefined;
   let resolvedPhoneTails: string[] | undefined;
   let pddTails = new Set<string>();
   try {
     for (const item of observations) {
-      if (!knownWaybills) {
+      if (!known) {
         if (!current()) throw new PlatformWireError("changed");
         const { state } = readAppStateSnapshot();
-        knownWaybills = new Set([...state.shipments.map(displayWaybill), ...state.pendingQueries.map(pending => pending.waybill)]);
+        known = { state, waybills: new Set([...state.shipments.map(displayWaybill), ...state.pendingQueries.map(pending => pending.waybill)]) };
       }
-      if (knownWaybills.has(item.waybill)) continue;
+      if (known.waybills.has(item.waybill)) continue;
+      const canImport = (state: AppState, now: number) => {
+        if (!state.cloudPddTombstones?.length) return true;
+        const anchor = oldPddDiscoveryAnchor(item, now);
+        return !anchor || matchingCloudPddTombstone(state.cloudPddTombstones, item.waybill, anchor)?.action !== "deleted";
+      };
+      if (!canImport(known.state, Date.now())) continue;
       // A network wait can let another host add, remove or replace a waybill.
-      knownWaybills = undefined;
+      known = undefined;
       const presentation = await detectManualCarrier(item.waybill, { signal: abort.signal,
         ...(background ? { deadlineAtMs: background.deadlineAtMs, allowPaidClassify: false } : {}),
       }).catch(() => null);
@@ -583,12 +589,14 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       }
       const tagged: ManualShipmentPreview = {
         ...basePreview,
+        canCommit: canImport,
         hasTimedResult: basePreview.hasTimedResult || Boolean(pddTimeline),
         roundComplete: basePreview.hasTimedResult || Boolean(pddTimeline) ? true : basePreview.roundComplete,
         shipment: mergedShipment,
       };
       try {
         const committed = commitManualShipmentPreview(tagged);
+        if (!canImport(committed, Date.now())) continue;
         publish(committed);
         const final = !background && preview && preview.roundComplete === false && !basePreview.hasTimedResult && !pddTimeline && current()
           ? (await continueManualShipmentPreview(tagged, {

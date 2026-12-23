@@ -66,12 +66,29 @@ const sharedOrderBindings = [binding, { ...binding, phone: OTHER }];
 const sharedUnattributed = await enhanceAccountParcels(sharedOrderParcels, sharedOrderBindings, { identity, purpose: "image",
   request: async () => ({ records: [{ phone: "", orderId: ORDER,
     imageUrl: "https://img10.360buyimg.com/shared.jpg" }], ambiguousOrderIds: [] }) });
-assert.ok(sharedUnattributed.every(value => !value.productImageURL), "unattributed metadata cannot choose between two requested phones");
+assert.ok(sharedUnattributed.every(value => value.productImageURL === "https://img10.360buyimg.com/shared.jpg"));
+assert.deepEqual(sharedUnattributed.map(item => item.receiverPhone), [PHONE, OTHER]);
 for (const phone of [undefined, null, "8000", OTHER]) {
-  const [rejected] = await enhanceAccountParcels([parcel], [binding], { identity, purpose: "image",
+  const [matchedImage] = await enhanceAccountParcels([parcel], [binding], { identity, purpose: "image",
     request: async () => ({ records: [{ phone, orderId: ORDER,
-      imageUrl: "https://img10.360buyimg.com/rejected.jpg" }], ambiguousOrderIds: [] }) });
-  assert.equal(rejected.productImageURL, undefined, "only the Worker's explicit empty-phone marker permits order matching");
+      imageUrl: "https://img10.360buyimg.com/by-order.jpg" }], ambiguousOrderIds: [] }) });
+  assert.equal(matchedImage.productImageURL, "https://img10.360buyimg.com/by-order.jpg");
+  assert.equal(matchedImage.receiverPhone, PHONE);
+}
+const actualBill = "JD0000000000071";
+const imageURL = "https://img10.360buyimg.com/by-ticket.jpg";
+for (const realWaybill of [actualBill, ORDER, "JD0000000000072"]) {
+  let payload: Record<string, unknown> | undefined;
+  const [result] = await enhanceAccountParcels([{ ...parcel, waybill: actualBill }], [binding], { identity, purpose: "image",
+    request: async input => {
+      payload = input;
+      return { records: [{ orderId: ORDER + "2", realWaybill, phone: OTHER, imageUrl: imageURL }], ambiguousOrderIds: [] };
+    } });
+  assert.deepEqual(payload, { operation: "sync", purpose: "image", identity, orders: [{ phone: PHONE, orderId: ORDER, waybill: actualBill }] });
+  assert.equal(result.productImageURL, realWaybill === actualBill ? imageURL : undefined);
+  assert.equal(result.waybill, actualBill);
+  assert.equal(result.orderId, ORDER);
+  assert.equal(result.enhancedWaybill, undefined);
 }
 const [duplicateMetadata] = await enhanceAccountParcels([parcel], [binding], { identity, purpose: "image",
   request: async () => ({ records: [PHONE, ""].map(phone => ({ phone, orderId: ORDER,
@@ -198,7 +215,7 @@ for (const value of [PHONE, ORDER, identity.accountId, identity.androidId, "synt
 for (const [records, ambiguousOrderIds, expected] of [
   [[], [], { matchedOrderCount: 0, productImageCount: 0, ambiguousOrderCount: 0 }],
   [[{ phone: OTHER, orderId: ORDER, imageUrl: "https://img10.360buyimg.com/p.jpg" }], [],
-    { matchedOrderCount: 0, productImageCount: 0, ambiguousOrderCount: 0 }],
+    { matchedOrderCount: 1, productImageCount: 1, ambiguousOrderCount: 0 }],
   [[{ phone: PHONE, orderId: ORDER, imageUrl: "http://img10.360buyimg.com/p.jpg" }], [],
     { matchedOrderCount: 1, productImageCount: 0, ambiguousOrderCount: 0 }],
   [[{ phone: PHONE, orderId: ORDER, imageUrl: "https://img10.360buyimg.com/p.jpg" }], [ORDER],
