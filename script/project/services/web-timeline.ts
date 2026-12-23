@@ -77,7 +77,6 @@ export type WebTimelineInput = Readonly<{
   signal?: AbortSignal;
   onQueryAttempted?: (authorized: boolean) => void;
   beforeQuery?: () => void;
-  projectedJdOrder?: true;
 }>;
 
 function trustedHost(hostname: string): boolean {
@@ -103,7 +102,7 @@ const k100IdentityCheck = `
   const foreignQuery = vm && (conflicts(vm.num) || conflicts(vm.lastnum) || conflicts(vm.nu));
 `;
 
-function extractionJavaScript(waybill: string, kuaidi100Com: string, projectedJdOrder: boolean): string {
+function extractionJavaScript(waybill: string, kuaidi100Com: string): string {
   return `
     return (() => {
       const clean = (value) => String(value == null ? "" : value).trim().replace(/\\s+/g, " ");
@@ -190,12 +189,12 @@ function extractionJavaScript(waybill: string, kuaidi100Com: string, projectedJd
         tracks.push({ timeText, detail });
       };
       // showList assigns state, nu, com and alllists from one response (official result.js).
-      const packet = ${projectedJdOrder} && vm && vm.loading === false && page.locationNuMatches &&
+      const packet = vm && vm.loading === false && page.locationNuMatches &&
         (!vm.errors || vm.errors.type === "") && !(checkCode && checkCode.show === true) &&
         vm.num === expectedWaybill && vm.lastnum === expectedWaybill && vm.nu === expectedWaybill &&
         vm.com === ${JSON.stringify(kuaidi100Com)} && Array.isArray(vm.alllists) && vm.alllists.length &&
         text(vm.state) ? { state: text(vm.state), waybill: expectedWaybill, com: vm.com } : null;
-      if (packet) for (const row of vm.alllists) append(row);
+      if (packet) for (const row of vm.alllists) if (row?.type !== "gift") append(row);
       const queue = packet ? [] : [window.__INITIAL_STATE__, window.__NUXT__, window.__NEXT_DATA__];
       for (const node of packet ? [] : document.querySelectorAll("body,#main,#app,.container")) {
         if (node && node.__vue__) queue.push(node.__vue__);
@@ -362,8 +361,8 @@ export function webTimelineFromExtraction(
   const captured = object(root.kuaidi100);
   const code = typeof captured.state === "string" || typeof captured.state === "number"
     ? String(captured.state).trim() : "";
-  const semantic = semanticFromEventCode(code);
-  const structuredK100 = input.projectedJdOrder === true && provider === TIMELINE_SLOT.K100_H5 &&
+  const semantic = /^[0-9]{1,4}$/.test(code) ? semanticFromEventCode(code) : "UNKNOWN";
+  const structuredK100 = provider === TIMELINE_SLOT.K100_H5 && Boolean(normalizeWaybill(input.waybill)) &&
     normalizeWaybill(captured.waybill as string) === normalizeWaybill(input.waybill) &&
     Boolean(kuaidi100Com) && captured.com === kuaidi100Com && semantic !== "UNKNOWN";
   const status = structuredK100 ? { semantic, eventAtMs: timed[0].timeMs } : packageSemantic("", tracks);
@@ -500,7 +499,7 @@ export async function scrapeWebTimeline(
       try {
         attempts++;
         const raw = await withTimeout(
-          controller.evaluateJavaScript<unknown>(jt ? jtH5JavaScript(waybill, tails) : extractionJavaScript(waybill, resolveCarrierQuery(input.courierCode)?.kuaidi100Code || "", input.projectedJdOrder === true)),
+          controller.evaluateJavaScript<unknown>(jt ? jtH5JavaScript(waybill, tails) : extractionJavaScript(waybill, resolveCarrierQuery(input.courierCode)?.kuaidi100Code || "")),
           Math.min(EVALUATION_TIMEOUT_MS, deadlineAtMs - Date.now()),
         );
         const page = object(object(raw).page);

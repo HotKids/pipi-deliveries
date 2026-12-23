@@ -8,7 +8,6 @@ import {
   waitForRefresh,
 } from "./deadline";
 import {
-  packageSemantic,
   parseProviderTime,
   semanticFromText,
   usableTimedTracks,
@@ -748,19 +747,16 @@ function timelineFromExtraction(
       validTrackCount: 0,
     };
   }
-  const inferred = packageSemantic("", tracks);
-  const statusSemantic = semanticFromText(text(root.statusText, 128));
-  const semantic = statusSemantic === "UNKNOWN" ? inferred.semantic : statusSemantic;
+  const semantic = semanticFromText(text(root.statusText, 128));
   const latest = timed[0];
-  const statusEventAtMs = semantic === "UNKNOWN"
-    ? inferred.eventAtMs
-    : latest.timeMs;
+  const statusEventAtMs = semantic === "UNKNOWN" ? null : latest.timeMs;
   return {
     extractionSource,
     rawTrackCount,
     validTrackCount: timed.length,
     timeline: {
       provider: TIMELINE_SLOT.CN_H5,
+      structuredStatus: semantic !== "UNKNOWN",
       complete: timed.length >= 2,
       waybill: String(input.waybill || "").trim(),
       courierCode: String(input.courierCode || "").trim(),

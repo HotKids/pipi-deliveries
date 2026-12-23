@@ -16,6 +16,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import me.pipi.deliveries.data.CarrierRegistry;
+import me.pipi.deliveries.model.ExpressQueryResult;
+import me.pipi.deliveries.model.ExpressTimeline;
+import me.pipi.deliveries.model.StatusSemantic;
 import me.pipi.deliveries.data.Kuaidi100TimelinePolicy;
 import me.pipi.deliveries.data.ManualRoutePolicy;
 import me.pipi.deliveries.data.TimelineSlot;
@@ -251,6 +255,7 @@ final class ExpressKuaidi100TimelineCapture {
                     return;
                 }
                 if (!frame.normalizedTracksJson.isEmpty()) {
+                    packet = frame;
                     complete(frame.normalizedTracksJson, "tracks");
                     return;
                 }
@@ -327,6 +332,44 @@ final class ExpressKuaidi100TimelineCapture {
 
     static String extractionScript() {
         return ExpressCarrierH5CaptureCore.kuaidi100ExtractionScript();
+    }
+
+    private ExpressCarrierH5CaptureCore.PollFrame packet;
+
+    ExpressCarrierH5CaptureCore.PollFrame packet() {
+        return packet;
+    }
+
+    static ExpressQueryResult resultFromFrame(String waybill, String courierCode, String companyName,
+            String phone, ExpressCarrierH5CaptureCore.PollFrame frame) {
+        if (frame == null) return null;
+        return capturedResult(waybill, courierCode, companyName, phone, frame.normalizedTracksJson, frame);
+    }
+
+    static ExpressQueryResult capturedResult(String waybill, String courierCode, String companyName,
+            String phone, String tracksJson, ExpressCarrierH5CaptureCore.PollFrame frame) {
+        if (waybill == null || waybill.isEmpty() || tracksJson == null || tracksJson.isEmpty()) {
+            return null;
+        }
+        List<ExpressTimeline.Track> tracks = ExpressTimeline.parse(tracksJson, "", "");
+        if (tracks.isEmpty()) return null;
+        ExpressTimeline.Track latest = tracks.get(0);
+        String provider = ManualRoutePolicy.primaryH5Provider(courierCode);
+        ExpressTimeline.Track evidence = TimelineSlot.JT_H5.equals(provider)
+                ? ExpressTimeline.latestJtStatusEvidence(tracksJson) : null;
+        String com = CarrierRegistry.queryCode(courierCode, "");
+        String state = frame != null && tracksJson.equals(frame.normalizedTracksJson) && TimelineSlot.K100_H5.equals(provider)
+                && CarrierRegistry.resolveKuaidi100Code(com) != null ? frame.stateFor(waybill, com) : "";
+        StatusSemantic summary = state.isEmpty() ? StatusSemantic.UNKNOWN : StatusSemantic.fromKuaidi100EventCode(state);
+        StatusSemantic semantic = evidence != null ? evidence.semantic : summary;
+        long eventTime = evidence != null ? evidence.epochMillis
+                : summary == StatusSemantic.UNKNOWN ? 0L : latest.epochMillis;
+        return new ExpressQueryResult(
+                waybill, courierCode == null ? "" : courierCode,
+                companyName == null ? "" : companyName,
+                semantic, eventTime, latest.time, latest.detail, tracksJson,
+                "", phone == null ? "" : phone, provider, "", "", "")
+                .withManualStatusEvidence("", semantic != StatusSemantic.UNKNOWN);
     }
 
     static ExpressCarrierH5CaptureCore.PollFrame decodeFrame(String payload, String provider) {

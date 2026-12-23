@@ -10,7 +10,7 @@ import { applySameSourceTimeline, selectShipmentTimeline, shipmentDetailIncomple
 const WAYBILL = "SF000000007301", ORDER = "3610000000007301";
 const AT = Date.UTC(2026, 10, 4, 13, 34, 16), NOW = AT + 3600000;
 const time = (at: number) => new Date(at + 8 * 3600000).toISOString().slice(0, 19).replace("T", " ");
-const input = { waybill: WAYBILL, courierCode: "SF", companyName: "Synthetic carrier", projectedJdOrder: true as const };
+const input = { waybill: WAYBILL, courierCode: "SF", companyName: "Synthetic carrier" };
 const rows = [{ timeText: time(AT), detail: "商品已到达承运商设施" },
   { timeText: time(AT - 86400000), detail: "快件已揽收" }];
 const packet = (state: unknown = "0", fields = {}) => ({ tracks: rows,
@@ -103,10 +103,15 @@ test("VM status belongs only to its returned identity, carrier and own result ro
   }
 });
 
-test("other H5 caller scopes keep the prior unstructured K100 behavior", () => {
-  const value = webTimelineFromExtraction(packet("3"), { ...input, projectedJdOrder: undefined }, NOW)!;
-  assert.equal(value.structuredStatus, false);
-  assert.equal(value.normalizedStatus, undefined);
+test("ordinary K100 queries retain their own enum without a JD order", () => {
+  const ordinary = { waybill: WAYBILL, courierCode: "SF", companyName: "Synthetic carrier" };
+  for (const [code, expected] of [[0, "TRANSIT"], ["3", "COMPLETED"], ["5", "DELIVERY"]] as const) {
+    const value = webTimelineFromExtraction(packet(code), ordinary, NOW)!;
+    assert.equal(value.structuredStatus, true);
+    assert.equal(value.normalizedStatus?.code, String(code));
+    assert.equal(value.semantic, expected);
+    assert.equal(value.statusEventAtMs, AT);
+  }
 });
 test("each finite K100 enum uses the existing code mapping without reading headline prose", () => {
   for (const [code, semantic] of [["1", "PICKED"], ["5", "DELIVERY"], ["501", "WAITING_PICKUP"], ["3", "COMPLETED"], ["4", "DANGER"], ["401", "CANCELLED"]]) {

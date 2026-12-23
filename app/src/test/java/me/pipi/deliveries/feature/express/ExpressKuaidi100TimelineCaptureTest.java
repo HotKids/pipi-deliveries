@@ -33,6 +33,24 @@ import org.robolectric.shadows.ShadowLog;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 31, manifest = Config.NONE, application = Application.class)
 public class ExpressKuaidi100TimelineCaptureTest {
+    @Test public void verifiedK100CodeAppliesOnlyToItsParcelAndCarrier() throws Exception {
+        for (int code : new int[]{0, 3, 999}) {
+            String packet = new JSONObject().put("outcome", "tracks")
+                    .put("tracks", new JSONArray().put(new JSONObject().put("time", "2026-11-08 09:30:00")
+                            .put("context", "正在派送")))
+                    .put("kuaidi100", new JSONObject().put("waybill", "SYNTHETIC001")
+                            .put("com", "yuantong").put("state", code)).toString();
+            var frame = ExpressKuaidi100TimelineCapture.decodeFrame(packet, TimelineSlot.K100_H5);
+            var row = ExpressKuaidi100TimelineCapture.resultFromFrame("SYNTHETIC001", "YTO", "Synthetic", "", frame);
+            assertEquals(code == 0 ? StatusSemantic.TRANSIT : code == 3 ? StatusSemantic.COMPLETED : StatusSemantic.UNKNOWN,
+                    row.semantic);
+            assertEquals(code != 999, row.structuredStatusEvidence);
+            assertEquals(code != 999, row.statusEventTime > 0L);
+            assertFalse(ExpressKuaidi100TimelineCapture.resultFromFrame("OTHER001", "YTO", "", "", frame).structuredStatusEvidence);
+            assertFalse(ExpressKuaidi100TimelineCapture.resultFromFrame("SYNTHETIC001", "ZTO", "", "", frame).structuredStatusEvidence);
+        }
+    }
+
     @Before public void clearLogs() { ShadowLog.clear(); }
 
     @Test public void jtDisplayAndLabelSurviveCaptureNormalizationWithoutChangingRawContext() throws Exception {

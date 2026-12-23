@@ -156,7 +156,7 @@ final class ExpressCarrierH5CaptureCore {
                 + "state.response={foreign:true};return;}"
                 + "if(challenge){state.response={challenge:true};return;}"
                 + "if(String(r.status)!=='200'||!Array.isArray(r.data))return;"
-                + "state.response={rows:r.data,empty:r.data.length===0};}catch(e){}}"
+                + "state.response={rows:r.data,empty:r.data.length===0,nu:r.nu,com:r.com,state:r.state};}catch(e){}}"
                 + "if(window.XMLHttpRequest){var open=XMLHttpRequest.prototype.open,send=XMLHttpRequest.prototype.send;"
                 + "XMLHttpRequest.prototype.open=function(method,url){this.__pipiK100Url=url;"
                 + "this.__pipiK100Generation=(this.__pipiK100Generation||0)+1;"
@@ -285,6 +285,11 @@ final class ExpressCarrierH5CaptureCore {
                 + "var phoneState=window.__pipiK100PhoneState||{},failure=window.__pipiK100Failure||phoneState.failure||'';"
                 + "if((probe&&probe.pending)||(response&&response.challenge))"
                 + "return JSON.stringify({tracks:[],noResult:false,failure:failure,outcome:phoneState.outcome||'pending',diagnostics:diagnostics});"
+                // Bind the enum to its own response. A previous Vue result cannot fill a new raw packet's gaps.
+                + "var packet=response,vmRows=null;"
+                + "if(!packet&&vue&&vue.loading===false&&(!vue.errors||vue.errors.type==='')"
+                + "&&vue.num===expected&&vue.lastnum===expected&&vue.nu===expected"
+                + "&&Array.isArray(vue.alllists)&&vue.alllists.length&&text(vue.state)){packet=vue;vmRows=vue.alllists;}"
                 + "var timeKeys=['time','ftime','timeText','datetime','date'];"
                 + "var detailKeys=['context','desc','detail','remark','status','text'];"
                 + "var tracks=[];var seenTrack={};"
@@ -298,11 +303,12 @@ final class ExpressCarrierH5CaptureCore {
                 + "tracks.push({time:timeText,context:detail});};"
                 + "if(response){for(var raw=0;raw<response.rows.length&&tracks.length<" + MAX_TRACKS
                 + ";raw++)append(response.rows[raw]);}"
+                + "else if(vmRows){for(var v=0;v<vmRows.length&&tracks.length<" + MAX_TRACKS + ";v++)append(vmRows[v]);}"
                 + "var queue=[window.__INITIAL_STATE__,window.__NUXT__,window.__NEXT_DATA__];"
                 + "var roots=document.querySelectorAll('body,#main,#app,.container');"
                 + "for(var r=0;r<roots.length&&r<800;r++){if(roots[r]&&roots[r].__vue__)queue.push(roots[r].__vue__);}"
                 + "var seen=[];"
-                + "for(var index=0;!response&&index<queue.length&&index<800&&tracks.length<" + MAX_TRACKS + ";index++){"
+                + "for(var index=0;!response&&!vmRows&&index<queue.length&&index<800&&tracks.length<" + MAX_TRACKS + ";index++){"
                 + "var value=queue[index];"
                 + "if(!value||value===privateCheck||typeof value!=='object'||seen.indexOf(value)>=0)continue;seen.push(value);"
                 + "if(Object.prototype.toString.call(value)==='[object Array]'){"
@@ -311,7 +317,7 @@ final class ExpressCarrierH5CaptureCore {
                 + "append(value);"
                 + "for(var k in value){if(queue.length>=800)break;if(k==='checkCode')continue;try{var child=value[k];"
                 + "if(child&&typeof child==='object')queue.push(child);}catch(e){}}}"
-                + "if(!response&&!tracks.length){"
+                + "if(!response&&!vmRows&&!tracks.length){"
                 + "var selectors=['.result-list li','.result-list .item','.result-list .row',"
                 + "'.trace-list li','.timeline li','.logistics li','[class*=trace] li'];"
                 + "for(var s=0;s<selectors.length;s++){"
@@ -327,7 +333,11 @@ final class ExpressCarrierH5CaptureCore {
                 + "var noResult=!!(response&&response.empty);"
                 + "var outcome=visibleTracks.length?'tracks':noResult?'no_result':phoneState.outcome&&phoneState.outcome!=='pending'?phoneState.outcome:"
                 + "(failure==='HTTP'||failure==='OTHER')?'provider_error':failure?'phone_required':'pending';"
-                + "return JSON.stringify({tracks:visibleTracks,noResult:noResult,failure:failure,outcome:outcome,diagnostics:diagnostics});})();";
+                + "var status=expected&&packet&&packet.nu===expected&&typeof packet.com==='string'&&visibleTracks.length&&!failure"
+                + "&&(!vue||vue.loading!==true&&(!vue.errors||vue.errors.type==='')"
+                + "&&(!vue.lastnum||vue.lastnum===expected)&&(!vue.nu||vue.nu===expected))"
+                + "?{waybill:expected,com:packet.com,state:text(packet.state)}:undefined;"
+                + "return JSON.stringify({tracks:visibleTracks,kuaidi100:status,noResult:noResult,failure:failure,outcome:outcome,diagnostics:diagnostics});})();";
     }
 
     static String jtExtractionScript(String waybill, List<String> phones) {
@@ -408,6 +418,7 @@ final class ExpressCarrierH5CaptureCore {
         final Boolean checkCodeVisible;
         final boolean phoneVerificationAttempted;
         final String readyState;
+        private final JSONObject kuaidi100;
 
         private PollFrame(
                 boolean validFrame,
@@ -419,7 +430,8 @@ final class ExpressCarrierH5CaptureCore {
                 Boolean mainPresent,
                 Boolean checkCodeVisible,
                 boolean phoneVerificationAttempted,
-                String readyState) {
+                String readyState,
+                JSONObject kuaidi100) {
             this.validFrame = validFrame;
             this.normalizedTracksJson = normalizedTracksJson;
             this.validTrackCount = validTrackCount;
@@ -430,10 +442,24 @@ final class ExpressCarrierH5CaptureCore {
             this.checkCodeVisible = checkCodeVisible;
             this.phoneVerificationAttempted = phoneVerificationAttempted;
             this.readyState = readyState;
+            this.kuaidi100 = kuaidi100;
+        }
+
+        String stateFor(String waybill, String com) {
+            if (kuaidi100 == null || validTrackCount == 0 || !failure.isEmpty() || noResult
+                    || !"tracks".equals(outcome) || Boolean.TRUE.equals(checkCodeVisible)
+                    || com == null || com.isEmpty() || !com.equals(kuaidi100.opt("com"))
+                    || waybill == null || waybill.isEmpty() || !normalizeWaybill(waybill).equals(kuaidi100.opt("waybill"))) {
+                return "";
+            }
+            Object value = kuaidi100.opt("state");
+            if (!(value instanceof String || value instanceof Number)) return "";
+            String state = String.valueOf(value).trim();
+            return state.matches("[0-9]{1,4}") ? state : "";
         }
 
         static PollFrame invalid() {
-            return new PollFrame(false, "", 0, false, "", "", null, null, false, "unknown");
+            return new PollFrame(false, "", 0, false, "", "", null, null, false, "unknown", null);
         }
 
         boolean isPhoneRequired() {
@@ -540,7 +566,8 @@ final class ExpressCarrierH5CaptureCore {
                     mainPresent,
                     checkCodeVisible,
                     phoneAttempted,
-                    readyState);
+                    readyState,
+                    root.optJSONObject("kuaidi100"));
         } catch (JSONException | RuntimeException malformed) {
             return PollFrame.invalid();
         }

@@ -309,8 +309,8 @@ final class ExpressAutomaticTimelineCapture {
                         return;
                     }
                     if (!frame.normalizedTracksJson.isEmpty()) {
-                        ExpressQueryResult parsed = ExpressDetailActivity.kuaidi100CapturedResult(
-                                owner, frame.normalizedTracksJson);
+                        ExpressQueryResult parsed = ExpressKuaidi100TimelineCapture.resultFromFrame(
+                                owner.displayWaybill(), owner.displayCourierCode(), owner.displayCompany(), owner.phone, frame);
                         if (parsed != null) {
                             Result candidate = new Result(
                                     parsed, ExpressDetailActivity.timelineComplete(parsed), false);

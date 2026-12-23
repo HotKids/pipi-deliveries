@@ -21,6 +21,7 @@ import {
   mergeAutomaticSourceTimeline,
   automaticSourceOf,
   displayWaybill,
+  foreignPackageAnchorMs,
   isForeignManualPackage,
   isHistoricalAccountDuplicate,
   isVerifiedKuaidi100Timeline,
@@ -422,6 +423,15 @@ function repairLegacyJtLabelEncoding(timeline: TimelinePackage): TimelinePackage
   return repaired ? { ...timeline, tracks } : timeline;
 }
 
+function repairLegacyWebStatus(timeline: TimelinePackage): TimelinePackage {
+  if (timeline.structuredStatus !== false || timeline.normalizedStatus || timeline.semantic === "UNKNOWN") return timeline;
+  // These web packets had no independent label. A borrowed status is stored as structured.
+  const slot = normalizeTimelineSlot(timeline.provider);
+  if (slot !== TIMELINE_SLOT.PDD_H5 && slot !== TIMELINE_SLOT.K100_H5 && slot !== TIMELINE_SLOT.JT_H5) return timeline;
+  if (!timeline.tracks.some(track => ["web", "pdd_h5"].includes(String(track.raw?._pipiStatusSource)))) return timeline;
+  return { ...timeline, semantic: "UNKNOWN", statusEventAtMs: null };
+}
+
 function sanitizeProviderErrorTimeline(
   timeline: TimelinePackage,
 ): TimelinePackage {
@@ -538,7 +548,9 @@ function normalizeShipmentAuthoritiesWithAnchor(
   );
   const sanitizeTimeline = (timeline: TimelinePackage): TimelinePackage =>
     withoutJingDongOrderCompletion(
-      sanitizeProviderErrorTimeline(repairLegacyJtLabelEncoding({ ...timeline, ...statusProjectionFields(timeline, timeline) })), shipment.identity,
+      sanitizeProviderErrorTimeline(repairLegacyWebStatus(repairLegacyJtLabelEncoding(
+        { ...timeline, ...statusProjectionFields(timeline, timeline) },
+      ))), shipment.identity,
       false, signedAnchorAtMs, anchorEvidence,
     );
   const sourceTimelineRaw = manuallyAdded
@@ -563,6 +575,16 @@ function normalizeShipmentAuthoritiesWithAnchor(
     ? sourceSplit.jdH5
     : null;
   const anchorShipment: Shipment = { ...shipment, sourceTimeline };
+  // Status-only replies survive a reload as donors, never as replacement histories.
+  const keepManualTimeline = (timeline: TimelinePackage): boolean => {
+    if (timeline.tracks.length) return true;
+    const waybill = normalizeWaybill(timeline.waybill);
+    if (!waybill || waybill !== displayWaybill(anchorShipment) ||
+        timeline.structuredStatus !== true || timeline.semantic === "UNKNOWN") return false;
+    const at = timeline.statusEventAtMs;
+    return at == null || at === 0 || (at > 0 && at <= now &&
+      at >= Math.max(shipment.waybillReuseAtMs || 0, foreignPackageAnchorMs(anchorShipment) || 0));
+  };
   // 槽名统一（用户定 2026-09-05）：旧行在读盘时改成统一槽名；旧 `web` 包按票据来源分到
   // cn_h5 / k100_h5。
   const legacyWebSlot = !manuallyAdded && String(shipment.identity.sourceProvider || "")
@@ -577,7 +599,7 @@ function normalizeShipmentAuthoritiesWithAnchor(
       // 校验用旧行原来的 provider 字面量：直连抓取器的旧 id kuaidi100_h5 没有承运商标记就丢，
       // picker 那页的旧 id web 不要标记；改名要放在校验之后。
       .filter((timeline) =>
-        timeline.tracks.length > 0 && (
+        keepManualTimeline(timeline) && (
           normalizeTimelineSlot(timeline.provider) !== TIMELINE_SLOT.K100_H5 ||
           isVerifiedKuaidi100Timeline(timeline)
         ) &&
@@ -592,7 +614,7 @@ function normalizeShipmentAuthoritiesWithAnchor(
         ? mergeTimelineAuthorities(values, timeline) : [...values, timeline], [])
     : manuallyAdded
       ? [sanitizeTimeline(shipment.timeline)]
-        .filter((timeline) => timeline.tracks.length > 0)
+        .filter(keepManualTimeline)
       : [];
   const keepsCainiaoRoute = String(shipment.identity.sourceProvider || "")
     .trim()

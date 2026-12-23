@@ -16,10 +16,10 @@ import {
 } from "./carrier-presentation";
 import {
   headlineTrack,
+  packageSemantic,
   isNonEventDetail,
   normalizeWaybill,
   parseProviderTime,
-  semanticFromText,
   timedTracks,
 } from "./status";
 import {
@@ -297,7 +297,7 @@ function projectionTimeline(
   if (!timed.length) return null;
   // The forecast note stays in `tracks`; it just never becomes the headline.
   const latest = headlineTrack(timed) || timed[0];
-  const semantic = semanticFromText(latest.detail);
+  const status = packageSemantic("", tracks);
   return {
     provider,
     // AGENTS §9 (user decision 2026-09-04): the union page renders a single collapsed node until
@@ -311,8 +311,8 @@ function projectionTimeline(
     waybill,
     courierCode,
     companyName,
-    semantic,
-    statusEventAtMs: semantic === "UNKNOWN" ? null : latest.timeMs,
+    semantic: status.semantic,
+    statusEventAtMs: status.eventAtMs,
     latestTimeText: latest.timeText,
     latestDetail: latest.detail,
     tracks,

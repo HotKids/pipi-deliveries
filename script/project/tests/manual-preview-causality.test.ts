@@ -30,7 +30,7 @@ const pending: PendingManualQuery = {
   awaitingRoundCompletion: true,
 };
 
-async function previewDuring(intervene: () => void, completeRound = true) {
+async function previewDuring(intervene: () => void, completeRound = true, legacyState = false) {
   let release!: (value: unknown) => void;
   let began!: () => void;
   const started = new Promise<void>(resolve => { began = resolve; });
@@ -48,13 +48,19 @@ async function previewDuring(intervene: () => void, completeRound = true) {
   await started;
   intervene();
   release({ code: 200, value: JSON.stringify({
-    nu: waybill, com: "SF", name: "顺丰速运", state: completeRound ? "1" : "2",
+    nu: waybill, com: "SF", name: "顺丰速运",
+    ...(legacyState ? { state: completeRound ? "1" : "2" } : { logisticsStatus: completeRound ? "GOT" : "TRANSPORT" }),
     time: "2026-09-08 10:01:00", context: completeRound ? "快件已揽收" : "快件运输中",
   }) });
   return work;
 }
 
 for (const completeRound of [true, false]) {
+  memory.clear();
+  const uncoded = await previewDuring(() => {}, completeRound, true);
+  assert.equal(uncoded.shipment?.timeline.semantic, "UNKNOWN");
+  assert.equal(uncoded.roundComplete, false, "the event description cannot supply a V6 status");
+
   memory.clear();
   saveState({ ...emptyState(), pendingQueries: [pending] }, NOW);
   const preview = await previewDuring(() => {

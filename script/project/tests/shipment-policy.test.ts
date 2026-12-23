@@ -468,7 +468,7 @@ const correctedShortOrder = applyAccountShipment(
 assert.equal(correctedShortOrder.identity.accountOrder, true);
 assert.equal(correctedShortOrder.identity.orderId, "350365030147");
 assert.equal(correctedShortOrder.identity.companyName, "京东购物");
-assert.equal(correctedShortOrder.timeline.semantic, "COMPLETED");
+assert.equal(correctedShortOrder.timeline.semantic, "ORDERED", "the incoming order status wins over the old headline");
 assert.deepEqual(correctedShortOrder.manualTimelines, []);
 const mappedJingDongCompletion = {
   ...mappedCompletedOrder,

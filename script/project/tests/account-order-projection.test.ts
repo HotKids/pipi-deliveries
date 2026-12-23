@@ -300,8 +300,8 @@ assert.deepEqual(
       waybill: "JDVA12345678901",
       courierCode: "JD",
       companyName: "京东快递",
-      semantic: "COMPLETED",
-      statusEventAtMs: Date.UTC(2026, 7, 30, 8, 0, 0),
+      semantic: "UNKNOWN",
+      statusEventAtMs: null,
       latestTimeText: "2026-08-30 16:00:00",
       latestDetail: "您的快件已签收",
       tracks: [{

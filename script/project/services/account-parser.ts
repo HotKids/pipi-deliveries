@@ -14,7 +14,6 @@ import {
   parseProviderTime,
   semanticFromAccountState,
   semanticFromStored,
-  semanticFromText,
 } from "./status";
 import {
   parseCarrierNormalization,
@@ -229,22 +228,6 @@ function normalizedStatusSemantic(
     : undefined;
 }
 
-function confirmedPickupEvent(value: string): boolean {
-  const clean = value.replace(/\s+/g, "");
-  if (!clean || clean.includes("已签收")) return false;
-  if (clean.includes("待取件") || clean.includes("等待取件")) return true;
-  const pickupPlace = [
-    "代收点", "丰巢", "快递柜", "智能柜", "驿站", "自提点", "服务站",
-  ].some((candidate) => clean.includes(candidate));
-  const deposited = [
-    "已暂存", "已入柜", "已存放", "已放入", "已投递至", "已送至",
-  ].some((candidate) => clean.includes(candidate));
-  const collect = [
-    "请及时领取", "请领取", "请取件", "凭取件码", "取件码",
-  ].some((candidate) => clean.includes(candidate));
-  return pickupPlace && deposited && collect;
-}
-
 function safeHttps(value: unknown): string {
   const candidate = text(value);
   if (!candidate || candidate.length > 16_384) return "";
@@ -360,21 +343,13 @@ function parseParcel(
     ? meizuFailedDescriptionProjection(value, stateCode, parseProviderTime(first(
       value, "time", "ftime", "logisticsGmtModified")))
     : undefined);
-  let semantic = projection?.semantic ?? (source === "interface5"
+  const semantic = projection?.semantic ?? (source === "interface5"
     ? semanticFromAccountState(stateCode, stateText)
     : semanticFromStored(stateCode, stateText));
   const latestTrack = headlineTrack(parsedTracks);
-  if (!projection && semantic === "UNKNOWN" && latestTrack) semantic = semanticFromText(latestTrack.detail);
   const headline = first(value, "lastLogisticDetail", "context", "message");
   const latestDetail = latestTrack?.detail
     || (!headline.trim() || isNonEventDetail(headline) ? "" : headline);
-  if (!projection && !isOrder &&
-    source === "interface5" &&
-    !["COMPLETED", "CANCELLED", "DANGER", "WAITING_PICKUP"].includes(semantic) &&
-    confirmedPickupEvent(latestDetail)
-  ) {
-    semantic = "WAITING_PICKUP";
-  }
   const latestTimeText = latestTrack?.timeText || first(
     value,
     "logisticsGmtModified",

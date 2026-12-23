@@ -7,6 +7,8 @@ import {
 } from "../services/shipment-policy";
 
 import { pddTimelineFromTraces } from "../services/platform-parcel-data";
+import { shipmentDetailPresentationStatus, shipmentPresentationStatus } from "../services/status";
+import { normalizeShipmentAuthorities } from "../services/storage/migration";
 
 const NOW = Date.UTC(2026, 8, 1, 10, 0, 0);
 
@@ -76,6 +78,46 @@ function baseShipment(options: Readonly<{
     manualTimelines: options.manuals,
     updatedAtMs: NOW,
   };
+}
+
+{
+  const pdd = pddTimelineFromTraces("YTSYNTHETIC0042", "YTO", "圆通速递", [
+    { time: "2026-08-11 15:04:21", info: "包裹已送货上门，放至家门口" },
+    { time: "2026-08-11 10:01:00", info: "正在派送" },
+    { time: "2026-08-10 13:26:00", info: "已揽收" },
+  ], NOW)!;
+  assert.equal(pdd.semantic, "UNKNOWN");
+  assert.equal(pdd.statusEventAtMs, null);
+  const legacy = { ...pdd, semantic: "COMPLETED" as const, statusEventAtMs: pdd.tracks[0].timeMs };
+  for (const history of [pdd, legacy]) {
+    const raw = baseShipment({ manuallyAdded: true, courierCode: "YTO", manuals: [history] });
+    const saved = normalizeShipmentAuthorities(raw, NOW);
+    assert.equal(shipmentPresentationStatus(saved).semantic, "UNKNOWN");
+    assert.equal(shipmentDetailPresentationStatus(saved, selectShipmentDetailTimeline(saved)).semantic, "UNKNOWN");
+    assert.equal(saved.settledAtMs, undefined);
+    assert.equal(saved.timeline.statusEventAtMs, null);
+    assert.deepEqual(saved.timeline.tracks, pdd.tracks);
+    const onlyStatus = { ...pdd, semantic: "DELIVERY" as const, provider: "v4_query", structuredStatus: true,
+      statusEventAtMs: pdd.tracks[1].timeMs, complete: false, tracks: [], latestDetail: "", latestTimeText: "" };
+    for (const provider of ["v2_query", "v4_query", "v6_query"]) {
+      const status = { ...onlyStatus, provider };
+      const row = normalizeShipmentAuthorities({ ...raw, manualTimelines: [history, status] }, NOW);
+      for (const chosen of [selectShipmentTimeline(row), selectShipmentDetailTimeline(row)]) {
+        assert.equal(chosen.provider, "pdd_h5");
+        assert.equal(chosen.semantic, "DELIVERY", provider);
+        assert.equal(chosen.statusEventAtMs, status.statusEventAtMs);
+        assert.equal(chosen.latestDetail, pdd.latestDetail);
+      }
+    }
+    for (const invalid of [
+      { ...onlyStatus, structuredStatus: false },
+      { ...onlyStatus, waybill: "YTSYNTHETIC0043" },
+      { ...onlyStatus, statusEventAtMs: NOW + 1 },
+    ]) {
+      const row = normalizeShipmentAuthorities({ ...raw, manualTimelines: [history, invalid] }, NOW);
+      assert.equal(row.timeline.semantic, "UNKNOWN");
+    }
+  }
 }
 
 const local = timeline("local", 3, { complete: false });

@@ -111,7 +111,8 @@ assert.equal(
 assert.equal(parseProviderTime("2026-02-30 10:00:00"), null);
 assert.equal(parseProviderTime("2026-08-26T24:00:00"), null);
 assert.equal(parseProviderTime("2026-08-26T10:00:00Z"), null);
-assert.equal(accountOrderSemantic("订单已完成", "ORDERED"), "COMPLETED");
+assert.equal(accountOrderSemantic("订单已完成", "ORDERED"), "ORDERED");
+assert.equal(accountOrderSemantic("订单已取消", "UNKNOWN"), "UNKNOWN");
 assert.equal(accountOrderSemantic("您的订单已由京东快递揽收", "PICKED"), "ORDERED");
 assert.equal(accountOrderSemantic("运输中", "TRANSIT"), "TRANSIT");
 assert.equal(semanticFromAccountState(106, ""), "WAITING_PICKUP");
@@ -255,9 +256,7 @@ assert.equal(containsTimelinePickupTrack([track("2026-09-06 09:00:00", "待揽�
 assert.equal(startSemanticFromText("顺丰速运 已收取快件"), "PICKED");
 assert.equal(startSemanticFromText("您的订单由第三方卖家拣货完成，待出库交付极兔速递"), "ORDERED");
 
-// One text→status table for the whole client. These three nodes were classified 已下单/待取件 by the
-// account parser's private copy and UNKNOWN by this one, so the same row was 已下单 in the list and
-// "no start node yet" to the fallback chain. The union is what survived the convergence.
+// Detecting the start of a timeline and reading a provider's status are independent.
 const PICKING_NODE = "您的订单由第三方卖家拣货完成，待出库交付极兔速递";
 const AGENT_PICKUP_NODE = "您的快递已放至代取件点，请及时领取";
 assert.equal(semanticFromText(PICKING_NODE), "ORDERED");
@@ -288,12 +287,14 @@ const parserSemantics = parseAccountSyncResponse("interface5", {
 }).map((parcel) => parcel.semantic);
 assert.deepEqual(
   parserSemantics,
-  [semanticFromText(PICKING_NODE), semanticFromText(AGENT_PICKUP_NODE)],
-  "the account parser must read node prose through this table, never through a copy of it",
+  ["UNKNOWN", "UNKNOWN"],
+  "account rows cannot take a state from the event description",
 );
-assert.deepEqual(parserSemantics, ["ORDERED", "WAITING_PICKUP"]);
 for (const [stateNum, detail, expected] of [
-  [undefined, "快件已由家人签收", "COMPLETED"],
+  [undefined, "快件已由家人签收", "UNKNOWN"],
+  [undefined, "包裹已存放至驿站，请及时领取", "UNKNOWN"],
+  [105, "包裹已存放至驿站，请及时领取", "DELIVERY"],
+  [104, "等待取件", "TRANSIT"],
   [105, "快件已由家人签收", "DELIVERY"],
   [106, "已完成配送", "WAITING_PICKUP"],
   [107, "已送达，待领取", "COMPLETED"],
@@ -302,7 +303,7 @@ for (const [stateNum, detail, expected] of [
     mailNo: "SF123456789012", cpCode: "SF", name: "SF", stateNum,
     details: [{ time: "2026-09-10 12:29:44", desc: detail }],
   }] } });
-  assert.equal(parsed[0]?.semantic, expected, "account parsing uses prose only without a valid returned state");
+  assert.equal(parsed[0]?.semantic, expected, "only a returned state can supply the account status");
   assert.equal(parsed[0]?.tracks[0]?.detail, detail, "classification never rewrites the source event");
 }
 
@@ -360,9 +361,15 @@ const unknownTrackedDetail = pack("UNKNOWN", [
 ]);
 assert.deepEqual(
   shipmentDetailPresentationStatus(manualDetailOwner, unknownTrackedDetail),
-  { semantic: "TRANSIT", text: "运输中" },
-  "a raced timeline with real events must not leave a manual detail header without status",
+  { semantic: "UNKNOWN", text: statusLabel("UNKNOWN") },
+  "a dated event alone cannot establish transit",
 );
+for (const detail of ["已下单", "已发货", "已揽件", "运输中", "正在派送", "待取件", "已送货上门", "订单关闭", "异常件"]) {
+  const row = { ...track("2026-08-26 12:00:00", detail, ""), raw: { _pipiStatusSource: "web" } };
+  assert.deepEqual(packageSemantic("", [row]), { semantic: "UNKNOWN", eventAtMs: null }, detail);
+  const account = { ...row, raw: { _pipiStatusSource: "interface5", statusCode: "999" } };
+  assert.deepEqual(packageSemantic("", [account]), { semantic: "UNKNOWN", eventAtMs: null }, detail);
+}
 const unstructuredSelectedTimeline: TimelinePackage = {
   ...pack("UNKNOWN", [
     track("2026-08-26 12:00:00", "物流状态已更新", ""),

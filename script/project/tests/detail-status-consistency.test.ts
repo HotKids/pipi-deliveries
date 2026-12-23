@@ -189,7 +189,7 @@ try {
     "automatic", "carrierCode", "displayTimelineProvider",
     // D6 (owner 2026-11-21 「改成相对量（推荐）」): the business times are kept as ages.
     "latestEventAgeMs", "latestTrackAgeMs", "requestProvider", "routeKind",
-    "routePointerPresent", "sourceProvider", "statusEventAgeMs",
+    "routePointerPresent", "sourceProvider",
     "statusSemantic", "structuredStatus",
     "selectionScope", "displayedTrackCount",
     // D4 (owner 2026-11-21 「开始并入终态，卡住另记（推荐）」): the stage's start line is merged into this end line, which
@@ -197,6 +197,8 @@ try {
     "budgetMs",
   ].sort(), "successful capture retains parcel identity and distinguishes capture from presentation");
   assert.equal(success.details.selectionScope, "query_response");
+  assert.equal(success.details.statusSemantic, "UNKNOWN");
+  assert.equal(success.details.statusEventAgeMs, undefined, "an H5 scan cannot supply a status clock");
   assert.equal(success.details.structuredStatus, false, "capture diagnostics retain the H5 source's evidence");
   assert.equal(success.details.displayedTrackCount, selectShipmentDetailTimeline(result.shipment).tracks.length);
   assert.equal(success.details.requestProvider, "k100_h5");

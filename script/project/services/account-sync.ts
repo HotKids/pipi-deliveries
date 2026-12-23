@@ -37,7 +37,7 @@ import {
   parseProviderTime,
   semanticFromAccountState,
   semanticFromStored,
-  semanticFromText,
+  latestEventEvidence,
   splitJingDongH5Nodes,
   timedTracks,
   withoutJingDongOrderCompletion,
@@ -965,19 +965,9 @@ export function parcelToShipment(
     .filter((track) => Boolean(track.detail));
   const latest = tracks.find((track) => track.timeMs != null) || tracks[0];
   const unprojectedOrder = parcel.accountOrder && displayWaybill === ownerId;
-  let semantic = parcel.semantic as StatusSemantic;
-  if (!parcel.normalizedStatus && semantic === "UNKNOWN" && latest) {
-    semantic = semanticFromText(latest.detail);
-  }
-  if (
-    unprojectedOrder &&
-    (
-      semantic === "PICKED" ||
-      (!parcel.normalizedStatus && semanticFromText(parcel.latestDetail) === "PICKED")
-    )
-  ) {
-    semantic = "ORDERED";
-  }
+  const node = !parcel.normalizedStatus && parcel.semantic === "UNKNOWN" ? latestEventEvidence(tracks) : null;
+  const reported = node?.semantic ?? parcel.semantic;
+  const semantic = unprojectedOrder && reported === "PICKED" ? "ORDERED" : reported;
   const routeKind = trustedRouteKind(parcel);
   const projectedPresentation = parcel.accountOrder && !unprojectedOrder
     ? projectedCarrierPresentation(
@@ -998,13 +988,13 @@ export function parcelToShipment(
     semantic,
     // Order identity still owns presentation until a carrier waybill is resolved.
     ...(parcel.normalizedStatus?.semantic === semantic ? { normalizedStatus: parcel.normalizedStatus } : {}),
-    structuredStatus: parcel.normalizedStatus?.structured ?? (semantic !== "UNKNOWN" && semantic === (
+    structuredStatus: parcel.normalizedStatus?.structured ?? (semantic !== "UNKNOWN" && (node != null || semantic === (
       parcel.source === "interface5"
         ? semanticFromAccountState(parcel.sourceStateCode, "")
         : semanticFromStored(parcel.sourceStateCode, "")
-    )),
-    statusEventAtMs: parcel.normalizedStatus ? parcel.normalizedStatus.eventAtMs || null
-      : latest?.timeMs || parseProviderTime(parcel.latestTimeText),
+    ))),
+    statusEventAtMs: semantic === "UNKNOWN" ? null : parcel.normalizedStatus ? parcel.normalizedStatus.eventAtMs || null
+      : node?.eventAtMs ?? (latest?.timeMs || parseProviderTime(parcel.latestTimeText)),
     latestTimeText: latest?.timeText || parcel.latestTimeText,
     latestDetail: latest?.detail || parcel.latestDetail,
     tracks,

@@ -101,10 +101,11 @@ check("same-time identical full context preserves conflicting independent labels
   assert.equal(merged.statusEventAtMs, known.statusEventAtMs);
 });
 
-check("legacy cache and unrelated provider keep their original text and semantics", () => {
+check("a missing JT label preserves the body and pickup gate without assigning parcel status", () => {
   const legacy = webTimelineFromExtraction({ tracks: [{ timeText, detail: "已揽件 Parcel collected" }] }, input, NOW)!;
   assert.equal(legacy.structuredStatus, false);
-  assert.equal(legacy.semantic, "PICKED");
+  assert.equal(legacy.semantic, "UNKNOWN");
+  assert.equal(legacy.statusEventAtMs, null);
   assert.equal(status.containsTimelinePickupTrack(legacy.tracks), true);
   assert.equal(status.trackDisplayDetail("jt_h5", legacy.tracks[0]!), legacy.tracks[0]!.detail);
   const injected = { ...legacy.tracks[0]!, displayContext: "Do not use", raw: { ...legacy.tracks[0]!.raw, jtStatusLabel: "已签收" } };

@@ -95,9 +95,7 @@ function timelinePresentationSemantic(
   if (timelineNormalizedStatus(timeline) || timeline.semantic !== "UNKNOWN") return timeline.semantic;
   const tracks = timedTracks(timeline.tracks);
   if (!tracks.length) return "UNKNOWN";
-  const inferred = packageSemantic("", tracks).semantic;
-  if (tracks.some(track => jtNodeSemantic(track) !== undefined)) return inferred;
-  return inferred === "UNKNOWN" ? "TRANSIT" : inferred;
+  return packageSemantic("", tracks).semantic;
 }
 
 export function shipmentPresentationStatus(
@@ -433,16 +431,7 @@ export function semanticFromEventCode(code: string): StatusSemantic {
   }
 }
 
-/**
- * The client's only text→status table, used where a source carries no structured state at all
- * (AGENTS §9 keeps status on the structured fields wherever they exist).
- *
- * The account parser used to keep a private second copy of this table whose WAITING_PICKUP and
- * ORDERED branches had drifted wider. The copies are now one function and the union is what
- * survives: narrowing to the old status.ts wording would have downgraded the JD feed's
- * 「…拣货完成，待出库…」 row from 已下单 and a 代取件点/待领取 row from 待取件 to 暂无状态, and would have
- * kept containsTimelineStartTrack blind to a start node the same row already displays as one.
- */
+/** Classify independent status labels. Event descriptions cannot provide a shipment status. */
 export function semanticFromText(value: string): StatusSemantic {
   const text = String(value || "").replace(/\s+/g, "");
   if (!text) return "UNKNOWN";
@@ -705,21 +694,10 @@ export function semanticFromAccountState(
 }
 
 export function accountOrderSemantic(
-  summary: string,
+  _summary: string,
   sourceSemantic: StatusSemantic,
 ): StatusSemantic {
-  const text = String(summary || "").replace(/\s+/g, "");
-  if (/订单.*已完成|订单完成|配送完成|^已完成$/.test(text)) {
-    return "COMPLETED";
-  }
-  if (/已取消|订单关闭/.test(text)) return "CANCELLED";
-  if (
-    sourceSemantic === "PICKED" ||
-    semanticFromText(text) === "PICKED"
-  ) {
-    return EXPRESS_POLICY.orders.unprojectedSemantic;
-  }
-  return sourceSemantic;
+  return sourceSemantic === "PICKED" ? EXPRESS_POLICY.orders.unprojectedSemantic : sourceSemantic;
 }
 
 /** 京东联合页嫁接进来的节点带 `_pipiStatusSource: "jingdong_h5"`；feed 自己的节点不带。 */
@@ -1128,7 +1106,7 @@ function semanticFromTrackCode(
   if (
     source === "account" || source === "interface5" || source === "interface6"
   ) {
-    return semanticFromAccountState(code, track.detail);
+    return semanticFromAccountState(code, "");
   }
   return semanticFromEventCode(String(code ?? ""));
 }
@@ -1329,14 +1307,7 @@ export function packageSemantic(
       eventAtMs: Math.max(timed[0].timeMs || 0, evidence.eventAtMs || 0) || null,
     };
   }
-  if (evidence.semantic !== "UNKNOWN") return evidence;
-  if (tracks.some(track => jtNodeSemantic(track) !== undefined)) return { semantic: "UNKNOWN", eventAtMs: null };
-  if (!timed.length) return { semantic: "UNKNOWN", eventAtMs: null };
-  const semantic = semanticFromText(timed[0].detail);
-  return {
-    semantic,
-    eventAtMs: semantic === "UNKNOWN" ? null : timed[0].timeMs,
-  };
+  return evidence.semantic === "UNKNOWN" ? { semantic: "UNKNOWN", eventAtMs: null } : evidence;
 }
 
 const STRUCTURED_TRACK_FIELDS = [

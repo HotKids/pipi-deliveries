@@ -747,8 +747,8 @@ public final class ExpressDetailActivity extends AppCompatActivity {
         ExpressKuaidi100CaptureCooldown.record(this, provider, waybill, phones, now);
         ExpressLog.line("", provider, "manual", "started", "tail", tail, "reason", "add_chain");
         java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.atomic.AtomicReference<String> tracks =
-                new java.util.concurrent.atomic.AtomicReference<>("");
+        var tracks = new java.util.concurrent.atomic.AtomicReference<>("");
+        var packet = new java.util.concurrent.atomic.AtomicReference<ExpressCarrierH5CaptureCore.PollFrame>();
         java.util.concurrent.atomic.AtomicBoolean phoneRequired = new java.util.concurrent.atomic.AtomicBoolean();
         java.util.concurrent.atomic.AtomicBoolean phoneMismatch = new java.util.concurrent.atomic.AtomicBoolean();
         runOnUiThread(() -> {
@@ -759,7 +759,8 @@ public final class ExpressDetailActivity extends AppCompatActivity {
             ExpressKuaidi100TimelineCapture capture = new ExpressKuaidi100TimelineCapture(
                     this, route, waybill, phone, (done, tracksJson) -> {
                         if (addChainCapture == done) addChainCapture = null;
-                        tracks.set(tracksJson == null ? "" : tracksJson);
+                        tracks.set(tracksJson);
+                        packet.set(done.packet());
                         phoneRequired.set(done.needsPhoneTail());
                         phoneMismatch.set(done.isPhoneTailMismatch());
                         finished.countDown();
@@ -793,8 +794,8 @@ public final class ExpressDetailActivity extends AppCompatActivity {
                     ? ExpressApi.QueryException.phoneTailMismatch(getString(R.string.phone_tail_mismatch))
                     : ExpressApi.QueryException.phoneTailRequired(ExpressToastCopy.MANUAL_PHONE_TAIL_REQUIRED);
         }
-        ExpressQueryResult captured = ExpressDetailActivity.kuaidi100CapturedResult(
-                waybill, selected.courierCode, selected.companyName, phone, tracks.get());
+        ExpressQueryResult captured = ExpressKuaidi100TimelineCapture.capturedResult(
+                waybill, selected.courierCode, selected.companyName, phone, tracks.get(), packet.get());
         int nodes = Kuaidi100TimelinePolicy.timedTrackCount(captured);
         if (nodes == 0) {
             ExpressLog.line("", provider, "manual", "failed",
@@ -1012,7 +1013,7 @@ public final class ExpressDetailActivity extends AppCompatActivity {
                 && Kuaidi100TimelinePolicy.hasTimelineStart(result);
     }
 
-    /** 抓到的节点只是轨迹，状态仍按结构化来源（online / v4_query）给，与三端「状态看结构化」一致。 */
+    /** A history alone has no K100 response enum. */
     static ExpressQueryResult kuaidi100CapturedResult(ExpressItem owner, String tracksJson) {
         if (owner == null) return null;
         return kuaidi100CapturedResult(
@@ -1024,22 +1025,8 @@ public final class ExpressDetailActivity extends AppCompatActivity {
     static ExpressQueryResult kuaidi100CapturedResult(
             String waybill, String courierCode, String companyName, String phone,
             String tracksJson) {
-        if (waybill == null || waybill.isEmpty() || tracksJson == null || tracksJson.isEmpty()) {
-            return null;
-        }
-        List<ExpressTimeline.Track> tracks = ExpressTimeline.parse(tracksJson, "", "");
-        if (tracks.isEmpty()) return null;
-        ExpressTimeline.Track latest = tracks.get(0);
-        String provider = ManualRoutePolicy.primaryH5Provider(courierCode);
-        ExpressTimeline.Track evidence = TimelineSlot.JT_H5.equals(provider)
-                ? ExpressTimeline.latestJtStatusEvidence(tracksJson) : null;
-        return new ExpressQueryResult(
-                waybill, courierCode == null ? "" : courierCode,
-                companyName == null ? "" : companyName,
-                evidence == null ? StatusSemantic.UNKNOWN : evidence.semantic,
-                evidence == null ? 0L : evidence.epochMillis, latest.time, latest.detail, tracksJson,
-                "", phone == null ? "" : phone, provider, "", "", "")
-                .withManualStatusEvidence("", evidence != null);
+        return ExpressKuaidi100TimelineCapture.capturedResult(
+                waybill, courierCode, companyName, phone, tracksJson, null);
     }
 
     private void refreshLocalTimeline(boolean showProgress) {
