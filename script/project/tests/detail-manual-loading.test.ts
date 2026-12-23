@@ -461,6 +461,31 @@ for (const fails of [false, true]) {
   assert.equal(page.context.imageDownloadScope, page.context.imageScope);
 }
 
+{
+  const page = pageHarness(shipment("TRANSIT", [{ detail: "Cached event" }]));
+  page.context.props.refreshOnAppear = "detail_open";
+  page.context.props.persistedShipment = true;
+  page.context.props.manualPreview = null;
+  const calls: string[] = [];
+  const result = { shipment: page.state.shipment, state: {}, refreshed: true, querySucceeded: true };
+  page.context.refreshShipmentById = async (_id: string, options: any) => {
+    calls.push(options.trigger);
+    if (options.trigger === "product_image") assert.equal(options.revalidateProductImage, true);
+    return result;
+  };
+  page.context.refreshParcelDetailFields = async (_row: any, active: () => boolean, _load: any, _signal: any, force: boolean) => {
+    assert.ok(active() && force);
+    calls.push("fields");
+    return result;
+  };
+  page.context.shouldRequestDetailProductImage = (_row: any, _bindings: any, force: boolean) => force;
+  const pull = page.refresh(true);
+  assert.equal(page.refresh(true), pull);
+  await pull;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["detail_pull", "fields", "product_image"]);
+}
+
 // An optional image request cannot extend or replace the trajectory outcome.
 for (const imageOutcome of ["timeout", "next-pull", "dismiss"] as const) {
   const page = pageHarness(shipment("TRANSIT", [{ detail: "Cached event" }]));

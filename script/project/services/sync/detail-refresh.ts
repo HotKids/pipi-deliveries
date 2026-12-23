@@ -214,10 +214,10 @@ async function runShipmentRefreshFlow(
   const pull = trigger === "detail_pull" || aligning;
   let identityApplied = false;
   if (trigger === "product_image" && options.requestProductImage &&
-      shouldRequestDetailProductImage(original, base.bindings)) {
+      shouldRequestDetailProductImage(original, base.bindings, options.revalidateProductImage)) {
     const reference = accountParcelWithProjectionReference(original, null, "", true);
     if (reference) {
-      const [metadata] = await enhanceAccountParcels([reference], bindingsForSource(base, source),
+      const [metadata] = await enhanceAccountParcels([{ ...reference, productImageURL: undefined }], bindingsForSource(base, source),
         { purpose: "image", deadlineAtMs, signal, flowId, trigger });
       const enriched = applyEnhancementMetadata(original, metadata, Date.now());
       if (enriched !== original) {
@@ -2091,7 +2091,7 @@ export function refreshShipmentById(
   const trigger = options.trigger || "detail_open";
   const deadlineAtMs = options.deadlineAtMs ?? deadlineAfter(MANUAL_QUERY_BUDGET_MS);
   const key = JSON.stringify([shipmentId, detailRequestFingerprint(shipment, state), trigger,
-    Boolean(options.requestProductImage),
+    Boolean(options.requestProductImage), Boolean(options.revalidateProductImage),
     Boolean(options.includeKdniaoFallback), Boolean(options.forceManualRefresh),
     Boolean(options.forceAccountOrderProjection), options.detailEntry]);
   return runtimeState.refreshCoordinator.runIndependentDetail(key, source, signal =>

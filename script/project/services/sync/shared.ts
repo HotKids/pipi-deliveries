@@ -148,6 +148,7 @@ export type DetailEntryObservation = Readonly<{
 export type ShipmentRefreshOptions = {
   /** Only the visible detail page may request product-image metadata. */
   requestProductImage?: boolean;
+  revalidateProductImage?: boolean;
   forceAccountOrderProjection?: boolean;
   forceManualRefresh?: boolean;
   includeKdniaoFallback?: boolean;

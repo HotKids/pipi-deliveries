@@ -36,6 +36,7 @@ const parcel: AccountParcelDto = {
   routeUrl: "", projectionUrl: "https://u.jd.com/synthetic", textIdentity: null,
 };
 let requests = 0, timelineCalls = 0, h5Calls = 0;
+let returnedImage = IMAGE;
 let responseGate: Promise<void> | null = null;
 let requestStarted: (() => void) | null = null;
 globalThis.fetch = (async (url: string, options: { body: string }) => {
@@ -47,7 +48,7 @@ globalThis.fetch = (async (url: string, options: { body: string }) => {
   requestStarted?.();
   if (responseGate) await responseGate;
   return { ok: true, status: 200, text: async () => JSON.stringify({ records: [
-    { phone: PHONE, orderId: ORDER, realWaybill: WAYBILL, imageUrl: IMAGE },
+    { phone: PHONE, orderId: ORDER, realWaybill: WAYBILL, imageUrl: returnedImage },
   ], ambiguousOrderIds: [] }) };
 }) as typeof fetch;
 
@@ -110,6 +111,22 @@ await runShipmentRefreshForTesting(cached.identity.id, lease,
 assert.equal(requests, 0, "retained image metadata does not trigger another Samsung request");
 assert.equal(timelineCalls, 0);
 assert.equal(h5Calls, 0);
+
+const withOldImage = seed({ image: "https://img10.360buyimg.com/old.jpg" });
+const updatedImage = await runShipmentRefreshForTesting(withOldImage.identity.id, lease,
+  { trigger: "product_image", requestProductImage: true, revalidateProductImage: true }, runtime);
+assert.equal(requests, 1, "a pull revalidates an existing image");
+assert.equal(updatedImage.shipment.identity.productImageURL, IMAGE);
+assert.equal(loadState().shipments[0].identity.productImageURL, IMAGE);
+assert.equal(timelineCalls + h5Calls, 0, "the image stage never repeats the tracking query");
+
+returnedImage = "";
+const emptyImage = await runShipmentRefreshForTesting(withOldImage.identity.id, lease,
+  { trigger: "product_image", requestProductImage: true, revalidateProductImage: true }, runtime);
+assert.equal(requests, 2);
+assert.equal(emptyImage.shipment.identity.productImageURL, IMAGE, "an empty reply keeps the current image");
+assert.equal(loadState().shipments[0].identity.productImageURL, IMAGE);
+returnedImage = IMAGE;
 
 for (const options of [{ bound: false }, { enhanced: false }] as const) {
   const row = seed(options);

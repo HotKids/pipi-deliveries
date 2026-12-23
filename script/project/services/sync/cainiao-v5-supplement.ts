@@ -61,9 +61,9 @@ export function productImageOwnerFingerprint(shipment: Shipment, state: AppState
 }
 
 export function shouldRequestDetailProductImage(
-  shipment: Shipment, bindings: readonly AccountBinding[] | (() => readonly AccountBinding[]),
+  shipment: Shipment, bindings: readonly AccountBinding[] | (() => readonly AccountBinding[]), userPull = false,
 ): boolean {
-  if (shipment.identity.productImageURL) return false;
+  if (shipment.identity.productImageURL && !userPull) return false;
   const reference = accountParcelWithProjectionReference(shipment, null, "", true);
   if (!reference || reference.source !== SCRIPT_BINDING_SOURCE || reference.sourceProvider.toLowerCase() !== "jingdong") return false;
   return Boolean(enhancementPhone(reference, typeof bindings === "function" ? bindings() : bindings));

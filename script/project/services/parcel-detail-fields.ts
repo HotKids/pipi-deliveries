@@ -54,10 +54,10 @@ function jdOrderFor(owner: Shipment, shipments: readonly Shipment[], generation:
 }
 
 export async function refreshParcelDetailFields(expected: Shipment, active: () => boolean,
-  readState = loadState, signal?: AbortSignal) {
+  readState = loadState, signal?: AbortSignal, userPull = false) {
   const waybill = unprojectedAccountOrder(expected) ? "" : normalizeWaybill(displayWaybill(expected));
   if (!projectionSceneActive() || !active() || !/^[A-Z0-9]{6,64}$/.test(waybill) ||
-    !needsParcelDetailFields(expected, true)) return undefined;
+    (!userPull && !needsParcelDetailFields(expected, true))) return undefined;
   let observed = readState();
   function ownerIn(state: typeof observed) {
     const matches = visibleShipments(state).filter((row) => !unprojectedAccountOrder(row) &&
@@ -67,7 +67,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       expected.forcedCompletedAtMs === row.forcedCompletedAtMs ? row : undefined;
   }
   const owner = ownerIn(observed);
-  if (!owner || !needsParcelDetailFields(owner, true)) return undefined;
+  if (!owner || !userPull && !needsParcelDetailFields(owner, true)) return undefined;
   const nativeSource = owner.identity.sourceProvider?.trim().toLowerCase();
   const pdd = owner.pddImport;
   const cainiao = !pdd && (nativeSource === "cainiao" || nativeSource === "taobao") ? platformSession("cainiao") : null;
@@ -80,17 +80,24 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
   // Cainiao keeps the existing image-selector lease across successful captures; include session generations
   // so re-authenticating an account can retry immediately, and release the lease if every attempt aborts/throws.
   const lease = cainiao ? "parcel-detail-fields:cainiao-goods-v2:" : "parcel-detail-fields:";
-  const reservation = acquireDurableRefreshLease(lease + privateHash(`${waybill}\u0000${sessionKey}`), DETAIL_FIELDS_INTERVAL_MS);
-  if (!reservation) return undefined;
+  const key = lease + privateHash(`${waybill}\u0000${sessionKey}`);
+  // A pull may skip an automatic rest, but never another active read for this parcel and account.
+  const reading = acquireDurableRefreshLease(key + ":reading", 90_000);
+  if (!reading) return undefined;
+  const reservation = acquireDurableRefreshLease(key, DETAIL_FIELDS_INTERVAL_MS);
+  if (!reservation && !userPull) {
+    reading.release();
+    return undefined;
+  }
   let changed = false;
   let settledRead = false;
   async function read(platform: ExpressPlatform, session: PlatformSession, fetch: (eligible: () => boolean) => Promise<PlatformParcel | undefined>) {
     const current = () => projectionSceneActive() && !!currentPlatformSession(platform, session.generation);
     const eligible = () => {
-      if (!active() || !current() || !reservation?.isCurrent()) return false;
+      if (!active() || !current() || !reading?.isCurrent() || (reservation && !reservation.isCurrent())) return false;
       const state = readState();
       const row = ownerIn(state);
-      if (!row || !needsParcelDetailFields(row, true)) return false;
+      if (!row || !userPull && !needsParcelDetailFields(row, true)) return false;
       return platform === "jingdong" ? jdOrderFor(row, state.shipments, session.generation) === jdOrder :
         platform === "pinduoduo" ? JSON.stringify(row.pddImport) === JSON.stringify(pdd) :
           !row.pddImport && row.identity.sourceProvider?.trim().toLowerCase() === nativeSource;
@@ -132,14 +139,15 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
     if (pddSession && pddSession.ownerKey === pdd?.ownerKey && pdd.shippingId) {
       const shippingId = pdd.shippingId;
       const estimate = deliveryEstimateApplies(owner);
-      const image = !owner.identity.productImageURL && !pddParcelProductImage(owner);
+      const image = userPull || !owner.identity.productImageURL && !pddParcelProductImage(owner);
       await read("pinduoduo", pddSession, (eligible) =>
-        fetchPddParcelDetails(pddSession, shippingId, waybill, !hasLocalParcelTitle(owner), estimate, image,
+        fetchPddParcelDetails(pddSession, shippingId, waybill, userPull || !hasLocalParcelTitle(owner), estimate, image,
           eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId));
     }
     if (jd) await read("jingdong", jd, (eligible) => fetchJdParcelDetails(jd, jdOrder, waybill, eligible, signal));
   } finally {
-    if (!settledRead) {
+    reading.release();
+    if (!settledRead && reservation) {
       try { reservation.release(); } catch { /* Best-effort lease rollback on transient error or exit. */ }
     }
   }

@@ -884,6 +884,7 @@ export function DetailPage(props: {
           } else if (!displayTracks.length) {
             setNotice(EXPRESS_TOAST_COPY.detailRefreshFailed);
           }
+          if (forceManualRefresh || joinedJdPullRef.current) return shipment;
         }
       } finally {
         if (
@@ -897,31 +898,48 @@ export function DetailPage(props: {
     })();
     refreshInFlightRef.current = task;
     if (forceManualRefresh) pullInFlightRef.current = task;
-    void task.then(imageShipment => {
-      if (refreshInFlightRef.current === task) {
-        refreshInFlightRef.current = null;
-      }
-      if (refreshAbortRef.current === controller) {
-        refreshAbortRef.current = null;
-      }
+    void task.then(current => {
+      if (refreshInFlightRef.current === task) refreshInFlightRef.current = null;
+      if (refreshAbortRef.current === controller) refreshAbortRef.current = null;
       if (pullInFlightRef.current === task) pullInFlightRef.current = null;
-      if (forceManualRefresh && imageDownloadScope === imageScope &&
-          generation === refreshGenerationRef.current && !pullInFlightRef.current && imageShipment) {
-        void refreshProductImage(imageShipment, generation);
-      }
+      if (!current || !(forceManualRefresh || joinedJdPullRef.current) || syncedInternational ||
+          generation !== refreshGenerationRef.current || shipmentLifecycleKey(current) !== cloudLifecycle) return;
+      if (props.persistedShipment) void refreshPullFields(current, generation, controller);
+      else if (imageDownloadScope === imageScope) void refreshProductImage(current, generation);
     });
     return task;
   }
 
-  function refreshProductImage(current: Shipment, generation: number): Promise<void> {
+  // Metadata must not keep the history operation open or consume the next gesture.
+  async function refreshPullFields(current: Shipment, generation: number, controller: AbortController) {
+    const active = () => !controller.signal.aborted && generation === refreshGenerationRef.current;
+    refreshAbortRef.current = controller;
+    try {
+      const fields = await refreshParcelDetailFields(current, active, readOwnerState, controller.signal, true);
+      if (fields && active()) {
+        current = fields.shipment;
+        showShipment(current);
+        props.onStateChange?.(fields.state, current);
+        if (typeof synchronizeParcelCloudRecords === "function") void synchronizeParcelCloudRecords().catch(() => undefined);
+      }
+    } catch (error) {
+      if (active()) writeDiagnostic("platform.parcel_detail.unavailable", diagnosticErrorDetails(error), "warning");
+    } finally {
+      if (refreshAbortRef.current === controller) refreshAbortRef.current = null;
+    }
+    if (active()) await refreshProductImage(current, generation, true);
+  }
+
+  function refreshProductImage(current: Shipment, generation: number, userPull = false): Promise<void> {
     if (productImageRequestRef.current) return productImageRequestRef.current;
     const controller = new AbortController();
     const task = Promise.resolve().then(async () => {
       if (controller.signal.aborted || generation !== refreshGenerationRef.current ||
-          !shouldRequestDetailProductImage(current, () => readOwnerState().bindings)) return;
+          !shouldRequestDetailProductImage(current, () => readOwnerState().bindings, userPull)) return;
       refreshAbortRef.current = controller;
       const result = await refreshShipmentById(current.identity.id, {
         trigger: "product_image", requestProductImage: true, signal: controller.signal,
+        revalidateProductImage: userPull,
       });
       if (controller.signal.aborted || generation !== refreshGenerationRef.current) return;
       showShipment(result.shipment);
