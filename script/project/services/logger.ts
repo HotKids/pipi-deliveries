@@ -288,7 +288,7 @@ export type DiagnosticDetails = RecognitionDetails & WebTimelineProbe & Partial<
   loadCompleted?: boolean;
   phoneVerificationAttempted?: boolean;
   phoneTailIncluded?: boolean;
-  phoneTailSource?: "none" | "parcel" | "pdd_binding" | "pipi_binding";
+  phoneTailSource?: "none" | "parcel" | "pdd_privacy" | "pdd_binding" | "pipi_binding";
   phoneTailRetryCount?: number;
   timedTrackCount?: number;
   captureSeen?: boolean;
@@ -1276,7 +1276,7 @@ export const CLOSED_TEXT_VALUES: Readonly<Partial<Record<keyof DiagnosticDetails
   statusSemantic: STATUS_SEMANTIC_WORDS,
   detailStatusSemantic: STATUS_SEMANTIC_WORDS,
   latestTrackSemantic: STATUS_SEMANTIC_WORDS,
-  phoneTailSource: new Set(["none", "parcel", "pdd_binding", "pipi_binding"]),
+  phoneTailSource: new Set(["none", "parcel", "pdd_privacy", "pdd_binding", "pipi_binding"]),
   // latest_unknown is an older reason that stored lines may still hold.
   incompleteReason: new Set(["no_tracks", "status_unknown", "status_mismatch", "sf_active", "missing_source_time",
     "missing_pickup", "time_mismatch", "latest_unknown"]),

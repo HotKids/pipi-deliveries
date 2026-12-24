@@ -7,6 +7,8 @@
  * - **跨端对等文件**：Pipi `ExpressPoller.java`、Lite `ExpressManualChain.java`、Bot `pipi-bot/bot/express.py`。
  */
 import type { AbortSignal } from "scripting";
+import { parcelPrivacyExtension } from "./parcel-cloud-sync";
+import { pddQueryPhoneTails, platformSession } from "./platform-accounts";
 import { needsManualPhoneTail } from "./jt-h5";
 import { TIMELINE_SLOT } from "./timeline-slot";
 import type {
@@ -560,6 +562,7 @@ type ManualSourceShipmentInput = Readonly<{
   waybill: string;
   diagnosticFlowId?: string;
   importTailSource?: "pdd_binding" | "pipi_binding";
+  verificationOwner?: Shipment;
   phoneTail?: string;
   phoneTails?: readonly string[];
   rawCourierCode?: string;
@@ -823,6 +826,15 @@ export async function queryKdniaoShipment(
     ? queryPhoneTails(carrier, explicitTail, input.phoneTails || [])
     : [""];
   if (carrier.requiresPhoneTail && !explicitTail) tails.unshift("");
+  const owner = input.verificationOwner;
+  const extension = carrier.requiresPhoneTail && owner && normalizeWaybill(displayWaybill(owner)) === waybill
+    ? parcelPrivacyExtension(owner) : "";
+  const accountTails = extension
+    ? pddQueryPhoneTails(owner?.pddImport?.ownerKey || "", "", [], platformSession("pinduoduo")) : [];
+  if (extension) {
+    const ordered = queryPhoneTails(carrier, explicitTail, [extension, ...accountTails, ...input.phoneTails || []]);
+    tails.splice(0, tails.length, ...ordered.slice(0, tails.length));
+  }
   let lastPhoneError: ManualQueryError | null = null;
   const flowId = input.diagnosticFlowId || createDiagnosticFlowId("manual-query");
   for (const [retryCount, phoneTail] of tails.entries()) {
@@ -863,7 +875,8 @@ export async function queryKdniaoShipment(
       writeDiagnostic("manual.kdniao.request", {
         flowId, stage: TIMELINE_SLOT.KDNIAO, timelineProvider: TIMELINE_SLOT.KDNIAO,
         phoneTailIncluded: Boolean(phoneTail),
-        phoneTailSource: !phoneTail ? "none" : retryCount === 0 ? input.importTailSource ?? "parcel" : "pipi_binding",
+        phoneTailSource: !phoneTail ? "none" : phoneTail === explicitTail ? input.importTailSource ?? "parcel"
+          : phoneTail === extension ? "pdd_privacy" : accountTails.includes(phoneTail) ? "pdd_binding" : "pipi_binding",
         phoneTailRetryCount: retryCount, durationMs: Date.now() - startedAt,
         result: received ? "received" : "request_failed",
       }, received ? "info" : "warning");
@@ -993,6 +1006,7 @@ export async function queryManualForSource(input: {
   pickerOnly?: boolean;
   motoOnly?: boolean;
   currentShipment?: Shipment;
+  verificationOwner?: Shipment;
   pickerFirst?: boolean;
   scheduled?: boolean;
   /** Record provider results in the refresh schedule even when `scheduled` does not gate them (owner 2026-11-10). */
@@ -1049,6 +1063,7 @@ export async function queryManualForSource(input: {
     diagnosticFlowId,
     phoneTail,
     importTailSource: input.importTailSource,
+    verificationOwner: input.verificationOwner ?? input.currentShipment,
     phoneTails,
     rawCourierCode: rawCarrierCode,
     courierCode: input.presentation?.courierCode || input.courierCode,

@@ -2,6 +2,8 @@
 import type { AbortSignal } from "scripting";
 import { normalizeTimelineSlot } from "../timeline-slot";
 import { resolveParcelCodeCarrier } from "../carrier-query";
+import { parcelPrivacyExtension } from "../parcel-cloud-sync";
+import { hasPddParcelSource } from "../platform-parcel-merge";
 import { pddQueryPhoneTails, platformSession } from "../platform-accounts";
 import type { Shipment } from "../../models";
 import { loadOrderProjectionReference, loadShipmentRoute } from "../routes";
@@ -107,10 +109,10 @@ export async function refreshWebTimeline(
   if (unprojectedAccountOrder(shipment)) return null;
   const now = Date.now();
   const timeline = await withH5Controller(runtimeState, () => {
-    const pdd = shipment.identity.manuallyAdded && shipment.pddImport &&
+    const pdd = shipment.identity.manuallyAdded && hasPddParcelSource(shipment) &&
       resolveParcelCodeCarrier(shipment.identity.courierCode, displayWaybill(shipment))?.requiresPhoneTail;
-    const phones = pdd ? pddQueryPhoneTails(shipment.pddImport!.ownerKey, shipment.identity.phoneTail,
-      boundPhoneTails, platformSession("pinduoduo")) : boundPhoneTails;
+    const phones = pdd ? pddQueryPhoneTails(shipment.pddImport?.ownerKey || "", shipment.identity.phoneTail,
+      boundPhoneTails, platformSession("pinduoduo"), [], parcelPrivacyExtension(shipment)) : boundPhoneTails;
     return scrapeWebTimeline({
       waybill: displayWaybill(shipment),
       courierCode: shipment.identity.courierCode,

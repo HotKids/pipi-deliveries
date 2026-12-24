@@ -19,12 +19,13 @@ import {
 } from "./status";
 import { asPlainObject as object } from "./value-guards";
 
-/** K100 and JT page capture share one 8-second budget on all clients (audit R6, user default #12). */
+/** Only a submitted K100 phone check may outlast the initial page budget. */
 export const WEB_TIMELINE_LOAD_TIMEOUT_MS = 8_000;
 const LOAD_TIMEOUT_MS = WEB_TIMELINE_LOAD_TIMEOUT_MS;
 const EVALUATION_TIMEOUT_MS = 1_000;
 const POLL_INTERVAL_MS = 250;
-const MAX_ATTEMPTS = 40;
+export const K100_VERIFICATION_BUDGET_MS = 15_000;
+const MAX_ATTEMPTS = Math.ceil(K100_VERIFICATION_BUDGET_MS / POLL_INTERVAL_MS);
 const MAX_TRACKS = 100;
 const SCRIPT_MARKERS = ["baidinet", "jquery", "app_base", "promotion", "appGuide", "vue", "result", "inline", "other"];
 
@@ -423,7 +424,7 @@ export async function scrapeWebTimeline(
   const routePresent = true;
   const routeTrusted = jt || trustedWebTimelineRoute(routeUrl);
   if (!routeTrusted) return null;
-  const deadlineAtMs = startedAtMs + remainingTimeoutMs(
+  let deadlineAtMs = startedAtMs + remainingTimeoutMs(
     input.deadlineAtMs,
     LOAD_TIMEOUT_MS,
     startedAtMs,
@@ -586,6 +587,11 @@ export async function scrapeWebTimeline(
               Math.min(EVALUATION_TIMEOUT_MS, deadlineAtMs - Date.now()),
             );
             phoneAttemptStarted = object(submitted).started === true;
+            if (phoneAttemptStarted) {
+              deadlineAtMs = startedAtMs + remainingTimeoutMs(
+                input.deadlineAtMs, K100_VERIFICATION_BUDGET_MS, startedAtMs,
+              );
+            }
           }
         } else if (timeline) {
           trackCount = timeline.tracks.length;

@@ -492,6 +492,8 @@ const accountApp = () => "菜鸟";
 {
   const same: PlatformSession = { ownerKey: OWNER, generation: "synthetic", label: "", state: "active", credentials: { kind: "web",
     cookies: [], pddPhoneTails: ["2222", "3333"] } };
+  assert.deepEqual(pddQueryPhoneTails(OWNER, "3333", ["1111", "2222"], same, [], "0042"), ["3333", "0042", "2222", "1111"]);
+  assert.deepEqual(pddQueryPhoneTails("", "", ["1111", "0042"], null, [], "0042"), ["0042", "1111"]);
   assert.deepEqual(pddQueryPhoneTails(OWNER, "3333", ["1111", "2222"], same), ["3333", "2222", "1111"]);
   assert.deepEqual(pddQueryPhoneTails(OWNER, "", ["1111"], same, ["0000"]), ["0000", "2222", "3333", "1111"]);
   assert.deepEqual(pddQueryPhoneTails("other", "", ["1111"], same), ["1111"]);

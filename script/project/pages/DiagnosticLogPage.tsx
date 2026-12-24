@@ -1325,7 +1325,7 @@ function detailsText(item: DiagnosticEntry): string {
     details.firstRowOutcome ? `首行结果 ${reasonText(details.firstRowOutcome)}` : null,
     details.startupRecovery ? `启动恢复 ${reasonText(details.startupRecovery)}` : null,
     details.phoneTailIncluded != null ? `携带尾号 ${details.phoneTailIncluded ? "是" : "否"}` : null,
-    details.phoneTailSource ? `尾号来源 ${({ none: "无", parcel: "本票", pdd_binding: "拼多多绑定账号",
+    details.phoneTailSource ? `尾号来源 ${({ none: "无", parcel: "本票", pdd_privacy: "拼多多隐私号", pdd_binding: "拼多多绑定账号",
       pipi_binding: "派派绑定账号" })[details.phoneTailSource] ?? "未知"}` : null,
     details.phoneTailRetryCount != null ? `尾号重试次数 ${details.phoneTailRetryCount}` : null,
     details.phoneVerificationAttempted != null ? `尾号验证${details.phoneVerificationAttempted ? "已尝试" : "未尝试"}` : null,

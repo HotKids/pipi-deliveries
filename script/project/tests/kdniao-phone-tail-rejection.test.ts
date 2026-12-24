@@ -210,3 +210,19 @@ for (const reason of ["收寄件人手机号后四位校验不通过", "手机�
 }
 
 console.log("KDNiao phone-tail rejection tests passed");
+
+{
+  const tried: string[] = [];
+  const seed = await queryKdniaoShipment({ waybill: WAYBILL, rawCourierCode: "SF",
+    dependencies: { now: () => NOW, post: async () => success() } });
+  const verificationOwner = { ...seed, pddImport: { ownerKey: "synthetic", orderId: "260101-0000000123456",
+    shippingId: "4242", privacyExtension: "0042" } };
+  const result = await queryKdniaoShipment({ waybill: WAYBILL, rawCourierCode: "SF", verificationOwner,
+    phoneTails: ["2222"], dependencies: { now: () => NOW, post: async (_path, body) => {
+      tried.push(String(body.phone));
+      if (tried.length === 1) throw rejection();
+      return success();
+    } } });
+  assert.deepEqual(tried, ["0042", "2222"]);
+  assert.equal(result.identity.phoneTail, "");
+}

@@ -18,7 +18,7 @@ import {
 } from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening } from "./fengchao-account";
 import {
-  fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, isJdOrderEstimateCoolingDown, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
+  fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, fetchPddPrivacyExtension, isJdOrderEstimateCoolingDown, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
 } from "./platform-web-parcels";
 import {
   capturedJdOrder, deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder,
@@ -491,6 +491,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         continue;
       }
       let phoneTails: string[] = [];
+      let privacyExtension = "";
       if (presentation.requiresPhoneTail) {
         if (!resolvedPhoneTails) {
           const fetched = await fetchPddBoundPhoneTails(session, abort.signal).catch(() => []);
@@ -504,7 +505,13 @@ async function importPddParcels(session: PlatformSession, observations: readonly
           pddTails = new Set(pddQueryPhoneTails(session.ownerKey, "", [], live, fetched));
           resolvedPhoneTails = pddQueryPhoneTails(session.ownerKey, "", localBound, live, fetched);
         }
-        phoneTails = resolvedPhoneTails;
+        if (item.shippingId && item.orderIds?.length === 1) {
+          privacyExtension = await fetchPddPrivacyExtension(session, item.orderIds[0], item.waybill, current,
+            abort.signal, background).catch(() => "");
+          if (!current()) break;
+        }
+        // The preview persists its supplied tail. Protected orders pass the suffix only to the query stages.
+        phoneTails = privacyExtension ? [] : resolvedPhoneTails;
       }
       let detailParcel: PlatformParcel | undefined;
       if (!item.traces?.length && item.shippingId && item.orderIds?.length === 1) {
@@ -540,6 +547,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       const pddImport = {
         ownerKey: session.ownerKey,
         orderId: item.orderIds?.[0] || "",
+        ...(privacyExtension ? { privacyExtension } : {}),
         ...(item.shippingId && item.orderIds?.length === 1 ? { shippingId: item.shippingId } : {}),
       };
       const basePreview: ManualShipmentPreview = preview ?? {

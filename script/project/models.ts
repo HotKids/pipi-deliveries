@@ -216,7 +216,7 @@ export type ParcelPlatformFields = Readonly<{
   estimate?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo" | "lastscanned"; capturedAtMs: number };
 }>;
 
-export type PddParcelImport = Readonly<{ ownerKey: string; orderId: string; shippingId?: string }>;
+export type PddParcelImport = Readonly<{ ownerKey: string; orderId: string; shippingId?: string; privacyExtension?: string }>;
 export type PddCloudOrigin = Readonly<{ waybill: string; waybillGeneration: number }>;
 export type CloudExpressOrigin = Readonly<{ waybill: string; waybillGeneration: number }>;
 

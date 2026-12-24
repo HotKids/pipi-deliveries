@@ -283,6 +283,11 @@ export function savePlatformParcelData(input: {
               saved?.ownerKey === input.owner && saved?.shippingId && saved.shippingId === parcel.shippingId &&
               parcel.waybill === displayWaybill(latest) ? parcel.traces : undefined,
           }, now, input.cainiaoGeneration);
+          if (parcel.source === "pinduoduo" && parcel.waybill === displayWaybill(latest) &&
+              saved?.ownerKey === input.owner && saved?.orderId && saved.shippingId && saved.shippingId === parcel.shippingId &&
+              !saved.privacyExtension && parcel.privacyExtension && /^[0-9]{4}$/.test(parcel.privacyExtension)) {
+            next = { ...next, pddImport: { ...saved, privacyExtension: parcel.privacyExtension } };
+          }
         } else {
           next = enrichPlatformParcel(latest, { ...parcel, productImageURL }, now, undefined, input.owner);
           if (parcel.source === "pinduoduo" && input.owner && parcel.waybill === displayWaybill(latest) &&

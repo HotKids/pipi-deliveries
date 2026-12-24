@@ -8,7 +8,7 @@ const actualNow = Date.now;
 let now = actualNow();
 Date.now = () => now;
 try {
-  for (const kind of ["retry", "explicit", "network", "unacknowledged"] as const) {
+  for (const kind of ["retry", "explicit", "network", "unacknowledged", "slow", "hostLimit", "overLimit"] as const) {
     memory.clear();
     let calls = 0, reads = 0, pending = false, disposed = false;
     const writes: string[] = [];
@@ -28,11 +28,13 @@ try {
         if (!script.includes("vm.doCheckCode();")) {
           reads++;
           now += reads > 5 ? 10_001 : 1;
-          if (pending) {
+          if (pending && reads === 2 && (kind === "slow" || kind === "hostLimit" || kind === "overLimit")) {
+            now += kind === "overLimit" ? 15_001 : 12_000;
+          } else if (pending) {
             pending = false;
             vm.loading = false;
             if (kind === "network") vm.errors.type = "network";
-            if (kind === "retry" && calls === 2) {
+            if ((kind === "retry" && calls === 2) || kind === "slow" || kind === "hostLimit" || kind === "overLimit") {
               checkCode.show = false;
               vm.$data.lists = [
                 {time: "2026-09-10 12:00:00", context: "Parcel arrived"},
@@ -51,11 +53,12 @@ try {
     }});
     let error: unknown;
     const result = await scrapeWebTimeline({waybill, courierCode: "SF", companyName: "Carrier",
+      deadlineAtMs: kind === "hostLimit" ? now + 10_000 : undefined,
       phoneTail: kind === "explicit" ? "1234" : "", phoneTails: ["1234", "5678"]})
       .catch(value => { error = value; return null; });
     assert.equal(calls, kind === "retry" ? 2 : 1, kind);
     assert.deepEqual(writes, kind === "retry" ? ["1234", "5678"] : ["1234"]);
-    assert.equal(result?.tracks.length || 0, kind === "retry" ? 2 : 0);
+    assert.equal(result?.tracks.length || 0, kind === "retry" || kind === "slow" ? 2 : 0, kind);
     assert.equal(error instanceof WebTimelinePhoneError, kind === "explicit");
     assert.equal(disposed, true);
   }

@@ -244,7 +244,7 @@ test("Task A: parcel-cloud-sync bidirectional sync, pagination, tombstones, 409 
           successAtMs: clock - 1_800_000,
           tracks: [{ timeText: "2026-11-26 09:30:00", timeMs: clock - 1_800_000, detail: "快件运输中", statusCode: "TRANSIT", raw: {} }],
         },
-        pddImport: { ownerKey: "pdd-u1", orderId: "261126-0001", shippingId: "987654321" },
+        pddImport: { ownerKey: "pdd-u1", orderId: "261126-0001", shippingId: "987654321", privacyExtension: "0042" },
         platformFields: {
           waybill: localPddWaybill,
           waybillGeneration: 0,
@@ -368,6 +368,7 @@ test("Task A: parcel-cloud-sync bidirectional sync, pagination, tombstones, 409 
       anchorAt: clock - 2_000_000,
       terminalAt: 0,
       shippingId: "123456789",
+      privacyExtension: "0073",
       observedAt: clock - 1_500_000,
     },
   });
@@ -572,6 +573,8 @@ test("Task A: parcel-cloud-sync bidirectional sync, pagination, tombstones, 409 
   const cachedMeta = readCachedCloudParcelMetadata(localCred.scope, remotePddWaybill);
   assert.equal(cachedMeta?.productName, "云端同步保温杯");
   assert.equal(cachedMeta?.productImageURL, "https://img.pddpic.com/mms-material-img/test-cup.webp");
+  assert.equal(pullBodies[0]!.includePddPrivacyExtension, true);
+  assert.equal(readCachedParcelCloudPddLink(localCred.scope, remotePddWaybill)?.privacyExtension, "0073");
   assert.equal(readCachedParcelCloudPddLink(localCred.scope, remotePddWaybill)?.shippingId, "123456789");
 
   // Verify outbound mutations covered all local changes with deterministic IDs & valid payloads
@@ -600,6 +603,7 @@ test("Task A: parcel-cloud-sync bidirectional sync, pagination, tombstones, 409 
   const pddLinkMutation = (byType.get("express_pdd_link") || [])[0];
   assert.ok(pddLinkMutation);
   assert.equal(pddLinkMutation.recordId, workerUuidV5("parcel-pdd-link:", localPddWaybill));
+  assert.equal((pddLinkMutation.payload as Record<string, unknown>).privacyExtension, "0042");
   assert.equal((pddLinkMutation.payload as Record<string, unknown>).shippingId, "987654321");
 
   // Outbound express_metadata (manualTitle + deliveryEstimate, NO productImageUrl)

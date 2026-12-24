@@ -1568,6 +1568,23 @@ const pddCaptureRules = String.raw`
   const byOrder = trusted && !!order && single('_t_module_name', 'goods_express') && single('order_sn', order);
   const byBill = trusted && single('_t_module_name', 'assistant_waybill') &&
     single('tracking_number', waybill) && single('shipping_id', shippingId);
+  function protectedExtension() {
+    if (window !== window.top || doc.origin !== 'https://mobile.yangkeduo.com' || doc.username || doc.password ||
+        doc.pathname !== '/order.html' || !/^[0-9]{6}-[0-9]{8,24}$/.test(order) || !single('order_sn', order) ||
+        !/^[A-Z0-9]{6,64}$/.test(waybill) || /安全验证|滑动验证/.test(document.body?.innerText || '')) return '';
+    const data = window.rawData?.data;
+    const same = value => typeof value === 'string' && value.trim().toUpperCase() === waybill;
+    if (data?.orderSn !== order || !same(data.trackingNumber) ||
+        (data.expressInfo?.trackingNumber != null && !same(data.expressInfo.trackingNumber))) return '';
+    const value = data.addressModule?.privacyNumberCellBar?.typeValue;
+    if (typeof value !== 'string' || value.length > 8192) return '';
+    try {
+      const dialog = JSON.parse(value);
+      if (dialog.title !== '隐私号码保护中' || typeof dialog.text !== 'string') return '';
+      const matches = [...dialog.text.matchAll(/隐私号码\s*1[0-9]{10}\s*[-－]\s*([0-9]{4})(?![0-9])/g)];
+      return matches.length === 1 ? matches[0][1] : '';
+    } catch (_) { return ''; }
+  }
   function firstShipping() {
     return (byOrder ? window.rawData?.store : window.rawData?.stores?.store)?.traceData?.shipping;
   }
@@ -1599,6 +1616,22 @@ const pddCaptureRules = String.raw`
     } catch (_) { return false; }
   }
 `;
+
+export function fetchPddPrivacyExtension(session: PlatformSession, order: string, waybill: string,
+  eligible: () => boolean, signal?: AbortSignal, background?: PlatformBackgroundRun): Promise<string> {
+  if (!/^[0-9]{6}-[0-9]{8,24}$/.test(order) || !/^[A-Z0-9]{6,64}$/.test(waybill) || !eligible()) return Promise.resolve("");
+  return withProviderPage("pinduoduo", session, async (web, deadline) => {
+    if (!eligible()) return "";
+    const result = asPlainObject(await pageResult("pinduoduo", session, web,
+      "https://mobile.yangkeduo.com/order.html?order_sn=" + order, String.raw`
+      const waybill = ${JSON.stringify(waybill)}, order = ${JSON.stringify(order)}, shippingId = "";
+      ${pddCaptureRules}
+      if (document.readyState !== 'complete' && !window.rawData?.data) return null;
+      return { state: 'complete', extension: protectedExtension() };
+    `, Math.min(deadline, Date.now() + 5000), undefined, undefined, signal, undefined, undefined, background));
+    return eligible() && typeof result.extension === "string" && /^\d{4}$/.test(result.extension) ? result.extension : "";
+  }, signal, undefined, background);
+}
 
 export function fetchPddParcelDetails(session: PlatformSession, shippingId: string, waybill: string,
   needsTitle: boolean, needsEstimate: boolean, needsImage: boolean,

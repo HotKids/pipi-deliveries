@@ -29,7 +29,7 @@ import { carrierUnmatched } from "../carrier-gate";
 import { resolveCarrierCpCode } from "../carrier-query";
 import { GatewayError } from "../gateway";
 import { trustedCainiaoH5Route, type CainiaoH5Diagnostics } from "../cainiao-h5";
-import type { WebTimelineDiagnostics } from "../web-timeline";
+import { K100_VERIFICATION_BUDGET_MS, type WebTimelineDiagnostics } from "../web-timeline";
 import { needsManualPhoneTail, primaryH5Provider } from "../jt-h5";
 import { runManualDetailSourceContest } from "../manual-detail-refresh";
 import { projectionSceneActive } from "../projection-viewport";
@@ -1288,7 +1288,7 @@ async function runShipmentRefreshFlow(
           source,
           bindings: sourceBindings,
           waybill: displayWaybill(enrichmentBase),
-          phoneTail: enrichmentBase.identity.phoneTail,
+          phoneTail: enrichmentBase.identity.phoneTail, verificationOwner: enrichmentBase,
           rawCourierCode: enrichmentBase.identity.rawCourierCode,
           courierCode: enrichmentBase.identity.courierCode,
           companyName: enrichmentBase.identity.companyName,
@@ -1373,7 +1373,7 @@ async function runShipmentRefreshFlow(
       const h5StartedAt = Date.now();
       const h5DeadlineAtMs = accountChildDeadline(
         deadlineAtMs,
-        ACCOUNT_H5_BUDGET_MS,
+        h5Provider === "jt_h5" ? ACCOUNT_H5_BUDGET_MS : K100_VERIFICATION_BUDGET_MS,
         0,
         h5StartedAt,
       );
@@ -1434,7 +1434,7 @@ async function runShipmentRefreshFlow(
               source,
               bindings: sourceBindings,
               waybill: displayWaybill(enrichmentBase),
-              phoneTail: enrichmentBase.identity.phoneTail,
+              phoneTail: enrichmentBase.identity.phoneTail, verificationOwner: enrichmentBase,
               rawCourierCode: enrichmentBase.identity.rawCourierCode,
               courierCode: enrichmentBase.identity.courierCode,
               companyName: enrichmentBase.identity.companyName,
@@ -1462,7 +1462,7 @@ async function runShipmentRefreshFlow(
                     source,
                     bindings: sourceBindings,
                     waybill: displayWaybill(enrichmentBase),
-                    phoneTail: enrichmentBase.identity.phoneTail,
+                    phoneTail: enrichmentBase.identity.phoneTail, verificationOwner: enrichmentBase,
                     rawCourierCode: enrichmentBase.identity.rawCourierCode,
                     courierCode: enrichmentBase.identity.courierCode,
                     companyName: enrichmentBase.identity.companyName,
@@ -1633,7 +1633,7 @@ async function runShipmentRefreshFlow(
             source,
             bindings: sourceBindings,
             waybill: displayWaybill(refreshed),
-            phoneTail: refreshed.identity.phoneTail,
+            phoneTail: refreshed.identity.phoneTail, verificationOwner: refreshed,
             rawCourierCode: refreshed.identity.rawCourierCode,
             courierCode: refreshed.identity.courierCode,
             companyName: refreshed.identity.companyName,

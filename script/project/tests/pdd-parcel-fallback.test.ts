@@ -5,7 +5,9 @@ import { runInNewContext } from "node:vm";
 import { memory, NOW } from "./state-storage-mock";
 import { platformSession, savePlatformLogin } from "../services/platform-accounts";
 import { OperationTimeoutError } from "../services/deadline";
-import { fetchPddParcelDetails } from "../services/platform-web-parcels";
+import { fetchPddParcelDetails, fetchPddPrivacyExtension } from "../services/platform-web-parcels";
+import { mergeParcelCloudPddLink } from "../services/parcel-cloud-metadata";
+import { savePlatformParcelData, saveState, loadState } from "../services/storage";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
 
 const order = "260101-0000000123456";
@@ -16,7 +18,7 @@ const shipping = { tracking_number: waybill, shipping_id: shippingId, order_sn: 
 
 function scenario(t: TestContext, options: {
   billMs?: number; orderMs?: number; needsTraces?: boolean; wrongPackage?: Partial<typeof shipping>;
-  verification?: boolean; abort?: boolean;
+  verification?: boolean; abort?: boolean; detail?: Record<string, unknown>;
 } = {}) {
   memory.clear();
   let clock = NOW;
@@ -61,7 +63,7 @@ function scenario(t: TestContext, options: {
         get responseText() { reads.push("text"); return JSON.stringify(data); }
       }
       const window = {
-        top: {} as unknown, XMLHttpRequest: Request,
+        top: {} as unknown, XMLHttpRequest: Request, rawData: { data: options.detail },
         fetch: async (url: string) => ({ ok: true, url, clone() {
           reads.push(url);
           return { text: async () => JSON.stringify(data) };
@@ -89,9 +91,13 @@ function scenario(t: TestContext, options: {
     }
     dispose() {}
   } });
+  if (options.detail) {
+    const extension = fetchPddPrivacyExtension(platformSession("pinduoduo")!, order, waybill, () => true, controller.signal);
+    return { result: Promise.resolve(undefined), extension, visits, reads };
+  }
   const result = fetchPddParcelDetails(platformSession("pinduoduo")!, shippingId, waybill, false, true, false,
     () => true, controller.signal, options.needsTraces, undefined, order);
-  return { result, visits, reads };
+  return { result, visits, reads, extension: Promise.resolve("") };
 }
 
 test("a slow waybill navigation falls back to a matching order within the shared deadline", async t => {
@@ -136,4 +142,55 @@ test("aborting a timed-out request blocks order fallback", async t => {
   const { result, visits } = scenario(t, { billMs: 3_100, abort: true });
   await assert.rejects(result);
   assert.deepEqual(visits, ["assistant_waybill"]);
+});
+
+const protectedText = "隐私号码 10000000000-0042 联系您";
+const detail = (text: string) => ({
+  orderSn: order, trackingNumber: waybill, expressInfo: { trackingNumber: waybill },
+  addressModule: { mobile: "10000001111", privacyNumberCellBar: {
+    typeValue: JSON.stringify({ title: "隐私号码保护中", text }),
+  } },
+});
+for (const [name, data, expected] of [
+  ["matching protection dialog", detail(protectedText), "0042"],
+  ["different order", { ...detail(protectedText), orderSn: order + "0" }, ""],
+  ["conflicting waybill", { ...detail(protectedText), expressInfo: { trackingNumber: waybill + "0" } }, ""],
+  ["ambiguous extension", detail(protectedText + protectedText.replace("0042", "0053")), ""],
+  ["ordinary recipient phone", detail("10000001111"), ""],
+  ["extra digits", detail("隐私号码 10000000000-12345"), ""],
+] as const) {
+  test("PDD order routing: " + name, async t => {
+    assert.equal(await scenario(t, { detail: data }).extension, expected);
+  });
+}
+
+test("PDD privacy extension locks first verified value across cloud merge and local detail saves", t => {
+  memory.clear();
+  t.mock.method(Date, "now", () => NOW);
+  const previous = { waybill, anchorAt: NOW - 10_000, observedAt: NOW - 5_000, shippingId, privacyExtension: "0042" };
+  const competing = { waybill, anchorAt: NOW - 10_000, observedAt: NOW - 1_000, shippingId, privacyExtension: "9876" };
+  assert.equal(mergeParcelCloudPddLink(previous, competing).privacyExtension, "0042");
+  const replacedShip = { waybill, anchorAt: NOW - 10_000, observedAt: NOW, shippingId: "991" };
+  assert.equal(mergeParcelCloudPddLink(previous, replacedShip).privacyExtension, undefined);
+
+  const shipment = {
+    identity: {
+      id: `oppo:manual:${waybill}`, bindingSource: "oppo" as const, sourceOwner: "manual", sourceId: waybill,
+      phoneTail: "", courierCode: "SF", companyName: "顺丰速运", manuallyAdded: true, createdAtMs: NOW - 10_000,
+    },
+    timeline: {
+      waybill, courierCode: "SF", companyName: "顺丰速运", semantic: "IN_TRANSIT" as const,
+      statusText: "运输中", summary: "运输中", structuredStatus: true, statusEventAtMs: NOW - 5_000,
+      latestEventAtMs: NOW - 5_000, tracks: [], source: "k100" as const,
+    },
+    sourceTimeline: null, manualTimelines: [], route: null, updatedAtMs: NOW - 5_000,
+    pddImport: { ownerKey: "pdd-owner", orderId: order, shippingId, privacyExtension: "0042" },
+  };
+  saveState({ ...loadState(), shipments: [shipment] });
+  const observed = loadState();
+  const after = savePlatformParcelData({
+    observed, owner: "pdd-owner", detailTarget: observed.shipments[0], current: () => true,
+    parcels: [{ source: "pinduoduo", waybill, shippingId, privacyExtension: "9876" }],
+  }).state;
+  assert.equal(after.shipments[0]?.pddImport?.privacyExtension, "0042");
 });

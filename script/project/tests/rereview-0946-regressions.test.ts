@@ -1415,7 +1415,8 @@ test("I-G residual: one-time cleanup clears legacy 0.9.38/0.9.39 manualTitle cop
 
 test("I-F: iOS merge helpers match live Worker cloud_records.js merge functions byte-for-byte", (t) => {
   const workerPath = new URL("../../../../cloudflare/express-gateway/src/beta-source/cloud_records.js", import.meta.url);
-  if (!existsSync(workerPath)) {
+  const detailsPath = new URL("../../../../cloudflare/express-gateway/src/beta-source/cloud_record_details.js", import.meta.url);
+  if (!existsSync(workerPath) || !existsSync(detailsPath)) {
     t.skip("monorepo Worker cloud_records.js not present in standalone pipi-deliveries");
     return;
   }
@@ -1423,19 +1424,30 @@ test("I-F: iOS merge helpers match live Worker cloud_records.js merge functions 
   const start = workerSrc.indexOf("function mergeExpressMetadata(");
   const end = workerSrc.indexOf("function readOnlySubrouteInput(");
   assert.ok(start > 0 && end > start);
-  const slice = workerSrc.slice(start, end);
-  const workerMerges = runInNewContext(
+  const detailsSrc = readFileSync(detailsPath, "utf8");
+  const detailsStart = detailsSrc.indexOf("export function mergeExpressPddLink(");
+  assert.ok(detailsStart >= 0);
+  const pddLinkSlice = detailsSrc.slice(detailsStart).replace(/^export /, "");
+  const slice = `${workerSrc.slice(start, end)}\n${pddLinkSlice}`;
+  const fail = (code: string) => { throw new Error(code); };
+  const rawMerges = runInNewContext(
     `${slice}\n;({ mergeExpressMetadata, mergeExpressPddLink, mergeExpressWatchFeedback });`,
     {
       URL,
       DAY,
       pddProductImageHost: (host: string) => /^img(?:-[1-4])?\.pddpic\.com$/i.test(host),
-      fail: (code: string) => { throw new Error(code); },
+      fail,
     },
   ) as {
     mergeExpressMetadata: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>) => Record<string, unknown>;
-    mergeExpressPddLink: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>) => Record<string, unknown>;
+    mergeExpressPddLink: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>, failFn: typeof fail, dayMs: number) => Record<string, unknown>;
     mergeExpressWatchFeedback: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>) => Record<string, unknown>;
+  };
+  const workerMerges = {
+    mergeExpressMetadata: rawMerges.mergeExpressMetadata,
+    mergeExpressPddLink: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>) =>
+      rawMerges.mergeExpressPddLink(prev, next, fail, DAY),
+    mergeExpressWatchFeedback: rawMerges.mergeExpressWatchFeedback,
   };
   const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
@@ -1511,6 +1523,10 @@ test("I-F: iOS merge helpers match live Worker cloud_records.js merge functions 
     [
       { waybill: "YT7700000000902", anchorAt: 2_000, terminalAt: 0, shippingId: "73001", observedAt: 5_000 },
       { waybill: "YT7700000000902", anchorAt: 2_500, terminalAt: 0, shippingId: "", observedAt: 6_000 },
+    ],
+    [
+      { waybill: "YT7700000000902", anchorAt: 2_000, terminalAt: 0, shippingId: "73001", privacyExtension: "0042", observedAt: 5_000 },
+      { waybill: "YT7700000000902", anchorAt: 2_500, terminalAt: 0, shippingId: "73001", privacyExtension: "9876", observedAt: 6_000 },
     ],
   ];
   for (const [prev, next] of pddLinkVectors) {

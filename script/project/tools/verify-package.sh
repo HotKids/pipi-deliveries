@@ -416,6 +416,7 @@ while IFS= read -r network_url; do
     'https://img.pddpic.com'|\
     'https://mobile.yangkeduo.com/login.html'|\
     'https://mobile.yangkeduo.com/orders.html'|\
+    'https://mobile.yangkeduo.com/order.html?order_sn='|\
     'https://mobile.yangkeduo.com/psnl_goods_help.html?_t_module_name=assistant_waybill'|\
     'https://mobile.yangkeduo.com/psnl_goods_help.html?_t_module_name=goods_express&order_sn='|\
     'https://api.pinduoduo.com'|\

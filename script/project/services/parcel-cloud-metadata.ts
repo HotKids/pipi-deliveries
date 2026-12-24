@@ -1,4 +1,7 @@
-import { WAYBILL_REUSE_MIN_GAP_MS } from "./waybill-reuse";
+import type { Shipment } from "../models";
+import { shipmentPresentationStatus, timelineLatestEventAt } from "./status";
+import { cloudRecordTime } from "./value-guards";
+import { matchesParcelMetadataLifecycle, shipmentReuseAnchorAtMs, WAYBILL_REUSE_MIN_GAP_MS } from "./waybill-reuse";
 
 export function integer(value: unknown, minimum = 0): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum;
@@ -99,13 +102,57 @@ export function mergeParcelCloudPddLink(
   const prevObserved = integer(previous.observedAt, 1) ? previous.observedAt : 0;
   const nextObserved = integer(incoming.observedAt, 1) ? incoming.observedAt : 0;
   const latest = nextObserved > prevObserved ? incoming : previous;
+  const shippingId = prevObserved === nextObserved && previous.shippingId !== incoming.shippingId ? "" : latest.shippingId;
+  const privacyExtension = previous.shippingId === incoming.shippingId
+    ? previous.privacyExtension || incoming.privacyExtension : latest.privacyExtension;
   return {
     waybill: latest.waybill,
     anchorAt: prevAnchor > 0 && nextAnchor > 0 ? Math.min(prevAnchor, nextAnchor) : (prevAnchor || nextAnchor),
     terminalAt: Math.max(prevTerminal, nextTerminal),
     observedAt: Math.max(prevObserved, nextObserved),
-    shippingId: prevObserved === nextObserved && previous.shippingId !== incoming.shippingId
-      ? ""
-      : latest.shippingId,
+    shippingId,
+    ...(shippingId && privacyExtension ? { privacyExtension } : {}),
   };
+}
+
+export function cloudTime(value: unknown, now: number): number {
+  return cloudRecordTime(value, now) ?? 0;
+}
+
+export function shipmentTerminalAtMs(shipment: Shipment, anchorAt: number, now: number): number {
+  if (shipment.forcedCompletedAtMs && shipment.forcedCompletedAtMs >= anchorAt) {
+    return Math.min(now, shipment.forcedCompletedAtMs);
+  }
+  const semantic = shipmentPresentationStatus(shipment).semantic;
+  if (semantic !== "COMPLETED" && semantic !== "CANCELLED") return 0;
+  const candidate = Math.max(
+    shipment.settledAtMs ?? 0,
+    timelineLatestEventAt(shipment.timeline) ?? 0,
+    shipment.timeline.statusEventAtMs ?? 0,
+  );
+  return candidate >= anchorAt ? Math.min(now, candidate) : 0;
+}
+
+export function shipmentAnchorAtMs(shipment: Shipment, now: number): number {
+  const anchor = shipmentReuseAnchorAtMs(shipment, now) || shipment.identity.createdAtMs || shipment.updatedAtMs;
+  return anchor > 0 ? Math.min(now, Math.trunc(anchor)) : 0;
+}
+
+export function matchesCloudShipmentLifecycle(
+  shipment: Shipment,
+  anchorAt: number,
+  terminalAt: number,
+  now: number,
+): boolean {
+  if (shipmentReuseAnchorAtMs(shipment, now) > 0) {
+    return matchesParcelMetadataLifecycle(shipment, anchorAt, terminalAt, now);
+  }
+  const localAnchor = shipmentAnchorAtMs(shipment, now);
+  const localTerminal = shipmentTerminalAtMs(shipment, localAnchor, now);
+  const remoteAnchor = cloudTime(anchorAt, now);
+  const remoteTerminal = cloudTime(terminalAt, now);
+  if (localAnchor <= 0 || remoteAnchor <= 0) return false;
+  if (remoteTerminal > 0 && localAnchor - remoteTerminal >= WAYBILL_REUSE_MIN_GAP_MS) return false;
+  if (localTerminal > 0 && remoteAnchor - localTerminal >= WAYBILL_REUSE_MIN_GAP_MS) return false;
+  return true;
 }

@@ -471,7 +471,17 @@ export type CloudParcelMetadata = Readonly<{
 
 export type CloudParcelPddLink = CloudPddParcelIdentity & Readonly<{
   shippingId: string;
+  privacyExtension?: string;
 }>;
+
+export function pddExtension(shipment: Shipment, link?: CloudParcelPddLink, now = Date.now()): string {
+  if (!hasPddParcelSource(shipment) || internationalShipment(shipment)) return "";
+  const local = shipment.pddImport;
+  if (local?.shippingId && local.orderId && /^[0-9]{4}$/.test(local.privacyExtension || "")) return local.privacyExtension!;
+  if (!link || !link.shippingId || local?.shippingId && local.shippingId !== link.shippingId ||
+      !matchesCloudPddParcel(shipment, link, now) || !/^[0-9]{4}$/.test(link.privacyExtension || "")) return "";
+  return link.privacyExtension!;
+}
 
 export function cloudPddParcelAppURL(shipment: Shipment, link: CloudParcelPddLink | undefined, now = Date.now()): string {
   if (!link || !matchesCloudPddParcel(shipment, link, now)) return "";

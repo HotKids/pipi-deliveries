@@ -4,7 +4,9 @@ import { currentPlatformSession, platformFieldGeneration, platformSession, type 
 import { diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { cainiaoParcelDetails, type PlatformParcel } from "./platform-parcel-data";
 import { capturedJdOrder, deliveryEstimateApplies, displayedPlatformFields, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
-import { fetchJdParcelDetails, fetchPddParcelDetails } from "./platform-web-parcels";
+import { resolveParcelCodeCarrier } from "./carrier-query";
+import { parcelPrivacyExtension } from "./parcel-cloud-sync";
+import { fetchJdParcelDetails, fetchPddParcelDetails, fetchPddPrivacyExtension } from "./platform-web-parcels";
 import { readCainiao } from "./platform-wire";
 import { projectionSceneActive } from "./projection-viewport";
 import { acquireDurableRefreshLease } from "./refresh-runtime-state";
@@ -111,7 +113,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
     try {
       if (!eligible()) return;
       const parcel = await fetch(eligible);
-      if (parcel?.waybill !== waybill || !(parcel.title || parcel.estimate || parcel.productImageURL || parcel.traces?.length)) {
+      if (parcel?.waybill !== waybill || !(parcel.title || parcel.estimate || parcel.productImageURL || parcel.traces?.length || parcel.privacyExtension)) {
         if (eligible()) {
           settledRead = true;
           end("empty");
@@ -140,9 +142,13 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       const shippingId = pdd.shippingId;
       const estimate = deliveryEstimateApplies(owner);
       const image = userPull || !owner.identity.productImageURL && !pddParcelProductImage(owner);
-      await read("pinduoduo", pddSession, (eligible) =>
-        fetchPddParcelDetails(pddSession, shippingId, waybill, userPull || !hasLocalParcelTitle(owner), estimate, image,
-          eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId));
+      await read("pinduoduo", pddSession, async (eligible) => {
+        const parcel = await fetchPddParcelDetails(pddSession, shippingId, waybill, userPull || !hasLocalParcelTitle(owner), estimate, image,
+          eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId);
+        if (!pdd.orderId || parcelPrivacyExtension(owner) || !resolveParcelCodeCarrier(owner.identity.courierCode, waybill)?.requiresPhoneTail) return parcel;
+        const extension = await fetchPddPrivacyExtension(pddSession, pdd.orderId, waybill, eligible, signal).catch(() => "");
+        return extension ? { source: "pinduoduo", waybill, shippingId, ...parcel, privacyExtension: extension } : parcel;
+      });
     }
     if (jd) await read("jingdong", jd, (eligible) => fetchJdParcelDetails(jd, jdOrder, waybill, eligible, signal));
   } finally {

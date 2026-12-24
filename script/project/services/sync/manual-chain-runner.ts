@@ -518,7 +518,7 @@ export async function refreshOnlineShipment(
       companyName: reserved.identity.companyName, sourceProvider: reserved.identity.sourceProvider,
       deadlineAtMs: taskDeadline, signal, diagnosticFlowId: flowId, diagnosticStage: "manual_refresh",
       // Selected paid history is being refreshed directly, not competing with cached free history for fallback.
-      currentShipment: paid ? undefined : reserved,
+      currentShipment: paid ? undefined : reserved, verificationOwner: reserved,
       ...(moto ? { motoOnly: true } : paid ? { fallbackOnly: true }
         : { pickerFirst: true, pickerOnly: true }),
       includeKdniaoFallback: paid, scheduled: !forceManualRefresh, recordSchedule: true, hostSafe: true });
