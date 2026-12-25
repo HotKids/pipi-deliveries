@@ -254,8 +254,8 @@ for (const mode of ["local", "online"] as const) {
   assert.deepEqual(ride.routes, ["/api/taxi/capture"]);
   assert.deepEqual(ride.payloads, [{ eventId, action: "publish", payload: {
     plate: "粤BDA0001", title: "粤BDA0001 · 灰色", vehicle: "滴滴专车 · 比亚迪汉EV",
-    state: "PICKUP", pickupStartedAt: sentAt, pickupExpectedAt: sentAt + 300_000,
-    arrivalExpectedAt: 0, expectedAt: sentAt + 300_000, expiresAt: sentAt + 2_100_000, capturedAt: sentAt,
+    state: "PICKUP", pickupStartedAt: sentAt, pickupExpectedAt: sentAt + 270_000,
+    arrivalExpectedAt: 0, expectedAt: sentAt + 270_000, expiresAt: sentAt + 2_070_000, capturedAt: sentAt,
   } }]);
   assert.equal(ride.reads, mode === "online" ? 0 : 1);
   assert.equal(ride.requests, mode === "online" ? 1 : 0);

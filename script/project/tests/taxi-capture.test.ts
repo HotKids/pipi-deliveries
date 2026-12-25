@@ -5,6 +5,7 @@ import { taxiCapture, type TaxiCapture } from "../services/taxi-capture";
 
 const now = Date.parse("2026-10-20T12:35:00+08:00");
 const minute = 60_000;
+const halfMinute = 30_000;
 const plate = "粤BDA0001";
 function row(text: string, top: number, size = 35, left = 50, width = 250): ParcelRow {
   return { text, bounds: { left, right: left + width, top, bottom: top + size } };
@@ -35,21 +36,21 @@ const observed = parcelImageRows([
 ], 1000, 1800);
 assert.deepEqual(published(observed), {
   plate, title: plate + " · 银色", vehicle: "特惠快车 · 比亚迪e9", state: "PICKUP",
-  pickupStartedAt: now, pickupExpectedAt: now + 3 * minute, arrivalExpectedAt: 0,
-  expectedAt: now + 3 * minute, expiresAt: now + 33 * minute, capturedAt: now,
+  pickupStartedAt: now, pickupExpectedAt: now + 3 * minute - halfMinute, arrivalExpectedAt: 0,
+  expectedAt: now + 3 * minute - halfMinute, expiresAt: now + 33 * minute - halfMinute, capturedAt: now,
 });
 const trip = published(lines("司机已接单", "行程中", "距目的地 5 公里 8分钟", "预计 13：02 到达", plate));
 assert.deepEqual(trip, {
   plate, title: plate, vehicle: "", state: "IN_TRIP", pickupStartedAt: 0, pickupExpectedAt: 0,
-  arrivalExpectedAt: now + 27 * minute, expectedAt: now + 27 * minute,
-  expiresAt: now + 42 * minute, capturedAt: now,
+  arrivalExpectedAt: now + 27 * minute + halfMinute, expectedAt: now + 27 * minute + halfMinute,
+  expiresAt: now + 42 * minute + halfMinute, capturedAt: now,
 });
 assert.equal(published(lines("服务中", "抵达时间：00:03", plate),
-  Date.parse("2026-10-20T23:57:00+08:00")).expectedAt, Date.parse("2026-10-21T00:03:00+08:00"));
-assert.equal(published(lines("前往目的地", "12:29到达", "距目的地 17分钟", plate)).expectedAt, now + 17 * minute);
-assert.equal(published(lines("行程中", "12:30 到达", plate)).expectedAt, now - 5 * minute);
-assert.equal(published(lines("司机距您 4分钟", "已上车", "距目的地 90分钟", plate)).expectedAt, now + 90 * minute);
-assert.equal(published(lines("等待接驾", "1.5公里", "步行 3分钟", "5分钟", "司机正在赶来 1分钟", plate)).expectedAt, now + minute);
+  Date.parse("2026-10-20T23:57:00+08:00")).expectedAt, Date.parse("2026-10-21T00:03:30+08:00"));
+assert.equal(published(lines("前往目的地", "12:29到达", "距目的地 17分钟", plate)).expectedAt, now + 17 * minute - halfMinute);
+assert.equal(published(lines("行程中", "12:30 到达", plate)).expectedAt, now - 5 * minute + halfMinute);
+assert.equal(published(lines("司机距您 4分钟", "已上车", "距目的地 90分钟", plate)).expectedAt, now + 90 * minute - halfMinute);
+assert.equal(published(lines("等待接驾", "1.5公里", "步行 3分钟", "5分钟", "司机正在赶来 1分钟", plate)).expectedAt, now + halfMinute);
 assert.equal(published(lines("1.5km 4分钟", plate)).state, "PICKUP");
 assert.equal(published(lines("司机正在赶来", "1分钟", plate, "白色·丰田卡罗拉")).title, plate + " · 白色");
 assert.equal(published([row("司机距您 7分钟", 0), row(plate, 100), row("· 金", 100, 25, 305)]).title, plate + " · 金色");

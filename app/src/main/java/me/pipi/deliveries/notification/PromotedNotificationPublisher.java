@@ -56,6 +56,7 @@ public final class PromotedNotificationPublisher {
             new NotificationGenerationRegistry();
     private static final Map<NotificationKey, ProbeState> PROBES = new HashMap<>();
     private static final Map<NotificationKey, LiveNowBarPost> LIVE_NOW_BAR_POSTS = new HashMap<>();
+    private static final Map<NotificationKey, ActiveLivePost> ACTIVE_LIVE_POSTS = new HashMap<>();
     private static final ScheduledExecutorService PROBE_EXECUTOR =
             Executors.newSingleThreadScheduledExecutor(
                     PipiExecutors.namedFactory("pipi-systemui-probe"));
@@ -72,6 +73,7 @@ public final class PromotedNotificationPublisher {
                 }
                 PROBES.clear();
                 LIVE_NOW_BAR_POSTS.clear();
+                ACTIVE_LIVE_POSTS.clear();
             }
         }
     }
@@ -172,6 +174,14 @@ public final class PromotedNotificationPublisher {
         configurePromoted(builder, capsule);
     }
 
+    /** Applies the cross-surface live-activity sort key without altering promoted status. */
+    public static void configurePriority(Notification.Builder builder,
+                                         LiveActivityPriority priority) {
+        if (builder != null && priority != null) {
+            builder.setSortKey(priority.sortKey());
+        }
+    }
+
     /** Uses only the public icon preference for non-promoted notifications. */
     public static void configurePreferredSmallIcon(Notification.Builder builder) {
         Bundle extras = new Bundle();
@@ -203,15 +213,28 @@ public final class PromotedNotificationPublisher {
      */
     public static void post(Context context, NotificationManager manager, NotificationKey key,
                             Notification enhanced, Notification genericAndroid) {
-        post(context, manager, key, enhanced, genericAndroid, null);
+        post(context, manager, key, enhanced, genericAndroid, null, LiveActivityPriority.LOWEST);
     }
 
     /** Tries the Samsung Now Bar style=1 template before the established promoted notification. */
-    @SuppressLint("MissingPermission")
     public static void post(Context context, NotificationManager manager, NotificationKey key,
                             Notification enhanced, Notification genericAndroid,
                             Notification nowBarCandidate) {
+        post(context, manager, key, enhanced, genericAndroid, nowBarCandidate,
+                LiveActivityPriority.LOWEST);
+    }
+
+    /**
+     * Posts a live activity while keeping every active live card promoted/Now Bar and preserving
+     * cross-type priority order via {@code sortKey} and quiet re-assertion of higher tiers.
+     */
+    @SuppressLint("MissingPermission")
+    public static void post(Context context, NotificationManager manager, NotificationKey key,
+                            Notification enhanced, Notification genericAndroid,
+                            Notification nowBarCandidate, LiveActivityPriority priority) {
         if (context == null || manager == null || key == null || enhanced == null) return;
+        LiveActivityPriority effectivePriority =
+                priority == null ? LiveActivityPriority.LOWEST : priority;
         Context app = context.getApplicationContext();
         Notification generic = genericClone(genericAndroid == null ? enhanced : genericAndroid);
         String namespace = SamsungNowBarCompat.namespaceOf(key);
@@ -239,6 +262,8 @@ public final class PromotedNotificationPublisher {
                 try {
                     key.notify(manager, nowBarCandidate);
                     recordLiveNowBarPostLocked(app, key, nowBarCandidate);
+                    recordActiveLivePostLocked(app, key, effectivePriority, nowBarCandidate);
+                    reassertHigherPriorityLocked(manager, key, effectivePriority);
                     return;
                 } catch (IllegalArgumentException rejected) {
                     cancelProbeLocked(key);
@@ -271,6 +296,8 @@ public final class PromotedNotificationPublisher {
                         try {
                             key.notify(manager, nowBarCandidate);
                             recordLiveNowBarPostLocked(app, key, nowBarCandidate);
+                            recordActiveLivePostLocked(app, key, effectivePriority, nowBarCandidate);
+                            reassertHigherPriorityLocked(manager, key, effectivePriority);
                             finishProbeLocked(key, generation);
                             return;
                         } catch (IllegalArgumentException rejected) {
@@ -294,6 +321,8 @@ public final class PromotedNotificationPublisher {
                     try {
                         key.notify(manager, nowBarCandidate);
                         recordLiveNowBarPostLocked(app, key, nowBarCandidate);
+                        recordActiveLivePostLocked(app, key, effectivePriority, nowBarCandidate);
+                        reassertHigherPriorityLocked(manager, key, effectivePriority);
                         scheduleProbeLocked(app, manager, key, generation, generic, enhanced);
                         return;
                     } catch (IllegalArgumentException rejected) {
@@ -308,7 +337,8 @@ public final class PromotedNotificationPublisher {
             if (SamsungNowBarCompat.useGenericFallback(app)) {
                 fallbackGeneration = generation;
             } else {
-                postEnhancedLocked(app, manager, key, generation, enhanced, generic);
+                postEnhancedLocked(app, manager, key, generation, enhanced, generic,
+                        effectivePriority, true);
                 return;
             }
         }
@@ -320,6 +350,8 @@ public final class PromotedNotificationPublisher {
             if (!GENERATIONS.isCurrent(key, fallbackGeneration)) return;
             try {
                 key.notify(manager, compacted);
+                recordActiveLivePostLocked(app, key, effectivePriority, compacted);
+                reassertHigherPriorityLocked(manager, key, effectivePriority);
                 Log.w(TAG, "Using generic Android live update key=" + key.logLabel()
                         + " fingerprint=" + SamsungNowBarCompat.fingerprint(app));
             } finally {
@@ -330,8 +362,14 @@ public final class PromotedNotificationPublisher {
 
     private static void postEnhancedLocked(Context app, NotificationManager manager,
                                            NotificationKey key, long generation,
-                                           Notification enhanced, Notification generic) {
+                                           Notification enhanced, Notification generic,
+                                           LiveActivityPriority priority,
+                                           boolean reassertHigher) {
         key.notify(manager, enhanced);
+        recordActiveLivePostLocked(app, key, priority, enhanced);
+        if (reassertHigher) {
+            reassertHigherPriorityLocked(manager, key, priority);
+        }
         if (SamsungNowBarCompat.shouldProbeDelivery(app)
                 && canProbeDelivery(app, manager, enhanced)) {
             scheduleProbeLocked(app, manager, key, generation, generic, null);
@@ -385,6 +423,7 @@ public final class PromotedNotificationPublisher {
         if (manager == null || key == null || notification == null) return;
         synchronized (LOCK) {
             LIVE_NOW_BAR_POSTS.remove(key);
+            ACTIVE_LIVE_POSTS.remove(key);
             cancelProbeLocked(key);
             key.notify(manager, notification);
         }
@@ -395,8 +434,12 @@ public final class PromotedNotificationPublisher {
         if (manager == null || key == null) return;
         synchronized (LOCK) {
             LIVE_NOW_BAR_POSTS.remove(key);
+            ActiveLivePost removed = ACTIVE_LIVE_POSTS.remove(key);
             cancelProbeLocked(key);
             key.cancel(manager);
+            if (removed != null && !ACTIVE_LIVE_POSTS.isEmpty()) {
+                reassertTopRemainingLocked(manager);
+            }
         }
     }
 
@@ -405,6 +448,7 @@ public final class PromotedNotificationPublisher {
         if (key == null) return;
         synchronized (LOCK) {
             LIVE_NOW_BAR_POSTS.remove(key);
+            ACTIVE_LIVE_POSTS.remove(key);
             cancelProbeLocked(key);
         }
     }
@@ -499,8 +543,11 @@ public final class PromotedNotificationPublisher {
                 Log.w(TAG, "Now Bar template removed; restoring established notification namespace="
                         + namespace + " key=" + key.logLabel());
                 try {
+                    ActiveLivePost existing = ACTIVE_LIVE_POSTS.get(key);
+                    LiveActivityPriority keptPriority =
+                            existing == null ? LiveActivityPriority.LOWEST : existing.priority;
                     postEnhancedLocked(context, manager, key, generation,
-                            state.pickupFallback, genericAndroid);
+                            state.pickupFallback, genericAndroid, keptPriority, false);
                 } catch (RuntimeException failure) {
                     finishProbeLocked(key, generation);
                     Log.w(TAG, "Unable to restore established notification"
@@ -539,7 +586,11 @@ public final class PromotedNotificationPublisher {
             }
             if (!GENERATIONS.isCurrent(key, generation)) return;
             try {
+                ActiveLivePost existing = ACTIVE_LIVE_POSTS.get(key);
+                LiveActivityPriority keptPriority =
+                        existing == null ? LiveActivityPriority.LOWEST : existing.priority;
                 key.notify(manager, compacted);
+                recordActiveLivePostLocked(context, key, keptPriority, compacted);
             } finally {
                 finishProbeLocked(key, generation);
             }
@@ -698,6 +749,139 @@ public final class PromotedNotificationPublisher {
             }
         }
         return copy;
+    }
+
+    private static void recordActiveLivePostLocked(
+            Context app, NotificationKey key, LiveActivityPriority priority,
+            Notification postedNotification) {
+        long now = clock.getAsLong();
+        long timeoutAfter = postedNotification.getTimeoutAfter();
+        ACTIVE_LIVE_POSTS.put(key, new ActiveLivePost(
+                app,
+                key,
+                priority == null ? LiveActivityPriority.LOWEST : priority,
+                postedNotification,
+                now,
+                timeoutAfter > 0L ? now + timeoutAfter : 0L,
+                NotificationDismissalStore.activeFingerprint(app, key),
+                NotificationDismissalStore.activeToken(app, key)));
+    }
+
+    private static void reassertHigherPriorityLocked(
+            NotificationManager manager, NotificationKey postedKey,
+            LiveActivityPriority postedPriority) {
+        if (ACTIVE_LIVE_POSTS.size() <= 1 || postedPriority == null) return;
+        long now = clock.getAsLong();
+        java.util.ArrayList<ActiveLivePost> higher = new java.util.ArrayList<>();
+        Iterator<Map.Entry<NotificationKey, ActiveLivePost>> iterator =
+                ACTIVE_LIVE_POSTS.entrySet().iterator();
+        while (iterator.hasNext()) {
+            ActiveLivePost entry = iterator.next().getValue();
+            if (entry.key.equals(postedKey)) continue;
+            if (shouldPruneActiveLocked(manager, entry, now)) {
+                iterator.remove();
+                continue;
+            }
+            if (!entry.priority.outranks(postedPriority)) continue;
+            Boolean active = isNotificationActive(entry.app, manager, entry.key);
+            if (Boolean.FALSE.equals(active)) {
+                iterator.remove();
+                continue;
+            }
+            if (active == null) continue;
+            higher.add(entry);
+        }
+        if (higher.isEmpty()) return;
+        // Post lowest rank first so the highest priority card ends up most recently notified.
+        higher.sort((a, b) -> {
+            int rankDiff = Integer.compare(b.priority.rank(), a.priority.rank());
+            return rankDiff != 0 ? rankDiff : Long.compare(a.postedAt, b.postedAt);
+        });
+        for (ActiveLivePost entry : higher) {
+            try {
+                entry.key.notify(manager, entry.notification);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to re-assert higher priority live update key="
+                        + entry.key.logLabel() + " kind=" + error.getClass().getSimpleName());
+                ACTIVE_LIVE_POSTS.remove(entry.key);
+            }
+        }
+    }
+
+    private static void reassertTopRemainingLocked(NotificationManager manager) {
+        if (ACTIVE_LIVE_POSTS.isEmpty()) return;
+        long now = clock.getAsLong();
+        ActiveLivePost top = null;
+        Iterator<Map.Entry<NotificationKey, ActiveLivePost>> iterator =
+                ACTIVE_LIVE_POSTS.entrySet().iterator();
+        while (iterator.hasNext()) {
+            ActiveLivePost entry = iterator.next().getValue();
+            if (shouldPruneActiveLocked(manager, entry, now)) {
+                iterator.remove();
+                continue;
+            }
+            Boolean active = isNotificationActive(entry.app, manager, entry.key);
+            if (Boolean.FALSE.equals(active)) {
+                iterator.remove();
+                continue;
+            }
+            if (active == null) continue;
+            if (top == null
+                    || entry.priority.rank() < top.priority.rank()
+                    || (entry.priority.rank() == top.priority.rank()
+                        && entry.postedAt > top.postedAt)) {
+                top = entry;
+            }
+        }
+        if (top == null) return;
+        try {
+            top.key.notify(manager, top.notification);
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to re-assert top remaining live update key="
+                    + top.key.logLabel() + " kind=" + error.getClass().getSimpleName());
+            ACTIVE_LIVE_POSTS.remove(top.key);
+        }
+    }
+
+    private static boolean shouldPruneActiveLocked(
+            NotificationManager manager, ActiveLivePost entry, long now) {
+        if (entry == null) return true;
+        if (entry.timeoutAt > 0L && now >= entry.timeoutAt) return true;
+        if (NotificationDismissalStore.wasDismissedForProbe(
+                entry.app, entry.key, entry.dismissalFingerprint, entry.dismissalToken)) {
+            return true;
+        }
+        return !canObserveDelivery(entry.app, manager, entry.notification);
+    }
+
+    private static final class ActiveLivePost {
+        final Context app;
+        final NotificationKey key;
+        final LiveActivityPriority priority;
+        final Notification notification;
+        final long postedAt;
+        final long timeoutAt;
+        final String dismissalFingerprint;
+        final String dismissalToken;
+
+        ActiveLivePost(
+                Context app,
+                NotificationKey key,
+                LiveActivityPriority priority,
+                Notification notification,
+                long postedAt,
+                long timeoutAt,
+                String dismissalFingerprint,
+                String dismissalToken) {
+            this.app = app;
+            this.key = key;
+            this.priority = priority;
+            this.notification = notification;
+            this.postedAt = postedAt;
+            this.timeoutAt = timeoutAt;
+            this.dismissalFingerprint = dismissalFingerprint == null ? "" : dismissalFingerprint;
+            this.dismissalToken = dismissalToken == null ? "" : dismissalToken;
+        }
     }
 
     private static final class LiveNowBarPost {
