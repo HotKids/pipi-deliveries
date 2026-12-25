@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { allowedProductImageURL, cainiaoProductImageURL, normalizedProductImageMetadataURL } from "../services/product-image-url";
+import { allowedProductImageURL, cainiaoProductImageURL, cloudProductImageURL, normalizedProductImageMetadataURL, pddProductImageURL } from "../services/product-image-url";
 
 for (const value of ["https://jd.com/a", "https://img.jd.com/a", "https://360buyimg.com/a", "https://img10.360buyimg.com/a",
   "https://JD.com:443/a", " https://img.jd.com/a "]) {
@@ -26,4 +26,11 @@ assert.equal(allowedProductImageURL(padded.trim()), "https://img.jd.com/a", "the
 assert.equal(cainiaoProductImageURL("//img.alicdn.com/synthetic.jpg"), "https://img.alicdn.com/synthetic.jpg");
 assert.equal(cainiaoProductImageURL("https://img.alicdn.com/synthetic.jpg?signature=placeholder"), "");
 assert.equal(normalizedProductImageMetadataURL("https://img.alicdn.com/synthetic.jpg"), null);
+assert.equal(pddProductImageURL("https://img.pddpic.com/mms/synthetic.jpg?imageMogr2/thumbnail/200x/quality/80"), "https://img.pddpic.com/mms/synthetic.jpg");
+assert.equal(pddProductImageURL("//img-2.pddpic.com/mms/synthetic.png?imageView2/2/w/400/q/80"), "https://img-2.pddpic.com/mms/synthetic.png");
+assert.equal(pddProductImageURL("http://t00img.yangkeduo.com/mms/synthetic.jpg?imageMogr2/thumbnail/120x"), "https://img.pddpic.com/mms/synthetic.jpg");
+assert.equal(pddProductImageURL("https://img.pddpic.com/mms/synthetic.jpg?imageMogr2/thumbnail/200x&token=synthetic"), "");
+assert.equal(pddProductImageURL("https://img.pddpic.com/mms/synthetic.jpg?token=synthetic"), "");
+assert.equal(pddProductImageURL("https://img.pddpic.com/mms/synthetic.jpg#fragment"), "");
+assert.equal(cloudProductImageURL("https://img.pddpic.com/mms/synthetic.jpg?imageMogr2/thumbnail/200x"), "");
 console.log("product image URL: shared origins, metadata normalization and distinct fetch-hop boundaries passed");

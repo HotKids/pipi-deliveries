@@ -164,11 +164,15 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
     assert.equal(pddRecords.length, 1);
     assert.equal(pddRecords[0]?.estimate, "预计明天送达");
     assert.equal(pddRecords[0]?.title, "最后一件拼多多商品");
+    assert.equal(pddRecords[0]?.productImageURL, "https://img.pddpic.com/c.jpg");
     pddWin.rawData = { stores: { store: { traceData: { shipping: {
       trackingNumber: pddWaybill, shippingId: "4242", timeForecast: { timeForecastDesc: "预计明天送达" },
+      thumbUrl: "https://img.pddpic.com/first-paint.jpg?imageMogr2/thumbnail/200x",
     } } } } };
     const detail = await fetchPddParcelDetails(pddSession, "4242", pddWaybill, false, true, false, () => true);
     assert.equal(detail?.estimate, "预计明天送达");
+    const firstPaintImage = await fetchPddParcelDetails(pddSession, "4242", pddWaybill, false, false, true, () => true);
+    assert.equal(firstPaintImage?.productImageURL, "https://img.pddpic.com/first-paint.jpg");
     const scans = [{ time: "2026-11-09 14:30:00", info: "Synthetic dispatch" }];
     pddWin.rawData.stores.store.traceData.shipping.traces = scans;
     const history = await fetchPddParcelDetails(pddSession, "4242", pddWaybill, false, false, false,

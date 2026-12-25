@@ -566,10 +566,23 @@ const capturePddOrders = (accountId: string) => `(() => {
     }
     if (waybill.length >= 5 && waybill.length <= 64) {
       let title = '';
+      let image = '';
       if (Array.isArray(value.order_goods)) {
         for (let gi = value.order_goods.length - 1; gi >= 0; gi--) {
-          const candidate = field(value.order_goods[gi], ['goods_name','goods_title']).slice(0, 512);
-          if (candidate) { title = candidate; break; }
+          const item = value.order_goods[gi];
+          if (!item || typeof item !== 'object') continue;
+          const rawThumb = item.thumb_url ?? item.thumbUrl;
+          const thumb = typeof rawThumb === 'string' && rawThumb.trim() && rawThumb.length <= 2048
+            ? rawThumb.trim() : '';
+          if (!image && thumb) image = thumb;
+          if (!title) {
+            const candidate = field(item, ['goods_name','goods_title']).slice(0, 512);
+            if (candidate) {
+              title = candidate;
+              if (thumb) image = thumb;
+            }
+          }
+          if (title && image) break;
         }
       }
       let id = '';
@@ -580,7 +593,7 @@ const capturePddOrders = (accountId: string) => `(() => {
       const traces = extractTraces(value);
       const forecast = forecastValues(value);
       const shippedAt = field(value, ['shipping_time']);
-      output.push({ waybill, orderId: order, shippingId: id, title, forecast, shippedAt, ...(traces ? { traces } : {}) });
+      output.push({ waybill, orderId: order, shippingId: id, title, image, forecast, shippedAt, ...(traces ? { traces } : {}) });
     }
     Object.values(value).forEach(child => scan(child, order, inheritedShipping, inheritedWaybill, depth + 1));
   }
@@ -1705,7 +1718,11 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
       const titles = Array.from(document.querySelectorAll('.assistant-waybill .move-order-goods .goods-name'),
         node => (node.textContent || '').trim()).filter(Boolean);
       const title = titles.length ? titles[titles.length - 1] : '';
-      const image = window.__pipiDeliveriesPddProductImage;
+      const initialImage = ${needsImage} && matches(initial) &&
+        String(initial?.shipping_id ?? initial?.shippingId) === shippingId
+        ? (initial?.thumb_url ?? initial?.thumbUrl) : '';
+      const image = window.__pipiDeliveriesPddProductImage ||
+        (typeof initialImage === 'string' && initialImage.trim() && initialImage.length <= 2048 ? initialImage.trim() : '');
       const embedded = ${needsTraces} ? waybillTraces(initial) : [];
       const captured = window.__pipiDeliveriesPddTraces || [];
       const traces = embedded.length > captured.length ? embedded : captured;
@@ -1784,10 +1801,12 @@ export async function fetchPddOrders(session: PlatformSession, inspection?: PddO
       if (previous?.shippingId && shippingId && previous.shippingId !== shippingId) conflicts.add(waybill);
       const traces = sanitizePddTraces(item.traces);
       const bestTraces = traces && (!previous?.traces || traces.length >= previous.traces.length) ? traces : previous?.traces;
+      const image = pddProductImageURL(item.image) || previous?.productImageURL;
       orders.set(waybill, {
         source: "pinduoduo", waybill, orderIds: id ? [id] : previous?.orderIds,
         shippingId: /^[1-9][0-9]{0,19}$/.test(shippingId) ? shippingId : previous?.shippingId,
         title: productTitle(item.title) || previous?.title,
+        ...(image ? { productImageURL: image } : {}),
         estimate: uniqueDeliveryForecast(Array.isArray(item.forecast) ? item.forecast : [item.forecast], Date.now()) || previous?.estimate,
         shippedAt: cleanScalarText(item.shippedAt) || previous?.shippedAt,
         ...(bestTraces ? { traces: bestTraces } : {}),

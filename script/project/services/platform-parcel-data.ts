@@ -5,7 +5,7 @@ import { trustedPlatformPage, type ExpressPlatform } from "./platform-accounts";
 import { sha256Hex } from "./scripting-data";
 import { isNonEventDetail, normalizeWaybill, packageSemantic, parseListEventTime, parseProviderTime, usableTimedTracks } from "./status";
 import { TIMELINE_SLOT } from "./timeline-slot";
-import { cainiaoProductImageURL } from "./product-image-url";
+import { cainiaoProductImageURL, pddProductImageURL } from "./product-image-url";
 import { asPlainObject, cleanScalarText, firstCleanScalarText, isPlainObject, type JsonObject } from "./value-guards";
 
 export type PddTrace = Readonly<{ time: string; info: string }>;
@@ -822,10 +822,12 @@ export function pddPickupParcels(data: JsonObject): PlatformParcel[] {
     return (primary.length ? primary : objectList(group.list)).map((pkg): PlatformParcel => {
       const rawWaybill = cleanScalarText(pkg.tracking_number);
       const order = pddOrderFor(pkg);
+      const productImageURL = pddProductImageURL(pkg.pic_url ?? pkg.picUrl);
       return {
         source: "pinduoduo", waybill: normalizeWaybill(rawWaybill), orderIds: order ? [order] : [],
         code: platformPickupCode(pkg.pick_code, rawWaybill, order),
         name: cleanScalarText(group.company_name), address: cleanScalarText(group.address),
+        ...(productImageURL ? { productImageURL } : {}),
       };
     });
   });

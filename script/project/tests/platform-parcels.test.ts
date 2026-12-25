@@ -366,6 +366,33 @@ test("recipient field aliases, placeholder rejection and station address", () =>
   assert.equal(pdd[0].code, "");
   const existing = enrichPlatformParcel(shipment(), pickupInput, NOW);
   assert.deepEqual(enrichPlatformParcel(existing, pdd[0], NOW + 5), existing);
+
+  const pddWithPic = pddPickupParcels({ result: { combine_list: [{
+    company_name: "多多买菜站点", address: "测试路 18 号", combine_track_list: [{
+      tracking_number: waybill,
+      jump_url: "https://m.pinduoduo.net/mdkd/detail?order_sn=" + order,
+      pic_url: "https://img.pddpic.com/station-first.jpg?imageMogr2/thumbnail/200x",
+    }],
+  }] } });
+  assert.equal(pddWithPic[0]?.productImageURL, "https://img.pddpic.com/station-first.jpg");
+  const pddOwned = shipment({
+    pddImport: { ownerKey: "pdd-owner-a", orderId: order, shippingId: "73000919" },
+  });
+  const enrichedImage = enrichPlatformParcel(pddOwned, pddWithPic[0]!, NOW, undefined, "pdd-owner-a");
+  assert.equal(pddParcelProductImage(enrichedImage), "https://img.pddpic.com/station-first.jpg");
+  const changedPic = { ...pddWithPic[0]!, productImageURL: "https://img-2.pddpic.com/station-second.jpg" };
+  assert.equal(
+    pddParcelProductImage(enrichPlatformParcel(enrichedImage, changedPic, NOW + 10, undefined, "pdd-owner-a")),
+    "https://img.pddpic.com/station-first.jpg",
+  );
+  assert.equal(
+    pddParcelProductImage(enrichPlatformParcel(pddOwned, pddWithPic[0]!, NOW + 10, undefined, "pdd-owner-b")),
+    "",
+  );
+  assert.equal(
+    pddParcelProductImage(enrichPlatformParcel(pddOwned, { ...pddWithPic[0]!, orderIds: ["999999999"] }, NOW + 10, undefined, "pdd-owner-a")),
+    "",
+  );
 });
 
 test("ETA keeps the first observation and disappears after the expected day or pickup", () => {

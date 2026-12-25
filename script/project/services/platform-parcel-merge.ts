@@ -545,7 +545,13 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
     ? { url: parcel.productImageURL, generation: cainiaoGeneration } : undefined;
   const pddURL = parcel.source === "pinduoduo" ? pddProductImageURL(parcel.productImageURL) : "";
   const association = pddURL ? pddProductAssociation(next) : "";
-  const pddImage = association && parcel.waybill === waybill && parcel.shippingId === next.pddImport?.shippingId &&
+  const pddOwnerMatches = !platformOwner || next.pddImport?.ownerKey === platformOwner;
+  const pddOrderMatches = !parcel.orderIds?.length || !next.pddImport?.orderId ||
+    parcel.orderIds.length === 1 && parcel.orderIds[0] === next.pddImport.orderId;
+  const pddShippingMatches = parcel.shippingId
+    ? parcel.shippingId === next.pddImport?.shippingId
+    : Boolean(next.pddImport?.shippingId && pddOwnerMatches && pddOrderMatches);
+  const pddImage = association && parcel.waybill === waybill && pddShippingMatches &&
     !pddParcelProductImage(next) ? { url: pddURL, association } : undefined;
   const jdOrder = parcel.source === "jingdong" && waybill && parcel.waybill === waybill &&
     !next.identity.manuallyAdded && next.identity.sourceProvider?.toLowerCase() === "jingdong" &&

@@ -22,7 +22,11 @@ export function allowedProductImageURL(value: unknown): string | null {
 export function pddProductImageURL(value: unknown): string {
   if (typeof value !== "string" || value.length > 2048 || /[\u0000-\u001f\u007f\\]/.test(value)) return "";
   const input = value.trim().replace(/^(?:http:)?\/\//i, "https://")
-    .replace(/^https:\/\/t00img\.yangkeduo\.com(?=\/)/i, "https://img.pddpic.com");
+    .replace(/^https:\/\/t00img\.yangkeduo\.com(?=\/)/i, "https://img.pddpic.com")
+    .replace(
+      /^(https:\/\/img(?:-[1-4])?\.pddpic\.com\/[^\s?#\\]+)\?image(?:Mogr|View)2(?:\/[A-Za-z0-9._!~*'(),:/-]+)?$/i,
+      "$1",
+    );
   const url = allowedProductImageURL(input);
   return url && pddImageHost(new URL(url).hostname) ? url : "";
 }
