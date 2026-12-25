@@ -390,31 +390,6 @@ public final class PromotedNotificationPublisher {
         }
     }
 
-    /** A late text result must never replace a fallback, a newer alert or a dismissed notification. */
-    @SuppressLint("MissingPermission")
-    public static void updateLiveBodyIfActive(Context context, NotificationManager manager,
-            NotificationKey key, String fingerprint, Notification candidate, String body) {
-        synchronized (LOCK) {
-            if (!fingerprint.equals(NotificationDismissalStore.activeFingerprint(context, key))
-                    || NotificationDismissalStore.isDismissed(context, key, fingerprint)
-                    || !SamsungNowBarCompat.shouldTryNowBarTemplate(context, SamsungNowBarCompat.namespaceOf(key))) {
-                return;
-            }
-            for (StatusBarNotification status : manager.getActiveNotifications()) {
-                if (!key.matches(status, context.getPackageName())) continue;
-                Notification current = status.getNotification();
-                if (current.extras.getInt(SAMSUNG_NOW_BAR_PREFIX + "style") != 1
-                        || !java.util.Objects.equals(candidate.deleteIntent, current.deleteIntent)) return;
-                Notification updated = candidate.clone();
-                updated.extras.putCharSequence(Notification.EXTRA_TEXT, body);
-                updated.extras.putCharSequence(Notification.EXTRA_BIG_TEXT, body);
-                updated.extras.putCharSequence(SAMSUNG_NOW_BAR_PREFIX + "secondaryInfo", body);
-                key.notify(manager, updated);
-                return;
-            }
-        }
-    }
-
     /** Explicit cancellation shares the final-notify lock and therefore cannot be resurrected. */
     public static void cancel(NotificationManager manager, NotificationKey key) {
         if (manager == null || key == null) return;
