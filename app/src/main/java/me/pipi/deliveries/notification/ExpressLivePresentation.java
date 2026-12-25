@@ -17,6 +17,7 @@ import me.pipi.deliveries.widget.ExpressWidgetPresentation;
  */
 final class ExpressLivePresentation {
     private static final String PACKAGE_PREFIX = "\uD83D\uDCE6  ";
+    private static final String COURIER_PREFIX = "\uD83D\uDC77\u200D\u2642\uFE0F  ";
     private static final String TRUCK_PREFIX = "\uD83D\uDE9A  ";
 
     final ExpressItem primary;
@@ -44,8 +45,14 @@ final class ExpressLivePresentation {
                 ? PACKAGE_PREFIX + reference
                 : PACKAGE_PREFIX + CjkSpacing.format(reference + " · " + note);
 
-        String headline = CjkSpacing.format(ExpressTimeline.displayHeadline(primary));
-        detail = headline.isEmpty() ? "" : TRUCK_PREFIX + headline;
+        String rawHeadline = ExpressTimeline.displayHeadline(primary);
+        String courierContact = ExpressCourierContact.formatForLive(rawHeadline);
+        if (!courierContact.isEmpty()) {
+            detail = COURIER_PREFIX + CjkSpacing.format(courierContact);
+        } else {
+            String headline = CjkSpacing.format(rawHeadline);
+            detail = headline.isEmpty() ? "" : TRUCK_PREFIX + headline;
+        }
     }
 
     static ExpressLivePresentation from(List<ExpressItem> visible, boolean dark) {

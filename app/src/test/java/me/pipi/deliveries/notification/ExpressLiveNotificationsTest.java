@@ -316,6 +316,26 @@ public class ExpressLiveNotificationsTest {
         assertEquals("京东购物", ExpressLiveNotifications.nowBarSecondary(jdOrderNoWaybill));
     }
 
+    @Test public void liveLine3ExtractsCourierContactBeforeLatestTrackWithoutChangingNowBar() {
+        ExpressItem courierTrack = new ExpressItem(
+                20L, "", "SF0000000456", "SF", "顺丰速运", StatusSemantic.DELIVERY,
+                "派送中",
+                "网点电话：0755-88881234，快递员：张三，联系电话：13800000001，投诉电话：13800000009",
+                "2026-12-25 10:00:00", "[]", "", "INTERFACE5", "");
+        ExpressLivePresentation spec = ExpressLivePresentation.from(List.of(courierTrack), false);
+        assertEquals("📦  顺丰速运 0456", spec.summary);
+        assertEquals("👷‍♂️  快递员：张三，联系电话：13800000001", spec.detail);
+        assertEquals("顺丰速运 0456", ExpressLiveNotifications.nowBarSecondary(courierTrack));
+
+        ExpressItem hotlineOnly = new ExpressItem(
+                21L, "", "SF0000000457", "SF", "顺丰速运", StatusSemantic.DELIVERY,
+                "派送中",
+                "派送员正在派送，客服电话：95338",
+                "2026-12-25 10:00:00", "[]", "", "INTERFACE5", "");
+        assertEquals("🚚  派送员正在派送，客服电话：95338",
+                ExpressLivePresentation.from(List.of(hotlineOnly), false).detail);
+    }
+
     static ExpressItem item(long id, StatusSemantic status) {
         return new ExpressItem(id, "", "TEST000" + id, "SF", "顺丰速运", status,
                 status.label, "Synthetic parcel", "", "[]", "", "INTERFACE5", "");
