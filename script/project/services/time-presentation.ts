@@ -17,7 +17,7 @@ export function formatListTime(value: string): string {
 }
 
 // A time that names its zone is an instant; Pipi reads the same forms (ExpressTimeCodec.timelineTime).
-const ZONED_TIME = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const ZONED_TIME = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 /**
  * The provider wall clock of a track time (2026-11-20 review, part 3 rule 1). A zoned time first reads in

@@ -25,6 +25,7 @@ export function resumeShipmentId(details: AppResumeDetails): string {
 export async function reloadAndRefreshOnResume(
   details: AppResumeDetails,
   dependencies: Readonly<{
+    isCurrent?: () => boolean;
     load: () => AppState | Promise<AppState>;
     onLoadFailed: (error: unknown) => void;
     applyPersisted: (state: AppState, shipmentId: string) => void;
@@ -32,18 +33,21 @@ export async function reloadAndRefreshOnResume(
     applyRefreshed: (state: AppState) => void;
   }>,
 ): Promise<void> {
+  const current = dependencies.isCurrent ?? (() => true);
   let persisted: AppState;
   try {
     const loaded = dependencies.load();
     persisted = loaded instanceof Promise ? await loaded : loaded;
   } catch (error) {
-    dependencies.onLoadFailed(error);
+    if (current()) dependencies.onLoadFailed(error);
     return;
   }
+  if (!current()) return;
   dependencies.applyPersisted(persisted, resumeShipmentId(details));
   try {
+    if (!current()) return;
     const summary = await dependencies.refresh();
-    dependencies.applyRefreshed(summary.state);
+    if (current()) dependencies.applyRefreshed(summary.state);
   } catch {
     /* the freshly reloaded persisted state remains visible */
   }

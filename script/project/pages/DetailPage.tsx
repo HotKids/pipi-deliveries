@@ -113,7 +113,7 @@ const EMPTY_ATTACHED_ORDERS: readonly Shipment[] = [];
 const DETAIL_SOURCES: Readonly<Record<string, readonly [string, string] | undefined>> = {
   kuaidi100: ["快递 100", "sources/kuaidi100.png"],
   pinduoduo: ["拼多多", "platform-accounts/pinduoduo.png"],
-  cainiao: ["菜鸟", "sources/cainiao.png"],
+  cainiao: ["菜鸟", "platform-accounts/cainiao.png"],
   jingdong: ["京东", "couriers/jdshopping.png"],
   shunfeng: ["顺丰", "sources/sfexpress.png"],
 };

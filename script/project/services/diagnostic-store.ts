@@ -127,6 +127,7 @@ export async function publishDiagnosticBatchAsync(
 ): Promise<boolean> {
   const { directory, ready, published } = diagnosticBatch(id, epoch);
   if (published()) return true;
+  if (!current()) return false;
   const metaPath = `${directory}/meta.json`;
   try {
     await FileManager.createDirectory(directory, true);
@@ -138,7 +139,7 @@ export async function publishDiagnosticBatchAsync(
       FileManager.writeAsString(`${directory}/${rowName(index)}`, JSON.stringify(value))));
     const failed = writes.find(result => result.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
-    if (!current() || await readDiagnosticEpoch() !== epoch || !current()) {
+    if (await readDiagnosticEpoch() !== epoch || !current()) {
       await FileManager.remove(directory).catch(() => undefined);
       return false;
     }

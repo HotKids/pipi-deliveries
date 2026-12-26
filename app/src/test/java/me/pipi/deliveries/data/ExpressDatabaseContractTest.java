@@ -616,4 +616,42 @@ public final class ExpressDatabaseContractTest {
             this.primaryKeyOrder = primaryKeyOrder;
         }
     }
+
+    @Test
+    public void upgradeAndHiddenCleanupKeepVisibleLegacyWaybillsWithSeparators() {
+        SQLiteDatabase db = helper.getWritableDatabase();
+        db.execSQL("INSERT INTO server_express(mailNo,normalizedMailNo,canShow,isDeleted)"
+                + " VALUES (' test-a_1 ','',1,0),('TESTB2',NULL,0,0),('TESTC3','TESTC3',1,1)");
+        db.execSQL("INSERT INTO k100_h5_timeline(normalized_waybill,waybill,updated_at)"
+                + " VALUES ('TESTA1','TESTA1',1),('TESTB2','TESTB2',2),('TESTC3','TESTC3',3)");
+        db.setVersion(11);
+        helper.close();
+        db = helper.getWritableDatabase();
+        assertOnlyTimeline(db, "TESTA1");
+
+        db.execSQL("INSERT INTO server_express(mailNo,normalizedMailNo,stateOwner,fromCp)"
+                + " VALUES ('ORDER5','ORDER5','','I5-JD'),('ORDER6','ORDER6','I6-JD','I5-JD')");
+        db.execSQL("INSERT INTO order_projection(normalized_source_id,binding_source,source_id,"
+                + "display_waybill,normalized_display_waybill,updated_at)"
+                + " VALUES ('ORDER5','interface5','ORDER5',' test-p_5 ','',1),"
+                + " ('ORDER6','interface5','ORDER6','test-p_6','',2)");
+        db.execSQL("INSERT INTO k100_h5_timeline(normalized_waybill,waybill,updated_at)"
+                + " VALUES ('TESTP5','TESTP5',1),('TESTP6','TESTP6',2),('ORPHAN','ORPHAN',3)");
+        db.execSQL("UPDATE server_express SET canShow=0 WHERE mailNo=' test-a_1 '");
+        ExpressRepositoryRetention cleanup = new ExpressRepositoryRetention(
+                new ExpressRepository(context, helper));
+        cleanup.cleanLegacyHiddenRows();
+        cleanup.cleanLegacyHiddenRows();
+        assertOnlyTimeline(db, "TESTP5");
+        ExpressRepositoryRetention.deleteKuaidi100TimelineIfUnreferenced(db, "TESTP5");
+        assertOnlyTimeline(db, "TESTP5");
+    }
+
+    private static void assertOnlyTimeline(SQLiteDatabase db, String waybill) {
+        try (Cursor rows = db.rawQuery("SELECT normalized_waybill FROM k100_h5_timeline", null)) {
+            assertEquals(1, rows.getCount());
+            assertTrue(rows.moveToFirst());
+            assertEquals(waybill, rows.getString(0));
+        }
+    }
 }

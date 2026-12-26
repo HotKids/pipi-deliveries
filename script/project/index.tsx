@@ -800,16 +800,15 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
       void openExpiredLogin(platformLoginTarget(details.notificationInfo?.request.content.userInfo));
       const request = ++resumeGeneration.current;
       void reloadAndRefreshOnResume(details, {
+        isCurrent: () => request === resumeGeneration.current,
         load: loadAppState,
         onLoadFailed: (error) => {
-          if (request !== resumeGeneration.current) return;
           writeDiagnostic("app.resume.failed", diagnosticErrorDetails(error), "error");
           // Owner 2026-12-09 (option `重新拼路径，再显示原因（推荐）`): a failure on resume shows the same reason
           // line as one at launch.
           setStartup({ state: null, failureReason: startupFailureReason(error, stateLoadFailure()) });
         },
         applyPersisted: (persisted, shipmentId) => {
-          if (request !== resumeGeneration.current) return;
           // D101: the resume read the stored state; its refresh writes its own lines.
           writeDiagnostic("app.resume.completed", { result: "loaded", ...diagnosticState(persisted) });
           const meals = reloadMeals();
@@ -851,9 +850,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
           else if (screenLookup || nextShipmentId || focusSearch) selection.setValue("deliveries");
         },
         refresh: () => refreshAllShipments(),
-        applyRefreshed: (next) => {
-          if (request === resumeGeneration.current) applyState(next);
-        },
+        applyRefreshed: applyState,
       });
     });
     return () => { resumeGeneration.current++; unsubscribe(); };

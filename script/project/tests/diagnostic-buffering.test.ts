@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { installSharedFileMock } from "./shared-file-mock";
-import { diagnosticFiles } from "../services/diagnostic-store";
+import { diagnosticBatchId, diagnosticEpoch, diagnosticFiles, publishDiagnosticBatchAsync } from "../services/diagnostic-store";
 
 const memory = new Map<string, unknown>();
 const LOG = "pipi_deliveries_diagnostic_log_v1";
@@ -12,6 +12,12 @@ Object.assign(globalThis, { Storage: {
   remove: (key: string) => memory.delete(key),
 } });
 installSharedFileMock(memory);
+{
+  const epoch = diagnosticEpoch();
+  const before = new Map(memory);
+  assert.equal(await publishDiagnosticBatchAsync(diagnosticBatchId(), epoch, [{}], () => false), false);
+  assert.deepEqual(memory, before, "an expired writer must not stage files");
+}
 const nativePublish = FileManager.createLinkSync, nativeWrite = FileManager.writeAsStringSync;
 FileManager.createLinkSync = (path, target) => { if (path.endsWith(".ready")) logWrites++; return nativePublish(path, target); };
 FileManager.writeAsStringSync = (path, text) => { if (rejectWrites) throw new Error("synthetic denied write"); return nativeWrite(path, text); };
@@ -112,6 +118,14 @@ Object.assign(FileManager, {
     nativeWrite(path, value);
   },
 });
+{
+  let current = true;
+  beforeRowWrite = async () => { current = false; };
+  assert.equal(await publishDiagnosticBatchAsync(diagnosticBatchId(), diagnosticEpoch(), [{}], () => current), false);
+  assert.deepEqual(diagnosticFiles(), [], "a writer stopped during I/O cannot publish");
+  beforeRowWrite = undefined;
+  asyncRows = 0;
+}
 logger.writeDiagnosticBatch("refresh.stage.skipped", Array.from({ length: 20 }, () => ({ flowId: "app-write" })));
 logger.writeDiagnostic("refresh.succeeded", { flowId: "app-write" });
 assert.equal(syncRows + asyncRows, 0, "app diagnostics must return before beginning native row writes");

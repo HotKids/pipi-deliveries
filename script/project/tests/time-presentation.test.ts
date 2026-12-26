@@ -5,7 +5,14 @@ import {
   formatListTime,
   timelineTimeParts,
 } from "../services/time-presentation";
-import { shipmentDetailPhoneTail } from "../services/status";
+import { parseListEventTime, shipmentDetailPhoneTail } from "../services/status";
+
+const midnight = Date.UTC(2026, 11, 25, 17, 5);
+assert.equal(parseListEventTime("2026-12-25 17:05:00.1Z"), midnight + 100);
+assert.equal(parseListEventTime("2026-12-26T01:05:00.123456"), midnight + 123);
+assert.equal(parseListEventTime("2026-12-26T01:05:00.000001+08:00"), midnight);
+assert.equal(parseListEventTime("2026-12-26T01:05:00.1234567"), null);
+assert.deepEqual(timelineTimeParts("2026-12-25T17:05:00.1Z"), { date: "12-26", time: "01:05" });
 
 assert.deepEqual(timelineTimeParts("2026-08-27 03:17:48"), {
   date: "08-27",

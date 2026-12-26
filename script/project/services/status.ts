@@ -366,16 +366,15 @@ export function parseProviderTime(value: string): number | null {
 /** The list label and retention must interpret the same raw logistics timestamp. */
 export function parseListEventTime(value: string): number | null {
   const match = String(value || "").trim().match(
-    /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2})?(\.\d{3})?(Z|[+-]\d{2}:\d{2})?$/,
+    /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?:(:\d{2})(?:\.(\d{1,6}))?)?(Z|[+-]\d{2}:\d{2})?$/,
   );
   if (!match) return null;
   const local = `${match[1]} ${match[2]}${match[3] || ":00"}`;
   const chinaTime = parseProviderTime(local);
   if (chinaTime == null) return null;
-  const epoch = match[5]
-    ? Date.parse(`${local.replace(" ", "T")}${match[4] || ""}${match[5]}`)
-    : chinaTime + Number(match[4] || 0) * 1000;
-  return Number.isFinite(epoch) ? epoch : null;
+  const epoch = match[5] ? Date.parse(`${local.replace(" ", "T")}${match[5]}`) : chinaTime;
+  const millis = Number((match[4] || "").padEnd(3, "0").slice(0, 3));
+  return Number.isFinite(epoch) ? epoch + millis : null;
 }
 
 export function semanticFromEventCode(code: string): StatusSemantic {

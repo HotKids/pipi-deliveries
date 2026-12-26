@@ -175,10 +175,10 @@ final class ExpressRepositoryRetention {
 
     /** Deletes a timeline only after no non-deleted source row for that waybill remains. */
     private static void pruneHiddenTimelines(SQLiteDatabase db) {
-        pruneHiddenOwnerManualTimelines(db);
-        pruneHeldOrderProjections(db);
-        pruneHiddenOwnerManualRoutes(db);
-        pruneHiddenOwnerManualRetries(db);
+        pruneHiddenOwnerRows(db, ExpressDatabase.OWNER_MANUAL_TIMELINE_TABLE);
+        pruneHiddenOwnerRows(db, ExpressDatabase.HELD_ORDER_PROJECTION_TABLE);
+        pruneHiddenOwnerRows(db, ExpressDatabase.OWNER_MANUAL_ROUTE_TABLE);
+        pruneHiddenOwnerRows(db, ExpressDatabase.OWNER_MANUAL_RETRY_TABLE);
         pruneHiddenKuaidi100Timelines(db);
         pruneHiddenTimeline(db, ExpressDatabase.V4_TIMELINE_TABLE);
         pruneHiddenAccountTimeline(db, ExpressDatabase.ACCOUNT_V5_TIMELINE_TABLE,
@@ -187,41 +187,10 @@ final class ExpressRepositoryRetention {
                 "'INTERFACE6','I6-JD'");
     }
 
-    private static void pruneHiddenOwnerManualTimelines(SQLiteDatabase db) {
-        db.execSQL("DELETE FROM " + ExpressDatabase.OWNER_MANUAL_TIMELINE_TABLE
+    private static void pruneHiddenOwnerRows(SQLiteDatabase db, String table) {
+        db.execSQL("DELETE FROM " + table
                 + " WHERE NOT EXISTS (SELECT 1 FROM " + ExpressDatabase.EXPRESS_TABLE
-                + " WHERE " + ExpressDatabase.EXPRESS_TABLE + "._id="
-                + ExpressDatabase.OWNER_MANUAL_TIMELINE_TABLE + ".owner_row_id"
-                + " AND " + ExpressDatabase.EXPRESS_TABLE + ".canShow=1"
-                + " AND " + ExpressDatabase.EXPRESS_TABLE + ".isDeleted=0)");
-    }
-
-    /** A held page projection (T23) lives only as long as its visible order row. */
-    private static void pruneHeldOrderProjections(SQLiteDatabase db) {
-        db.execSQL("DELETE FROM " + ExpressDatabase.HELD_ORDER_PROJECTION_TABLE
-                + " WHERE NOT EXISTS (SELECT 1 FROM " + ExpressDatabase.EXPRESS_TABLE
-                + " WHERE " + ExpressDatabase.EXPRESS_TABLE + "._id="
-                + ExpressDatabase.HELD_ORDER_PROJECTION_TABLE + ".owner_row_id"
-                + " AND " + ExpressDatabase.EXPRESS_TABLE + ".canShow=1"
-                + " AND " + ExpressDatabase.EXPRESS_TABLE + ".isDeleted=0)");
-    }
-
-    private static void pruneHiddenOwnerManualRoutes(SQLiteDatabase db) {
-        db.execSQL("DELETE FROM " + ExpressDatabase.OWNER_MANUAL_ROUTE_TABLE
-                + " WHERE NOT EXISTS (SELECT 1 FROM " + ExpressDatabase.EXPRESS_TABLE
-                + " WHERE " + ExpressDatabase.EXPRESS_TABLE + "._id="
-                + ExpressDatabase.OWNER_MANUAL_ROUTE_TABLE + ".owner_row_id"
-                + " AND " + ExpressDatabase.EXPRESS_TABLE + ".canShow=1"
-                + " AND " + ExpressDatabase.EXPRESS_TABLE + ".isDeleted=0)");
-    }
-
-    private static void pruneHiddenOwnerManualRetries(SQLiteDatabase db) {
-        db.execSQL("DELETE FROM " + ExpressDatabase.OWNER_MANUAL_RETRY_TABLE
-                + " WHERE NOT EXISTS (SELECT 1 FROM " + ExpressDatabase.EXPRESS_TABLE
-                + " WHERE " + ExpressDatabase.EXPRESS_TABLE + "._id="
-                + ExpressDatabase.OWNER_MANUAL_RETRY_TABLE + ".owner_row_id"
-                + " AND " + ExpressDatabase.EXPRESS_TABLE + ".canShow=1"
-                + " AND " + ExpressDatabase.EXPRESS_TABLE + ".isDeleted=0)");
+                + " e WHERE e._id=" + table + ".owner_row_id AND e.canShow=1 AND e.isDeleted=0)");
     }
 
     private static void pruneHiddenTimeline(SQLiteDatabase db, String table) {
@@ -234,54 +203,34 @@ final class ExpressRepositoryRetention {
                 + " AND " + ExpressDatabase.EXPRESS_TABLE + ".isDeleted=0)");
     }
 
-    private static void pruneHiddenKuaidi100Timelines(SQLiteDatabase db) {
-        ArrayList<String> cachedWaybills = new ArrayList<>();
-        try (Cursor cursor = db.query(
-                ExpressDatabase.KUAIDI100_TIMELINE_TABLE,
-                new String[]{"normalized_waybill"}, null, null,
-                null, null, null)) {
-            while (cursor.moveToNext()) {
-                String normalized = ExpressRepository.clean(cursor.getString(0));
-                if (!normalized.isEmpty()) cachedWaybills.add(normalized);
-            }
-        }
-        ArrayList<String> orphaned = new ArrayList<>();
-        for (String normalized : cachedWaybills) {
-            if (!hasVisibleKuaidi100Reference(db, normalized)) {
-                orphaned.add(normalized);
-            }
-        }
-        for (String normalized : orphaned) {
-            db.delete(ExpressDatabase.KUAIDI100_TIMELINE_TABLE,
-                    "normalized_waybill=?", new String[]{normalized});
-        }
+    // Legacy rows can have empty normalized columns. Keep both keys for the same visible owner.
+    private static final String VISIBLE_KUAIDI100_REFERENCES =
+            "SELECT normalizedMailNo AS normalized,"
+            + " UPPER(REPLACE(REPLACE(TRIM(mailNo),'-',''),'_','')) AS fallback"
+            + " FROM " + ExpressDatabase.EXPRESS_TABLE + " WHERE canShow=1 AND isDeleted=0"
+            + " UNION ALL SELECT p.normalized_display_waybill,"
+            + " UPPER(REPLACE(REPLACE(TRIM(p.display_waybill),'-',''),'_',''))"
+            + " FROM " + ExpressDatabase.ORDER_PROJECTION_TABLE + " p JOIN "
+            + ExpressDatabase.EXPRESS_TABLE + " e ON (e.normalizedMailNo=p.normalized_source_id"
+            + " OR UPPER(e.mailNo)=UPPER(p.source_id))"
+            + " WHERE e.canShow=1 AND e.isDeleted=0"
+            + " AND UPPER(COALESCE(NULLIF(e.stateOwner,''),e.fromCp)) = CASE LOWER(p.binding_source)"
+            + " WHEN 'interface5' THEN 'I5-JD' WHEN 'interface6' THEN 'I6-JD' END";
+
+    static void pruneHiddenKuaidi100Timelines(SQLiteDatabase db) {
+        // The uncorrelated set is built once per cleanup. A NULL key would disable NOT IN.
+        db.execSQL("DELETE FROM " + ExpressDatabase.KUAIDI100_TIMELINE_TABLE
+                + " WHERE normalized_waybill<>'' AND normalized_waybill NOT IN ("
+                + "WITH visible AS (" + VISIBLE_KUAIDI100_REFERENCES + ")"
+                + " SELECT normalized FROM visible WHERE normalized IS NOT NULL"
+                + " UNION ALL SELECT fallback FROM visible WHERE fallback IS NOT NULL)");
     }
 
     private static boolean hasVisibleKuaidi100Reference(
             SQLiteDatabase db, String normalizedWaybill) {
-        try (Cursor cursor = db.query(
-                ExpressDatabase.EXPRESS_TABLE, new String[]{"_id"},
-                "(normalizedMailNo=? OR UPPER(REPLACE(REPLACE(TRIM(mailNo),'-',''),'_',''))=?)"
-                        + " AND canShow=1 AND isDeleted=0",
-                new String[]{normalizedWaybill, normalizedWaybill},
-                null, null, null, "1")) {
-            if (cursor.moveToFirst()) return true;
-        }
-        String projectionOwner = "((LOWER(p.binding_source)='interface5'"
-                + " AND (UPPER(e.stateOwner)='I5-JD'"
-                + " OR (COALESCE(e.stateOwner,'')='' AND UPPER(e.fromCp)='I5-JD')))"
-                + " OR (LOWER(p.binding_source)='interface6'"
-                + " AND (UPPER(e.stateOwner)='I6-JD'"
-                + " OR (COALESCE(e.stateOwner,'')='' AND UPPER(e.fromCp)='I6-JD'))))";
         try (Cursor cursor = db.rawQuery(
-                "SELECT 1 FROM " + ExpressDatabase.ORDER_PROJECTION_TABLE + " p JOIN "
-                        + ExpressDatabase.EXPRESS_TABLE
-                        + " e ON (e.normalizedMailNo=p.normalized_source_id"
-                        + " OR UPPER(e.mailNo)=UPPER(p.source_id))"
-                        + " WHERE (p.normalized_display_waybill=?"
-                        + " OR UPPER(REPLACE(REPLACE(TRIM(p.display_waybill),'-',''),'_',''))=?)"
-                        + " AND e.canShow=1 AND e.isDeleted=0 AND " + projectionOwner
-                        + " LIMIT 1",
+                "SELECT 1 FROM (" + VISIBLE_KUAIDI100_REFERENCES + ")"
+                        + " WHERE normalized=? OR fallback=? LIMIT 1",
                 new String[]{normalizedWaybill, normalizedWaybill})) {
             return cursor.moveToFirst();
         }
@@ -338,7 +287,7 @@ final class ExpressRepositoryRetention {
     /** Removes rows hidden by legacy builds without creating a persistent deletion registry. */
     void cleanLegacyHiddenRows() {
         SQLiteDatabase db = repo.database();
-        ArrayList<String> normalizedWaybills = new ArrayList<>();
+        HashSet<String> normalizedWaybills = new HashSet<>();
         db.beginTransaction();
         try (Cursor cursor = db.query(ExpressDatabase.EXPRESS_TABLE,
                 new String[]{"mailNo", "normalizedMailNo"},
@@ -348,7 +297,7 @@ final class ExpressRepositoryRetention {
                 if (normalized.isEmpty()) {
                     normalized = ExpressSourcePolicy.normalizeWaybill(cursor.getString(0));
                 }
-                if (!normalized.isEmpty() && !normalizedWaybills.contains(normalized)) {
+                if (!normalized.isEmpty()) {
                     normalizedWaybills.add(normalized);
                 }
             }
@@ -419,7 +368,7 @@ final class ExpressRepositoryRetention {
     }
 
     private static void deleteTimelines(SQLiteDatabase db, String normalized) {
-        ArrayList<String> projectedWaybills = new ArrayList<>();
+        HashSet<String> waybills = new HashSet<>();
         try (Cursor cursor = db.query(
                 ExpressDatabase.ORDER_PROJECTION_TABLE,
                 new String[]{"normalized_display_waybill"},
@@ -428,17 +377,11 @@ final class ExpressRepositoryRetention {
                 null, null, null)) {
             while (cursor.moveToNext()) {
                 String projected = ExpressRepository.clean(cursor.getString(0));
-                if (!projected.isEmpty() && !projectedWaybills.contains(projected)) {
-                    projectedWaybills.add(projected);
+                if (!projected.isEmpty()) {
+                    waybills.add(projected);
                 }
             }
         }
-        db.delete(ExpressDatabase.V4_TIMELINE_TABLE,
-                "normalized_waybill=?", new String[]{normalized});
-        db.delete(ExpressDatabase.ACCOUNT_V5_TIMELINE_TABLE,
-                "normalized_waybill=?", new String[]{normalized});
-        db.delete(ExpressDatabase.ACCOUNT_V6_TIMELINE_TABLE,
-                "normalized_waybill=?", new String[]{normalized});
         db.delete(ExpressDatabase.OWNER_MANUAL_TIMELINE_TABLE,
                 "normalized_waybill=?", new String[]{normalized});
         db.delete(ExpressDatabase.OWNER_MANUAL_ROUTE_TABLE,
@@ -448,21 +391,20 @@ final class ExpressRepositoryRetention {
         db.delete(ExpressDatabase.ORDER_PROJECTION_TABLE,
                 "normalized_source_id=? OR normalized_display_waybill=?",
                 new String[]{normalized, normalized});
-        deleteKuaidi100TimelineIfUnreferenced(db, normalized);
-        for (String projected : projectedWaybills) {
-            if (hasVisibleKuaidi100Reference(db, projected)) continue;
-            for (String table : new String[]{ExpressDatabase.KUAIDI100_TIMELINE_TABLE,
-                    ExpressDatabase.V4_TIMELINE_TABLE, ExpressDatabase.ACCOUNT_V5_TIMELINE_TABLE,
-                    ExpressDatabase.ACCOUNT_V6_TIMELINE_TABLE, ExpressDatabase.AUTOMATIC_OWNERSHIP_TABLE,
-                    ExpressDatabase.AUTOMATIC_OBSERVATION_TABLE}) {
-                db.delete(table, "normalized_waybill=?", new String[]{projected});
+        waybills.add(normalized);
+        for (String waybill : waybills) {
+            boolean visible = hasVisibleKuaidi100Reference(db, waybill);
+            if (waybill.equals(normalized) || !visible) {
+                for (String table : new String[]{ExpressDatabase.V4_TIMELINE_TABLE,
+                        ExpressDatabase.ACCOUNT_V5_TIMELINE_TABLE, ExpressDatabase.ACCOUNT_V6_TIMELINE_TABLE}) {
+                    db.delete(table, "normalized_waybill=?", new String[]{waybill});
+                }
             }
-        }
-        if (!hasVisibleKuaidi100Reference(db, normalized)) {
-            db.delete(ExpressDatabase.AUTOMATIC_OWNERSHIP_TABLE,
-                    "normalized_waybill=?", new String[]{normalized});
-            db.delete(ExpressDatabase.AUTOMATIC_OBSERVATION_TABLE,
-                    "normalized_waybill=?", new String[]{normalized});
+            if (visible) continue;
+            for (String table : new String[]{ExpressDatabase.KUAIDI100_TIMELINE_TABLE,
+                    ExpressDatabase.AUTOMATIC_OWNERSHIP_TABLE, ExpressDatabase.AUTOMATIC_OBSERVATION_TABLE}) {
+                db.delete(table, "normalized_waybill=?", new String[]{waybill});
+            }
         }
     }
 }

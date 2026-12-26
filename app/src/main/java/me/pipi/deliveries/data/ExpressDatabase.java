@@ -801,7 +801,7 @@ public final class ExpressDatabase extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX IF NOT EXISTS order_projection_display_idx ON "
                 + ORDER_PROJECTION_TABLE
                 + "(normalized_display_waybill,binding_source)");
-        pruneOrphanedKuaidi100Timelines(db);
+        ExpressRepositoryRetention.pruneHiddenKuaidi100Timelines(db);
     }
 
     private static void copyOrderProjections(
@@ -826,30 +826,6 @@ public final class ExpressDatabase extends SQLiteOpenHelper {
                 + " AND (UPPER(s.stateOwner)='" + oppositeOwner + "'"
                 + " OR (COALESCE(s.stateOwner,'')='' AND UPPER(s.fromCp)='"
                 + oppositeOwner + "')))");
-    }
-
-    private static void pruneOrphanedKuaidi100Timelines(SQLiteDatabase db) {
-        String directReference = "SELECT 1 FROM " + EXPRESS_TABLE + " e"
-                + " WHERE (e.normalizedMailNo=" + KUAIDI100_TIMELINE_TABLE
-                + ".normalized_waybill OR UPPER(e.mailNo)=UPPER("
-                + KUAIDI100_TIMELINE_TABLE + ".waybill))"
-                + " AND e.canShow=1 AND e.isDeleted=0";
-        String projectedReference = "SELECT 1 FROM " + ORDER_PROJECTION_TABLE + " p JOIN "
-                + EXPRESS_TABLE + " e ON (e.normalizedMailNo=p.normalized_source_id"
-                + " OR UPPER(e.mailNo)=UPPER(p.source_id))"
-                + " WHERE (p.normalized_display_waybill=" + KUAIDI100_TIMELINE_TABLE
-                + ".normalized_waybill OR UPPER(p.display_waybill)=UPPER("
-                + KUAIDI100_TIMELINE_TABLE + ".waybill))"
-                + " AND e.canShow=1 AND e.isDeleted=0"
-                + " AND ((LOWER(p.binding_source)='interface5'"
-                + " AND (UPPER(e.stateOwner)='I5-JD'"
-                + " OR (COALESCE(e.stateOwner,'')='' AND UPPER(e.fromCp)='I5-JD')))"
-                + " OR (LOWER(p.binding_source)='interface6'"
-                + " AND (UPPER(e.stateOwner)='I6-JD'"
-                + " OR (COALESCE(e.stateOwner,'')='' AND UPPER(e.fromCp)='I6-JD'))))";
-        db.execSQL("DELETE FROM " + KUAIDI100_TIMELINE_TABLE
-                + " WHERE NOT EXISTS (" + directReference + ")"
-                + " AND NOT EXISTS (" + projectedReference + ")");
     }
 
     private static void createTimelineTable(SQLiteDatabase db, String table) {

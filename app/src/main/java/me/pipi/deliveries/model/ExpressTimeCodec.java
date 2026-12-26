@@ -3,14 +3,8 @@ package me.pipi.deliveries.model;
 import org.json.JSONObject;
 
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
-import java.time.temporal.ChronoField;
-import java.time.temporal.TemporalAccessor;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -26,22 +20,7 @@ public final class ExpressTimeCodec {
                     return size() > LIST_TIME_CACHE_LIMIT;
                 }
             };
-    private static final ZoneId CHINA = ZoneId.of("Asia/Shanghai");
-    private static final DateTimeFormatter SPACE_SECONDS = formatter("uuuu-MM-dd HH:mm:ss");
     private static final DateTimeFormatter LIST_FORMAT = formatter("uuuu-MM-dd HH:mm");
-    private static final DateTimeFormatter ISO_SECONDS = formatter("uuuu-MM-dd'T'HH:mm:ss");
-    private static final DateTimeFormatter ISO_MINUTES = formatter("uuuu-MM-dd'T'HH:mm");
-    private static final DateTimeFormatter ISO_OFFSET_SECONDS =
-            formatter("uuuu-MM-dd'T'HH:mm:ssXXX");
-    private static final DateTimeFormatter ISO_OFFSET_MINUTES =
-            formatter("uuuu-MM-dd'T'HH:mmXXX");
-    private static final DateTimeFormatter ISO_OFFSET_MILLIS =
-            formatter("uuuu-MM-dd'T'HH:mm:ss.SSSXXX");
-    private static final DateTimeFormatter[] ISO_OFFSET_FORMATS = {
-            ISO_OFFSET_SECONDS,
-            ISO_OFFSET_MINUTES,
-            ISO_OFFSET_MILLIS
-    };
 
     private ExpressTimeCodec() {}
 
@@ -58,7 +37,7 @@ public final class ExpressTimeCodec {
         long epoch = parse(raw);
         String formatted = epoch <= 0L
                 ? raw
-                : LIST_FORMAT.format(Instant.ofEpochMilli(epoch).atZone(CHINA));
+                : LIST_FORMAT.format(Instant.ofEpochMilli(epoch).atZone(ExpressProviderTime.CHINA));
         synchronized (LIST_TIME_CACHE_LOCK) {
             LIST_TIME_CACHE.put(raw, formatted);
         }
@@ -116,48 +95,6 @@ public final class ExpressTimeCodec {
     }
 
     public static long parse(String raw) {
-        String value = raw == null ? "" : raw.trim();
-        int length = value.length();
-        if (length < 16) {
-            return 0L;
-        }
-        char separator = value.charAt(10);
-        if (separator == ' ') {
-            if (length == 19) {
-                return tryParseLocal(SPACE_SECONDS, value);
-            }
-            if (length == 16) {
-                return tryParseLocal(LIST_FORMAT, value);
-            }
-            return 0L;
-        }
-        if (separator != 'T') {
-            return 0L;
-        }
-        if (length == 19) {
-            return tryParseLocal(ISO_SECONDS, value);
-        }
-        if (length == 16) {
-            return tryParseLocal(ISO_MINUTES, value);
-        }
-        for (DateTimeFormatter parser : ISO_OFFSET_FORMATS) {
-            try {
-                TemporalAccessor parsed = parser.parse(value);
-                return parsed.isSupported(ChronoField.OFFSET_SECONDS)
-                        ? OffsetDateTime.from(parsed).toInstant().toEpochMilli()
-                        : LocalDateTime.from(parsed).atZone(CHINA).toInstant().toEpochMilli();
-            } catch (DateTimeParseException ignored) {
-                // Try the remaining offset shapes in the shared provider contract.
-            }
-        }
-        return 0L;
-    }
-
-    private static long tryParseLocal(DateTimeFormatter parser, String value) {
-        try {
-            return LocalDateTime.parse(value, parser).atZone(CHINA).toInstant().toEpochMilli();
-        } catch (DateTimeParseException ignored) {
-            return 0L;
-        }
+        return ExpressProviderTime.parse(raw);
     }
 }

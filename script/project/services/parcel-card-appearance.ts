@@ -50,9 +50,10 @@ export function parcelCardArtwork(card: Pick<ParcelActivityContent,
   const icon = card.carrierIcon === "jdshopping" ? "jd" : card.carrierIcon;
   if (icon && !choice && (!handoff || !platform) && COURIER_STICKERS.has(icon)) {
     const markIcon = card.carrierIcon ?? icon;
+    const badge = markIcon === "jdshopping" ? "platform-jingdong" : `carrier-${markIcon}`;
     return {
       sticker: { path: `parcel-activity/${icon}.png`, name: `${icon}.png` },
-      mark: { path: `parcel-activity/island-carrier-${markIcon}.png`, name: `island-carrier-${markIcon}.png` },
+      mark: { path: `parcel-activity/island-${badge}.png`, name: `island-carrier-${markIcon}.png` },
       accent: carrierArtworkAccent(markIcon),
     };
   }

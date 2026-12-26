@@ -1,6 +1,6 @@
 import { fetch, type AbortSignal } from "scripting";
 import {
-  accountStatus, expirePlatformLogin, cookieHeader, cookiesForURL, cookieValue, currentPlatformSession,
+  platformSession, expirePlatformLogin, cookieHeader, cookiesForURL, cookieValue, currentPlatformSession,
   needsPddNickname, onPlatformAccountsChanged, providerCookies, replacePlatformCookies, savePddNickname, trustedPlatformPage,
   type IdentityPlatform, type PlatformCookie, type PlatformSession, type WebPlatform,
 } from "./platform-accounts";
@@ -27,9 +27,9 @@ export async function stationIdentityDestination(
   const finish = beginDiagnosticOperation("platform.identity", { sourceProvider: platform, stage: "station_identity_entry" });
   let route: "local" | "app" | "login" = "login";
   try {
-    if (accountStatus(platform).state === "active") route = "local";
+    if (platformSession(platform)) route = "local";
     else if (await openApp(IDENTITY_APP_URL[platform]).catch(() => false)) route = "app";
-    else if (accountStatus(platform).state === "active") route = "local";
+    else if (platformSession(platform)) route = "local";
   } catch (error) {
     finish("failed", {}, "warning");
     throw error;

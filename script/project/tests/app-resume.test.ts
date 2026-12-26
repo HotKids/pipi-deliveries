@@ -135,6 +135,33 @@ returnPersisted(persisted);
 await asyncResume;
 assert.deepEqual(asynchronousEvents, ["apply:2:shipment-2", "refresh", "refreshed:3"]);
 
+for (const end of ["load", "failure", "after-display", "refresh"] as const) {
+  const calls: string[] = [];
+  let current = true;
+  const pending = reloadAndRefreshOnResume({}, {
+    isCurrent: () => current,
+    load: async () => {
+      if (end === "failure") throw new Error("expired load");
+      return persisted;
+    },
+    onLoadFailed: () => calls.push("failure"),
+    applyPersisted: () => {
+      calls.push("display");
+      if (end === "after-display") current = false;
+    },
+    refresh: async () => {
+      calls.push("refresh");
+      current = false;
+      return { attempted: 0, succeeded: 0, failed: 0, state: refreshed };
+    },
+    applyRefreshed: () => calls.push("refreshed"),
+  });
+  if (end === "load" || end === "failure") current = false;
+  await pending;
+  assert.deepEqual(calls, end === "refresh" ? ["display", "refresh"] :
+    end === "after-display" ? ["display"] : [], end);
+}
+
 const projectDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const indexSource = await readFile(resolve(projectDir, "index.tsx"), "utf8");
 const homeSource = await readFile(resolve(projectDir, "pages/HomePage.tsx"), "utf8");

@@ -566,7 +566,7 @@ function decodePngRgba(filePath: string): {
   const activityDir = join(projectRoot, "assets/parcel-activity");
   const expectedPlatforms = ["cainiao", "pinduoduo", "fengchao", "jingdong", "douyin"] as const;
   const expectedCouriers = [
-    "danniao", "dbl", "default", "ems", "emsgj", "jd", "jdshopping",
+    "danniao", "dbl", "default", "ems", "emsgj", "jd",
     "jtsd", "kysy", "sf", "sto", "uc", "yd", "yto", "yzpy", "zjs", "zto",
   ] as const;
 
@@ -574,7 +574,7 @@ function decodePngRgba(filePath: string): {
   assert.equal(
     islandFiles.length,
     expectedPlatforms.length + expectedCouriers.length,
-    "all 5 platform + 17 courier circular island icons must exist",
+    "all 5 platform + 16 distinct courier circular island icons must exist",
   );
 
   for (const name of [
@@ -654,7 +654,8 @@ function decodePngRgba(filePath: string): {
     const art = parcelCardArtwork({ ...PARCEL_ACTIVITY_PREVIEW, carrierIcon });
     const expectedSticker = carrierIcon === "jdshopping" ? "jd" : carrierIcon;
     assert.deepEqual(art.mark, {
-      path: `parcel-activity/island-carrier-${carrierIcon}.png`,
+      path: carrierIcon === "jdshopping" ? "parcel-activity/island-platform-jingdong.png"
+        : `parcel-activity/island-carrier-${carrierIcon}.png`,
       name: `island-carrier-${carrierIcon}.png`,
     });
     assert.deepEqual(art.sticker, {
