@@ -470,7 +470,7 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
         }
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            登录后可补充已绑定手机号关联快递的运单号、取件码、商品信息和预计送达时间。菜鸟和拼多多支持查看驿站身份码，拼多多支持同步在途快递，丰巢支持一键开柜。
+            登录后自动同步快递及取件、商品和预计送达时间。菜鸟、拼多多支持查看驿站身份码，丰巢一键开柜。
           </Text>
         }
       >

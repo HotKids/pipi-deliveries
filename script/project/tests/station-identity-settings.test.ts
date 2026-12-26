@@ -58,7 +58,7 @@ test("§6.3: PhoneManagerPage places 管理身份码 section at the bottom after
   assert.match(pickupSource, /import\s+\{[^}]*\bStationIdentityMark\b[^}]*\}\s+from\s+"\.\/StationIdentityPage"/);
 
   const moreDataSourcesIdx = managerSource.indexOf("<Text>更多数据源</Text>");
-  const moreDataFooterIdx = managerSource.indexOf("菜鸟和拼多多支持查看驿站身份码，拼多多支持同步在途快递，丰巢支持一键开柜。");
+  const moreDataFooterIdx = managerSource.indexOf("菜鸟、拼多多支持查看驿站身份码，丰巢一键开柜。");
   const identityHeaderIdx = managerSource.indexOf("<Text>{STATION_IDENTITY_SECTION_TITLE}</Text>");
   const identityFooterIdx = managerSource.indexOf("{STATION_IDENTITY_FOOTER_TEXT}");
   const listCloseIdx = managerSource.lastIndexOf("</List>");
