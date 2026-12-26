@@ -22,7 +22,7 @@ import {
   fetchJdParcels, fetchPddOrderList, fetchPddParcelDetails, fetchPddPrivacyExtension, isJdOrderEstimateCoolingDown, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
 } from "./platform-web-parcels";
 import {
-  capturedJdOrder, deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder,
+  deliveryEstimateApplies, eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder,
 } from "./platform-parcel-merge";
 import { projectionSceneActive } from "./projection-viewport";
 import { fillCainiaoGoods } from "./cainiao-goods";
@@ -196,22 +196,6 @@ type PlatformRefreshMeta = {
 };
 const refreshResultMeta = new WeakMap<PlatformRefreshResult, PlatformRefreshMeta>();
 const failedErrorStage = new WeakMap<object, string>();
-
-function jdOrderIdFor(shipment: Shipment, allShipments: readonly Shipment[], generation: string): string {
-  if (shipment.identity.sourceProvider?.toLowerCase() === "jingdong") {
-    const directOrder = shipment.identity.accountOrder
-      ? (shipment.identity.orderId || shipment.identity.sourceId || "").trim()
-      : (shipment.identity.orderId || "").trim();
-    if (directOrder) return directOrder;
-  }
-  for (const attached of attachedProjectedOrders(allShipments, shipment)) {
-    if (attached.identity.accountOrder && attached.identity.sourceProvider?.toLowerCase() === "jingdong") {
-      const orderId = (attached.identity.orderId || attached.identity.sourceId || "").trim();
-      if (orderId) return orderId;
-    }
-  }
-  return capturedJdOrder(shipment, generation);
-}
 
 function jdOrderIdentityKey(shipment: Shipment, allShipments: readonly Shipment[]): string {
   if (shipment.identity.sourceProvider?.toLowerCase() === "jingdong") {
@@ -422,7 +406,7 @@ function scopeFor(
       for (const key of shipmentKeys) keys.add(key);
       sourceKeysByShipment.set(shipment, shipmentKeys);
       if (platform === "jingdong") {
-        const order = jdOrderIdFor(shipment, allShipments, session.generation);
+        const order = jdOrderFor(shipment, attachedProjectedOrders(allShipments, shipment), session.generation);
         const waybill = normalizeWaybill(displayWaybill(shipment));
         const orderCoolingDown =
           mode !== "manual" &&
@@ -436,7 +420,7 @@ function scopeFor(
         const coolingDown = orderCoolingDown || discoveryCoolingDown;
         if (coolingDown) coolingDownJdShipments.add(shipment);
         if (!coolingDown && (deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now) ||
-          !order && mayDiscoverJdOrder(shipment, now))) {
+          (order ? waybill && !hasLocalParcelTitle(shipment) : mayDiscoverJdOrder(shipment, now)))) {
           jdNeedsFields = true;
         }
       }

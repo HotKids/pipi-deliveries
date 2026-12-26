@@ -4,7 +4,7 @@ import { currentPlatformSession, platformFieldGeneration, platformSession, type 
 import { diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { goodsDue, isCainiaoParcel, readCainiaoDetail } from "./cainiao-goods";
 import type { PlatformParcel } from "./platform-parcel-data";
-import { capturedJdOrder, deliveryEstimateApplies, displayedPlatformFields, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
+import { deliveryEstimateApplies, displayedPlatformFields, hasLocalParcelTitle, jdOrderFor, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
 import { resolveParcelCodeCarrier } from "./carrier-query";
 import { parcelPrivacyExtension } from "./parcel-cloud-sync";
 import { fetchJdParcelDetails, fetchPddParcelDetails, fetchPddPrivacyExtension } from "./platform-web-parcels";
@@ -17,14 +17,6 @@ import { loadState, privateHash, savePlatformParcelData, visibleShipments } from
 import { attachedProjectedOrders } from "./waybill-ownership";
 
 const DETAIL_FIELDS_INTERVAL_MS = 3_600_000;
-
-function hasLocalParcelTitle(shipment: Shipment): boolean {
-  const fields = shipment.platformFields;
-  if (!fields || fields.waybillGeneration !== (shipment.waybillReuseAtMs ?? 0)) return false;
-  const waybill = unprojectedAccountOrder(shipment) ? "" : displayWaybill(shipment);
-  if (fields.waybill !== waybill) return false;
-  return Boolean(fields.manualTitle || fields.title?.text);
-}
 
 export function needsParcelDetailFields(shipment: Shipment, detailRead = false): boolean {
   const fields = displayedPlatformFields(shipment);
@@ -40,15 +32,6 @@ export function needsParcelDetailFields(shipment: Shipment, detailRead = false):
   } catch {
     return false;
   }
-}
-
-function jdOrderFor(owner: Shipment, shipments: readonly Shipment[], generation: string | undefined): string {
-  const candidates = [owner, ...attachedProjectedOrders(shipments, owner)]
-    .filter((row) => row.identity.accountOrder && row.identity.sourceProvider?.toLowerCase() === "jingdong")
-    .map(({ identity }) => identity.orderId || identity.sourceId)
-    .filter((id) => /^\d{8,32}$/.test(id));
-  const orders = [...new Set(candidates)];
-  return orders.length === 1 ? orders[0] : orders.length ? "" : capturedJdOrder(owner, generation);
 }
 
 export async function refreshParcelDetailFields(expected: Shipment, active: () => boolean,
@@ -71,7 +54,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
   const cainiao = isCainiaoParcel(owner) ? platformSession("cainiao") : null;
   const pddSession = pdd?.orderId && /^[1-9][0-9]{0,19}$/.test(pdd.shippingId || "") ? platformSession("pinduoduo") : null;
   const jdAccount = platformSession("jingdong");
-  const jdOrder = jdOrderFor(owner, observed.shipments, jdAccount?.generation);
+  const jdOrder = jdOrderFor(owner, attachedProjectedOrders(observed.shipments, owner), jdAccount?.generation);
   const jd = jdOrder ? jdAccount : null;
   if (!cainiao && !(pddSession && pddSession.ownerKey === pdd?.ownerKey) && !jd) return undefined;
   const key = "parcel-detail-fields:" + privateHash(JSON.stringify([
@@ -96,7 +79,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       const state = readState();
       const row = ownerIn(state);
       if (!row || !userPull && platform !== "cainiao" && !needsParcelDetailFields(row, true)) return false;
-      return platform === "jingdong" ? jdOrderFor(row, state.shipments, session.generation) === jdOrder :
+      return platform === "jingdong" ? jdOrderFor(row, attachedProjectedOrders(state.shipments, row), session.generation) === jdOrder :
         platform === "pinduoduo" ? JSON.stringify(row.pddImport) === JSON.stringify(pdd) :
           isCainiaoParcel(row) && row.identity.sourceProvider?.trim().toLowerCase() === nativeSource;
     };
@@ -149,7 +132,8 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
         return extension ? { source: "pinduoduo", waybill, shippingId, ...parcel, privacyExtension: extension } : parcel;
       });
     }
-    if (jd) await read("jingdong", jd, (eligible) => fetchJdParcelDetails(jd, jdOrder, waybill, eligible, signal));
+    if (jd) await read("jingdong", jd, (eligible) => fetchJdParcelDetails(
+      jd, jdOrder, waybill, eligible, signal, userPull || !hasLocalParcelTitle(owner)));
   } finally {
     reading.release();
     if (!settledRead && reservation) {

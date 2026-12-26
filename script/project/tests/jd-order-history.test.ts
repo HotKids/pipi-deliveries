@@ -3,11 +3,12 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
+import { readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
 import { memory } from "./state-storage-mock";
 import type { Shipment, TrackNode } from "../models";
 import { savePlatformLogin, platformSession } from "../services/platform-accounts";
 import { isProviderErrorDetail, parseProviderTime } from "../services/status";
-import { selectShipmentDetailPresentation } from "../services/shipment-policy";
+import { selectShipmentDetailPresentation, shipmentDetailIncompleteReason } from "../services/shipment-policy";
 import { jdOrderScope, refreshJdOrderHistory, parseJdOrderMessages, richerOrderTracks } from "../services/jd-order-history";
 
 const order = "3300000000009989";
@@ -30,7 +31,14 @@ for (const change of [{ manuallyAdded: true }, { sender: true }, { accountOrder:
   assert.equal(jdOrderScope({ ...shipment, identity: { ...shipment.identity, ...change } }, []), "");
 }
 assert.equal(jdOrderScope({ ...shipment, timeline: { ...shipment.timeline, semantic: "CANCELLED" } }, []), "");
-assert.equal(jdOrderScope(shipment, [headline, { ...headline, detail: "Second" }]), "");
+assert.equal(jdOrderScope(shipment, [headline, { ...headline, detail: "Second" }]), scope);
+const local = Array.from({ length: 5 }, (_, index) => ({
+  ...headline, timeMs: now - index * 60_000, timeText: "2026-01-01 16:" + (32 - index) + ":39",
+  detail: index ? "Local event " + index : headline.detail,
+}));
+const partial: Shipment = { ...shipment, timeline: { ...shipment.timeline, structuredStatus: true, tracks: local } };
+const complete: Shipment = { ...partial, timeline: { ...partial.timeline, tracks: local.map((track, index) =>
+  index === local.length - 1 ? { ...track, detail: "您的快件已揽收" } : track) } };
 assert.notEqual(jdOrderScope({ ...shipment, waybillReuseAtMs: now }, []), scope);
 const messages = [
   { crateTime: "今天 12:30", message: "收货地址：Synthetic home" }, { crateTime: "昨天 22:30", trackNodeState: "Transit" },
@@ -70,6 +78,10 @@ const login = () => savePlatformLogin("jingdong", platformSession("jingdong")?.g
 const load = (force = false) => refreshJdOrderHistory(shipment, base.tracks, force, new AbortController().signal, () => current);
 try {
   Date.now = () => tick;
+  assert.equal(shipmentDetailIncompleteReason(partial), "missing_pickup");
+  assert.equal(shipmentDetailIncompleteReason(complete), null);
+  assert.equal(jdOrderScope(partial, selectShipmentDetailPresentation(partial).tracks), scope);
+  assert.equal(jdOrderScope(complete, selectShipmentDetailPresentation(complete).tracks), "");
   globalThis.fetch = async (url, init) => {
     calls++;
     assert.equal(String(url), "https://api.m.jd.com/api?appid=order&functionId=orderTrackBusiness");
@@ -116,6 +128,53 @@ try {
   assert.deepEqual([...displayed(scope)], tracks.map(t => t.detail));
   assert.deepEqual([...displayed("another-order")], [headline.detail]);
   assert.deepEqual(shipment.timeline.tracks, [headline]);
+
+  login();
+  current = true;
+  onFetch = () => {};
+  const history = (count: number, newest = now) => ({ code: "0", orderId: order,
+    orderMessageList: Array.from({ length: count }, (_, i) => ({
+      crateTime: newest - i * 60_000, message: "Event " + i,
+    })) });
+  const refresh = (row: Shipment, force = false) => refreshJdOrderHistory(row,
+    selectShipmentDetailPresentation(row).tracks, force, new AbortController().signal, () => current);
+  setDiagnosticsEnabled(true);
+  response = history(4);
+  const previous = calls;
+  assert.equal(await refresh(partial), undefined);
+  assert.equal(await refresh(partial), undefined);
+  tick += 59_999;
+  assert.equal(await refresh(partial, true), undefined);
+  assert.equal(calls, previous + 1);
+  tick++;
+  response = history(8);
+  const enriched = await refresh(partial, true);
+  assert.equal(enriched?.length, 8);
+  const diagnostics = readDiagnostics().filter(r => r.details.stage === "jd_order_history");
+  assert.ok(diagnostics.some(({ details: d }) => d.attempted === 0 && d.displayedTrackCount === 5));
+  assert.ok(diagnostics.some(({ details: d }) => d.httpStatus === 200 && d.upstreamCode === 0 &&
+    d.returnedTrackCount === 4 && d.selected === false && d.displayedTrackCount === 5));
+  assert.ok(diagnostics.some(({ details: d }) => d.returnedTrackCount === 8 && d.selected === true && d.displayedTrackCount === 8));
+  assert.ok(!JSON.stringify(diagnostics).includes(order));
+  setDiagnosticsEnabled(false);
+  assert.equal(richerOrderTracks(local, enriched), enriched);
+  assert.equal(await refresh(complete, true), undefined);
+  assert.equal(calls, previous + 2);
+  response = history(7);
+  tick += 60_000;
+  assert.equal(await refresh(partial, true), enriched);
+  response = history(9, now - 60_000);
+  tick += 15 * 60_000 - 1;
+  assert.equal(await refresh(partial), enriched);
+  assert.equal(calls, previous + 3);
+  tick++;
+  assert.equal(await refresh(partial), enriched);
+  assert.equal(calls, previous + 4);
+  const newer = [{ ...headline, timeMs: now + 60_000 }, ...local];
+  assert.equal(richerOrderTracks(newer, enriched), newer);
+  assert.equal(partial.timeline.tracks, local);
+  assert.equal(partial.timeline.semantic, "COMPLETED");
+  assert.equal(partial.timeline.statusEventAtMs, now);
 } finally {
   globalThis.fetch = previousFetch;
   Date.now = clock;

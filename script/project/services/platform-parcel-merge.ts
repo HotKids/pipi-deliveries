@@ -1,4 +1,5 @@
 import type { AppState, CloudPddParcelTombstone, ParcelPlatformFields, PddParcelImport, Shipment } from "../models";
+import { jdOrderNumber } from "./account-app-links";
 import { projectedCarrierPresentation } from "./carrier-presentation";
 import { pendingManualPreviewExpired, pendingManualPreviewShipment } from "./manual-preview";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
@@ -68,12 +69,30 @@ export function capturedJdOrder(shipment: Shipment, generation: string | undefin
     ? fields.jdOrder.id : "";
 }
 
+export function hasLocalParcelTitle(shipment: Shipment): boolean {
+  const fields = shipment.platformFields;
+  return Boolean(fields && sameFields(shipment, fields) && (fields.manualTitle || fields.title?.text));
+}
+
+export function jdOrderFor(owner: Shipment, attached: readonly Shipment[], generation: string | undefined): string {
+  const waybill = unprojectedAccountOrder(owner) ? "" : displayWaybill(owner);
+  const orders = new Set<string>();
+  for (const { identity } of [owner, ...attached]) {
+    if (identity.sourceProvider?.toLowerCase() !== "jingdong") continue;
+    const id = jdOrderNumber(identity.orderId || (identity.accountOrder ? identity.sourceId : ""), waybill);
+    if (id) orders.add(id);
+  }
+  const captured = jdOrderNumber(capturedJdOrder(owner, generation), waybill);
+  if (captured) orders.add(captured);
+  return orders.size === 1 ? [...orders][0] : "";
+}
+
 export function mayDiscoverJdOrder(shipment: Shipment, now: number): boolean {
   if (shipment.identity.manuallyAdded || shipment.identity.sender || shipment.forcedCompletedAtMs ||
       shipment.identity.sourceProvider?.toLowerCase() !== "jingdong" || unprojectedAccountOrder(shipment) ||
       !normalizeWaybill(displayWaybill(shipment))) return false;
-  const fields = displayedPlatformFields(shipment, now);
-  return !fields.title || (deliveryEstimateApplies(shipment) && !fields.estimate);
+  return !hasLocalParcelTitle(shipment) ||
+    (deliveryEstimateApplies(shipment) && !displayedPlatformFields(shipment, now).estimate);
 }
 
 function pddProductAssociation(parcel: Shipment["pddImport"]): string {

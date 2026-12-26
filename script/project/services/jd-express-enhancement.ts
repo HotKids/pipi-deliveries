@@ -3,6 +3,7 @@
 import { fetch, Path, type AbortSignal } from "scripting";
 import type { Shipment } from "../models";
 import { cookieHeader, cookiesForURL, currentPlatformSession, platformSession } from "./platform-accounts";
+import { writeDiagnostic, type DiagnosticDetails } from "./logger";
 import { productTitle } from "./platform-parcel-data";
 import { sha256Hex } from "./scripting-data";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
@@ -23,6 +24,41 @@ const LIST_CACHE_MS = 10 * 60_000;
 const DETAIL_TTL_MS = 30 * 60_000;
 const AUTH_COOLDOWN_MS = 10 * 60_000;
 const PLACEHOLDER_CODES = new Set(["null", "none", "true", "false", "0", "-1"]);
+const LOP_PATHS = {
+  jd_receiving: "/order/searchOrderNew",
+  jd_staff: "/order/queryStaffInfoFromTrace",
+  jd_sign_photo: "/order/getSignImageOssUrlWithPin",
+} as const;
+type JdStage = keyof typeof LOP_PATHS | "jd_sign_download" | "jd_sign_save";
+type JdEvidence = Pick<DiagnosticDetails, "httpStatus" | "upstreamCode" | "valueKind" | "rawRecords">;
+const JD_FAILURES = {
+  jd_network: "network", jd_http: "upstream", jd_empty_body: "protocol", malformed_json: "protocol", jd_invalid_shape: "protocol",
+  jd_error_rejected: "upstream", jd_success_rejected: "upstream", jd_code_rejected: "upstream",
+  jd_image_rejected: "validation", jd_image_type: "validation", jd_image_size: "validation", jd_image_decode: "validation",
+  write_failed: "storage",
+} as const;
+
+class JdFailure extends Error {
+  constructor(readonly stage: JdStage, readonly result: keyof typeof JD_FAILURES,
+    readonly evidence: JdEvidence = {}) {
+    super(result);
+  }
+}
+
+function recordFailure(error: unknown, stage: JdStage): void {
+  const failure = error instanceof JdFailure ? error : new JdFailure(stage, "jd_network");
+  const { result, evidence } = failure;
+  const { httpStatus } = evidence;
+  const errorCategory = httpStatus === 401 || httpStatus === 403 ? "authorization"
+    : httpStatus === 429 ? "rate_limited" : JD_FAILURES[result];
+  writeDiagnostic("platform.parcel_detail.unavailable", {
+    sourceProvider: "jingdong", stage: failure.stage, result, errorCategory, ...evidence,
+  }, "warning");
+}
+
+function recordEmpty(stage: keyof typeof LOP_PATHS, evidence: JdEvidence): void {
+  writeDiagnostic("platform.parcel_detail.completed", { sourceProvider: "jingdong", stage, result: "jd_empty", ...evidence });
+}
 
 export type JdExpressEnhancement = Readonly<{
   courierName: string;
@@ -245,9 +281,9 @@ export function loadCachedJdSignPhoto(shipment: Shipment, fullSize = false): UII
   }
 }
 
-async function postLop(cookie: string, path: string, bodyItem: unknown, generation: string,
+async function postLop(cookie: string, stage: keyof typeof LOP_PATHS, bodyItem: unknown, generation: string,
   signal?: AbortSignal) {
-  const res = await fetch(`${LOP_HOST}${path}`, {
+  const res = await fetch(`${LOP_HOST}${LOP_PATHS[stage]}`, {
     method: "POST",
     timeout: 8,
     signal,
@@ -265,16 +301,30 @@ async function postLop(cookie: string, path: string, bodyItem: unknown, generati
   });
   if (res.status === 401) {
     cooldownUntil.set(generation, Date.now() + AUTH_COOLDOWN_MS);
-    throw new Error("jd_express_401");
   }
-  if (!res.ok) throw new Error("jd_express_http");
-  const payload: unknown = JSON.parse(await res.text());
-  if (!isPlainObject(payload) || lopError(payload.error) ||
-      ("success" in payload && payload.success !== true && clean(payload.success).toLowerCase() !== "true") ||
-      ("code" in payload && !["0", "200"].includes(clean(payload.code)))) {
-    throw new Error("jd_express_unavailable");
+  const evidence: JdEvidence = { httpStatus: res.status };
+  if (!res.ok) throw new JdFailure(stage, "jd_http", evidence);
+  const body = await res.text();
+  if (!body.trim()) throw new JdFailure(stage, "jd_empty_body", evidence);
+  let payload: unknown;
+  try { payload = JSON.parse(body); } catch { throw new JdFailure(stage, "malformed_json", evidence); }
+  if (!isPlainObject(payload)) throw new JdFailure(stage, "jd_invalid_shape", evidence);
+  const code = clean(payload.code);
+  if (/^\d{1,8}$/.test(code)) evidence.upstreamCode = Number(code);
+  // Inspect only the expected field's JSON type, even when JD rejects the operation.
+  const value = stage === "jd_receiving"
+    ? isPlainObject(payload.packageReceiveData) ? payload.packageReceiveData.orderInfos : undefined
+    : payload.data;
+  evidence.valueKind = value === undefined ? "missing" : value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+  if (stage === "jd_receiving" && Array.isArray(value)) evidence.rawRecords = value.length;
+  const rejected = (reason: keyof typeof JD_FAILURES) => new JdFailure(stage, reason, evidence);
+  if (lopError(payload.error)) throw rejected("jd_error_rejected");
+  if ("success" in payload && payload.success !== true && clean(payload.success).toLowerCase() !== "true") {
+    throw rejected("jd_success_rejected");
   }
-  return payload;
+  const receivingPage = stage === "jd_receiving" && code === "1" && Array.isArray(value);
+  if ("code" in payload && !["0", "200"].includes(code) && !receivingPage) throw rejected("jd_code_rejected");
+  return { payload, value, evidence, rejected };
 }
 
 function lopError(value: unknown): boolean {
@@ -294,25 +344,38 @@ async function fetchAndSaveSignPhoto(url: string, key: string, current: () => bo
     signal,
     headers: { "User-Agent": JD_MOBILE_UA, Referer: `${ORIGIN}/` },
   });
-  if (!res.ok) return false;
+  const rejected = (reason: keyof typeof JD_FAILURES) =>
+    new JdFailure("jd_sign_download", reason, { httpStatus: res.status });
+  if (!res.ok) throw rejected("jd_http");
   const contentType = String(res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-  if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(contentType)) return false;
+  if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(contentType)) throw rejected("jd_image_type");
   const data = await res.data();
-  if (!data || data.size <= 0 || data.size > MAX_IMAGE_BYTES) return false;
-  if (typeof ImageIO !== "undefined" && typeof ImageIO.readMetadata === "function") {
-    const meta = await ImageIO.readMetadata(data);
-    const w = meta.pixelWidth || 0;
-    const h = meta.pixelHeight || 0;
-    if (w <= 0 || h <= 0 || w * h > MAX_IMAGE_PIXELS) return false;
+  if (!data || data.size <= 0 || data.size > MAX_IMAGE_BYTES) throw rejected("jd_image_size");
+  let raw;
+  try {
+    if (typeof ImageIO !== "undefined" && typeof ImageIO.readMetadata === "function") {
+      const meta = await ImageIO.readMetadata(data);
+      const w = meta.pixelWidth || 0;
+      const h = meta.pixelHeight || 0;
+      if (w <= 0 || h <= 0 || w * h > MAX_IMAGE_PIXELS) throw rejected("jd_image_size");
+    }
+    raw = UIImage.fromData(data, 1);
+  } catch (error) {
+    throw error instanceof JdFailure ? error : rejected("jd_image_decode");
   }
-  const raw = UIImage.fromData(data, 1);
-  if (!raw || raw.width <= 0 || raw.height <= 0 || raw.width * raw.height > MAX_IMAGE_PIXELS || !current()) return false;
-  const dir = Path.join(FileManager.temporaryDirectory, "pipi-sign-images");
-  await FileManager.createDirectory(dir, true).catch(() => undefined);
+  if (!raw) throw rejected("jd_image_decode");
+  if (raw.width <= 0 || raw.height <= 0 || raw.width * raw.height > MAX_IMAGE_PIXELS) throw rejected("jd_image_size");
   if (!current()) return false;
-  await FileManager.writeAsData(signPhotoPath(key), data);
-  if (!current()) return false;
-  memoryPhotos.set(key, raw.preparingThumbnail({ width: THUMB_EDGE, height: THUMB_EDGE }) || raw);
+  try {
+    const dir = Path.join(FileManager.temporaryDirectory, "pipi-sign-images");
+    await FileManager.createDirectory(dir, true).catch(() => undefined);
+    if (!current()) return false;
+    await FileManager.writeAsData(signPhotoPath(key), data);
+    if (!current()) return false;
+    memoryPhotos.set(key, raw.preparingThumbnail({ width: THUMB_EDGE, height: THUMB_EDGE }) || raw);
+  } catch {
+    throw new JdFailure("jd_sign_save", "write_failed");
+  }
   return true;
 }
 
@@ -325,21 +388,21 @@ async function fetchListEntry(auth: { cookie: string; generation: string }, key:
   for (let pageNum = 1; pageNum <= 3; pageNum++) {
     if (pageNum > 1) await new Promise<void>(resolve => setTimeout(resolve, 500));
     if (!current()) return;
-    const response = await postLop(auth.cookie, "/order/searchOrderNew", {
+    const { payload, value: rows, evidence, rejected } = await postLop(auth.cookie, "jd_receiving", {
       operator: "",
       channelInfo: { versionRequest: 0, orderMedium: "JD-H5", businessEntry: "800" },
       baseCondition: { searchTypeList: [1] },
       pageInfo: { pageSize: 20, pageNum },
       extendProps: { volumeUnit: "M3", version: 1 },
-    }, auth.generation, signal) as { packageReceiveData?: { orderInfos?: unknown[] } } | null;
-    const rows = response?.packageReceiveData?.orderInfos;
+    }, auth.generation, signal);
     if (!current()) return;
-    if (!Array.isArray(rows)) throw new Error("jd_express_list_unavailable");
-    const entries = parseJdExpressOrderList(response);
+    if (!Array.isArray(rows)) throw rejected("jd_invalid_shape");
+    const entries = parseJdExpressOrderList(payload);
     const entry = entries.get(waybill);
     const before = seen.size;
     for (const bill of entries.keys()) seen.add(bill);
     if (entry || rows.length !== 20 || seen.size === before || pageNum === 3) {
+      if (!entry) recordEmpty("jd_receiving", evidence);
       listCache = { key, fetchedAt: now, entry };
       return entry;
     }
@@ -391,6 +454,7 @@ async function requestJdEnhancement(shipment: Shipment, auth: { cookie: string; 
   let signCode = cached?.signCode || "";
   let hasSignPhoto = previous?.hasSignPhoto ?? false;
   let checked = false;
+  let stage: JdStage = "jd_receiving";
   try {
     if (!completionOnly && (showCode || !courierName || !courierPhone)) {
       const entry = await fetchListEntry(auth, key, waybill, current, signal);
@@ -401,26 +465,37 @@ async function requestJdEnhancement(shipment: Shipment, auth: { cookie: string; 
       if (entry?.staffPhone) courierPhone = entry.staffPhone;
     }
     if (!completionOnly && (force || !courierName || !courierPhone)) {
-      const response = await postLop(auth.cookie, "/order/queryStaffInfoFromTrace",
+      stage = "jd_staff";
+      const { payload, rejected, evidence } = await postLop(auth.cookie, stage,
         { waybillCode: waybill, pin: "" }, auth.generation, signal);
       if (!current()) return null;
-      if (!emptyLopResult(response) && !isPlainObject(response.data)) throw new Error("jd_staff_unavailable");
-      const staff = parseJdStaffInfo(response);
+      // Before a courier is assigned JD can omit data altogether on a code-zero staff reply.
+      const noAssignment = !("data" in payload) && clean(payload.code) === "0";
+      if (!noAssignment && !emptyLopResult(payload) && !isPlainObject(payload.data)) throw rejected("jd_invalid_shape");
+      const staff = parseJdStaffInfo(payload);
+      if (!staff.name && !staff.phone) recordEmpty(stage, evidence);
       if (staff.name) courierName = staff.name;
       if (staff.phone) courierPhone = staff.phone;
     }
     if (wantsPhoto) {
-      const response = await postLop(auth.cookie, "/order/getSignImageOssUrlWithPin", waybill, auth.generation, signal);
+      stage = "jd_sign_photo";
+      const { payload, rejected, evidence } = await postLop(auth.cookie, stage, waybill, auth.generation, signal);
       if (!current()) return null;
-      if (!emptyLopResult(response)) {
-        const url = sanitizeJdSignImageURL(response.data);
-        if (!url || !await fetchAndSaveSignPhoto(url, key, current, signal)) throw new Error("jd_photo_unavailable");
+      if (!emptyLopResult(payload)) {
+        const url = sanitizeJdSignImageURL(payload.data);
+        if (!url) throw rejected("jd_image_rejected");
+        stage = "jd_sign_download";
+        if (!await fetchAndSaveSignPhoto(url, key, current, signal)) return null;
         hasSignPhoto = true;
-      } else hasSignPhoto = false;
+      } else {
+        recordEmpty(stage, evidence);
+        hasSignPhoto = false;
+      }
     }
     checked = true;
-  } catch {
+  } catch (error) {
     if (!current()) return null;
+    recordFailure(error, stage);
     if (Date.now() < (cooldownUntil.get(auth.generation) ?? 0)) return cached;
     // Keep fields already read without delaying a retry for the unfinished work.
     if (courierName === (cached?.courierName || "") && courierPhone === (cached?.courierPhone || "") &&

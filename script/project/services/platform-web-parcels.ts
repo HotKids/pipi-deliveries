@@ -10,7 +10,7 @@ import {
   type PlatformParcel,
 } from "./platform-parcel-data";
 import { jdParcelURL } from "./account-app-links";
-import { capturedJdOrder, deliveryEstimateApplies, displayedPlatformFields, mayDiscoverJdOrder } from "./platform-parcel-merge";
+import { deliveryEstimateApplies, displayedPlatformFields, hasLocalParcelTitle, jdOrderFor, mayDiscoverJdOrder } from "./platform-parcel-merge";
 import {
   JD_ORDERS_PAGE, JD_ORDER_LIST_URL, jdLoginProof, jdSyncView, openProviderController, PlatformWireError, verifiedJdCookies,
 } from "./platform-wire";
@@ -1016,6 +1016,7 @@ async function readJdParcelPage(
   order: string,
   deadline: number,
   waitForForecast: boolean,
+  waitForTitle: boolean,
   signal?: AbortSignal,
   background?: PlatformBackgroundRun,
 ): Promise<Record<string, unknown>> {
@@ -1033,12 +1034,12 @@ async function readJdParcelPage(
     undefined,
     undefined,
     signal,
-    waitForForecast
+    waitForForecast || waitForTitle
       ? (value) => {
           const item = asPlainObject(value);
           if (!normalizeWaybill(cleanScalarText(item.waybill))) return false;
           const nowMs = Date.now();
-          if (resolveJdParcelEstimate(item, nowMs)) return false;
+          if ((!waitForForecast || resolveJdParcelEstimate(item, nowMs)) && (!waitForTitle || productTitle(item.title))) return false;
           if (!waybillSeenAt) waybillSeenAt = nowMs;
           settlePolls += 1;
           return (
@@ -1054,16 +1055,16 @@ async function readJdParcelPage(
 }
 
 export function fetchJdParcelDetails(session: PlatformSession, order: string, waybill: string,
-  eligible: () => boolean, signal?: AbortSignal): Promise<PlatformParcel | undefined> {
+  eligible: () => boolean, signal?: AbortSignal, needsTitle = true): Promise<PlatformParcel | undefined> {
   if (!/^\d{8,32}$/.test(order)) return Promise.resolve(undefined);
   return withProviderPage("jingdong", session, async (web, deadline, reportStage) => {
     if (!eligible()) return undefined;
-    const row = await readJdParcelPage(session, web, jdParcelURL(order), order, deadline, true, signal);
+    const row = await readJdParcelPage(session, web, jdParcelURL(order), order, deadline, true, needsTitle, signal);
     if (normalizeWaybill(cleanScalarText(row.waybill)) !== waybill) return undefined;
     const now = Date.now();
-    let title = productTitle(row.title);
+    let title = needsTitle ? productTitle(row.title) : "";
     let estimate = resolveJdParcelEstimate(row, now);
-    if (!title && Date.now() < deadline && eligible()) {
+    if (needsTitle && !title && Date.now() < deadline && eligible()) {
       const listRes = asPlainObject(await pageResult("jingdong", session, web, JD_ORDER_LIST_URL, READ_JD_ORDERS,
         deadline, reportStage, undefined, signal).catch((error) => {
         if (error instanceof PlatformWireError && error.reason !== "unavailable") throw error;
@@ -1274,18 +1275,8 @@ export async function fetchJdParcels(
   const jdOrders = new Map<string, Shipment>();
   const allRows = options?.allShipments ?? shipments;
   for (const shipment of shipments) {
-    if ((shipment.identity.accountOrder || shipment.identity.orderId) && shipment.identity.sourceProvider?.toLowerCase() === "jingdong") {
-      const id = shipment.identity.orderId || shipment.identity.sourceId;
-      if (id) jdOrders.set(id, shipment);
-    }
-    for (const attached of attachedProjectedOrders(allRows, shipment)) {
-      if (attached.identity.accountOrder && attached.identity.sourceProvider?.toLowerCase() === "jingdong") {
-        const id = attached.identity.orderId || attached.identity.sourceId;
-        if (id && !jdOrders.has(id)) jdOrders.set(id, shipment);
-      }
-    }
-    const captured = capturedJdOrder(shipment, session.generation);
-    if (captured && !jdOrders.has(captured)) jdOrders.set(captured, shipment);
+    const id = jdOrderFor(shipment, attachedProjectedOrders(allRows, shipment), session.generation);
+    if (id) jdOrders.set(id, shipment);
   }
   const waiting = new Set(shipments.filter((shipment) => shipmentPresentationStatus(shipment).semantic === "WAITING_PICKUP")
     .map((shipment) => normalizeWaybill(displayWaybill(shipment))).filter(Boolean));
@@ -1375,10 +1366,10 @@ export async function fetchJdParcels(
       const waybill = normalizeWaybill(displayWaybill(shipment));
       return !listed.has(order) && /^\d{8,32}$/.test(order) && waybill &&
         !isConfirmedMismatchedOrder(order, waybill) &&
-        (waiting.has(waybill) || missingEstimate.has(waybill) || !displayedPlatformFields(shipment, now).title);
+        (waiting.has(waybill) || missingEstimate.has(waybill) || !hasLocalParcelTitle(shipment));
     });
     const detailOrders = [...unlisted.slice(0, discoveryLimit).map(([order, associated]) => ({
-      row: {} as Record<string, unknown>, order, associated, title: displayedPlatformFields(associated, now).title || "",
+      row: {} as Record<string, unknown>, order, associated, title: "",
     })), ...orders];
     const pendingDetailOrders = new Set<string>();
     const completedDetailOrders = new Set<string>();
@@ -1386,7 +1377,7 @@ export async function fetchJdParcels(
       const activeState = row.awaitingDelivery === true || /待收货|待取件|等待收货|配送中|派送中|运输中/.test(cleanScalarText(row.state));
       const associatedWaybill = associated ? normalizeWaybill(displayWaybill(associated)) : "";
       const confirmedMismatch = isConfirmedMismatchedOrder(order, associatedWaybill);
-      const needsTitle = Boolean(associated && !title && !confirmedMismatch);
+      const needsTitle = Boolean(associated && !title && !confirmedMismatch && !hasLocalParcelTitle(associated));
       const needsWaitingCode = Boolean(associatedWaybill ? waiting.has(associatedWaybill) && !confirmedMismatch : waiting.size > 0 && activeState);
       const wantsEstimate = Boolean(
         associated
@@ -1444,7 +1435,7 @@ export async function fetchJdParcels(
       if (estimateOnly) {
         estimateDetailReads += 1;
       }
-      const url = jdParcelURL(order, row.skuId, row.shopId);
+      const url = effectiveNeedsTitle ? jdParcelURL(order) : jdParcelURL(order, row.skuId, row.shopId);
       reportStage("jd_sync_detail");
       let readFailed = false;
       const match = await readJdParcelPage(
@@ -1454,7 +1445,7 @@ export async function fetchJdParcels(
         order,
         deadline,
         Boolean(wantsEstimate || discover && [...discoveryTargets.values()].some((target) => deliveryEstimateApplies(target))),
-        background?.signal, background,
+        effectiveNeedsTitle || discover && !title, background?.signal, background,
       ).catch((error) => {
         if (error instanceof PlatformWireError && error.reason !== "unavailable") throw error;
         readFailed = true;
@@ -1474,8 +1465,8 @@ export async function fetchJdParcels(
       if (!waybill || (associatedWaybill && waybill !== associatedWaybill)) continue;
       completedDetailOrders.add(order);
       const discovered = discover ? discoveryTargets.get(waybill) : undefined;
-      const parcelTitle = discovered && !displayedPlatformFields(discovered, now).title ? title || productTitle(match.title) :
-        associated && associatedWaybill === waybill && !title ? productTitle(match.title) : "";
+      const parcelTitle = discovered && !hasLocalParcelTitle(discovered) ? title || productTitle(match.title) :
+        effectiveNeedsTitle && associatedWaybill === waybill ? productTitle(match.title) : "";
       const parcelEstimate = missingEstimate.has(waybill) || discovered && deliveryEstimateApplies(discovered)
         ? normalizeParcelDeliveryEstimate(row.forecast, now) || resolveJdParcelEstimate(match, Date.now()) : "";
       const code = waiting.has(waybill) ? platformPickupCode(match.code, waybill) : "";

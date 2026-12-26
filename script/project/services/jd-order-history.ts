@@ -1,12 +1,13 @@
 import { fetch, type AbortSignal } from "scripting";
 import type { Shipment, TrackNode } from "../models";
+import { writeDiagnostic } from "./logger";
 import { JD_MOBILE_UA } from "./jd-express-enhancement";
 import { cookieHeader, cookiesForURL, currentPlatformSession, platformSession } from "./platform-accounts";
 import { jdLoginProof } from "./platform-wire";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
 import { sha256Hex } from "./scripting-data";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
-import { unprojectedAccountOrder } from "./shipment-policy";
+import { shipmentDetailComplete, unprojectedAccountOrder } from "./shipment-policy";
 import { isAccountUpdateSummary, isNonEventDetail, parseListEventTime, parseProviderTime, shipmentPresentationStatus } from "./status";
 
 const ENDPOINT = "https://api.m.jd.com/api?appid=order&functionId=orderTrackBusiness";
@@ -15,7 +16,7 @@ const VERSION = "16.2.50";
 const BUILD = "2612.08.02";
 const REFUSAL = "pipi.jdOrderHistory.refusal";
 const MINUTE = 60_000;
-const cache = new Map<string, { at: number; tracks: TrackNode[] }>();
+const cache = new Map<string, { at: number; tracks?: TrackNode[]; attemptedBase: string }>();
 
 function events(tracks: readonly TrackNode[]) {
   return tracks.filter(row => row.detail.trim() && !isNonEventDetail(row.detail) && !isAccountUpdateSummary(row.detail));
@@ -26,18 +27,23 @@ export function jdOrderScope(row: Shipment, tracks: readonly TrackNode[]): strin
   if (id.bindingSource !== SCRIPT_BINDING_SOURCE || id.manuallyAdded || id.sender ||
       id.sourceProvider?.toLowerCase() !== "jingdong" || !unprojectedAccountOrder(row) ||
       !/^\d{8,32}$/.test(id.sourceId) || (id.orderId && id.sourceId !== id.orderId) ||
-      shipmentPresentationStatus(row).semantic === "CANCELLED" || events(tracks).length > 1) return "";
+      shipmentPresentationStatus(row).semantic === "CANCELLED" ||
+      (events(tracks).length >= 2 && shipmentDetailComplete(row))) return "";
   return JSON.stringify([shipmentLifecycleKey(row), id.sourceOwner, id.sourceId]);
 }
 
+function latest(rows: readonly TrackNode[]): number {
+  return rows.reduce((last, row) => Math.max(last, row.timeMs ?? 0), 0);
+}
+
 function latestMinute(rows: readonly TrackNode[]): number {
-  return Math.floor(rows.reduce((last, row) => Math.max(last, row.timeMs ?? 0), 0) / MINUTE);
+  return Math.floor(latest(rows) / MINUTE);
 }
 
 export function richerOrderTracks(local: readonly TrackNode[], history?: readonly TrackNode[]) {
   if (!history) return local;
   const usable = events(local);
-  return usable.length < 2 && history.length > usable.length && latestMinute(history) >= latestMinute(usable)
+  return history.length > usable.length && latestMinute(history) >= latestMinute(usable)
     ? history : local;
 }
 
@@ -115,45 +121,89 @@ export async function refreshJdOrderHistory(row: Shipment, base: readonly TrackN
   signal: AbortSignal, current: () => boolean): Promise<TrackNode[] | undefined> {
   const scope = jdOrderScope(row, base);
   if (!scope || signal.aborted || !current()) return;
+  const usable = events(base);
+  let httpStatus: number | undefined;
+  let code = "";
+  function report(result: string, attempted: boolean, displayed = usable.length, returned = 0) {
+    const failure = result.startsWith("jd_") && result !== "jd_cooldown";
+    writeDiagnostic(failure ? "platform.parcel_detail.unavailable" : "platform.parcel_detail.completed", {
+      sourceProvider: "jingdong", stage: "jd_order_history", result, attempted: attempted ? 1 : 0,
+      httpStatus, upstreamCode: /^\d{1,8}$/.test(code) ? Number(code) : undefined,
+      effectiveTrackCount: usable.length, returnedTrackCount: returned, displayedTrackCount: displayed,
+      selected: result === "succeeded", trigger: forced ? "detail_pull" : "detail_open",
+    }, failure ? "warning" : "info");
+  }
   const account = platformSession("jingdong");
-  if (account?.credentials.kind !== "web") return;
+  if (account?.credentials.kind !== "web") {
+    report("jd_login_missing", false);
+    return;
+  }
   const cookies = cookiesForURL(account.credentials.cookies, ENDPOINT);
   const proof = jdLoginProof(cookies, ENDPOINT);
-  if (!proof?.id || sha256Hex("jingdong:" + proof.id) !== account.ownerKey) return;
+  if (!proof?.id || sha256Hex("jingdong:" + proof.id) !== account.ownerKey) {
+    report("jd_login_missing", false);
+    return;
+  }
   const generation = account.generation;
   const active = () => !signal.aborted && currentPlatformSession("jingdong", generation) && current();
   const key = JSON.stringify([generation, scope]);
   const hit = cache.get(key);
-  const best = hit && richerOrderTracks(base, hit.tracks) === hit.tracks ? hit : undefined;
+  const best = hit?.tracks && richerOrderTracks(base, hit.tracks) === hit.tracks ? hit.tracks : undefined;
+  // Reopening the same incomplete multi-event timeline must not keep querying
+  // an empty or weaker response. Preserve the immediate retry for a lone summary.
+  const attemptedBase = usable.length < 2 ? "" : usable.length + ":" + latest(usable);
   const now = Date.now();
   const ttl = forced ? 1 : shipmentPresentationStatus(row).semantic === "COMPLETED" ? 15 : 2;
-  if (best && now >= best.at && now - best.at < ttl * MINUTE) return best.tracks;
+  if (hit && now >= hit.at && now - hit.at < ttl * MINUTE &&
+      (best || (attemptedBase && hit.attemptedBase === attemptedBase))) {
+    report("cached", false, best?.length);
+    return best;
+  }
   const blocked = Storage.get<{ generation: string; at: number }>(REFUSAL);
-  if (blocked?.generation === generation && now >= blocked.at && now - blocked.at < 10 * MINUTE) return best?.tracks;
-  const response = await fetch(ENDPOINT, {
-    method: "POST", timeout: 8, signal, handleRedirect: async () => null,
-    headers: { "User-Agent": JD_MOBILE_UA, Origin: ORIGIN, Referer: ORIGIN + "/",
-      "Content-Type": "application/x-www-form-urlencoded", Cookie: cookieHeader(cookies) },
-    body: form(row.identity.sourceId, now),
-  });
-  const raw = await response.text();
+  if (blocked?.generation === generation && now >= blocked.at && now - blocked.at < 10 * MINUTE) {
+    report("jd_cooldown", false, best?.length);
+    return best;
+  }
+  const finish = (result: string, returned: TrackNode[] = []) => {
+    const selected = result === "succeeded" ? returned : undefined;
+    const tracks = selected ?? best;
+    if (selected || attemptedBase) {
+      cache.delete(key);
+      cache.set(key, { at: Date.now(), tracks, attemptedBase });
+      if (cache.size > 64) cache.delete(cache.keys().next().value!);
+    }
+    report(result, true, tracks?.length, returned.length);
+    return tracks;
+  };
+  let response, raw: string;
+  try {
+    response = await fetch(ENDPOINT, {
+      method: "POST", timeout: 8, signal, handleRedirect: async () => null,
+      headers: { "User-Agent": JD_MOBILE_UA, Origin: ORIGIN, Referer: ORIGIN + "/",
+        "Content-Type": "application/x-www-form-urlencoded", Cookie: cookieHeader(cookies) },
+      body: form(row.identity.sourceId, now),
+    });
+    httpStatus = response.status;
+    raw = await response.text();
+  } catch {
+    if (!active()) return;
+    return finish("jd_transport_failed");
+  }
   if (!active()) return;
-  if (raw.length > 1024 * 1024) return best?.tracks;
+  if (raw.length > 1024 * 1024) return finish("jd_invalid_response");
   let payload: Json | null;
   try { payload = JSON.parse(raw); } catch { payload = null; }
-  const code = String(payload?.code ?? "");
+  code = String(payload?.code ?? "");
   const at = Date.now();
   if (!payload || (response.status >= 300 && response.status < 400) ||
       [401, 403, 429].includes(response.status) || /^(3|302|60\d)$/.test(code)) {
     Storage.set(REFUSAL, { generation, at });
-    return best?.tracks;
+    return finish(payload ? "jd_refused" : "jd_invalid_response");
   }
-  if (!response.ok || code !== "0") return best?.tracks;
+  if (!response.ok || code !== "0") return finish("jd_request_failed");
   const tracks = parseJdOrderMessages(payload, row.identity.sourceId, at);
+  if (!tracks.length) return finish("jd_no_usable_messages");
   if (richerOrderTracks(base, tracks) !== tracks || best &&
-      (tracks.length < best.tracks.length || latestMinute(tracks) < latestMinute(best.tracks))) return best?.tracks;
-  cache.delete(key);
-  cache.set(key, { at, tracks });
-  if (cache.size > 64) cache.delete(cache.keys().next().value!);
-  return tracks;
+      (tracks.length < best.length || latestMinute(tracks) < latestMinute(best))) return finish("rejected", tracks);
+  return finish("succeeded", tracks);
 }

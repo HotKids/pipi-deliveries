@@ -11,6 +11,7 @@ import {
   deliveryEstimateApplies,
   displayedPlatformFields,
   enrichPlatformParcel,
+  hasLocalParcelTitle,
   matchPlatformParcel,
   samePlatformTarget,
   type CloudParcelPddLink,
@@ -262,12 +263,13 @@ export function savePlatformParcelData(input: {
           if (!samePlatformTarget(input.detailTarget, latest) ||
             input.detailTarget.forcedCompletedAtMs !== latest.forcedCompletedAtMs ||
             JSON.stringify(input.detailTarget.pddImport) !== JSON.stringify(latest.pddImport)) continue;
-          const fields = displayedPlatformFields(latest, now);
+          const missingTitle = parcel.source === "jingdong"
+            ? !hasLocalParcelTitle(latest) : !displayedPlatformFields(latest, now).title;
           const refreshTitle = input.userPull && !latest.platformFields?.manualTitle &&
             latest.platformFields?.title?.source === parcel.source && parcel.waybill === displayWaybill(latest);
           next = enrichPlatformParcel(latest, {
             source: parcel.source, waybill: parcel.waybill,
-            title: !fields.title || refreshTitle ? parcel.title : undefined,
+            title: missingTitle || refreshTitle ? parcel.title : undefined,
             estimate: deliveryEstimateApplies(latest) ? parcel.estimate : undefined,
             productImageURL: parcel.productImageURL,
             privacyExtension: parcel.privacyExtension,
