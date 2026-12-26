@@ -410,6 +410,7 @@ const enhancedBinding = { ...bindings[0], enhancedMode: true, enhancedAtMs: 2,
 for (const acceptLocalRemoval of [false, true]) {
   const confirmations = [true, acceptLocalRemoval];
   const removeCalls: boolean[] = [];
+  let localMessage: string | undefined;
   let identityReads = 0;
   const removal = mountHandlers(managerHandlers, "PhoneManagerPage", {
     bindings: [enhancedBinding], stateRevision: 1, busy: false,
@@ -426,8 +427,7 @@ for (const acceptLocalRemoval of [false, true]) {
       assert.ok(confirmations.length);
       if (confirmations.length === 1) {
         assert.equal(options.confirmLabel, "仍要解除本机绑定");
-        assert.ok(options.message.includes("原验证身份可用后自动重试"),
-          "local-only removal must not promise a retry without the original identity evidence");
+        localMessage = options.message;
       }
       return confirmations.shift();
     } },
@@ -440,6 +440,8 @@ for (const acceptLocalRemoval of [false, true]) {
     "an enhanced binding without its original identity visibly requires re-verification");
   assert.equal(removal.render().samsungState, "expired");
   await removal.render().remove(enhancedBinding);
+  assert.equal(localMessage, "本机解绑后将停止同步，远端订阅可能仍保留。将记录退订状态，原验证身份恢复后将自动重试。",
+    "local-only removal must qualify automatic retry on the original verification identity");
   assert.deepEqual(removeCalls, acceptLocalRemoval ? [false, true] : [false],
     "local removal requires the second explicit confirmation after remote failure");
   assert.equal(removal.render().notice, acceptLocalRemoval ? "unbound" : "failed");
@@ -448,6 +450,7 @@ for (const acceptLocalRemoval of [false, true]) {
 for (const choice of [null, 0, 1] as const) {
   const legacyBinding = { ...enhancedBinding, enhancedIdentityFingerprint: undefined };
   const removeCalls: boolean[] = [];
+  let localMessage: string | undefined;
   let recoveryChoices = 0;
   const legacy = mountHandlers(managerHandlers, "PhoneManagerPage", {
     bindings: [legacyBinding], stateRevision: 1, busy: false,
@@ -463,7 +466,7 @@ for (const choice of [null, 0, 1] as const) {
       confirm: async (options: any) => {
         if (options.title === "远端解绑未完成") {
           assert.equal(choice, 1, "only an explicit local-only choice may reach removal confirmation");
-          assert.match(options.message, /无法自动重试/);
+          localMessage = options.message;
         }
         return true;
       },
@@ -476,6 +479,8 @@ for (const choice of [null, 0, 1] as const) {
     },
   });
   await legacy.render().remove(legacyBinding);
+  assert.equal(localMessage, choice === 1 ? "本机解绑后将停止同步，远端订阅可能仍保留。将记录退订状态，但无法自动重试。" : undefined,
+    "local-only removal must not promise a retry without the original identity evidence");
   assert.equal(recoveryChoices, 1, "legacy removal must offer re-verification before local-only confirmation");
   assert.deepEqual(removeCalls, choice === 1 ? [false, true] : [false]);
   assert.equal(legacy.render().bindingDestination, choice === 0 ? "phone" : undefined);

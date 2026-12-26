@@ -125,7 +125,7 @@ for (const failed of [scenario(true, true)]) {
   const task = failed.run();
   failed.resolveRoute(uri);
   await task;
-  assert.deepEqual(failed.notices, ["打开菜鸟失败，请稍后重试"]);
+  assert.deepEqual(failed.notices, ["无法打开菜鸟，请稍后重试"]);
   assert.deepEqual(failed.busy, [true, false]);
 }
 
@@ -197,7 +197,7 @@ for (const [pddLogin, results, expected, opensWeb] of [
   assert.deepEqual(attempt.opened, expected);
   assert.deepEqual(attempt.h5, opensWeb ? [pddURL] : []);
   assert.equal(attempt.requestCount(), 0);
-  assert.deepEqual(attempt.notices, pddLogin === "unavailable" ? ["打开拼多多失败，请稍后重试"] : []);
+  assert.deepEqual(attempt.notices, pddLogin === "unavailable" ? ["无法打开拼多多，请稍后重试"] : []);
   assert.ok(!JSON.stringify(attempt.diagnostics).includes(pdd.pddImport.shippingId));
 }
 const now = Date.now();
@@ -273,7 +273,7 @@ for (const options of [
 const stateFailure = scenario(true, false, "快递 100", { shipment: manual, persisted: true, loadFailure: true });
 await stateFailure.run();
 assert.deepEqual(stateFailure.opened, []);
-assert.deepEqual(stateFailure.notices, ["打开快递 100 失败，请稍后重试"]);
+assert.deepEqual(stateFailure.notices, ["无法打开快递 100，请稍后重试"]);
 assert.deepEqual(stateFailure.busy, [true, false]);
 
 const sfShipment = {
@@ -291,7 +291,7 @@ for (const [results, expected, notice] of [
   [[false, true], [sfNative, sfMiniProgram], []],
   [[false, false], [sfNative, sfMiniProgram], ["无法打开快递 100 小程序，请稍后重试"]],
   [[false, new Error("synthetic WeChat open error")], [sfNative, sfMiniProgram], ["无法打开快递 100 小程序，请稍后重试"]],
-  [[new Error("synthetic SF open error")], [sfNative], ["打开顺丰失败，请稍后重试"]],
+  [[new Error("synthetic SF open error")], [sfNative], ["无法打开顺丰，请稍后重试"]],
 ] as const) {
   const attempt = scenario([...results], false, "顺丰", { shipment: sfShipment, states: [sfState] });
   const task = attempt.run();
@@ -413,6 +413,6 @@ for (const [provider, name] of [["JingDong", "京东"], ["CaiNiao", "菜鸟"], [
     await missing.run();
     assert.deepEqual(missing.opened, [], "route failure cannot activate the unrelated direct K100 path");
     assert.equal(missing.requestCount(), 1);
-    assert.deepEqual(missing.notices, [failure ? `打开${name}失败，请稍后重试` : `来源暂未提供可用的${name}应用链接`]);
+    assert.deepEqual(missing.notices, [failure ? `无法打开${name}，请稍后重试` : `来源暂未提供可用的${name}应用链接`]);
   }
 }

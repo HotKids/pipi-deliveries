@@ -1108,6 +1108,7 @@ export function DetailPage(props: {
     const controller = new AbortController();
     externalAppAbortRef.current = controller;
     setOpeningExternalApp(true);
+    const showOpenFailure = (name = externalAppName) => setNotice(`无法打开${name}，请稍后重试`);
     function currentPddParcel() {
       if (controller.signal.aborted) return;
       const current = readOwnerState().shipments.find((row) => row.identity.id === shipment.identity.id);
@@ -1189,7 +1190,7 @@ export function DetailPage(props: {
         if (opened || controller.signal.aborted) return;
         if (target.kind === "pinduoduo") {
           if (result !== "no_handler") {
-            setNotice("打开拼多多失败，请稍后重试");
+            showOpenFailure("拼多多");
             return;
           }
           const session = platformSession("pinduoduo");
@@ -1208,7 +1209,7 @@ export function DetailPage(props: {
           if (fallbackURL) targets.push({ kind: "kuaidi100", url: fallbackURL });
         }
         if (target.kind === "sf" && result === "open_failed") {
-          setNotice("打开顺丰失败，请稍后重试");
+          showOpenFailure("顺丰");
           return;
         }
       }
@@ -1248,9 +1249,7 @@ export function DetailPage(props: {
         ? "无法打开快递 100 小程序，请稍后重试"
         : `无法打开${externalAppName}，请确认已安装该应用`);
     } catch {
-      if (!controller.signal.aborted) {
-        setNotice(externalAppName === "快递 100" ? "打开快递 100 失败，请稍后重试" : `打开${externalAppName}失败，请稍后重试`);
-      }
+      if (!controller.signal.aborted) showOpenFailure();
     } finally {
       if (externalAppAbortRef.current === controller) {
         externalAppAbortRef.current = null;

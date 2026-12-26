@@ -40,7 +40,7 @@ assert.doesNotMatch(
 );
 assert.match(
   source,
-  /绑定的手机号仅用于查询和同步快递。/,
+  /绑定的手机号仅用于查询快递，不作其他用途。/,
 );
 assert.doesNotMatch(source, /手机号仅用于验证并查询关联快递/);
 

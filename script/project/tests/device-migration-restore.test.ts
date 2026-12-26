@@ -123,8 +123,8 @@ const conflict = Object.assign(new Error("Shared state changed during commit"), 
 assert.equal(startupFailureReason(conflict, null), "原因：小组件或快捷指令正在同时写入本地数据。");
 assert.equal(startupFailureReason(new Error("Invalid shared pointer"), "read_failed"), "原因：本地数据的索引对不上。");
 assert.equal(startupFailureReason(new Error("Shared journal traversal limit"), "read_failed"), "原因：本地数据的索引对不上。");
-assert.equal(startupFailureReason(new Error("x"), "migration_failed"), "原因：本地数据升级没有完成。");
+assert.equal(startupFailureReason(new Error("x"), "migration_failed"), "原因：本地数据升级未完成。");
 assert.equal(startupFailureReason(new Error("本地快递数据读取失败，请稍后重试"), "read_failed"),
-  "原因：本地快递数据读不出，或校验没有通过。");
+  "原因：本地快递数据无法读取，或校验未通过。");
 assert.equal(startupFailureReason("not an error", null), "原因：读取本地文件时出错。");
 console.log("device migration restore ok");

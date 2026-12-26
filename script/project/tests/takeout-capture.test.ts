@@ -215,7 +215,7 @@ for (const response of ["guest", "malformed", "unrecognized"]) {
   assert.equal(failed.notices[0].title, "截屏识别");
 }
 const empty = await shortcut({ responses: ["no_subscriber"] });
-assert.match(empty.exit!, /暂无接收设备，请在同账号的 Pipi Android 上开启「外卖提醒」。/);
+assert.match(empty.exit!, /暂无接收设备，请在同账号的 Android 端派派助手中开启「外卖提醒」。/);
 assert.doesNotMatch(empty.exit!, /已提交/);
 assert.doesNotMatch(empty.exit!, /已识别/);
 for (const input of ["text", "sms", "rescan", "old"] as const) {

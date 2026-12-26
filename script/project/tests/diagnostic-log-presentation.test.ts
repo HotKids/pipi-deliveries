@@ -50,7 +50,7 @@ for (const contract of [
   'kuaidi100_h5: "k100_h5"',
   'kuaidi100_query: "k100_h5 查询"',
   'meizu: "v6_query"',
-  "仅采集必要的诊断信息，相关数据仅限本地存储与使用。",
+  'message: "仅采集必要的诊断信息并保存在本机。"',
 ]) {
   assert.ok(page.includes(contract), `missing diagnostic UI contract: ${contract}`);
 }

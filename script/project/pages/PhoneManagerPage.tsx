@@ -247,8 +247,8 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
         const localOnly = await Dialog.confirm({
           title: "远端解绑未完成",
           message: binding.enhancedIdentityFingerprint
-            ? "本机解绑后将停止同步，远端订阅可能仍保留。退订记录将保留，原验证身份可用后自动重试。"
-            : "本机解绑后将停止同步，远端订阅可能仍保留。记录将保留，但无法自动重试。",
+            ? "本机解绑后将停止同步，远端订阅可能仍保留。将记录退订状态，原验证身份恢复后将自动重试。"
+            : "本机解绑后将停止同步，远端订阅可能仍保留。将记录退订状态，但无法自动重试。",
           cancelLabel: "保留绑定",
           confirmLabel: "仍要解除本机绑定",
         });

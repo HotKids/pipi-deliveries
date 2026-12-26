@@ -6,7 +6,7 @@ export const STATION_IDENTITY_SETTINGS_KEY =
 
 export const STATION_IDENTITY_SECTION_TITLE = "管理身份码";
 export const STATION_IDENTITY_FOOTER_TEXT =
-  "关闭后，身份码按钮不再显示对应驿站；都关闭时，快递页「待取」筛选显示查询按钮，「待取」页不显示身份码按钮。";
+  "关闭后，身份码菜单不再显示对应驿站；全部关闭时，快递页「待取」筛选显示查询按钮，「待取」页隐藏身份码按钮。";
 
 export const STATION_IDENTITY_CHOICES = [
   { platform: "cainiao", title: "菜鸟驿站" },

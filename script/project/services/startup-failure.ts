@@ -8,7 +8,7 @@ export function startupFailureReason(error: unknown, failure: "read_failed" | "m
   const message = error instanceof Error ? error.message : "";
   if (name === "SharedCommitConflict") return "原因：小组件或快捷指令正在同时写入本地数据。";
   if (/^(Invalid shared |Shared journal )/.test(message)) return "原因：本地数据的索引对不上。";
-  if (failure === "migration_failed") return "原因：本地数据升级没有完成。";
-  if (failure === "read_failed") return "原因：本地快递数据读不出，或校验没有通过。";
+  if (failure === "migration_failed") return "原因：本地数据升级未完成。";
+  if (failure === "read_failed") return "原因：本地快递数据无法读取，或校验未通过。";
   return "原因：读取本地文件时出错。";
 }

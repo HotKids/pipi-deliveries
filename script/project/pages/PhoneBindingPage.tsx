@@ -271,7 +271,7 @@ export function PhoneBindingPage(props: PhoneBindingPageProps) {
               </Text>
             ) : null}
             <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-              绑定的手机号仅用于查询和同步快递。
+              绑定的手机号仅用于查询快递，不作其他用途。
             </Text>
           </VStack>
         }

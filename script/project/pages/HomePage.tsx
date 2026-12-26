@@ -952,7 +952,7 @@ function HomeSearchBar(props: {
             setValidation(null);
             scheduleCarrierDetection(value);
           }}
-          prompt="请输入运单号"
+          prompt="请输入快递单号"
           autofocus={props.autoFocusSearch}
           textContentType="shipmentTrackingNumber"
           submitLabel="search"

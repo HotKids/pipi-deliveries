@@ -189,11 +189,11 @@ installSharedFileMock(memory);
     Date.now = realDateNow;
   }
 
-  // Exact two-line footer & snapshotLoaded / async copy checks on DiagnosticLogPage.tsx
+  // Exact footer & snapshotLoaded / async copy checks on DiagnosticLogPage.tsx
   const diagPage = readFileSync(join(projectRoot, "pages/DiagnosticLogPage.tsx"), "utf8");
   assert.ok(
-    diagPage.includes("仅采集必要的诊断信息，相关数据仅限本地存储与使用。\\n无需调试时，建议保持关闭。"),
-    "DiagnosticLogPage footer must match exact two-line copy",
+    diagPage.includes("仅采集必要的诊断信息并保存在本机。无需调试时，建议保持关闭。"),
+    "DiagnosticLogPage footer must match exact copy",
   );
   assert.match(
     diagPage,

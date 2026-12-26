@@ -1592,7 +1592,7 @@ export function DiagnosticLogPage({ onCountChange }: {
     } as const;
     const index = await Dialog.actionSheet({
       title: "诊断日志",
-      message: "仅采集必要的诊断信息，相关数据仅限本地存储与使用。",
+      message: "仅采集必要的诊断信息并保存在本机。",
       actions: keys.map((key) => labels[key]),
     });
     const action = index == null || index < 0 ? null : keys[index] ?? null;
@@ -1721,7 +1721,7 @@ export function DiagnosticLogPage({ onCountChange }: {
       <Section
         footer={
           <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel">
-            {"仅采集必要的诊断信息，相关数据仅限本地存储与使用。\n无需调试时，建议保持关闭。"}
+            {"仅采集必要的诊断信息并保存在本机。无需调试时，建议保持关闭。"}
           </Text>
         }
       >

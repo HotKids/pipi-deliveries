@@ -66,7 +66,7 @@ test("§6.3: PhoneManagerPage places 管理身份码 section at the bottom after
   assert.equal(STATION_IDENTITY_SECTION_TITLE, "管理身份码");
   assert.equal(
     STATION_IDENTITY_FOOTER_TEXT,
-    "关闭后，身份码按钮不再显示对应驿站；都关闭时，快递页「待取」筛选显示查询按钮，「待取」页不显示身份码按钮。",
+    "关闭后，身份码菜单不再显示对应驿站；全部关闭时，快递页「待取」筛选显示查询按钮，「待取」页隐藏身份码按钮。",
   );
   assert.ok(!managerSource.includes(STATION_IDENTITY_SECTION_TITLE), "I11-8: section title string literal is not duplicated in PhoneManagerPage.tsx");
   assert.ok(!managerSource.includes(STATION_IDENTITY_FOOTER_TEXT), "I11-8: footer string literal is not duplicated in PhoneManagerPage.tsx");
