@@ -24,8 +24,7 @@ class FakeData {
   get size() { return this.bytes.length; }
 }
 
-// Execute the real hooks, selection branches and image services with Node alone. Only the two
-// JSX return trees become synthetic leaves; their source assertions retain the native image binding.
+// Execute the hooks, layer selection and image services. Only native JSX is replaced below.
 function mount(files = new Map<string, FakeData>(), options: {
   linked?: boolean; width?: number; height?: number; duringPreparation?: (files: Map<string, FakeData>) => void;
 } = {}) {
@@ -109,22 +108,29 @@ function mount(files = new Map<string, FakeData>(), options: {
     { ...cache, ...evaluate(read("services/product-image-url.ts"), "allowedProductImageURL"),
       TIMEOUT_MS: cache.PRODUCT_IMAGE_TIMEOUT_MS });
   const thumbnailSource = read("components/ProductThumbnail.tsx");
-  const carrierReturn = /const icon = \(\s+<CourierIcon[\s\S]*?\/>\s+\);[\s\S]*?\n    \);/;
-  const imageReturn = /const menu = props\.onInspectPhoto[\s\S]*?<Image\s+key=\{resolvedSlot\}\s+image=\{displayedImage\}[\s\S]*?<\/VStack>\s+\);/;
-  assert.match(thumbnailSource, /if \(resolvedSlot === "carrier"\) \{\s+const icon = \(\s+<CourierIcon/);
-  assert.match(thumbnailSource, /const displayedImage = resolvedSlot === "sign" \? signPhoto! : image!/);
-  assert.match(thumbnailSource, carrierReturn);
-  assert.match(thumbnailSource, imageReturn);
-  const carrierAccess = thumbnailSource.match(carrierReturn)![0].includes("{...accessibility}");
-  const imageAccess = thumbnailSource.match(imageReturn)![0].includes("{...accessibility}");
-  const inspection = thumbnailSource.match(imageReturn)![0].match(/accessibilityActions=\{(.*?)\}/)?.[1] ?? "undefined";
-  const { ProductThumbnail } = evaluate(thumbnailSource
-    .replace(carrierReturn, `return { type: "CourierIcon", props, tap: cycleSlot, ...(${carrierAccess} && accessibility) };`)
-    .replace(imageReturn, `return { type: "Image", props: { image: displayedImage }, tap: cycleSlot,
-      ...(${imageAccess} && accessibility), accessibilityActions: ${inspection} };`), "ProductThumbnail", {
-      ...cache, ...images, ...evaluate(read("services/shipment-lifecycle.ts"), "shipmentLifecycleKey"),
-      scaleOpacityTransition: () => undefined,
-      animateSpring: (_duration: number, _bounce: number, update: () => void) => update(),
+  const stack = thumbnailSource.indexOf("  return (\n    <ZStack");
+  assert.ok(stack > 0);
+  const view = thumbnailSource.slice(stack);
+  assert.match(view, /onTapGesture=\{cycleSlot\}[\s\S]*?\{\.\.\.accessibility\}/);
+  assert.match(view, /contextMenu=\{inspect \? .*?title=\{inspect.name\} action=\{inspect.action\}/);
+  assert.match(view, /layers\.map\(layer => [\s\S]*?key=\{layer.kind\} scaleEffect=\{layer.scale\} opacity=\{layer.opacity\}/);
+  assert.match(view, /layer\.photo \? \(\s*<Image\s+image=\{layer.photo\}[\s\S]*?: \(\s*<CourierIcon/);
+  const springs: Array<[number, number]> = [];
+  const motion = evaluate(read("components/motion.ts"), "animateSpring", {
+    Animation: { spring: (options: object) => options },
+    withAnimation: (animation: { duration: number; bounce: number }, update: () => void) => {
+      springs.push([animation.duration, animation.bounce]);
+      update();
+    },
+  });
+  const { ProductThumbnail } = evaluate(thumbnailSource.slice(0, stack) + `
+    const active = layers.filter(layer => layer.opacity === 1);
+    if (active.length !== 1) throw new Error("Expected one visible thumbnail");
+    const photo = active[0].photo;
+    return { type: photo ? "Image" : "CourierIcon", props: { image: photo }, layers,
+      tap: cycleSlot, ...accessibility };
+  }`, "ProductThumbnail", {
+      ...cache, ...images, ...motion, ...evaluate(read("services/shipment-lifecycle.ts"), "shipmentLifecycleKey"),
       readAppStateSnapshot: () => { stateLoads++; return { state: { shipments: expired ? [] : shipments } }; },
       isStoredShipmentRetained: () => !expired, sharedData: () => {
         if (stateReadsUntilFailure != null && --stateReadsUntilFailure === 0) {
@@ -136,7 +142,7 @@ function mount(files = new Map<string, FakeData>(), options: {
       withSharedFileTransaction: (fn: () => unknown) => fn(),
     });
   return {
-    image, cache,
+    image, cache, springs,
     render(props: any = {}) {
       hook = 0;
       effects.length = 0;
@@ -170,13 +176,34 @@ assert.equal(remembered.networkCalls, 0);
 
 const signPhoto = { syntheticSignPhoto: true };
 const interactive = () => remembered.render({ interactiveToggle: true, signPhoto });
+function checkLayers(view: any, kinds: string[], selected: string) {
+  assert.deepEqual(Array.from(view.layers, (layer: any) => [layer.kind, layer.scale, layer.opacity]),
+    kinds.map(kind => [kind, kind === selected ? 1 : 0.92, kind === selected ? 1 : 0]));
+}
+const kinds = ["carrier", "product", "sign"];
 assert.equal(displayedImage(interactive()), remembered.image);
+checkLayers(interactive(), kinds, "product");
+assert.equal(remembered.springs.length, 0, "first paint does not trigger a swap");
 interactive().tap();
 assert.equal(displayedImage(interactive()), signPhoto);
+checkLayers(interactive(), kinds, "sign");
 interactive().tap();
 assert.equal(interactive().type, "CourierIcon");
+checkLayers(interactive(), kinds, "carrier");
 interactive().tap();
+checkLayers(interactive(), kinds, "product");
+assert.deepEqual(remembered.springs, [[0.32, 0.12], [0.32, 0.12], [0.32, 0.12]]);
+assert.equal(remembered.bitmapReads, 0);
+assert.equal(remembered.networkCalls, 0);
 assert.equal(displayedImage(interactive()), remembered.image, "the JD detail cycles all three slots");
+
+const rapid = mount();
+rapid.cache.rememberProductImage(key, rapid.image);
+const rapidDetail = () => rapid.render({ interactiveToggle: true, signPhoto });
+const sameFrame = rapidDetail().tap;
+sameFrame();
+sameFrame();
+assert.equal(rapidDetail().type, "CourierIcon", "two taps before the next render advance twice");
 
 const accessible = mount();
 const inspections: [string, unknown][] = [];
@@ -191,7 +218,11 @@ assert.equal(renderDetail().accessibilityLabel, "承运商图标");
 assert.equal(renderDetail().accessibilityAction, undefined);
 assert.equal(renderDetail().accessibilityHint, undefined);
 assert.equal(renderDetail(signPhoto).accessibilityHint, "切换到签收照片");
+checkLayers(renderDetail(), ["carrier"], "carrier");
+checkLayers(renderDetail(signPhoto), ["carrier", "sign"], "carrier");
 renderDetail(signPhoto).accessibilityAction();
+checkLayers(renderDetail(signPhoto), ["carrier", "sign"], "sign");
+assert.deepEqual(accessible.springs, [[0.32, 0.12]]);
 assert.equal(renderDetail(signPhoto).accessibilityLabel, "签收照片");
 assert.equal(renderDetail(signPhoto).accessibilityHint, "切换到承运商图标");
 renderDetail(signPhoto).accessibilityActions[0].action();
@@ -215,6 +246,8 @@ inspectable().accessibilityAction();
 assert.equal(inspectable().accessibilityHint, "切换到商品图");
 inspectable().accessibilityAction();
 assert.equal(remembered.render({ interactiveToggle: true }).accessibilityHint, "切换到承运商图标");
+checkLayers(remembered.render({ interactiveToggle: true }), ["carrier", "product"], "product");
+checkLayers(remembered.render(), ["product"], "product");
 
 const persisted = mount(new Map([[path, new FakeData(Buffer.from([1, 2, 3]))]]));
 assert.equal(displayedImage(persisted.render()), persisted.image,

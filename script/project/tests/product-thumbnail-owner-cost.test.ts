@@ -27,13 +27,12 @@ type Props = {
 const DAY = 86_400_000;
 const ACCOUNT_KEY = "pipi.deliveries.platform.v1.cainiao";
 const thumbnail = readFileSync(new URL("../components/ProductThumbnail.tsx", import.meta.url), "utf8");
-const carrierReturn = /const icon = \(\s+<CourierIcon[\s\S]*?\/>\s+\);[\s\S]*?\n    \);/;
-const imageReturn = /const menu = props\.onInspectPhoto[\s\S]*?<Image\s+key=\{resolvedSlot\}\s+image=\{displayedImage\}[\s\S]*?<\/VStack>\s+\);/;
-assert.match(thumbnail, carrierReturn);
-assert.match(thumbnail, imageReturn);
-const thumbnailModule = stripTypeScriptTypes(thumbnail.replace(/^import[\s\S]*?;\n/gm, "").replace(/^export /gm, "")
-  .replace(carrierReturn, 'return { type: "CourierIcon" };')
-  .replace(imageReturn, 'return { type: "Image", image: displayedImage };'), { mode: "transform" });
+const stack = thumbnail.indexOf("  return (\n    <ZStack");
+assert.ok(stack > 0);
+const thumbnailModule = stripTypeScriptTypes(thumbnail.slice(0, stack).replace(/^import[\s\S]*?;\n/gm, "").replace(/^export /gm, "") + `
+  const photo = layers.find(layer => layer.opacity === 1).photo;
+  return photo ? { type: "Image", image: photo } : { type: "CourierIcon" };
+}`, { mode: "transform" });
 
 const services = {
   cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, pddImageCacheKey, productImageCacheKey,
@@ -44,7 +43,7 @@ const services = {
 };
 
 // One module evaluation serves every mounted thumbnail, as one Scripting runtime does. Only the hooks and
-// the two native view trees are substituted. The caller may flush deferred effects after first paint.
+// the native view tree are substituted. The caller may flush deferred effects after first paint.
 function loadThumbnails(scope: Partial<typeof services> = {}, effects?: Array<() => void | (() => void)>) {
   let current: { values: unknown[]; hook: number } | undefined;
   const { ProductThumbnail } = runInNewContext(`${thumbnailModule}\n({ ProductThumbnail });`, {

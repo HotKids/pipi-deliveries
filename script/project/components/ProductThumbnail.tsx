@@ -1,4 +1,4 @@
-import { AbortController, Button, Image, VStack, useEffect, useState } from "scripting";
+import { AbortController, Button, Image, VStack, ZStack, useEffect, useState } from "scripting";
 import { initialProductImage, loadProductImage, warmCachedProductImage } from "../services/product-images";
 import { cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, currentCainiaoImageCacheKey,
   pddImageCacheKey, productImageCacheKey } from "../services/product-image-cache";
@@ -12,7 +12,7 @@ import { sharedData, withSharedFileTransaction } from "../services/shared-file-t
 import type { DiagnosticDetails } from "../services/logger";
 import { CourierIcon } from "./CourierIcon";
 import { iconTileShape } from "./icon-tile";
-import { animateSpring, scaleOpacityTransition } from "./motion";
+import { animateSpring } from "./motion";
 
 // Thumbnails checking one committed state version share its stored shipments, grouped by lifecycle in
 // stored order. A new state version, or a found owner that retention no longer keeps, rebuilds it once.
@@ -45,6 +45,8 @@ function storedImageOwner(lifecycle: string, cacheKey: string, keyFor: (shipment
   return find(rebuildOwnerIndex());
 }
 
+type ThumbnailSlot = "carrier" | "product" | "sign";
+
 export function ProductThumbnail(props: {
   shipment: Shipment;
   imageURL?: string;
@@ -68,7 +70,7 @@ export function ProductThumbnail(props: {
   onInspectPhoto?: (kind: "product" | "sign", image: UIImage) => void;
 }) {
   const [unavailableGeneration, setUnavailableGeneration] = useState("");
-  const [slot, setSlot] = useState<"auto" | "carrier" | "product" | "sign">("auto");
+  const [slot, setSlot] = useState<"auto" | ThumbnailSlot>("auto");
   const cainiao = !props.cacheKey ? props.shipment.platformFields?.cainiaoImage : undefined;
   const deferDisk = props.deferDiskDecode === true;
   const postPaintReady = props.postPaintReady !== false;
@@ -195,73 +197,71 @@ export function ProductThumbnail(props: {
   } catch { /* A failed authoritative read cannot expose an unverified lifecycle's image. */ }
 
   const signPhoto = props.signPhoto ?? null;
-  const availableSlots: Array<"carrier" | "product" | "sign"> = ["carrier"];
+  const availableSlots: ThumbnailSlot[] = ["carrier"];
   if (image) availableSlots.push("product");
   if (signPhoto) availableSlots.push("sign");
-  const defaultSlot = image ? "product" : "carrier";
-  const resolvedSlot = slot === "auto" || !availableSlots.includes(slot) ? defaultSlot : slot;
+  const resolveSlot = (current: typeof slot): ThumbnailSlot =>
+    current === "auto" || !availableSlots.includes(current) ? (image ? "product" : "carrier") : current;
+  const nextSlot = (current: typeof slot) =>
+    availableSlots[(availableSlots.indexOf(resolveSlot(current)) + 1) % availableSlots.length]!;
+  const resolvedSlot = resolveSlot(slot);
   const canCycle = props.interactiveToggle === true && availableSlots.length > 1;
-  const nextSlot = canCycle ? availableSlots[(availableSlots.indexOf(resolvedSlot) + 1) % availableSlots.length] : undefined;
-  const cycleSlot = nextSlot
+  const cycleSlot = canCycle
     ? () => animateSpring(0.32, 0.12, () => setSlot(nextSlot))
     : undefined;
   const labels = { carrier: "承运商图标", product: "商品图", sign: "签收照片" };
+  const artwork = { carrier: null, product: image, sign: signPhoto };
+  const displayedImage = artwork[resolvedSlot];
+  const inspect = props.onInspectPhoto && resolvedSlot !== "carrier" && displayedImage ? {
+    name: resolvedSlot === "sign" ? "查看签收照片" : "查看大图",
+    action: () => props.onInspectPhoto?.(resolvedSlot, displayedImage),
+  } : undefined;
   const accessibility = props.interactiveToggle ? {
     accessibilityElement: "ignore",
     accessibilityLabel: labels[resolvedSlot],
-    accessibilityHint: nextSlot ? "切换到" + labels[nextSlot] : undefined,
+    accessibilityHint: canCycle ? "切换到" + labels[nextSlot(slot)] : undefined,
     accessibilityAddTraits: canCycle ? "isButton" : "isImage",
     accessibilityAction: cycleSlot,
+    accessibilityActions: inspect ? [inspect] : undefined,
   } as const : undefined;
-  const swapTransition = canCycle ? scaleOpacityTransition(0.94) : undefined;
 
-  if (resolvedSlot === "carrier") {
-    const icon = (
-      <CourierIcon
-        courierCode={props.courierCode}
-        companyName={props.companyName}
-        accountOrder={props.accountOrder}
-        size={props.size}
-      />
-    );
-    if (!props.interactiveToggle) return icon;
-    return (
-      <VStack contentShape="rect" onTapGesture={cycleSlot} {...accessibility}>
-        <VStack key="carrier" transition={swapTransition}>
-          {icon}
-        </VStack>
-      </VStack>
-    );
-  }
-
-  const displayedImage = resolvedSlot === "sign" ? signPhoto! : image!;
-  const inspect = {
-    name: resolvedSlot === "sign" ? "查看签收照片" : "查看大图",
-    action: () => props.onInspectPhoto?.(resolvedSlot, displayedImage),
-  };
-  const menu = props.onInspectPhoto ? {
-    menuItems: <Button title={inspect.name} action={inspect.action} />,
-  } : undefined;
-
+  // Keep each available layer mounted so the spring can reverse mid-swap without a view insertion.
+  const layers = (canCycle ? availableSlots : [resolvedSlot]).map(kind => ({
+    kind,
+    photo: artwork[kind],
+    scale: kind === resolvedSlot ? 1 : 0.92,
+    opacity: kind === resolvedSlot ? 1 : 0,
+  }));
+  const frame = { width: props.size, height: props.size };
   return (
-    <VStack
-      frame={{ width: props.size, height: props.size }}
-      background="tertiarySystemFill"
-      clipShape={iconTileShape(props.size)}
+    <ZStack
+      frame={frame}
       contentShape="rect"
       onTapGesture={cycleSlot}
-      contextMenu={menu}
+      contextMenu={inspect ? { menuItems: <Button title={inspect.name} action={inspect.action} /> } : undefined}
       {...accessibility}
-      accessibilityActions={props.interactiveToggle && props.onInspectPhoto ? [inspect] : undefined}
     >
-      <Image
-        key={resolvedSlot}
-        image={displayedImage}
-        resizable
-        scaleToFill
-        frame={{ width: props.size, height: props.size }}
-        transition={swapTransition}
-      />
-    </VStack>
+      {layers.map(layer => (
+        <VStack key={layer.kind} scaleEffect={layer.scale} opacity={layer.opacity}>
+          {layer.photo ? (
+            <Image
+              image={layer.photo}
+              resizable
+              scaleToFill
+              frame={frame}
+              background="tertiarySystemFill"
+              clipShape={iconTileShape(props.size)}
+            />
+          ) : (
+            <CourierIcon
+              courierCode={props.courierCode}
+              companyName={props.companyName}
+              accountOrder={props.accountOrder}
+              size={props.size}
+            />
+          )}
+        </VStack>
+      ))}
+    </ZStack>
   );
 }
