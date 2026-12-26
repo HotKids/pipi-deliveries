@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import { memory } from "./state-storage-mock";
 import { clearDiagnostics, readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
 import { clearPlatformLogin, platformSession, savePlatformLogin } from "../services/platform-accounts";
-import { fetchStationIdentity } from "../services/platform-wire";
+import { fetchStationIdentity, IDENTITY_APP_URL, PlatformWireError } from "../services/platform-wire";
 
 const check = "https://mobile.yangkeduo.com/proxy/api/api/apoc/binding/mobile/dsd/fast/bind/c/mobile/pre/check?pdduid=4242";
 const generate = "https://api.pinduoduo.com/api/express_trackbox/generate_identification_code";
@@ -126,4 +129,71 @@ test("an interrupted check body cannot retry after the user left or changed acco
   await assert.rejects(fetchStationIdentity("pinduoduo", session, controller.signal), /changed/);
   await assert.rejects(fetchStationIdentity("pinduoduo", session), /changed/);
   assert.equal(calls.mock.callCount(), 2);
+});
+
+const page = readFileSync(new URL("../pages/StationIdentityPage.tsx", import.meta.url), "utf8");
+function pageAction(start: string, end: string) {
+  const from = page.indexOf(start);
+  const to = page.indexOf(end, from + start.length);
+  assert.ok(from >= 0 && to > from);
+  return stripTypeScriptTypes(page.slice(from, to));
+}
+
+function localPage(options: { installed?: boolean; leaveDuringOpen?: boolean } = {}) {
+  const session = login();
+  const calls: string[] = [];
+  const mounted = { current: true };
+  const active = { current: true };
+  const generation = { current: 0 };
+  const scan = { value: ["001234", Date.now() + 60_000], setValue(next: unknown[]) { this.value = next; } };
+  const identityCache = new Map([["pinduoduo", session]]);
+  let full = true;
+  const refresh = runInNewContext(`
+    ${pageAction("async function openRecovery(", "async function copyIdentity(")}
+    ${pageAction("function cancelCountdown(", "function tick(")}
+    ${pageAction("async function refresh(", "useEffect(() =>")}
+    refresh
+  `, {
+    currentSession: () => platformSession("pinduoduo")?.generation === session.generation ? session : null,
+    mounted, active, generation, identityCache, scan, EMPTY_SCAN: ["", 0, 0, ""],
+    countdownTimer: {}, requestedRenewal: { current: 0 }, requestInFlight: {}, openingRecovery: { current: false },
+    platform: "pinduoduo", variant: "pinduoduo", cainiaoOutbound: false,
+    setRenewalFailed() {}, setLoading() {}, setFailure() {}, setAccountChanged() {}, setNotice() {},
+    setFull(value: unknown) { full = value != null; },
+    onClose() { calls.push("close"); },
+    IDENTITY_APP_URL, PlatformWireError, fetchStationIdentity, AbortController, PICKUP_TOAST_COPY: {},
+    Safari: { async openURL(url: string) {
+      calls.push(url);
+      if (options.leaveDuringOpen) { active.current = false; generation.current++; }
+      return options.installed !== false;
+    } },
+    async openWebIdentity(provider: string, current: typeof session) {
+      assert.equal(provider, "pinduoduo");
+      assert.equal(current.generation, session.generation);
+      calls.push("web");
+    },
+  });
+  return { refresh, calls, cleared: () => !identityCache.size && !scan.value[0] && !full };
+}
+
+test("unbound entry hands off once, removes the stale scan and leaves no page on return", async t => {
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({ has_binding_express_mobile: false }));
+  for (const installed of [true, false]) {
+    const view = localPage({ installed });
+    await view.refresh("open");
+    assert.equal(view.cleared(), true);
+    assert.deepEqual(view.calls, [IDENTITY_APP_URL.pinduoduo, ...installed ? [] : ["web"], "close"]);
+  }
+  assert.deepEqual(request.mock.calls.map(c => c.arguments[0]), [check, check]);
+});
+
+test("only user actions can leave for PDD, even if opening the app pauses the local page", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ has_binding_express_mobile: false }));
+  const renewal = localPage();
+  await renewal.refresh();
+  assert.equal(renewal.cleared(), true);
+  assert.deepEqual(renewal.calls, ["close"]);
+  const manual = localPage({ leaveDuringOpen: true });
+  await manual.refresh("manual");
+  assert.deepEqual(manual.calls, [IDENTITY_APP_URL.pinduoduo, "close"]);
 });

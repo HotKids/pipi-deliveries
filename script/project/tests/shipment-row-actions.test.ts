@@ -18,8 +18,10 @@ const detailSource = await read("pages/DetailPage.tsx");
 const phoneSource = await read("pages/PhoneManagerPage.tsx");
 
 assert.match(rowSource, /<CourierIcon\b/);
-assert.match(rowSource, /listRowInsets=\{\{ top: 8, leading: 0, bottom: 8, trailing: 0 \}\}/,
-  "shipment rows retain vertical room inside the shared inset-grouped list");
+assert.match(rowSource, /listRowInsets=\{0\}/);
+assert.match(rowSource, /const ROW_ICON_SIZE = 48;/);
+assert.match(rowSource, /<CourierIcon\b[^]*?size=\{ROW_ICON_SIZE\}\s*\/>\s*<VStack alignment="leading" spacing=\{4\}\s+frame=\{\{ maxWidth: "infinity", minHeight: ROW_ICON_SIZE \}\} padding=\{\{ vertical: 18 \}\}\s+overlay=\{props\.hasPreviousRow/,
+  "the divider shares the text column and the old 10 + 8 points of vertical space, even for rows shorter than the logo");
 assert.match(homeSource, /<Section listSectionMargins=\{0\}[^>]*>\s*<ForEach data=\{observableItems\}/,
   "the parcel section clears the system margins before using the filter bar edges");
 assert.match(rowSource, /import \{ ROOT_PAGE_MARGIN \} from "\.\/RootPageHeader"/);
@@ -61,9 +63,17 @@ assert.match(
 // Rows must sit inside a Section: loose rows mixed with a Section and a VStack break row identity.
 assert.match(
   homeSource,
-  /<Section\b[^>]*>\s*<ForEach data=\{observableItems\} builder=\{\(\{ id, shipment, deleting, completing \}\) => \(\s*<ShipmentRow\s*key=\{id\}/,
+  /<Section\b[^>]*>\s*<ForEach data=\{observableItems\} builder=\{\(\{ id, shipment, deleting, completing \}, index\) => \(\s*<ShipmentRow\s*key=\{id\}/,
   "shipment rows must be wrapped in their own Section",
 );
+
+const hasPreviousRow = homeSource.match(/<ShipmentRow\b[^]*?hasPreviousRow=\{([^}]+)\}/)?.[1];
+assert.ok(hasPreviousRow);
+const drawsDivider = new Function("index", `return ${hasPreviousRow};`);
+for (const visible of [["a"], ["a", "b", "c"], ["b", "c"], ["c"]]) {
+  assert.deepEqual(visible.map((_, index) => drawsDivider(index)), visible.map(id => id !== visible[0]),
+    "removing or filtering the first row never leaves a leading divider");
+}
 
 // The page confirms with the same imperative alert PhoneManagerPage uses.
 assert.match(

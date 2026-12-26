@@ -52,8 +52,14 @@ for (const [raw, date, time] of [
   assert.deepEqual(timelineTimeParts(raw), { date, time }, raw);
 }
 
-// The detail renders those two lines in its fixed-width time column.
+// Keep the date trailing under the clock, with a single gap on either side of the dot.
 const page = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
 assert.match(page, /time: timelineTimeParts\(track\.timeText\)/);
-assert.match(page, /frame=\{\{ width: 52, alignment: "trailing" \}\}/);
+const timeline = page.slice(page.indexOf("<ForEach data={observableTracks}"), page.indexOf("function DetailPhoto("));
+assert.match(timeline, /<HStack\s+alignment="top"\s+spacing=\{11\}\s+padding=\{\{ vertical: 5 \}\}/);
+assert.match(timeline, /<VStack\s+alignment="trailing"\s+spacing=\{2\}\s+layoutPriority=\{1\}\s+frame=\{time\.time\.length > 5 \? \{ width: 52, alignment: "trailing" \} : undefined\}/,
+  "normal monospaced times use their natural width at the row inset; only long raw provider values need a cap");
+assert.match(timeline, /<Text font=\{14\} fontWeight="medium" monospacedDigit lineLimit=\{1\}>\s*\{time\.time/);
+assert.match(timeline, /frame=\{\{ width: 12 \}\}\s*\/>\s*<VStack alignment="leading" spacing=\{4\}>[\s\S]*?frame=\{\{ maxWidth: "infinity", alignment: "leading" \}\}/,
+  "the dot moves with the clock while the detail still fills the available row width");
 console.log("International detail times read in Beijing time in two lines");

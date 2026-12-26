@@ -1,4 +1,4 @@
-import { Button, DragGesture, HStack, Rectangle, Spacer, Text, VStack, useMemo } from "scripting";
+import { Button, Divider, DragGesture, HStack, Rectangle, Spacer, Text, VStack, useMemo } from "scripting";
 import type { Shipment } from "../models";
 import {
   listHeadline,
@@ -18,6 +18,8 @@ import { ROOT_PAGE_MARGIN } from "./RootPageHeader";
 import { carrierDisplayName } from "../services/carrier-presentation";
 import { formatCjkSpacing } from "../services/cjk-spacing";
 import { SenderBadge } from "./SenderBadge";
+
+const ROW_ICON_SIZE = 48;
 
 function shipmentSwipeFeedback(canDelete: boolean, canComplete: boolean) {
   if (Number.parseInt(Device.systemVersion, 10) >= 27) {
@@ -64,6 +66,7 @@ function shipmentSwipeFeedback(canDelete: boolean, canComplete: boolean) {
  */
 export function ShipmentRow(props: {
   shipment: Shipment;
+  hasPreviousRow: boolean;
   onOpen: () => void;
   onDelete: () => void;
   onComplete: () => void;
@@ -93,8 +96,9 @@ export function ShipmentRow(props: {
   return (
     <HStack
       spacing={12}
-      padding={{ vertical: 10, horizontal: Number.parseInt(Device.systemVersion, 10) >= 26 ? ROOT_PAGE_MARGIN : 0 }}
-      listRowInsets={{ top: 8, leading: 0, bottom: 8, trailing: 0 }}
+      padding={{ horizontal: Number.parseInt(Device.systemVersion, 10) >= 26 ? ROOT_PAGE_MARGIN : 0 }}
+      listRowInsets={0}
+      listRowSeparator="hidden"
       listRowBackground={<Rectangle fill="clear" />}
       contentShape="rect"
       onTapGesture={props.onOpen}
@@ -136,9 +140,11 @@ export function ShipmentRow(props: {
         accountOrder={Boolean(
           unprojectedAccountOrder(item),
         )}
-        size={48}
+        size={ROW_ICON_SIZE}
       />
-      <VStack alignment="leading" spacing={4} frame={{ maxWidth: "infinity" }}>
+      <VStack alignment="leading" spacing={4}
+        frame={{ maxWidth: "infinity", minHeight: ROW_ICON_SIZE }} padding={{ vertical: 18 }}
+        overlay={props.hasPreviousRow ? { alignment: "top", content: <Divider /> } : undefined}>
         <HStack spacing={8}>
           {/* Owner 2026-12-08 (「备注放在 寄 后面」「全都改」): an outgoing parcel reads 状态 [寄] · 备注,
               the note in the status word's own type and colour after the tag, giving way first. Any

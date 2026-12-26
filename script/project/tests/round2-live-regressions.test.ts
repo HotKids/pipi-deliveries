@@ -163,8 +163,11 @@ test("sync and lock-screen preview buttons keep a 17-point trailing symbol insid
 });
 
 test("LIVE BUG 3, IOS-SEP-03, U9, U10 & IOS-SR-07: List row separators, fixed TabView/FAB, RootPageHeader, and RecognitionSettingsPage", () => {
+  const shipmentRow = readFileSync(new URL("../components/ShipmentRow.tsx", import.meta.url), "utf8");
+  assert.match(shipmentRow, /listRowSeparator="hidden"/, "the system row inset differs from the shipment filter margin");
+  assert.match(shipmentRow, /overlay=\{props\.hasPreviousRow \? \{ alignment: "top", content: <Divider \/> \} : undefined\}/,
+    "only the shipment text column owns a divider between rows");
   for (const rel of [
-    "../components/ShipmentRow.tsx",
     "../pages/HomePage.tsx",
     "../pages/SettingsPage.tsx",
     "../pages/PhoneManagerPage.tsx",

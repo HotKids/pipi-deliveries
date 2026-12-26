@@ -1467,7 +1467,8 @@ export function DetailPage(props: {
                   <VStack
                     alignment="trailing"
                     spacing={2}
-                    frame={{ width: 52, alignment: "trailing" }}
+                    layoutPriority={1}
+                    frame={time.time.length > 5 ? { width: 52, alignment: "trailing" } : undefined}
                   >
                     <Text font={14} fontWeight="medium" monospacedDigit lineLimit={1}>
                       {time.time || "--:--"}

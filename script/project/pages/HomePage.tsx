@@ -542,9 +542,10 @@ export function HomePage(props: {
     <Section listSectionMargins={0}
       footer={shipmentListFooter}
       listSectionSeparator={{ visibility: "hidden", edges: "top" }}>
-      <ForEach data={observableItems} builder={({ id, shipment, deleting, completing }) => (
+      <ForEach data={observableItems} builder={({ id, shipment, deleting, completing }, index) => (
         <ShipmentRow
           key={id}
+          hasPreviousRow={index > 0}
           shipment={shipment}
           onOpen={rowHandlersFor(id, shipment).onOpen}
           onDelete={rowHandlersFor(id, shipment).onDelete}

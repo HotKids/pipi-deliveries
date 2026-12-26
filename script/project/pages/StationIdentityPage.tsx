@@ -158,9 +158,10 @@ function FullScreenIdentity({ format, scan, renewalFailed, onClose }: {
   );
 }
 
-export function StationIdentityPage({ platform, onBindingUnavailable }: {
+export function StationIdentityPage({ platform, onBindingUnavailable, onClose }: {
   platform: IdentityPlatform;
   onBindingUnavailable: () => void;
+  onClose: () => void;
 }) {
   // Keychain and storage reads here have no caller to catch them (G-MED-20): a failure reads as no binding or the
   // default page.
@@ -190,17 +191,18 @@ export function StationIdentityPage({ platform, onBindingUnavailable }: {
   }, [platform]);
   return generation
     ? <StationIdentityContent key={`${generation}:${variant}`} platform={platform} variant={variant}
-        expectedGeneration={generation} onSwitchCainiao={() => {
+        expectedGeneration={generation} onClose={onClose} onSwitchCainiao={() => {
           safeRead(() => Storage.set(CAINIAO_OUTBOUND_PREFERENCE, !outbound), false);
           setOutbound(!outbound);
         }} />
     : <VStack />;
 }
 
-function StationIdentityContent({ platform, variant, expectedGeneration, onSwitchCainiao }: {
+function StationIdentityContent({ platform, variant, expectedGeneration, onClose, onSwitchCainiao }: {
   platform: IdentityPlatform;
   variant: IdentityVariant;
   expectedGeneration: string;
+  onClose: () => void;
   onSwitchCainiao: () => void;
 }) {
   const scan = useObservable<ScanState>(EMPTY_SCAN);
@@ -209,7 +211,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
   const [loading, setLoading] = useState<"automatic" | "manual" | null>("automatic");
   const busy = loading !== null;
   const [notice, setNotice] = useState("");
-  const [failure, setFailure] = useState<"verification" | "unavailable" | "mobile_unbound" | null>(null);
+  const [failure, setFailure] = useState<"verification" | "unavailable" | null>(null);
   const [accountChanged, setAccountChanged] = useState(false);
   const [renewalFailed, setRenewalFailed] = useState(false);
   const active = useRef(true);
@@ -227,21 +229,22 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
 
   async function openRecovery(destination: "app" | "verification") {
     const session = currentSession();
-    if (!session || openingRecovery.current) return;
+    if (!session || openingRecovery.current) return false;
     openingRecovery.current = true;
     try {
       const app = cainiaoOutbound ? CAINIAO_OUTBOUND_APP_URL : IDENTITY_APP_URL[platform];
-      if (destination === "app" && await Safari.openURL(app).catch(() => false)) return;
-      if (mounted.current && currentSession()) {
+      if (destination === "app" && await Safari.openURL(app).catch(() => false)) return true;
+      if (mounted.current && active.current && currentSession()) {
         setNotice(PICKUP_TOAST_COPY.identityCodeOpening);
         if (destination === "verification" && platform === "cainiao") {
           const verified = await presentCainiaoVerification(session.generation);
           if (mounted.current && currentSession()) {
             setNotice("");
-            if (verified) await refresh(true);
+            if (verified) await refresh("manual");
           }
         } else {
           await openWebIdentity(platform, session, variant);
+          return true;
         }
       }
     } catch {
@@ -249,6 +252,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
     } finally {
       openingRecovery.current = false;
     }
+    return false;
   }
 
   async function copyIdentity() {
@@ -298,7 +302,9 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
     if (countdownTimer.current === undefined) countdownTimer.current = setTimeout(tick, 500);
   }
 
-  async function refresh(manual = false) {
+  async function refresh(refreshSource: "open" | "manual" | "automatic" = "automatic") {
+    const manual = refreshSource === "manual";
+    let closeAfterRequest = false;
     if (requestInFlight.current || !active.current || !mounted.current) return;
     const session = currentSession();
     if (!session) {
@@ -328,7 +334,9 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
           identityCache.delete(variant);
           clear(false);
           setFull(null);
-          setFailure(error.reason);
+          // A timer or scene resume can retire a code but must not launch another app.
+          closeAfterRequest = refreshSource === "automatic" || await openRecovery("app");
+          if (!closeAfterRequest && mounted.current && currentSession()) setFailure("unavailable");
         } else {
           const reason = error instanceof PlatformWireError ? error.reason : "unavailable";
           setFailure(reason === "verification" ? reason : "unavailable");
@@ -337,7 +345,9 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
       }
     } finally {
       requestInFlight.current = undefined;
-      if (mounted.current) {
+      if (closeAfterRequest && mounted.current && currentSession()) {
+        onClose();
+      } else if (mounted.current) {
         setLoading(null);
         if (active.current && request !== generation.current && !scan.value[0] && currentSession()) void refresh();
       }
@@ -365,7 +375,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
     AppEvents.scenePhase.addListener(onScene);
     const cached = identityCache.get(variant);
     if (cached?.generation === expectedGeneration && currentSession()) showCode(cached.code, generation.current);
-    void refresh();
+    void refresh("open");
     return () => {
       mounted.current = false;
       cancelCountdown();
@@ -385,7 +395,6 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
   );
   const status = busy ? "正在获取身份码…" : accountChanged
     ? "账号已变更或登录已失效，请重新打开身份码"
-    : failure === "mobile_unbound" ? "请先在拼多多绑定收件手机号，再获取身份码"
     : failure === "verification" ? "请完成安全验证"
     : failure === "unavailable" ? "未获取到身份码，请点击右上角重试" : "身份码已过期";
   const manualProgress = loading === "manual"
@@ -401,7 +410,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
       toolbar={{
         topBarTrailing: (
           <Button title="刷新身份码" systemImage="arrow.triangle.2.circlepath" labelStyle="iconOnly"
-            action={() => void refresh(true)} disabled={busy} />
+            action={() => void refresh("manual")} disabled={busy} />
         ),
       }}
     >
