@@ -13,7 +13,7 @@ const LOP_HOST = "https://lop-proxy.jd.com";
 const ORIGIN = "https://logistics-mrd.jd.com";
 const APP_PARAMS = JSON.stringify({ appid: 158, ticket_type: "m", biz: "express" });
 const CLIENT_INFO = JSON.stringify({ appName: "c2c", client: "m" });
-const MOBILE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
+export const JD_MOBILE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
 const META_KEY = "pipi.jdExpressEnhancement.v1";
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 16 * 1024 * 1024;
@@ -246,7 +246,7 @@ async function postLop(cookie: string, path: string, bodyItem: unknown, generati
     timeout: 8,
     signal,
     headers: {
-      "User-Agent": MOBILE_UA,
+      "User-Agent": JD_MOBILE_UA,
       Origin: ORIGIN,
       Referer: `${ORIGIN}/`,
       Cookie: cookie,
@@ -271,7 +271,7 @@ async function fetchAndSaveSignPhoto(url: string, key: string, current: () => bo
     method: "GET",
     timeout: 10,
     signal,
-    headers: { "User-Agent": MOBILE_UA, Referer: `${ORIGIN}/` },
+    headers: { "User-Agent": JD_MOBILE_UA, Referer: `${ORIGIN}/` },
   });
   if (!res.ok) return false;
   const contentType = String(res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();

@@ -22,10 +22,11 @@ import {
 import { accountExternalAppName, fetchAccountExternalAppRoutes } from "../services/account-sync";
 import { formatCjkSpacing } from "../services/cjk-spacing";
 import { isJdExpressParcel, jdSignCodeVisible, loadCachedJdSignPhoto, readCachedJdEnhancement, refreshJdEnhancement, type JdExpressEnhancement } from "../services/jd-express-enhancement";
+import { jdOrderScope, refreshJdOrderHistory, richerOrderTracks } from "../services/jd-order-history";
 import { accountKuaidi100URL, kuaidi100MiniProgramURL, shunfengKuaidi100FallbackURL } from "../services/kuaidi100-app-link";
 import { trackPhoneText } from "../services/track-phone-links";
 import { internationalShipment } from "../services/international-records";
-import type { AccountBinding, AppState, Shipment } from "../models";
+import type { AccountBinding, AppState, Shipment, TrackNode } from "../models";
 import { ProductThumbnail } from "../components/ProductThumbnail";
 import { animateSmooth } from "../components/motion";
 import { bundledImage } from "../components/bundled-image";
@@ -390,7 +391,15 @@ export function DetailPage(props: {
     () => selectShipmentDetailPresentation(shipment, attachedOrders),
     [shipment, attachedOrders],
   );
-  const detailTimeline = detailPresentation;
+  const orderScope = detailPostPaintReady && props.persistedShipment && !internationalShipment(shipment)
+    ? jdOrderScope(shipment, detailPresentation.tracks) : "";
+  const [jdOrderDetail, setJdOrderDetail] = useState<{ scope: string; tracks: TrackNode[] } | null>(null);
+  // The overlay must not become a stored carrier selection or change the order's status.
+  const detailTimeline = useMemo(() => {
+    if (!orderScope || jdOrderDetail?.scope !== orderScope) return detailPresentation;
+    const tracks = richerOrderTracks(detailPresentation.tracks, jdOrderDetail.tracks);
+    return tracks === detailPresentation.tracks ? detailPresentation : { ...detailPresentation, tracks };
+  }, [detailPresentation, orderScope, jdOrderDetail]);
   const displayTracks = useMemo(() => detailTimeline.tracks.filter(
     (track) => Boolean(track.detail.trim()) && !isProviderErrorDetail(track.detail),
   ), [detailTimeline]);
@@ -461,7 +470,7 @@ export function DetailPage(props: {
       ...identity,
       ...shipmentSelectionEvidence(shipment),
       stage: "detail_refresh",
-      detailTimelineProvider: detailTimeline.provider,
+      detailTimelineProvider: detailTimeline === detailPresentation ? detailTimeline.provider : "jd_order",
       detailComplete,
       incompleteReason: incompleteReason ?? undefined,
       latestTrackSemantic,
@@ -624,7 +633,7 @@ export function DetailPage(props: {
   const signCode = jdCurrent && jdSignCodeVisible(shipment) ? jdCurrent.signCode : "";
   const jdSignPhoto = jdCurrent?.photo ?? null;
   useEffect(() => {
-    if (!jdScope) return;
+    if (!jdScope && !orderScope) return;
     let generation = platformSession("jingdong")?.generation;
     return onPlatformAccountsChanged(platform => {
       if (platform !== "jingdong") return;
@@ -632,9 +641,30 @@ export function DetailPage(props: {
       if (generation === next) return;
       generation = next;
       setJdDetail(null);
+      setJdOrderDetail(null);
       setJdAccount(n => n + 1);
     });
-  }, [jdScope]);
+  }, [jdScope, orderScope]);
+  const previousOrderPull = useRef(0);
+  useEffect(() => {
+    if (!orderScope) return;
+    const controller = new AbortController();
+    const forced = jdPull !== previousOrderPull.current;
+    previousOrderPull.current = jdPull;
+    const current = () => {
+      const rows = visibleShipments(readOwnerState()).filter(row => row.identity.id === shipment.identity.id);
+      return rows.length === 1 && jdOrderScope(rows[0], selectShipmentDetailPresentation(rows[0]).tracks) === orderScope;
+    };
+    void (async () => {
+      await refreshInFlightRef.current;
+      if (controller.signal.aborted) return;
+      const tracks = await refreshJdOrderHistory(shipment, detailPresentation.tracks, forced, controller.signal, current);
+      if (tracks && !controller.signal.aborted) setJdOrderDetail({ scope: orderScope, tracks });
+    })().catch(() => {
+      if (!controller.signal.aborted) writeDiagnostic("detail.jd_order.unavailable", { result: "unavailable" }, "warning");
+    });
+    return () => controller.abort();
+  }, [orderScope, jdPull, jdAccount]);
   // Projecting an order or completing a parcel changes the JD request without restarting cloud hydration.
   const previousJdPull = useRef(0);
   useEffect(() => {
@@ -966,6 +996,7 @@ export function DetailPage(props: {
       if (pullInFlightRef.current === task) pullInFlightRef.current = null;
       if (!current || !(forceManualRefresh || joinedJdPullRef.current) || syncedInternational ||
           generation !== refreshGenerationRef.current || shipmentLifecycleKey(current) !== cloudLifecycle) return;
+      if (props.persistedShipment && unprojectedAccountOrder(current)) setJdPull(n => n + 1);
       if (props.persistedShipment) void refreshPullFields(current, generation, controller);
       else if (imageDownloadScope === imageScope) void refreshProductImage(current, generation);
     });

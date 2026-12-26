@@ -384,6 +384,12 @@ while IFS= read -r network_url; do
         exit 1
       fi
       ;;
+    'https://api.m.jd.com/api?appid=order&functionId=orderTrackBusiness')
+      if rg -l -F "$network_url" "$TEMP_DIR" | grep -Fvx "$TEMP_DIR/services/jd-order-history.ts" >/dev/null; then
+        printf 'JD shopping history is reserved for the order reader\n' >&2
+        exit 1
+      fi
+      ;;
     'https://lop-proxy.jd.com'|'https://logistics-mrd.jd.com'|'https://m.jd.com')
       if rg -l -F "$network_url" "$TEMP_DIR" | grep -Fvx "$TEMP_DIR/services/jd-express-enhancement.ts" >/dev/null; then
         printf 'JD Express origins are reserved for the JD Express reader\n' >&2
