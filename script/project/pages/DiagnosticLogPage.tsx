@@ -136,6 +136,7 @@ const EVENT_TITLES: Record<string, string> = {
   "detail.image.failed": "商品图加载失败",
   "detail.image.lease_release_failed": "商品图释放失败",
   "detail.image.wait_cleanup_failed": "商品图等待清理失败",
+  "detail.jd_order.unavailable": "京东订单轨迹补查未完成",
   "detail.note.prompt_failed": "备注输入失败",
   "detail.note.save_failed": "备注保存失败",
   "detail.product_name.prompt_failed": "商品名输入失败",
