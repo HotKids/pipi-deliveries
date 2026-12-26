@@ -1,6 +1,7 @@
 import {
   Button, HStack, Image, Navigation, NavigationStack, Text, VStack, WebView, useEffect, useRef, useState,
 } from "scripting";
+import { observeOfficialPage } from "../services/official-page-diagnostics";
 import { bundledImage } from "../components/bundled-image";
 import { iconTileShape } from "../components/icon-tile";
 import {
@@ -112,6 +113,7 @@ export function PlatformWebLogin({ platform, generation, embedded }: {
 
   useEffect(() => {
     let current: WebViewController | undefined;
+    let stopObserving: (() => void) | undefined;
     let timer: number | undefined;
     async function poll() {
       if (!mounted.current || !current) return;
@@ -121,6 +123,7 @@ export function PlatformWebLogin({ platform, generation, embedded }: {
     void openProviderController(platform, [], "login").then((web) => {
       if (!mounted.current) { web.dispose(); return; }
       current = web;
+      stopObserving = observeOfficialPage(web, platform);
       setController(web);
       void web.loadURL(WEB_PLATFORMS[platform].login).catch(() => {
         if (mounted.current) setNotice(openFailed);
@@ -133,6 +136,7 @@ export function PlatformWebLogin({ platform, generation, embedded }: {
       mounted.current = false;
       seenProof.current = "";
       if (timer !== undefined) clearTimeout(timer);
+      stopObserving?.();
       if (detachJdView.current) detachJdView.current();
       else current?.dispose();
     };

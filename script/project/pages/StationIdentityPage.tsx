@@ -4,6 +4,7 @@ import {
 } from "scripting";
 import { ExpandedQRCode, ScanCodeNumber, ScanCodeShrinkHint, ScanCodeSurface } from "../components/ExpandedScanCode";
 import { PICKUP_CARD_SPACING } from "../services/parcel-card-appearance";
+import { observeOfficialPage } from "../services/official-page-diagnostics";
 import { bundledImage } from "../components/bundled-image";
 import { iconTileShape } from "../components/icon-tile";
 import { copyText } from "../services/clipboard";
@@ -54,6 +55,7 @@ async function openWebIdentity(
 ) {
   const cookies = identityWebCookies(platform, session);
   const controller = await openProviderController(platform, cookies);
+  const stopObserving = observeOfficialPage(controller, platform);
   try {
     if (!currentPlatformSession(platform, session.generation)) throw new PlatformWireError("changed");
     const stopListening = onPlatformAccountsChanged(() => {
@@ -73,6 +75,7 @@ async function openWebIdentity(
       stopListening();
     }
   } finally {
+    stopObserving();
     controller.dispose();
   }
 }
@@ -206,7 +209,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
   const [loading, setLoading] = useState<"automatic" | "manual" | null>("automatic");
   const busy = loading !== null;
   const [notice, setNotice] = useState("");
-  const [failure, setFailure] = useState<"verification" | "unavailable" | null>(null);
+  const [failure, setFailure] = useState<"verification" | "unavailable" | "mobile_unbound" | null>(null);
   const [accountChanged, setAccountChanged] = useState(false);
   const [renewalFailed, setRenewalFailed] = useState(false);
   const active = useRef(true);
@@ -261,8 +264,8 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
     countdownTimer.current = undefined;
   }
 
-  function clear() {
-    generation.current++;
+  function clear(invalidateRequest = true) {
+    if (invalidateRequest) generation.current++;
     requestedRenewal.current = 0;
     cancelCountdown();
     setRenewalFailed(false);
@@ -321,6 +324,11 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
         if (!currentSession()) {
           clear();
           setAccountChanged(true);
+        } else if (error instanceof PlatformWireError && error.reason === "mobile_unbound") {
+          identityCache.delete(variant);
+          clear(false);
+          setFull(null);
+          setFailure(error.reason);
         } else {
           const reason = error instanceof PlatformWireError ? error.reason : "unavailable";
           setFailure(reason === "verification" ? reason : "unavailable");
@@ -377,6 +385,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
   );
   const status = busy ? "正在获取身份码…" : accountChanged
     ? "账号已变更或登录已失效，请重新打开身份码"
+    : failure === "mobile_unbound" ? "请先在拼多多绑定收件手机号，再获取身份码"
     : failure === "verification" ? "请完成安全验证"
     : failure === "unavailable" ? "未获取到身份码，请点击右上角重试" : "身份码已过期";
   const manualProgress = loading === "manual"

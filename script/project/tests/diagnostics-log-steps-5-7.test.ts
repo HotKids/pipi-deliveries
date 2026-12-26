@@ -271,3 +271,18 @@ test("D222, D221, D230: one flow folds into one card under the kind of its newes
   assert.equal(groups[0]!.category, "express", "the notification line stays in its refresh's card");
   assert.equal(groups[1]!.head.event, "settings.changed");
 });
+
+test("official navigation and binding failures use readable page and result labels", () => {
+  const details = pageFunction<(item: Partial<DiagnosticEntry>) => string>(DETAIL_FUNCTIONS, "detailsText");
+  assert.match(details({ event: "platform.web.navigation", details: { gateReason: "web_verification" } }),
+    /页面 安全验证页/);
+  const summary = details({ event: "platform.web.navigation", details: {
+    stage: "callback", result: "retry", attempted: 5,
+  } });
+  for (const label of ["结果回调", "重复跳转汇总", "次数 5"]) assert.ok(summary.includes(label), summary);
+  assert.match(details({ event: "platform.web.navigation", details: {
+    result: "received", redirectPresent: true,
+  } }), /重定向/);
+  assert.match(details({ event: "platform.identity.completed", details: { result: "mobile_unbound" } }),
+    /未绑定收件手机号/);
+});

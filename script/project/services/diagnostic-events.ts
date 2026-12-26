@@ -44,6 +44,7 @@ export const DIAGNOSTIC_EVENTS: ReadonlySet<string> = new Set([
   "order.projection.skipped", "ownership.split.applied", "ownership.split.completed", "ownership.split.skipped",
   "pickup.action.completed", "pickup.artwork.change.failed", "pickup.meal.reload.failed",
   "pickup.parcel.complete.failed", "pickup.tab.changed", "platform.account.changed", "platform.account.code.completed",
+  "platform.web.navigation",
   "platform.cabinet.completed", "platform.cainiao.profile", "platform.cainiao.sync.completed",
   "platform.cainiao.sync.failed", "platform.identity.completed", "platform.jingdong.session.save_failed",
   "platform.jingdong.sync.failed", "platform.parcel_detail.completed", "platform.parcel_detail.unavailable",

@@ -16,6 +16,7 @@ import {
   smallWidgetEmptyLayout,
   smallWidgetLayout,
 } from "./layout";
+import { widgetArtworkAllowed } from "../services/widget-memory";
 import { WidgetLineArt } from "./WidgetLineArt";
 import { fitStatusInk, measureInk } from "../services/express-capsule";
 import { SENDER_INSET, WidgetSenderTag } from "./WidgetSenderTag";
@@ -68,7 +69,7 @@ export function SmallWidget(props: {
       widgetBackground={background}
       clipped={true}
     >
-      <WidgetLineArt family="small" />
+      {widgetArtworkAllowed() ? <WidgetLineArt family="small" /> : null}
       {row ? (
         <VStack
           alignment="leading"

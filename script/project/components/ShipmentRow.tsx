@@ -14,6 +14,7 @@ import {
 } from "../services/shipment-policy";
 import { formatListTime } from "../services/time-presentation";
 import { CourierIcon } from "./CourierIcon";
+import { ROOT_PAGE_MARGIN } from "./RootPageHeader";
 import { carrierDisplayName } from "../services/carrier-presentation";
 import { formatCjkSpacing } from "../services/cjk-spacing";
 import { SenderBadge } from "./SenderBadge";
@@ -92,7 +93,7 @@ export function ShipmentRow(props: {
   return (
     <HStack
       spacing={12}
-      padding={{ vertical: 10 }}
+      padding={{ vertical: 10, horizontal: Number.parseInt(Device.systemVersion, 10) >= 26 ? ROOT_PAGE_MARGIN : 0 }}
       listRowInsets={{ top: 8, leading: 0, bottom: 8, trailing: 0 }}
       listRowBackground={<Rectangle fill="clear" />}
       contentShape="rect"
@@ -170,7 +171,7 @@ export function ShipmentRow(props: {
           </HStack>
           <Spacer />
           {eventTime ? (
-            <Text font="caption" foregroundStyle="secondaryLabel" monospacedDigit>
+            <Text font="caption" foregroundStyle="secondaryLabel" monospacedDigit multilineTextAlignment="trailing">
               {eventTime}
             </Text>
           ) : null}

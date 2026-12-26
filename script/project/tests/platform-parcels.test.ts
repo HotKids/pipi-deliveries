@@ -732,10 +732,9 @@ test("PDD identity uses the provider lifetime and standard Code 128 symbols", ()
 test("PDD identity accepts Pipi's H5 response envelopes and preserves leading zeroes", async (t) => {
   memory.clear();
   t.mock.method(Date, "now", () => NOW);
-  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-account");
-  const session = platformSession("pinduoduo")!;
-  const value = "001234";
-  const expiry = 125_000;
+  const uid = { ...sessionCookie, name: "pdd_user_id", value: "4242" };
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie, uid] }, uid.value);
+  const session = platformSession("pinduoduo")!, value = "001234", expiry = 125_000;
   const payload = { result: { identification_code: value, expire_mills: expiry } };
   const replies = [
     JSON.stringify(payload),
@@ -744,6 +743,7 @@ test("PDD identity accepts Pipi's H5 response envelopes and preserves leading ze
     `<H5Response><identification_code>${value}</identification_code><expire_mills>${expiry}</expire_mills></H5Response>`,
   ];
   const request = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.includes("/mobile/pre/check?")) return Response.json({ has_binding_express_mobile: true });
     assert.equal(url, "https://api.pinduoduo.com/api/express_trackbox/generate_identification_code");
     assert.equal(init.method, "POST");
     assert.deepEqual(JSON.parse(String(init.body)), { entry_source: "APP" });
@@ -755,7 +755,7 @@ test("PDD identity accepts Pipi's H5 response envelopes and preserves leading ze
   for (let call = 0; call < 4; call++) {
     assert.deepEqual(await fetchStationIdentity("pinduoduo", session), { value, expiresAtMs: NOW + expiry });
   }
-  assert.equal(request.mock.callCount(), 4);
+  assert.equal(request.mock.callCount(), 8);
 });
 
 test("an H5 sign-in reply to PDD identity still expires that account", async (t) => {

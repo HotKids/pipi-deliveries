@@ -127,7 +127,7 @@ async function run() {
   const gapMs = widgetRunGapMs(readWidgetRunAtMs(), startedAtMs);
   recordWidgetRunAtMs(startedAtMs);
   const kind = widgetPresentationKind(String(Widget.family || ""));
-  beginDiagnosticFlow("widget.run.started", {
+  const checkpoint = beginDiagnosticFlow("widget.run.started", {
     flowId,
     stage: "widget_timeline",
     widgetSize: kind,
@@ -142,12 +142,14 @@ async function run() {
       budgetMs: WIDGET_REFRESH_BUDGET_MS,
       ...(gapMs == null ? {} : { sincePreviousMs: gapMs }),
       ...extra,
+      ...checkpoint?.("present"),
       result,
       durationMs: Date.now() - startedAtMs,
       reloadAfterMs: WIDGET_RELOAD_AFTER_MS,
     }, level);
   if (kind === "unsupported") {
     // 不支持的尺寸直接兜底，不做网络刷新，也不等预算（2026-09-06 静态审查发现）。
+    checkpoint?.("render");
     const content = widgetContent();
     finish("unsupported");
     flushDiagnostics();
@@ -213,6 +215,7 @@ async function run() {
   let level: "info" | "warning" = "warning";
   let checkpointLookupMs = 0;
   if (bootstrapReady && shouldRefresh && waitMs > 1_000) {
+    checkpoint?.("refresh");
     const refreshStartedAtMs = Date.now();
     let watchState: AppState | undefined;
     const effectiveWaitMs = typeof widgetRefreshWaitBudgetMs === "function"
@@ -363,6 +366,7 @@ async function run() {
   }
   // The host destroys this context as soon as the timeline is presented, so the run must be
   // reported before that call, not after it.
+  checkpoint?.("render");
   const finalizationStartedAtMs = Date.now();
   const snapshotReused = Boolean(!refreshed.state && preparedSnapshot);
   const content = widgetContent(

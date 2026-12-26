@@ -10,16 +10,21 @@ import { sha256Hex } from "./scripting-data";
 import { OperationTimeoutError, type RequestTimeoutDetails, type WaitTimeoutDetails } from "./deadline";
 import { DIAGNOSTIC_EVENTS } from "./diagnostic-events";
 import {
-  claimDiagnosticHandleReset, claimOpenFlowMarker, clearDiagnosticFiles, clearOpenFlowMarkers, diagnosticBatchId,
-  diagnosticEpoch, diagnosticFiles, diagnosticLegacyImported, markDiagnosticLegacyImported, openFlowMarkers,
+  claimDiagnosticHandleReset, claimOpenFlowMarker, clearDiagnosticFiles, diagnosticBatchId,
+  diagnosticEpoch, diagnosticFiles, diagnosticLegacyImported, markDiagnosticLegacyImported,
   pruneDiagnosticBatchesAsync, pruneDiagnosticBatchesByMetadata, pruneDiagnosticFiles, publishDiagnosticBatch,
-  publishDiagnosticBatchAsync, readDiagnosticEpoch, releaseDiagnosticHandleReset, removeOpenFlowMarker,
-  retireUnkeyedDiagnosticBatches, writeOpenFlowMarker,
+  publishDiagnosticBatchAsync, readDiagnosticEpoch, releaseDiagnosticHandleReset, retireUnkeyedDiagnosticBatches,
 } from "./diagnostic-store";
+import {
+  clearOpenFlows, closeDiagnosticFlow, migrateLegacyOpenFlows, recordOpenFlow, readOpenFlows,
+  RUNTIME_HOSTS, TRACKED_FLOW_EVENTS, UNFINISHED_AFTER_MS, type DiagnosticRuntimeHost,
+} from "./diagnostic-flows";
+import { sanitizeWidgetProgress, WIDGET_SIZES, type WidgetProgress, type WidgetCheckpoint } from "./widget-memory";
 
+export type { DiagnosticRuntimeHost } from "./diagnostic-flows";
 export type DiagnosticLevel = "info" | "warning" | "error";
 
-export type DiagnosticDetails = RecognitionDetails & WebTimelineProbe & Partial<RequestTimeoutDetails & WaitTimeoutDetails> & {
+export type DiagnosticDetails = WidgetProgress & RecognitionDetails & WebTimelineProbe & Partial<RequestTimeoutDetails & WaitTimeoutDetails> & {
   cooldownRemainingMs?: number;
   projectionComplete?: boolean;
   commitProtocol?: "immutable_link";
@@ -88,8 +93,7 @@ export type DiagnosticDetails = RecognitionDetails & WebTimelineProbe & Partial<
   workerError?: string;
   /** The newest state revision the app's screen had applied when the line was written (D161). */
   appliedRevision?: number;
-  /** widget.run.completed (D159): the widget size and the duration of its refresh within the run. */
-  widgetSize?: "small" | "medium" | "unsupported";
+  /** widget.run.completed (D159): duration of the refresh within the run. */
   refreshMs?: number;
   ownerWaitMs?: number;
   checkpointMs?: number;
@@ -371,8 +375,6 @@ export type DiagnosticDetails = RecognitionDetails & WebTimelineProbe & Partial<
   level?: string;
 };
 
-export type DiagnosticRuntimeHost = "app" | "widget" | "app_intent" | "shortcut";
-
 export type DiagnosticEntry = {
   id: string;
   at: string;
@@ -644,7 +646,7 @@ for (const key of ["runtimeHost", "unfinishedEvent", "ageMs", "cancelReason", "l
   "preparationMs", "accountMs", "accountHttpMs", "queueMs", "retryMs", "firstUpdateMs",
   "enrichmentMs", "enrichmentAttempted", "enrichmentSucceeded", "enrichmentFailed",
   "finalizationMs", "accountContinued", "accountSucceeded", "appliedRevision",
-  "widgetSize", "refreshMs", "ownerWaitMs", "checkpointMs", "publicationBudgetLeftMs", "snapshotReused",
+  "widgetSize", "widgetPhase", "processMemoryMiB", "availableMemoryMiB", "refreshMs", "ownerWaitMs", "checkpointMs", "publicationBudgetLeftMs", "snapshotReused",
   "cacheLookupMs", "decodeMs", "networkMs", "scrollSettleUpdates",
   "alignmentAttempts", "attemptCounted", "nextAttemptInMs", "surface", "domain",
   "hiddenRecords", "removedRecords", "candidateMap", "projectionReason", "cloudPddRecords", "cloudPddChanged",
@@ -667,20 +669,9 @@ function withRelativeTimes(details: DiagnosticDetails, referenceMs: number): Dia
   return result ?? details;
 }
 
-/** The operations that record one end line with their duration and may be reported unfinished (D4). */
-const TRACKED_FLOW_EVENTS = new Set<string>([
-  "platform.identity", "platform.parcel_sync", "platform.cabinet", "platform.parcel_detail", "platform.account.code",
-  "cloud.pdd", "cloud.parcel.metadata", "meal.sync", "cloud.sync",
-  "shortcut.screen", "shortcut.query", "shortcut.phone_tail", "activity.parcel.operation", "pickup.action",
-  "recognition.online", "account.enhanced.operation", "binding.unbind", "app.startup", "home.query",
-  // Top-level flows whose start is merged into their end line (D4 applied to every iOS start line, step 5).
-  "refresh", "detail.refresh", "widget.run", "notification.replay", "binding.code", "binding.verify", "order.projection",
-]);
-const RUNTIME_HOSTS = new Set<DiagnosticRuntimeHost>(["app", "widget", "app_intent", "shortcut"]);
 const CANCEL_REASONS = new Set(["user", "superseded", "settings_saved", "page_closed", "deadline"]);
 const LOCK_SCREEN_STYLES = new Set(["dynamic", "black", "white"]);
 const MEAL_RULES_RESULTS = new Set(["accepted", "rejected", "absent"]);
-const WIDGET_SIZES = new Set(["small", "medium", "unsupported"]);
 const CANDIDATE_FRAGMENT = "[a-z][a-z0-9_]{1,15}:(?:selected|available|empty):\\d{1,4}:(?:full|part):[a-z][a-z0-9_]{1,31}:(?:0|[ab]\\d{1,7})";
 const CANDIDATE_MAP = new RegExp(`^${CANDIDATE_FRAGMENT}(?:,${CANDIDATE_FRAGMENT}){0,15}$`);
 const LIVE_SURFACES = new Set(["express_live", "pickup_live", "handoff_live"]);
@@ -1025,10 +1016,12 @@ export function jdDiagnosticPage(scheme: unknown, hostname: unknown): string {
 }
 
 function sanitizeDetails(value: DiagnosticDetails, event = ""): DiagnosticDetails {
-  const result: DiagnosticDetails = {};
+  const result: DiagnosticDetails = event === "widget.run.completed" ||
+    (event === "diagnostic.flow.unfinished" && value.unfinishedEvent === "widget.run") ? sanitizeWidgetProgress(value) : {};
   for (const [rawKey, rawValue] of Object.entries(value)) {
     const key = rawKey as keyof DiagnosticDetails;
     if (!DETAIL_KEYS.has(key) || rawValue == null) continue;
+    if (key === "widgetPhase" || key === "processMemoryMiB" || key === "availableMemoryMiB") continue;
     if (key === "appLinkFailures") {
       if (event === "detail.external.routes" && value.result === "links_rejected" && isAppLinkFailures(rawValue)) {
         result.appLinkFailures = rawValue;
@@ -1460,87 +1453,7 @@ function retireDiagnosticHandleKey(): void {
   try { Storage.remove(HANDLE_KEY, { shared: true }); } catch { /* A later handle generates its own key. */ }
 }
 
-/**
- * D4 (owner 2026-11-21 「开始并入终态，卡住另记（推荐）」): an operation writes no start line, only its end line with
- * its duration. While it runs, a small marker is kept on the device; a marker left by an earlier runtime and older than
- * UNFINISHED_AFTER_MS is reported as `diagnostic.flow.unfinished` when the next runtime starts, then dropped.
- * R5-NEW-11 ⑥: each marker is its own file (diagnostic-store `writeOpenFlowMarker`), so runtimes never rewrite each
- * other's markers. The shared map that builds before it kept under OPEN_FLOWS_KEY is moved into those files once.
- */
-const OPEN_FLOWS_KEY = "pipi_deliveries_diagnostic_open_flows_v1";
-const OPEN_FLOW_LIMIT = 32;
-const UNFINISHED_AFTER_MS = 10 * 60 * 1000;
 const runtimeInstance = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
-type OpenFlow = { event: string; startedAtMs: number; runtime: string; host?: DiagnosticRuntimeHost };
-
-function openFlowRecord(value: unknown): OpenFlow | null {
-  const flow = value as Partial<OpenFlow> | null;
-  if (!flow || typeof flow !== "object" || typeof flow.event !== "string" || !TRACKED_FLOW_EVENTS.has(flow.event) ||
-      typeof flow.startedAtMs !== "number" || !Number.isFinite(flow.startedAtMs) ||
-      typeof flow.runtime !== "string") return null;
-  return { event: flow.event, startedAtMs: flow.startedAtMs, runtime: flow.runtime,
-    ...(RUNTIME_HOSTS.has(flow.host as DiagnosticRuntimeHost) ? { host: flow.host } : {}) };
-}
-
-function openFlowFile(flowId: string, event: string): string {
-  return `${flowId}-${event}.json`;
-}
-
-/** The open markers by file name, with their flow id. */
-function readOpenFlows(): { name: string; flowId: string; flow: OpenFlow }[] {
-  const flows: { name: string; flowId: string; flow: OpenFlow }[] = [];
-  for (const { name, text } of openFlowMarkers()) {
-    let flow: OpenFlow | null = null;
-    try { flow = openFlowRecord(JSON.parse(text)); } catch { /* A marker being written is read again later. */ }
-    const flowId = name.slice(0, name.indexOf("-"));
-    if (flow && name === openFlowFile(flowId, flow.event)) flows.push({ name, flowId, flow });
-  }
-  return flows;
-}
-
-function clearOpenFlows(): void {
-  try { clearOpenFlowMarkers(); } catch { /* A lost marker only loses an unfinished report. */ }
-  try { Storage.remove(OPEN_FLOWS_KEY, { shared: true }); } catch { /* Moved or dropped by the next report. */ }
-}
-
-/**
- * Moves the shared map of builds before R5-NEW-11 ⑥ into marker files, once, so what such a build left open is still
- * reported. Entries were keyed by `<flowId>:<event>`, or by the flow id alone before that keying.
- */
-function migrateLegacyOpenFlows(): void {
-  let raw: unknown;
-  try { raw = Storage.get<string>(OPEN_FLOWS_KEY, { shared: true }); } catch { return; }
-  if (raw == null) return;
-  try {
-    const parsed = typeof raw === "string" ? JSON.parse(raw) as unknown : null;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-        const flowId = key.split(":")[0]!;
-        const flow = openFlowRecord(value);
-        if (!flow || !/^\d{1,17}$/.test(flowId) || key !== flowId && key !== `${flowId}:${flow.event}`) continue;
-        writeOpenFlowMarker(openFlowFile(flowId, flow.event), JSON.stringify(flow));
-      }
-    }
-    Storage.remove(OPEN_FLOWS_KEY, { shared: true });
-  } catch { /* The next runtime moves what is left. */ }
-}
-
-function openDiagnosticFlow(flowId: string, event: string, startedAtMs: number): void {
-  if (!TRACKED_FLOW_EVENTS.has(event) || !diagnosticsEnabled()) return;
-  try {
-    writeOpenFlowMarker(openFlowFile(flowId, event), JSON.stringify(
-      { event, startedAtMs, runtime: runtimeInstance, ...(runtimeHost ? { host: runtimeHost } : {}) }));
-    const flows = readOpenFlows();
-    if (flows.length <= OPEN_FLOW_LIMIT) return;
-    flows.sort((left, right) => left.flow.startedAtMs - right.flow.startedAtMs);
-    for (const { name } of flows.slice(0, flows.length - OPEN_FLOW_LIMIT)) removeOpenFlowMarker(name);
-  } catch { /* A lost marker only loses an unfinished report. */ }
-}
-
-function closeDiagnosticFlow(flowId: string, event: string): void {
-  try { removeOpenFlowMarker(openFlowFile(flowId, event)); }
-  catch { /* A marker left behind is reported once by a later runtime. */ }
-}
 
 /**
  * Called once by each entrypoint (app, widget, App Intent, Shortcut) after it names its runtime: one warning line for
@@ -1558,6 +1471,7 @@ export function reportUnfinishedDiagnosticFlows(now = Date.now()): void {
     if (now - flow.startedAtMs >= MAX_AGE_MS) continue;
     writeDiagnostic("diagnostic.flow.unfinished", {
       flowId, unfinishedEvent: flow.event, ageMs: now - flow.startedAtMs,
+      ...(flow.event === "widget.run" ? sanitizeWidgetProgress(flow) : {}),
       ...(flow.host ? { runtimeHost: flow.host } : {}),
     }, "warning");
   }
@@ -2075,7 +1989,9 @@ export type DiagnosticOperationEnd = ((result: string, extra?: DiagnosticDetails
 export function beginDiagnosticOperation(event: OperationEvent, details: DiagnosticDetails = {}): DiagnosticOperationEnd {
   const startedAt = Date.now();
   const flowId = createDiagnosticFlowId(event);
-  try { openDiagnosticFlow(flowId, event, startedAt); } catch { /* Diagnostics are optional. */ }
+  try {
+    if (diagnosticsEnabled()) recordOpenFlow(flowId, { event, startedAtMs: startedAt, runtime: runtimeInstance, host: runtimeHost });
+  } catch { /* Diagnostics are optional. */ }
   let finished = false;
   const end = (result: string, extra: DiagnosticDetails = {}, level: DiagnosticLevel = "info") => {
     if (finished) return;
@@ -2167,9 +2083,10 @@ function startStashKey(family: StartFamily, details: DiagnosticDetails): string 
  * unfinished by a later runtime if no end line follows. The trigger is remembered for the flow's later lines, as the
  * start line used to do.
  */
-export function beginDiagnosticFlow(event: DiagnosticStartEvent, details: DiagnosticDetails = {}): void {
+export function beginDiagnosticFlow(event: DiagnosticStartEvent, details: DiagnosticDetails = {}): WidgetCheckpoint | undefined {
   try {
-    if (!diagnosticsEnabled()) return;
+    const session = evaluateRecordingSession();
+    if (!session.enabled) return;
     const family = START_FAMILIES[event];
     const startedAtMs = Date.now();
     const key = startStashKey(family, details);
@@ -2181,7 +2098,13 @@ export function beginDiagnosticFlow(event: DiagnosticStartEvent, details: Diagno
       const trigger = sanitizeDetails({ trigger: details.trigger }).trigger;
       if (trigger) flowTriggers.set(flowId, trigger);
     }
-    if (family.marker && /^\d{1,17}$/.test(flowId)) openDiagnosticFlow(flowId, family.family, startedAtMs);
+    if (!family.marker || !/^\d{1,17}$/.test(flowId)) return;
+    const marker = { event: family.family, startedAtMs, runtime: runtimeInstance, host: runtimeHost };
+    if (event !== "widget.run.started") return recordOpenFlow(flowId, marker);
+    return recordOpenFlow(flowId, { ...marker, widgetSize: details.widgetSize }, () => {
+      const current = evaluateRecordingSession(Date.now(), true);
+      return current.enabled && current.sessionId === session.sessionId && startStash.get(key)?.details === details;
+    });
   } catch { /* Diagnostics are optional. */ }
 }
 

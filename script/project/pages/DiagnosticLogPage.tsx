@@ -50,6 +50,7 @@ const EVENT_TITLES: Record<string, string> = {
   "platform.cainiao.sync.failed": "菜鸟同步阶段失败",
   "platform.jingdong.sync.failed": "京东同步失败",
   "platform.parcel_detail.unavailable": "快递详情资料补查未完成",
+  "platform.web.navigation": "官方页面跳转",
   "platform.identity.completed": "驿站身份码处理结束",
   "platform.parcel_sync.completed": "平台包裹同步结束",
   "platform.cabinet.completed": "丰巢开柜请求结束",
@@ -506,6 +507,7 @@ function stageText(value: string): string {
     taobao: "淘宝 App",
     alipay: "支付宝 App",
     sf: "顺丰 App",
+    callback: "结果回调",
     webview: "网页提取",
     webview_commit: "网页结果写入",
     detail_webview: "详情页运单提取",
@@ -702,6 +704,17 @@ function reasonText(value: string): string {
     if (typeof field === "string") return field + problem;
   }
   return ({
+    mobile_unbound: "未绑定收件手机号",
+    web_login: "登录页",
+    web_identity: "驿站身份码页",
+    web_verification: "安全验证页",
+    web_tracking: "物流详情页",
+    web_orders: "订单页",
+    web_account: "账号页",
+    web_other: "其他官方页面",
+    web_empty: "空白页",
+    web_external: "外部页面",
+    web_failure: "页面加载失败",
     invalid_shape: "返回结构不符",
     malformed_json: "返回内容不是有效的 JSON",
     duplicate_field: "返回字段重复",
@@ -1145,6 +1158,12 @@ function candidateParts(map: string | undefined): string[] {
  * save results name the restore only for that event: refresh.stage.failed also writes `write_failed`.
  */
 function resultText(item: DiagnosticEntry, result: string): string {
+  if (item.event === "platform.web.navigation") {
+    if (result === "received") return item.details.redirectPresent ? "重定向" : "已访问";
+    if (result === "retry") return "重复跳转汇总";
+    if (result === "complete") return "已关闭";
+    if (result === "failed") return "加载失败";
+  }
   if (item.event === "detail.external.routes") {
     const label = ({
       cached: "缓存命中", ready: "已获取应用链接", links_missing: "来源未提供应用链接",
@@ -1213,7 +1232,7 @@ function detailsText(item: DiagnosticEntry): string {
     details.interface ? `接口 ${details.interface}` : null,
     details.level ? `链路级别 ${details.level}` : null,
     details.statusSemantic && !item.event.startsWith("express.row.") ? `状态 ${details.statusSemantic}` : null,
-    details.gateReason ? `闸门 ${reasonText(details.gateReason)}` : null,
+    details.gateReason ? `${item.event === "platform.web.navigation" ? "页面" : "闸门"} ${reasonText(details.gateReason)}` : null,
     details.cooldownReason ? `冷却原因 ${reasonText(details.cooldownReason)}` : null,
     details.cooldownRemainingMs != null ? `冷却剩余 ${Math.ceil(details.cooldownRemainingMs / 1000)} 秒` : null,
     details.providerNextDueInMs != null ? `${Math.ceil(details.providerNextDueInMs / 60_000)} 分钟后可再查` : null,
@@ -1262,6 +1281,9 @@ function detailsText(item: DiagnosticEntry): string {
     details.attemptCounted === false ? "本次未计入强刷次数" : null,
     details.nextAttemptInMs != null ? `${Math.ceil(details.nextAttemptInMs / 60_000)} 分钟后可再次强刷` : null,
     details.widgetSize ? `尺寸 ${reasonText(details.widgetSize)}` : null,
+    details.widgetPhase ? `阶段 ${({ prepare: "准备", refresh: "刷新", render: "渲染", present: "提交显示" })[details.widgetPhase]}` : null,
+    details.processMemoryMiB != null ? `进程占用 ${details.processMemoryMiB} MiB` : null,
+    details.availableMemoryMiB != null ? `可用内存 ${details.availableMemoryMiB} MiB` : null,
     details.sincePreviousMs != null ? `距上次运行 ${Math.round(details.sincePreviousMs / 60_000)} 分钟` : null,
     details.refreshMs != null ? `刷新耗时 ${details.refreshMs} ms` : null,
     details.surface ? `实时活动 ${({ express_live: "快递取件码", handoff_live: "寄件码", pickup_live: "取餐码" } as
@@ -1284,7 +1306,7 @@ function detailsText(item: DiagnosticEntry): string {
     details.revision != null ? `版本 ${details.revision}` : null,
     details.resultRevision != null ? `结果版本 ${details.resultRevision}` : null,
     bindingsCount(details) != null ? `绑定 ${bindingsCount(details)}` : null,
-    details.attempted != null ? `尝试 ${details.attempted}` : null,
+    details.attempted != null ? `${item.event === "platform.web.navigation" ? "次数" : "尝试"} ${details.attempted}` : null,
     details.succeeded != null ? `成功 ${details.succeeded}` : null,
     details.failed != null ? `失败 ${details.failed}` : null,
     details.candidateCount != null ? `缓存候选 ${details.candidateCount}` : null,

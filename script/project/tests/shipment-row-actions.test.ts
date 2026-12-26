@@ -20,6 +20,13 @@ const phoneSource = await read("pages/PhoneManagerPage.tsx");
 assert.match(rowSource, /<CourierIcon\b/);
 assert.match(rowSource, /listRowInsets=\{\{ top: 8, leading: 0, bottom: 8, trailing: 0 \}\}/,
   "shipment rows retain vertical room inside the shared inset-grouped list");
+assert.match(homeSource, /<Section listSectionMargins=\{0\}[^>]*>\s*<ForEach data=\{observableItems\}/,
+  "the parcel section clears the system margins before using the filter bar edges");
+assert.match(rowSource, /import \{ ROOT_PAGE_MARGIN \} from "\.\/RootPageHeader"/);
+assert.match(rowSource, /<HStack\s+[^>]*?padding=\{\{[^}]*horizontal: Number\.parseInt\(Device\.systemVersion, 10\) >= 26 \? ROOT_PAGE_MARGIN : 0/,
+  "the full row shares the header margin only where section margins can be cleared");
+assert.match(rowSource, /<Spacer \/>\s*\{eventTime \? \(\s*<Text[^>]*multilineTextAlignment="trailing"/,
+  "a wrapped timestamp keeps both lines against the trailing edge");
 assert.doesNotMatch(rowSource, /deferArtwork/, "the carrier logo is available on the row's first render");
 const courierIconSource = await read("components/CourierIcon.tsx");
 assert.match(courierIconSource, /artwork=\{bundledImage\(`couriers\/\$\{icon\}\.png`\)\}/);

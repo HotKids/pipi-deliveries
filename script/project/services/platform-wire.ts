@@ -1,4 +1,5 @@
 import { fetch, type AbortSignal } from "scripting";
+import { observeOfficialPage } from "./official-page-diagnostics";
 import {
   platformSession, expirePlatformLogin, cookieHeader, cookiesForURL, cookieValue, currentPlatformSession,
   needsPddNickname, onPlatformAccountsChanged, providerCookies, replacePlatformCookies, savePddNickname, trustedPlatformPage,
@@ -63,6 +64,8 @@ export const CAINIAO_LIST_PARAMETERS = {
 const MTOP = "https://h5api.m.taobao.com";
 const MTOP_APP_KEY = "12574478";
 const PDD = "https://api.pinduoduo.com";
+const PDD_MOBILE = "https://mobile.yangkeduo.com";
+const PDD_BINDING_PATH = "/api/apoc/binding/mobile/dsd/fast/bind/c/mobile/pre/check";
 const PDD_STATION_PAGE = "https://m.pinduoduo.net/mdkd/package?pr_page_from=scheme";
 const PDD_PROFILE_PAGE = "https://mobile.yangkeduo.com/personal.html";
 const PDD_PROFILE_URL = "https://mobile.yangkeduo.com/proxy/api/api/apollo/user/me/simplify";
@@ -96,7 +99,7 @@ export function trustedTaobaoVerifyUrl(raw: unknown): string {
 }
 
 export class PlatformWireError extends Error {
-  constructor(readonly reason: "expired" | "verification" | "unavailable" | "changed",
+  constructor(readonly reason: "expired" | "verification" | "unavailable" | "changed" | "mobile_unbound",
     readonly status?: number, readonly upstreamCode?: number,
     readonly responseFormat?: DiagnosticDetails["responseFormat"],
     readonly verifyUrl?: string) {
@@ -321,6 +324,7 @@ export async function presentCainiaoVerification(generation: string): Promise<bo
   if (!address || account?.credentials.kind !== "web") return false;
   const before = account.credentials.cookies;
   const controller = await openProviderController("cainiao", before, "default", Date.now() + 15_000);
+  const stopObserving = observeOfficialPage(controller, "cainiao");
   const current = () => challenge === cainiaoChallenge && !!currentPlatformSession("cainiao", generation);
   const unsubscribe = onPlatformAccountsChanged(() => {
     if (!current()) controller.dismiss();
@@ -341,6 +345,7 @@ export async function presentCainiaoVerification(generation: string): Promise<bo
     return true;
   } finally {
     unsubscribe();
+    stopObserving();
     controller.dispose();
   }
 }
@@ -558,24 +563,30 @@ function pddResponseFormat(raw: string): NonNullable<DiagnosticDetails["response
   return "text";
 }
 
+function pddMobileLogin(session: PlatformSession, endpoint: string) {
+  if (session.credentials.kind !== "web") return;
+  const cookies = session.credentials.cookies;
+  const scoped = cookiesForURL(cookies, endpoint);
+  const aliases = ["https://mobile.pinduoduo.com/", "https://m.pinduoduo.com/"];
+  const login = [scoped, ...aliases.map((url) => cookiesForURL(cookies, url))].find((candidate) => {
+    const uid = cookieValue(candidate, "pdd_user_id");
+    return uid && cookieValue(candidate, "PDDAccessToken") && sha256Hex("pinduoduo:" + uid) === session.ownerKey;
+  });
+  if (!login) return;
+  return login === scoped ? scoped : [
+    ...scoped.filter((cookie) => !PDD_SESSION_NAMES.includes(cookie.name)),
+    ...login.filter((cookie) => PDD_SESSION_NAMES.includes(cookie.name)),
+  ];
+}
+
 export async function refreshPddNickname(generation: string): Promise<void> {
   if (pddProfileReads.has(generation)) return;
   pddProfileReads.add(generation);
   try {
     const session = currentPlatformSession("pinduoduo", generation);
     if (session?.credentials.kind !== "web" || !needsPddNickname(session)) return;
-    const cookies = session.credentials.cookies;
-    const scoped = cookiesForURL(cookies, PDD_PROFILE_URL);
-    const aliases = ["https://mobile.pinduoduo.com/", "https://m.pinduoduo.com/"];
-    const login = [scoped, ...aliases.map((url) => cookiesForURL(cookies, url))].find((candidate) => {
-      const uid = cookieValue(candidate, "pdd_user_id");
-      return uid && cookieValue(candidate, "PDDAccessToken") && sha256Hex("pinduoduo:" + uid) === session.ownerKey;
-    });
-    if (!login) return;
-    const attached = login === scoped ? scoped : [
-      ...scoped.filter((cookie) => !PDD_SESSION_NAMES.includes(cookie.name)),
-      ...login.filter((cookie) => PDD_SESSION_NAMES.includes(cookie.name)),
-    ];
+    const attached = pddMobileLogin(session, PDD_PROFILE_URL);
+    if (!attached) return;
     const deadline = Date.now() + 4_000;
     const response = await waitForRefresh(providerRequest(PDD_PROFILE_URL, {
       Cookie: cookieHeader(attached), Referer: PDD_PROFILE_PAGE, "User-Agent": MOBILE_WEB_USER_AGENT,
@@ -583,7 +594,7 @@ export async function refreshPddNickname(generation: string): Promise<void> {
     if (!response.ok) return;
     const payload = pddResponseObject(await waitForRefresh(response.text(), deadline));
     const profile = isPlainObject(payload?.result) ? payload.result : payload;
-    if (cleanScalarText(profile?.uid) === cookieValue(login, "pdd_user_id")) {
+    if (cleanScalarText(profile?.uid) === cookieValue(attached, "pdd_user_id")) {
       savePddNickname(generation, profile?.nickname);
     }
   } catch {
@@ -601,17 +612,21 @@ export async function readPdd(session: PlatformSession, path: string, body: Json
   const until = pddVerifyUntil.get(session.generation) ?? 0;
   if (until > Date.now()) throw new PlatformWireError("verification");
   pddVerifyUntil.delete(session.generation);
-  const endpoint = PDD + path;
-  const attached = pddCredentialsFor(active.credentials.cookies, endpoint);
+  const checkBinding = path === PDD_BINDING_PATH;
+  const endpoint = (checkBinding ? PDD_MOBILE + "/proxy/api" : PDD) + path;
+  const attached = checkBinding ? pddMobileLogin(active, endpoint) : pddCredentialsFor(active.credentials.cookies, endpoint);
+  if (!attached) throw new PlatformWireError("unavailable");
   const token = cookieValue(attached, "PDDAccessToken");
-  const response = await providerRequest(endpoint, {
-    Cookie: cookieHeader(attached), Referer: PDD_STATION_PAGE + (identity ? "&tab=ID_CODE" : ""),
-    "User-Agent": MOBILE_WEB_USER_AGENT,
+  const address = checkBinding ? endpoint + "?pdduid=" + encodeURIComponent(cookieValue(attached, "pdd_user_id")) : endpoint;
+  const response = await providerRequest(address, {
+    Cookie: cookieHeader(attached), "User-Agent": MOBILE_WEB_USER_AGENT,
+    ...(checkBinding ? { Origin: PDD_MOBILE, Referer: PDD_MOBILE + "/orders.html" }
+      : { Referer: PDD_STATION_PAGE + (identity ? "&tab=ID_CODE" : "") }),
     ...(token ? { AccessToken: token } : {}),
-  }, body, 10, signal);
-  const raw = await response.text();
+  }, body, checkBinding ? 2 : 10, signal);
+  const raw = checkBinding ? await response.text().catch(() => "") : await response.text();
   const result = pddResponseObject(raw);
-  const code = cleanScalarText(result?.error_code);
+  const code = cleanScalarText(result?.error_code ?? (checkBinding ? result?.errorCode : undefined));
   const upstreamCode = /^\d{1,8}$/.test(code) ? Number(code) : undefined;
   if (signal?.aborted || !currentPlatformSession("pinduoduo", session.generation)) throw new PlatformWireError("changed");
   if (response.status >= 500) throw new PlatformWireError("unavailable", response.status, upstreamCode, pddResponseFormat(raw));
@@ -778,6 +793,15 @@ export async function fetchStationIdentity(platform: IdentityPlatform, session: 
           !Number.isSafeInteger(now + lifetime)) throw new PlatformWireError("unavailable");
       finish("succeeded", { stage });
       return { value: identityCode, expiresAtMs: now + lifetime };
+    }
+    if (platform === "pinduoduo" && session.credentials.kind === "web" && cookieValue(session.credentials.cookies, "pdd_user_id")) {
+      const binding = await readPdd(session, PDD_BINDING_PATH, {}, true, signal).catch((error: unknown) => {
+        if (error instanceof PlatformWireError && error.reason === "unavailable") return undefined;
+        throw error;
+      });
+      if (binding?.has_binding_express_mobile === false && (binding.success === undefined || binding.success === true)) {
+        throw new PlatformWireError("mobile_unbound");
+      }
     }
     const result = platform === "cainiao"
       ? await readCainiao(session, TAOBAO_IDENTITY_API, {}, signal)

@@ -13,6 +13,7 @@ import { CourierIcon } from "../components/CourierIcon";
 import { widgetIdentityText } from "../services/carrier-presentation";
 import { EmptyDeliveryStateGroup } from "../components/EmptyDeliveryVehicle";
 import { mediumWidgetLayout, mediumWidgetPlacement } from "./layout";
+import { widgetArtworkAllowed } from "../services/widget-memory";
 import { WidgetLineArt } from "./WidgetLineArt";
 import { ExpressCapsule } from "../components/ExpressCapsule";
 import { measureInk } from "../services/express-capsule";
@@ -142,7 +143,7 @@ export function MediumWidget(props: {
       widgetBackground={background}
       clipped={true}
     >
-      <WidgetLineArt family="medium" />
+      {widgetArtworkAllowed() ? <WidgetLineArt family="medium" /> : null}
       <VStack
         alignment="leading"
         spacing={layout.itemSpacing}

@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { memory } from "./state-storage-mock";
+import { clearDiagnostics, readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
+import { clearPlatformLogin, platformSession, savePlatformLogin } from "../services/platform-accounts";
+import { fetchStationIdentity } from "../services/platform-wire";
+
+const check = "https://mobile.yangkeduo.com/proxy/api/api/apoc/binding/mobile/dsd/fast/bind/c/mobile/pre/check?pdduid=4242";
+const generate = "https://api.pinduoduo.com/api/express_trackbox/generate_identification_code";
+const code = { result: { identification_code: "001234", expire_mills: 60_000 } };
+Object.assign(globalThis, { UUID: { string: randomUUID } });
+
+function login(domain = ".yangkeduo.com") {
+  memory.clear();
+  const cookie = { domain, path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: true };
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [
+    { ...cookie, name: "PDDAccessToken", value: "synthetic-session" },
+    { ...cookie, name: "pdd_user_id", value: "4242" },
+    ...domain === ".yangkeduo.com" ? [] : [
+      { ...cookie, domain: ".yangkeduo.com", name: "PDDAccessToken", value: "stale-session" },
+      { ...cookie, domain: ".yangkeduo.com", name: "pdd_user_id", value: "1010" },
+    ],
+  ] }, "4242");
+  return platformSession("pinduoduo")!;
+}
+
+test("an explicit missing PDD mobile stops generation, leaving the next refresh free to retry", async (t) => {
+  const session = login();
+  const requests: string[] = [];
+  let bound = false;
+  let headers: Headers, body: unknown;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    requests.push(url);
+    if (url === generate) return Response.json(code);
+    headers = new Headers(init.headers);
+    body = init.body;
+    return Response.json({ has_binding_express_mobile: bound });
+  });
+  try {
+    clearDiagnostics();
+    for (const enabled of [false, true]) {
+      setDiagnosticsEnabled(enabled);
+      await assert.rejects(fetchStationIdentity("pinduoduo", session), /mobile_unbound/);
+      const events = readDiagnostics().filter(row => row.event === "platform.identity.completed");
+      assert.equal(events.length, enabled ? 1 : 0);
+      if (enabled) {
+        assert.equal(events[0].details.result, "mobile_unbound");
+        assert.doesNotMatch(JSON.stringify(events), /synthetic-session|pdduid|has_binding_express_mobile/);
+      }
+    }
+    assert.deepEqual(requests, [check, check]);
+    assert.equal(headers!.get("accesstoken"), "synthetic-session");
+    assert.equal(headers!.get("referer"), "https://mobile.yangkeduo.com/orders.html");
+    assert.equal(headers!.get("origin"), "https://mobile.yangkeduo.com");
+    assert.equal(body, "{}");
+    bound = true;
+    assert.equal((await fetchStationIdentity("pinduoduo", session)).value, "001234");
+    assert.deepEqual(requests, [check, check, check, generate]);
+  } finally {
+    setDiagnosticsEnabled(false);
+    clearDiagnostics();
+  }
+});
+
+test("mobile login aliases send only the current account to the precheck", async (t) => {
+  const session = login(".pinduoduo.com");
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json({ has_binding_express_mobile: false }));
+  await assert.rejects(fetchStationIdentity("pinduoduo", session), /mobile_unbound/);
+  const [url, init] = request.mock.calls[0].arguments as unknown as [string, RequestInit];
+  assert.equal(url, check);
+  assert.equal(new Headers(init.headers).get("accesstoken"), "synthetic-session");
+  assert.doesNotMatch(new Headers(init.headers).get("cookie")!, /stale-session|1010/);
+});
+
+test("inconclusive PDD checks keep generation available, including partial and failed responses", async (t) => {
+  const session = login();
+  const requests: string[] = [];
+  const missing = { has_binding_express_mobile: false };
+  const replies = [Response.json({}), Response.json({ has_binding_express_mobile: "false" }),
+    Response.json({ ...missing, success: false }), Response.json({ ...missing, error_code: 54002 }),
+    Response.json({ ...missing, errorCode: 54002 }), Response.json(missing, { status: 503 }), new Response("invalid"),
+    { text: async () => { throw new Error("interrupted body"); } }, undefined];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    requests.push(url);
+    if (url === generate) return Response.json(code);
+    const response = replies.shift();
+    if (!response) throw new Error("timeout");
+    return response;
+  });
+  while (replies.length) {
+    assert.equal((await fetchStationIdentity("pinduoduo", session)).value, "001234");
+    assert.deepEqual(requests.splice(0), [check, generate]);
+  }
+});
+
+test("verification, logout and cancellation during a check prevent generation", async (t) => {
+  let session = login();
+  const abort = new AbortController();
+  const transitions = [() => clearPlatformLogin("pinduoduo", session.generation), () => abort.abort(), () => {}];
+  const requests: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    requests.push(url);
+    transitions.shift()!();
+    return Response.json(transitions.length ? { has_binding_express_mobile: false } : { error_code: 54001 });
+  });
+  await assert.rejects(fetchStationIdentity("pinduoduo", session), /changed/);
+  session = login();
+  await assert.rejects(fetchStationIdentity("pinduoduo", session, abort.signal), /changed/);
+  await assert.rejects(fetchStationIdentity("pinduoduo", session), /verification/);
+  await assert.rejects(fetchStationIdentity("pinduoduo", session), /verification/);
+  assert.deepEqual(requests, [check, check, check]);
+});
+
+
+test("an interrupted check body cannot retry after the user left or changed accounts", async (t) => {
+  let session = login();
+  const controller = new AbortController();
+  const calls = t.mock.method(globalThis, "fetch", async () => ({
+    text: async () => {
+      if (!controller.signal.aborted) controller.abort();
+      else clearPlatformLogin("pinduoduo", session.generation);
+      throw new Error("interrupted body");
+    },
+  }));
+  await assert.rejects(fetchStationIdentity("pinduoduo", session, controller.signal), /changed/);
+  await assert.rejects(fetchStationIdentity("pinduoduo", session), /changed/);
+  assert.equal(calls.mock.callCount(), 2);
+});

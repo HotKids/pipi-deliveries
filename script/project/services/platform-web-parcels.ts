@@ -10,6 +10,7 @@ import {
   type PlatformParcel,
 } from "./platform-parcel-data";
 import { jdParcelURL } from "./account-app-links";
+import { observeOfficialPage } from "./official-page-diagnostics";
 import { deliveryEstimateApplies, displayedPlatformFields, hasLocalParcelTitle, jdOrderFor, mayDiscoverJdOrder } from "./platform-parcel-merge";
 import {
   JD_ORDERS_PAGE, JD_ORDER_LIST_URL, jdLoginProof, jdSyncView, openProviderController, PlatformWireError, verifiedJdCookies,
@@ -1526,6 +1527,7 @@ export async function presentPddParcelH5(appURL: string, session: PlatformSessio
   const deadline = Date.now() + 10_000;
   const origin = "https://mobile.yangkeduo.com";
   const web = await openProviderController("pinduoduo", session.credentials.cookies, "default", deadline, signal);
+  const stopObserving = observeOfficialPage(web, "pinduoduo");
   try {
     const allowsRequest = web.shouldAllowRequest;
     web.shouldAllowRequest = async (request) => !signal.aborted &&
@@ -1573,6 +1575,7 @@ export async function presentPddParcelH5(appURL: string, session: PlatformSessio
     await web.present({ fullscreen: true, navigationTitle: "物流详情" });
     return true;
   } finally {
+    stopObserving();
     web.dispose();
   }
 }

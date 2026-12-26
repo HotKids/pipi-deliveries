@@ -539,7 +539,7 @@ export function HomePage(props: {
 
   // Memoize the list section so navigationDestination state changes do not rebuild rows.
   const shipmentListSection = useMemo(() => (shipments.length ? (
-    <Section listSectionMargins={{ edges: "vertical", length: 0 }}
+    <Section listSectionMargins={0}
       footer={shipmentListFooter}
       listSectionSeparator={{ visibility: "hidden", edges: "top" }}>
       <ForEach data={observableItems} builder={({ id, shipment, deleting, completing }) => (
