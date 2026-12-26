@@ -1,5 +1,6 @@
 import { AbortController, type AbortSignal } from "scripting";
-import { linkedTimeoutSignal, waitForRefresh } from "./deadline";
+import { publishSharedData, sharedData, withSharedFileTransaction } from "./shared-file-transaction";
+import { linkedTimeoutSignal, OperationTimeoutError, waitForRefresh } from "./deadline";
 import type { PlatformBackgroundRun } from "./platform-web-parcels";
 import type { AppState, ParcelHandoffRecord, Shipment } from "../models";
 import { detectManualCarrier } from "./manual-query";
@@ -18,12 +19,13 @@ import {
 } from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening } from "./fengchao-account";
 import {
-  fetchJdParcels, fetchPddOrders, fetchPddParcelDetails, fetchPddPrivacyExtension, isJdOrderEstimateCoolingDown, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
+  fetchJdParcels, fetchPddOrderList, fetchPddParcelDetails, fetchPddPrivacyExtension, isJdOrderEstimateCoolingDown, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
 } from "./platform-web-parcels";
 import {
   capturedJdOrder, deliveryEstimateApplies, eligiblePickup, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder,
 } from "./platform-parcel-merge";
 import { projectionSceneActive } from "./projection-viewport";
+import { fillCainiaoGoods } from "./cainiao-goods";
 import { needsParcelDetailFields } from "./parcel-detail-fields";
 import { displayWaybill, selectShipmentTimeline, shouldRefreshShipmentRow } from "./shipment-policy";
 import { mergeTimelineAuthorities, normalizeWaybill } from "./status";
@@ -55,8 +57,9 @@ const regularAttempts = new Map<ExpressPlatform, { generation: string; atMs: num
 
 // A failed periodic job backs off across extension launches. New tickets and app reads stay eligible.
 const BACKGROUND_RETRIES_KEY = "pipi.deliveries.platform.periodic-retries.v1";
-type PeriodicRetry = { generation: string; failedAt: number; streak: number };
-type PeriodicRetries = Partial<Record<ExpressPlatform, PeriodicRetry>>;
+type PeriodicRetries = NonNullable<ReturnType<typeof sharedData>["platformPeriodicRetries"]>;
+type PeriodicRetry = NonNullable<PeriodicRetries[ExpressPlatform]>;
+const INTERRUPTED_RETRY_MS = 15 * 60_000;
 
 function retryDelay(platform: ExpressPlatform, streak: number): number {
   // PDD order discovery has its own four-hour retry clock in Pipi.
@@ -65,6 +68,8 @@ function retryDelay(platform: ExpressPlatform, streak: number): number {
 }
 
 function readPeriodicRetries(): PeriodicRetries {
+  const saved = sharedData().platformPeriodicRetries;
+  if (saved) return saved;
   try {
     const raw = Storage.get<string>(BACKGROUND_RETRIES_KEY, { shared: true });
     const parsed = raw && JSON.parse(raw);
@@ -73,6 +78,35 @@ function readPeriodicRetries(): PeriodicRetries {
     writeDiagnostic("platform.sync.unavailable", { stage: "periodic_read" }, "warning");
   }
   return {};
+}
+
+// Commit before the first request. A crash on the second attempt leaves the normal
+// interval in force. Other providers and replacement sessions own separate clocks.
+function reservePeriodic(platform: ExpressPlatform, generation: string, now: number) {
+  return withSharedFileTransaction(() => {
+    const retries = readPeriodicRetries();
+    const prior = retries[platform];
+    const previous = prior?.generation === generation ? prior : undefined;
+    if (previous?.pending && now < previous.pending.dueAt) return undefined;
+    const retry = previous?.pending?.retry === false;
+    const pending = { startedAt: now, dueAt: now + (retry ? DISCOVERY_INTERVAL : INTERRUPTED_RETRY_MS), retry };
+    const attempt = { generation, failedAt: previous?.failedAt || 0, streak: previous?.streak || 0, pending };
+    publishSharedData({ platformPeriodicRetries: { ...retries, [platform]: attempt } });
+    return attempt;
+  });
+}
+
+function settlePeriodic(platform: ExpressPlatform, attempt: PeriodicRetry, failure?: PeriodicRetry) {
+  withSharedFileTransaction(() => {
+    const retries = readPeriodicRetries();
+    const current = retries[platform];
+    if (!current || current.generation !== attempt.generation || current.failedAt !== attempt.failedAt ||
+        current.pending?.startedAt !== attempt.pending?.startedAt) return;
+    const next = { ...retries };
+    if (failure) next[platform] = failure;
+    else delete next[platform];
+    publishSharedData({ platformPeriodicRetries: next });
+  });
 }
 
 function readObservedRows(platform: ExpressPlatform): { generation: string; keys: Set<string> } | undefined {
@@ -116,7 +150,9 @@ type PlatformSyncResult = {
   pddOrderCount?: number;
   failedStage?: string;
   cainiaoSenderOnly?: boolean;
+  wireReason?: PlatformWireError["reason"] | "limited" | "no_order_data";
 };
+export { cainiaoVerificationUrl } from "./platform-wire";
 /** Diagnostics only (D116): the stage a round is in, and the first stage that failed in a partial round. */
 type PlatformSyncProgressNote = { stage: string; failedStage?: string; failure?: unknown };
 // A joined caller still learns when a Cainiao round has moved on to its sender appointments.
@@ -417,8 +453,9 @@ function scopeFor(
   const retry = retries?.[platform];
   const backedOff = retry?.generation === session.generation && retry.failedAt > (lastAt || 0) &&
     now >= retry.failedAt && now - retry.failedAt < retryDelay(platform, retry.streak);
-  const due = (!background || daytime) && !backedOff && now - (lastAt || 0) >= DISCOVERY_INTERVAL &&
-    now - lastTry >= DISCOVERY_INTERVAL;
+  const pending = retry?.generation === session.generation ? retry.pending : undefined;
+  const due = (!background || daytime) && (pending ? now >= pending.dueAt :
+    !backedOff && now - (lastAt || 0) >= DISCOVERY_INTERVAL && now - lastTry >= DISCOVERY_INTERVAL);
   const newActiveSource = background && (platform === "cainiao" || platform === "pinduoduo") && [...sourceKeysByShipment].some(([row, rowKeys]) =>
     rowKeys.some(key => newKeySet.has(key)) && shouldRefreshShipmentRow(row, now));
   const standalone = platform === "cainiao" && records?.some((row) => row.kind === "pickup" && row.platform === "cainiao" &&
@@ -513,16 +550,20 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         // The preview persists its supplied tail. Protected orders pass the suffix only to the query stages.
         phoneTails = privacyExtension ? [] : resolvedPhoneTails;
       }
+      const listTimeline = pddTimelineFromTraces(
+        item.waybill, presentation.courierCode, presentation.companyName, item.traces, Date.now(),
+      );
       let detailParcel: PlatformParcel | undefined;
-      if (!item.traces?.length && item.shippingId && item.orderIds?.length === 1) {
+      if (!listTimeline?.complete && item.shippingId && item.orderIds?.length === 1) {
         detailParcel = await fetchPddParcelDetails(
-          session, item.shippingId, item.waybill, !item.title, !item.estimate, true, current, abort.signal, true, background, item.orderIds[0],
+          session, item.shippingId, item.waybill, !item.title, !item.estimate, !item.productImageURL, current,
+          abort.signal, true, background, item.orderIds[0],
         ).catch(() => undefined);
       }
       if (!current()) break;
       const now = Date.now();
-      const pddTimeline = pddTimelineFromTraces(
-        item.waybill, presentation.courierCode, presentation.companyName, detailParcel?.traces ?? item.traces, now,
+      const pddTimeline = listTimeline ?? pddTimelineFromTraces(
+        item.waybill, presentation.courierCode, presentation.companyName, detailParcel?.traces, now,
       );
       let preview: Awaited<ReturnType<typeof queryManualShipmentPreview>> | null = null;
       const tailsToTry = phoneTails.length ? phoneTails : [""];
@@ -584,29 +625,37 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         routeUrl: "",
         commitBase: { shipment: null, pending: null },
         hasTimedResult: true,
-        roundComplete: true,
+        roundComplete: false,
       };
       let mergedShipment: Shipment | null = basePreview.shipment ? { ...basePreview.shipment, pddImport } : null;
-      if (mergedShipment && pddTimeline) {
+      if (mergedShipment && preview && pddTimeline) {
         const manualTimelines = mergeTimelineAuthorities(mergedShipment.manualTimelines || [], pddTimeline);
         const withPdd: Shipment = { ...mergedShipment, manualTimelines };
         mergedShipment = { ...withPdd, timeline: selectShipmentTimeline(withPdd) };
       }
-      if (mergedShipment && detailParcel) {
-        mergedShipment = enrichPlatformParcel(mergedShipment, detailParcel, now);
+      if (mergedShipment && item.productImageURL) {
+        mergedShipment = enrichPlatformParcel(mergedShipment, { source: item.source, waybill: item.waybill,
+          productImageURL: item.productImageURL, shippingId: item.shippingId, orderIds: item.orderIds }, now, undefined, session.ownerKey);
       }
+      if (mergedShipment && detailParcel) {
+        // Without a list scan the detail packet already seeded this manual row.
+        const fields = listTimeline ? detailParcel : { ...detailParcel, traces: undefined };
+        mergedShipment = enrichPlatformParcel(mergedShipment, fields, now, undefined, session.ownerKey);
+      }
+      // PDD contributes history. Only the ordinary manual preview can finish the foreground round.
+      const continueRound = !background && basePreview.roundComplete === false && !!basePreview.pending;
       const tagged: ManualShipmentPreview = {
         ...basePreview,
         canCommit: canImport,
         hasTimedResult: basePreview.hasTimedResult || Boolean(pddTimeline),
-        roundComplete: basePreview.hasTimedResult || Boolean(pddTimeline) ? true : basePreview.roundComplete,
+        roundComplete: !continueRound,
         shipment: mergedShipment,
       };
       try {
         const committed = commitManualShipmentPreview(tagged);
         if (!canImport(committed, Date.now())) continue;
         publish(committed);
-        const final = !background && preview && preview.roundComplete === false && !basePreview.hasTimedResult && !pddTimeline && current()
+        const final = continueRound && current()
           ? (await continueManualShipmentPreview(tagged, {
               signal: abort.signal,
               importTailSource: !tagged.pending?.phoneTail ? undefined
@@ -813,6 +862,12 @@ async function syncPlatform(
       if (scope.recipients && succeeded) onSenderStage();
       await readStage(false);
     }
+    if (scope.recipients && succeeded && !failed && current()) {
+      const goods = fillCainiaoGoods(session, publish, current, signal, background?.deadlineAtMs).catch(() => {
+        writeDiagnostic("platform.parcel_detail.unavailable", { sourceProvider: platform }, "warning");
+      });
+      if (background) await goods;
+    }
   } else if (platform === "fengchao") {
     note.stage = "fengchao_cabinets";
     const saved = persist({ parcels: [], cabinets: await fetchFengchaoCabinets(session, signal) });
@@ -857,13 +912,18 @@ async function syncPlatform(
     let added = 0;
     let pddOrderCount: number | undefined;
     const readOrders = () => read("pdd_orders", async () => {
-      const captured = await fetchPddOrders(session, undefined, background);
+      const captured = await fetchPddOrderList(session, background);
       const observedAt = Date.now();
-      const orders = captured.filter((parcel) => recentPddDiscovery(parcel, observedAt));
+      const orders = captured.orders.filter((parcel) => recentPddDiscovery(parcel, observedAt));
       const discover = !background || scope.periodic;
       const imported = discover ? await importPddParcels(session, orders, publish, background) : undefined;
       added = imported?.added ?? 0;
       const saved = persist({ parcels: orders }, readAppStateSnapshot().state).state;
+      if (captured.partial) {
+        failed = true;
+        note.failedStage ??= "pdd_orders";
+        return;
+      }
       if (imported?.deferred) throw new PlatformWireError("unavailable");
       if (!notePlatformSync(platform, session.generation, Date.now(), { discovery: discover })) {
         throw new PlatformWireError("changed");
@@ -917,11 +977,13 @@ async function syncPlatform(
     return { added, partial: failed, changed, pddOrderCount, ...(note.failedStage ? { failedStage: note.failedStage } : {}) };
   }
   if (!succeeded) throw (note.failure instanceof PlatformWireError ? note.failure : new PlatformWireError("unavailable"));
+  const partialWireReason = note.failure instanceof PlatformWireError ? note.failure.reason : undefined;
   return {
     added: 0,
     partial: failed,
     changed,
     ...(note.failedStage ? { failedStage: note.failedStage } : {}),
+    ...(partialWireReason ? { wireReason: partialWireReason } : {}),
     ...(platform === "cainiao" && !scope.recipients ? { cainiaoSenderOnly: true } : {}),
   };
 }
@@ -983,7 +1045,7 @@ export async function refreshPlatformParcels(
   });
   if (!sessions.length) return summary;
   const retries = background ? readPeriodicRetries() : undefined;
-  const periodic = new Map<ExpressPlatform, PlatformSession>();
+  const failures = new Map<ExpressPlatform, PeriodicRetry>();
   let snapshot: { state: AppState; visible: Shipment[] } | undefined;
   const readSnapshot = () => {
     const { state } = readAppStateSnapshot();
@@ -1018,7 +1080,26 @@ export async function refreshPlatformParcels(
     const plan = (active: PlatformSession, input: typeof initial) =>
       scopeFor(platform, active, input.visible, mode, input.state.pickupCodeRecords, input.state.shipments, retries);
     const initialScope = running ? undefined : plan(session, initial);
-    if (initialScope?.periodic) periodic.set(platform, session);
+    const attempt = initialScope?.periodic ? reservePeriodic(platform, session.generation, Date.now()) : undefined;
+    if (initialScope?.periodic && !attempt) return [];
+    const foreground = !background && initialScope?.regular ? readPeriodicRetries()[platform] : undefined;
+    // Finish each provider before publishing progress. A later system stop must not
+    // turn an ordinary provider failure into an interrupted attempt.
+    const settle = (failed: boolean) => {
+      if (!attempt) {
+        if (!failed && foreground?.pending && foreground.generation === session.generation) {
+          settlePeriodic(platform, foreground);
+        }
+        return;
+      }
+      if (!background?.isCurrent() || !currentPlatformSession(platform, session.generation)) return;
+      if (!failed) return settlePeriodic(platform, attempt);
+      const lastSuccess = platform === "pinduoduo" ? session.lastDiscoveryAtMs : session.syncedAtMs;
+      const prior = attempt.failedAt > (lastSuccess || 0) ? attempt.streak : 0;
+      const result = { generation: session.generation, failedAt: Date.now(), streak: Math.min(4, prior + 1) };
+      settlePeriodic(platform, attempt, result);
+      failures.set(platform, result);
+    };
     if (platform === "pinduoduo" && initialScope?.regular) pddPageDue = true;
     if (initialScope && !initialScope.recipients && !initialScope.regular) return [];
     const userInitiated = mode !== "observe";
@@ -1057,6 +1138,7 @@ export async function refreshPlatformParcels(
     const task = work.then(result => {
       // D116: an automatic round of any platform, Cainiao included, writes its end when it changed something or
       // failed in part; an unchanged automatic round closes without a line. A partial round names its failed stage.
+      settle(result.partial);
       if (userInitiated || result.partial || result.changed || result.added > 0) {
         finish(result.partial ? "partial" : "succeeded", {
           succeeded: result.added, changed: result.changed,
@@ -1066,6 +1148,10 @@ export async function refreshPlatformParcels(
       } else finish.discard();
       return result;
     }, error => {
+      // The child browser budget can expire before its parent. Keep the precommitted retry.
+      if (!(error instanceof OperationTimeoutError || error instanceof PlatformWireError && error.reason === "changed")) {
+        settle(true);
+      }
       const failedStage = note.failedStage || note.stage;
       if (error && typeof error === "object") failedErrorStage.set(error, failedStage);
       if (error instanceof PlatformWireError && error.reason === "changed") {
@@ -1109,6 +1195,7 @@ export async function refreshPlatformParcels(
       if (result.value.cainiaoSenderOnly) meta.cainiaoSenderOnly = true;
       if (result.value.partial) {
         if (result.value.failedStage) meta.failedStage = result.value.failedStage;
+        if (result.value.wireReason) meta.wireReason = result.value.wireReason;
         summary.issues.push({ platform, reason: "partial" });
       }
     } else {
@@ -1121,25 +1208,9 @@ export async function refreshPlatformParcels(
     }
   }
   summary.failed = summary.issues.length;
-  if (periodic.size && retries && background?.isCurrent()) {
-    const failed = new Set(summary.issues.map(issue => issue.platform));
-    const allFailed = tasks.every(task => failed.has(task.platform));
-    const failedAt = Date.now();
-    for (const [platform, session] of periodic) {
-      if (!currentPlatformSession(platform, session.generation)) continue;
-      const previous = retries[platform];
-      if (!failed.has(platform)) {
-        delete retries[platform];
-        continue;
-      }
-      const lastSuccess = platform === "pinduoduo" ? session.lastDiscoveryAtMs : session.syncedAtMs;
-      const prior = previous?.generation === session.generation && previous.failedAt > (lastSuccess || 0)
-        ? previous.streak : 0;
-      retries[platform] = { generation: session.generation, failedAt, streak: allFailed ? Math.min(4, prior + 1) : 0 };
-    }
-    if (Storage.set(BACKGROUND_RETRIES_KEY, JSON.stringify(retries), { shared: true }) === false) {
-      writeDiagnostic("platform.sync.unavailable", { stage: "periodic_write" }, "warning");
-    }
+  if (failures.size && background?.isCurrent() && summary.failed < tasks.length) {
+    // Only rounds where every provider failed count toward exponential backoff.
+    for (const [platform, failure] of failures) settlePeriodic(platform, failure, { ...failure, streak: 0 });
   }
   if (only || meta.failedStage || meta.wireReason || meta.cainiaoSenderOnly) {
     refreshResultMeta.set(summary, meta);
@@ -1162,6 +1233,11 @@ function singlePlatformRefreshMessage(
     }
     if (only === "cainiao") {
       if (issue.reason === "expired") return EXPRESS_TOAST_COPY.cainiaoLoginExpired;
+      if (meta?.wireReason === "verification") {
+        return issue.reason === "partial"
+          ? "包裹已读取，部分信息需在淘宝完成安全验证后更新"
+          : "淘宝需要安全验证，请在官方页面验证后重试";
+      }
       if (issue.reason === "partial") {
         return meta?.failedStage === "cainiao_sender"
           ? EXPRESS_TOAST_COPY.cainiaoSenderPartial

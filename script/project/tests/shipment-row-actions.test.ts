@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -92,5 +93,67 @@ assert.match(homeSource, /EXPRESS_TOAST_COPY\.signFailed/);
 // The detail page carries no delete of its own any more.
 assert.doesNotMatch(detailSource, /systemName="trash"/);
 assert.doesNotMatch(detailSource, /confirmingDelete/);
+
+const feedback = rowSource.match(/^function shipmentSwipeFeedback\([\s\S]*?^\}/m)?.[0];
+assert.ok(feedback);
+assert.match(rowSource, /simultaneousGesture=\{swipe\.gesture\}/);
+assert.match(rowSource, /trailingSwipeActions=\{\{[^]*?onPresentationChanged: swipe\.deletion/);
+assert.match(rowSource, /leadingSwipeActions=\{[^]*?onPresentationChanged: swipe\.completion/);
+
+function makeRow(version: number, canDelete = true, canComplete = true) {
+  let taps = 0;
+  let move: (value: { translation: { width: number; height: number } }) => void;
+  let end: () => void;
+  const drag = {
+    onChanged(fn: typeof move) { move = fn; return this; },
+    onEnded(fn: typeof end) { end = fn; return this; },
+  };
+  const create = new Function("Device", "HapticFeedback", "DragGesture",
+    stripTypeScriptTypes(feedback!) + "\nreturn shipmentSwipeFeedback;")(
+    { systemVersion: String(version) }, { lightImpact: () => ++taps }, () => drag,
+  );
+  const result = create(canDelete, canComplete);
+  return { ...result, taps: () => taps, move: (width: number, height = 0) => move({ translation: { width, height } }),
+    end: () => end() };
+}
+
+const native = makeRow(27);
+assert.equal(native.gesture, undefined);
+native.deletion(false);
+native.deletion(true);
+native.deletion(true);
+native.deletion(false);
+assert.equal(native.taps(), 1);
+native.completion(true);
+native.completion(false);
+native.deletion(true);
+assert.equal(native.taps(), 3);
+const busy = makeRow(27, false, false);
+busy.deletion?.(true);
+busy.completion?.(true);
+assert.equal(busy.taps(), 0);
+
+const drag = makeRow(26);
+assert.equal(drag.deletion, undefined);
+assert.equal(drag.completion, undefined);
+drag.move(-67);
+drag.move(-69, 90);
+drag.end();
+assert.equal(drag.taps(), 0);
+drag.move(-68);
+drag.move(-90);
+drag.move(-42);
+drag.move(-80);
+assert.equal(drag.taps(), 1);
+drag.end();
+drag.move(72);
+assert.equal(drag.taps(), 2);
+const signed = makeRow(26, true, false);
+signed.move(90);
+signed.end();
+assert.equal(signed.taps(), 0);
+signed.move(-90);
+assert.equal(signed.taps(), 1);
+assert.equal(makeRow(26, false, false).gesture, undefined);
 
 console.log("shipment-row-actions tests passed");

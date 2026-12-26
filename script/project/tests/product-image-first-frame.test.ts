@@ -109,16 +109,18 @@ function mount(files = new Map<string, FakeData>(), options: {
     { ...cache, ...evaluate(read("services/product-image-url.ts"), "allowedProductImageURL"),
       TIMEOUT_MS: cache.PRODUCT_IMAGE_TIMEOUT_MS });
   const thumbnailSource = read("components/ProductThumbnail.tsx");
-  const carrierReturn = /return \(\s+<CourierIcon[\s\S]*?\/>\s+\);/;
-  const imageReturn = /return \(\s+<VStack[\s\S]*?<\/VStack>\s+\);/;
-  assert.match(thumbnailSource, /if \(!image\) \{\s+return \(\s+<CourierIcon/);
-  assert.match(thumbnailSource, /<Image\s+image=\{image\}/);
+  const carrierReturn = /const icon = \(\s+<CourierIcon[\s\S]*?\/>\s+\);[\s\S]*?\n    \);/;
+  const imageReturn = /const menu = props\.onInspectPhoto[\s\S]*?<Image\s+key=\{resolvedSlot\}\s+image=\{displayedImage\}[\s\S]*?<\/VStack>\s+\);/;
+  assert.match(thumbnailSource, /if \(resolvedSlot === "carrier"\) \{\s+const icon = \(\s+<CourierIcon/);
+  assert.match(thumbnailSource, /const displayedImage = resolvedSlot === "sign" \? signPhoto! : image!/);
   assert.match(thumbnailSource, carrierReturn);
   assert.match(thumbnailSource, imageReturn);
   const { ProductThumbnail } = evaluate(thumbnailSource
-    .replace(carrierReturn, 'return { type: "CourierIcon", props };')
-    .replace(imageReturn, 'return { type: "Image", props: { image } };'), "ProductThumbnail", {
+    .replace(carrierReturn, 'return { type: "CourierIcon", props, tap: cycleSlot };')
+    .replace(imageReturn, 'return { type: "Image", props: { image: displayedImage }, tap: cycleSlot };'), "ProductThumbnail", {
       ...cache, ...images, ...evaluate(read("services/shipment-lifecycle.ts"), "shipmentLifecycleKey"),
+      scaleOpacityTransition: () => undefined,
+      animateSpring: (_duration: number, _bounce: number, update: () => void) => update(),
       readAppStateSnapshot: () => { stateLoads++; return { state: { shipments: expired ? [] : shipments } }; },
       isStoredShipmentRetained: () => !expired, sharedData: () => {
         if (stateReadsUntilFailure != null && --stateReadsUntilFailure === 0) {
@@ -161,6 +163,16 @@ assert.equal(displayedImage(remembered.render()), remembered.image,
   "a warm memory cache supplies the product image before any effect");
 assert.equal(remembered.bitmapReads, 0);
 assert.equal(remembered.networkCalls, 0);
+
+const signPhoto = { syntheticSignPhoto: true };
+const interactive = () => remembered.render({ interactiveToggle: true, signPhoto });
+assert.equal(displayedImage(interactive()), remembered.image);
+interactive().tap();
+assert.equal(displayedImage(interactive()), signPhoto);
+interactive().tap();
+assert.equal(interactive().type, "CourierIcon");
+interactive().tap();
+assert.equal(displayedImage(interactive()), remembered.image, "the JD detail cycles all three slots");
 
 const persisted = mount(new Map([[path, new FakeData(Buffer.from([1, 2, 3]))]]));
 assert.equal(displayedImage(persisted.render()), persisted.image,

@@ -135,6 +135,7 @@ function evaluateShipmentRowHeader(shipment: Shipment): {
   );
   const runRow = new Function(
     "useMemo",
+    "shipmentSwipeFeedback",
     "shipmentPresentationStatus",
     "listHeadline",
     "formatListTime",
@@ -143,6 +144,7 @@ function evaluateShipmentRowHeader(shipment: Shipment): {
     `${strippedHead}\nreturn ShipmentRow;`,
   )(
     <T>(compute: () => T) => compute(),
+    () => ({}),
     shipmentPresentationStatus,
     listHeadline,
     formatListTime,

@@ -494,22 +494,3 @@ function chooseStoredState(
 export function durableSlotForRevision(revision: number): string {
   return revision % 2 === 0 ? STATE_DURABLE_SLOT_A : STATE_DURABLE_SLOT_B;
 }
-
-function decodeStateReadback(stored: EncodedState) {
-  // The encoder already verified these bytes. Changed bytes still take the full
-  // integrity path; this comparison is scoped to one write and never cached.
-  return (raw: unknown): StoredStateRead => raw === stored.serialized ? {
-    valid: {
-      state: stored.state,
-      header: {
-        version: stored.state.version,
-        revision: stored.state.revision,
-        updatedAtMs: stored.state.updatedAtMs,
-      },
-      serialized: stored.serialized,
-      legacySchema: null,
-      envelopeChecksum: stored.checksum,
-    },
-    recoverableLegacy: null, invalid: false, failed: false,
-  } : decodeStoredRaw(raw);
-}

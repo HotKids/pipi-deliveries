@@ -122,49 +122,20 @@ export type ShipmentListItem = { id: string; shipment: Shipment; deleting: boole
 
 export function sameForegroundShipmentProjection(left: Shipment, right: Shipment): boolean {
   if (left === right) return true;
-  const leftPresentation = shipmentPresentationStatus(left);
-  const rightPresentation = shipmentPresentationStatus(right);
-  if (
-    leftPresentation.semantic !== rightPresentation.semantic ||
-    leftPresentation.text !== rightPresentation.text
-  ) {
-    return false;
-  }
-  const leftTone = statusTextTint(leftPresentation.semantic, { label: leftPresentation.text });
-  const rightTone = statusTextTint(rightPresentation.semantic, { label: rightPresentation.text });
-  if (leftTone.light !== rightTone.light || leftTone.dark !== rightTone.dark) {
-    return false;
-  }
-  const leftHeadline = Array.isArray(left.timeline.tracks) ? listHeadline(left.timeline) : null;
-  const rightHeadline = Array.isArray(right.timeline.tracks) ? listHeadline(right.timeline) : null;
   return (
     left.identity.id === right.identity.id &&
     left.identity.createdAtMs === right.identity.createdAtMs &&
     left.waybillReuseAtMs === right.waybillReuseAtMs &&
-    (left.note || "").trim() === (right.note || "").trim() &&
-    Boolean(left.forcedCompletedAtMs) === Boolean(right.forcedCompletedAtMs) &&
-    left.statusPresentation?.scope === right.statusPresentation?.scope &&
-    left.statusPresentation?.semantic === right.statusPresentation?.semantic &&
-    left.statusPresentation?.text === right.statusPresentation?.text &&
-    left.timeline.normalizedStatus?.scope === right.timeline.normalizedStatus?.scope &&
-    left.timeline.normalizedStatus?.semantic === right.timeline.normalizedStatus?.semantic &&
-    left.timeline.normalizedStatus?.code === right.timeline.normalizedStatus?.code &&
-    left.timeline.normalizedStatus?.text === right.timeline.normalizedStatus?.text &&
-    left.timeline.normalizedStatus?.structured === right.timeline.normalizedStatus?.structured &&
-    left.identity.companyName === right.identity.companyName &&
-    left.identity.courierCode === right.identity.courierCode &&
-    left.identity.sender === right.identity.sender &&
-    left.identity.accountOrder === right.identity.accountOrder &&
-    left.identity.projectedWaybill === right.identity.projectedWaybill &&
-    displayWaybill(left) === displayWaybill(right) &&
-    left.timeline.semantic === right.timeline.semantic &&
-    left.timeline.statusEventAtMs === right.timeline.statusEventAtMs &&
-    left.timeline.latestTimeText === right.timeline.latestTimeText &&
-    left.timeline.latestDetail === right.timeline.latestDetail &&
-    leftHeadline?.timeText === rightHeadline?.timeText &&
-    leftHeadline?.detail === rightHeadline?.detail &&
-    left.timeline.headlineDisplay?.timeText === right.timeline.headlineDisplay?.timeText &&
-    left.timeline.headlineDisplay?.detail === right.timeline.headlineDisplay?.detail &&
+    sameShipmentRowPresentation(left, right) &&
+    left.identity.productImageURL === right.identity.productImageURL &&
+    left.pddImport?.ownerKey === right.pddImport?.ownerKey &&
+    left.pddImport?.orderId === right.pddImport?.orderId &&
+    left.pddImport?.shippingId === right.pddImport?.shippingId &&
+    left.pddImport?.privacyExtension === right.pddImport?.privacyExtension &&
+    left.platformFields?.jdOrder?.id === right.platformFields?.jdOrder?.id &&
+    left.platformFields?.jdOrder?.generation === right.platformFields?.jdOrder?.generation &&
+    left.platformFields?.cainiaoImage?.generation === right.platformFields?.cainiaoImage?.generation &&
+    left.platformFields?.pddImage?.association === right.platformFields?.pddImage?.association &&
     left.platformFields?.manualTitle === right.platformFields?.manualTitle &&
     left.platformFields?.cloudProductName === right.platformFields?.cloudProductName &&
     left.platformFields?.title?.text === right.platformFields?.title?.text &&

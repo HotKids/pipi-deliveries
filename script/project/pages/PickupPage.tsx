@@ -4,6 +4,7 @@ import { ParcelActivityPreviewCard, PickupTabCard } from "../components/PickupTa
 import { EmptyTabState, type PickupEmptyArtwork } from "../components/EmptyDeliveryVehicle";
 import { ExpandedQRCode, ScanCodeSurface } from "../components/ExpandedScanCode";
 import { RootTabList } from "../components/RootPageHeader";
+import { animateSmooth } from "../components/motion";
 import { FloatingActions, ROOT_PAGE_BG, TAB_FAB_SCROLL_INSET } from "../components/TabFloatingActionButton";
 import { synchronizeParcelCloudRecords } from "../services/parcel-cloud-sync";
 import { stopParcelActivityPreview, type MealQRCodeTarget } from "../services/parcel-live-activity";
@@ -258,7 +259,7 @@ function PickupCardRow({ card, animate, tabVisible, isTabVisible, spaceAfter, wi
       await onAction(card, opensCabinet);
     } finally {
       acting.current = false;
-      setActionPending(false);
+      animateSmooth(0.32, () => setActionPending(false));
     }
   }
 
@@ -300,7 +301,7 @@ function PickupCardRow({ card, animate, tabVisible, isTabVisible, spaceAfter, wi
       actionPending={actionPending || actionBlocked}
       locationText={canSwitch && showAddress ? card.address : card.location || (onSaveWindow ? "设置上门时间" : "")}
       showingAddress={canSwitch && showAddress}
-      onLocationTap={canSwitch ? () => setShowAddress(!showAddress) : onSaveWindow ? handleEditWindow : undefined}
+      onLocationTap={canSwitch ? () => animateSmooth(0.22, () => setShowAddress(!showAddress)) : onSaveWindow ? handleEditWindow : undefined}
       onArtworkTap={card.artworkSwitchable ? handleArtworkTap : undefined}
       onComplete={card.target ? handleComplete : undefined}
       deleteAction={deleteAction}
@@ -484,6 +485,15 @@ export function PickupPage({
     );
   }
 
+  const pickupSectionNodes = useMemo(() => sections.map(({ key, label, items, preview }, sectionIndex) => (
+    <Section key={key} header={<Text>{label}</Text>} listSectionSpacing={PICKUP_DATE_GROUP_SPACING}>
+      {items.map((card, index) => cardRow(card, visible && animationReady && sectionIndex === 0 && index === 0,
+        index < items.length - 1 || preview))}
+      {preview ? <ParcelActivityPreviewCard animate={visible && animationReady && sectionIndex === 0 && items.length === 0}
+        onComplete={() => void closePreview()} actionPending={closingPreview} /> : null}
+    </Section>
+  )), [sections, visible, animationReady, closingPreview, shipments, records, cabinetActions, pageTabVisible]);
+
   return (
     <NavigationStack toolbarBackgroundVisibility={{ visibility: "hidden", bars: ["navigationBar"] }}>
       <VStack spacing={0} toast={toast}
@@ -537,14 +547,7 @@ export function PickupPage({
             : undefined}
           refresh={onRefresh}
           emptyState={!sections.length ? <EmptyTabState pickup={emptyArtwork} /> : undefined}>
-          {sections.map(({ key, label, items, preview }, sectionIndex) => (
-            <Section key={key} header={<Text>{label}</Text>} listSectionSpacing={PICKUP_DATE_GROUP_SPACING}>
-              {items.map((card, index) => cardRow(card, visible && animationReady && sectionIndex === 0 && index === 0,
-                index < items.length - 1 || preview))}
-              {preview ? <ParcelActivityPreviewCard animate={visible && animationReady && sectionIndex === 0 && items.length === 0}
-                onComplete={() => void closePreview()} actionPending={closingPreview} /> : null}
-            </Section>
-          ))}
+          {pickupSectionNodes}
         </RootTabList>
       </VStack>
     </NavigationStack>

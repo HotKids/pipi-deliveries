@@ -1,4 +1,4 @@
-import { Button, HStack, Rectangle, Spacer, Text, VStack, useMemo } from "scripting";
+import { Button, DragGesture, HStack, Rectangle, Spacer, Text, VStack, useMemo } from "scripting";
 import type { Shipment } from "../models";
 import {
   listHeadline,
@@ -18,8 +18,41 @@ import { carrierDisplayName } from "../services/carrier-presentation";
 import { formatCjkSpacing } from "../services/cjk-spacing";
 import { SenderBadge } from "./SenderBadge";
 
+function shipmentSwipeFeedback(canDelete: boolean, canComplete: boolean) {
+  if (Number.parseInt(Device.systemVersion, 10) >= 27) {
+    const opening = () => {
+      let open = false;
+      return (presented: boolean) => {
+        if (presented === open) return;
+        open = presented;
+        if (presented) HapticFeedback.lightImpact();
+      };
+    };
+    return { deletion: canDelete ? opening() : undefined, completion: canComplete ? opening() : undefined };
+  }
+
+  // Earlier hosts do not report native action presentation. Observe the reference
+  // reveal distance without taking over scrolling, taps or either confirmation.
+  if (!canDelete && !canComplete) return {};
+  const reveal = 68;
+  let handled = false;
+  const gesture = DragGesture({ minDistance: reveal, coordinateSpace: "global" })
+    .onChanged(({ translation: { width, height } }) => {
+      if (handled) return;
+      if (Math.abs(height) >= Math.abs(width)) {
+        handled = true;
+        return;
+      }
+      if (Math.abs(width) < reveal) return;
+      handled = true;
+      if (width < 0 ? canDelete : canComplete) HapticFeedback.lightImpact();
+    })
+    .onEnded(() => { handled = false; });
+  return { gesture };
+}
+
 /**
- * Byte-for-byte the shape PhoneManagerPage already uses for its own swipe-to-delete: rows live
+ * The same shape PhoneManagerPage already uses for its own swipe-to-delete: rows live
  * inside a Section, the swipe action calls a page handler, and the page confirms with
  * `Dialog.confirm`. One operation, one implementation — the earlier attempts here each invented a
  * different mechanism for this list alone, and every one of them broke.
@@ -38,6 +71,9 @@ export function ShipmentRow(props: {
 }) {
   const item = props.shipment;
   const presentationStatus = useMemo(() => shipmentPresentationStatus(item), [item]);
+  const canDelete = !props.deleteDisabled;
+  const canComplete = presentationStatus.semantic !== "COMPLETED" && !props.completeDisabled;
+  const swipe = useMemo(() => shipmentSwipeFeedback(canDelete, canComplete), [canDelete, canComplete]);
   const headline = listHeadline(item.timeline);
   const statusEventTimeText = typeof item.timeline.statusEventAtMs === "number" &&
       Number.isFinite(item.timeline.statusEventAtMs) &&
@@ -61,8 +97,10 @@ export function ShipmentRow(props: {
       listRowBackground={<Rectangle fill="clear" />}
       contentShape="rect"
       onTapGesture={props.onOpen}
+      simultaneousGesture={swipe.gesture}
       trailingSwipeActions={{
         allowsFullSwipe: false,
+        onPresentationChanged: swipe.deletion,
         actions: [
           <Button
             title="删除"
@@ -78,6 +116,7 @@ export function ShipmentRow(props: {
           ? undefined
           : {
               allowsFullSwipe: false,
+              onPresentationChanged: swipe.completion,
               actions: [
                 <Button
                   title="签收"

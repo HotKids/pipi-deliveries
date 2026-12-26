@@ -5,6 +5,7 @@ import {
   HStack,
   Image,
   List,
+  Navigation,
   Section,
   Spacer,
   Text,
@@ -19,11 +20,13 @@ import {
 } from "scripting";
 import { accountExternalAppName, fetchAccountExternalAppRoutes } from "../services/account-sync";
 import { formatCjkSpacing } from "../services/cjk-spacing";
+import { isJdExpressParcel, jdSignCodeVisible, loadCachedJdSignPhoto, readCachedJdEnhancement, refreshJdEnhancement } from "../services/jd-express-enhancement";
 import { accountKuaidi100URL, kuaidi100MiniProgramURL, shunfengKuaidi100FallbackURL } from "../services/kuaidi100-app-link";
 import { trackPhoneText } from "../services/track-phone-links";
 import { internationalShipment } from "../services/international-records";
 import type { AccountBinding, AppState, Shipment } from "../models";
 import { ProductThumbnail } from "../components/ProductThumbnail";
+import { animateSmooth } from "../components/motion";
 import { bundledImage } from "../components/bundled-image";
 import { iconTileShape } from "../components/icon-tile";
 import {
@@ -72,7 +75,7 @@ import { ShipmentLifecycleChangedError, shipmentLifecycleKey } from "../services
 import { requestWidgetReload } from "../services/widgets";
 import { cloudPddParcelAppURL, displayedPlatformFields, hasPddParcelSource, samePlatformTarget } from "../services/platform-parcel-merge";
 import { pddParcelAppURL } from "../services/platform-parcel-data";
-import { platformSession } from "../services/platform-accounts";
+import { onPlatformAccountsChanged, platformSession } from "../services/platform-accounts";
 import { presentPddParcelH5 } from "../services/platform-web-parcels";
 import { cloudParcelMetadataForCache, readCachedCloudParcelMetadata, readCloudParcelMetadata, recordCloudParcelMetadata,
   type CloudParcelDetails } from "../services/cloud-parcel-metadata";
@@ -609,12 +612,68 @@ export function DetailPage(props: {
     ...(shipment.identity.courierCode ? { carrierCode: shipment.identity.courierCode.trim().toUpperCase() } : {}),
     ...(shipment.identity.sourceProvider ? { sourceProvider: shipment.identity.sourceProvider.trim().toLowerCase() } : {}),
   }), [shipment, waybill]);
+  const jdScope = detailPostPaintReady && !syncedInternational && isJdExpressParcel(shipment) && waybill
+    ? JSON.stringify([cloudLifecycle, waybill, shipment.timeline.semantic, shipment.forcedCompletedAtMs]) : "";
+  const [jdDetail, setJdDetail] = useState<{ scope: string; signCode: string; photo: UIImage | null } | null>(null);
+  const [jdPull, setJdPull] = useState(0);
+  const [jdAccount, setJdAccount] = useState(0);
+  const jdCurrent = jdDetail?.scope === jdScope ? jdDetail : null;
+  const signCode = jdCurrent && jdSignCodeVisible(shipment) ? jdCurrent.signCode : "";
+  const jdSignPhoto = jdCurrent?.photo ?? null;
+  useEffect(() => {
+    if (!jdScope) return;
+    let generation = platformSession("jingdong")?.generation;
+    return onPlatformAccountsChanged(platform => {
+      if (platform !== "jingdong") return;
+      const next = platformSession(platform)?.generation;
+      if (generation === next) return;
+      generation = next;
+      setJdDetail(null);
+      setJdAccount(n => n + 1);
+    });
+  }, [jdScope]);
+  // Projecting an order or completing a parcel changes the JD request without restarting cloud hydration.
+  const previousJdPull = useRef(0);
+  useEffect(() => {
+    if (!jdScope) return;
+    const controller = new AbortController();
+    const force = previousJdPull.current !== jdPull;
+    previousJdPull.current = jdPull;
+    const current = () => {
+      if (controller.signal.aborted) return false;
+      if (!props.persistedShipment) return true;
+      const matches = visibleShipments(readOwnerState()).filter(row => displayWaybill(row) === waybill);
+      const row = matches[0];
+      return matches.length === 1 && shipmentLifecycleKey(row) === cloudLifecycle &&
+        row.timeline.semantic === shipment.timeline.semantic && row.forcedCompletedAtMs === shipment.forcedCompletedAtMs;
+    };
+    const render = (code: string) => setJdDetail({
+      scope: jdScope, signCode: code, photo: loadCachedJdSignPhoto(shipment),
+    });
+    const load = async () => {
+      const cached = readCachedJdEnhancement(shipment);
+      if (cached && current()) render(cached.signCode);
+      await refreshInFlightRef.current;
+      if (!current()) return;
+      const result = await refreshJdEnhancement(shipment, controller.signal, force, current);
+      if (result && current()) animateSmooth(0.25, () => render(result.signCode));
+    };
+    void load().catch(() => undefined);
+    return () => controller.abort();
+  }, [jdScope, jdPull, jdAccount, props.persistedShipment]);
   const note = shipment.note?.trim() ? formatCjkSpacing(shipment.note.trim()) : undefined;
   const showParcelInfo = Boolean(platformFields.estimate || platformFields.title || note);
   const productNameMenu = props.persistedShipment ? {
     menuItems: <Button title="编辑商品名" action={() => void editProductName()} />,
   } : undefined;
   const pickup = parcelActivityContent(shipment);
+  const inspectDetailPhoto = (kind: "product" | "sign", preview: UIImage) => {
+    const shown = kind === "sign" ? loadCachedJdSignPhoto(shipment, true) : preview;
+    if (shown) void Navigation.present({
+      element: <DetailPhoto image={shown} />,
+      modalPresentationStyle: "fullScreen",
+    });
+  };
   useEffect(() => {
     if (!cloudCredential || cloudCredential.rejected || !cloudWaybill) return;
     if (initialCloudMetadata || restoredPddLink) {
@@ -922,6 +981,7 @@ export function DetailPage(props: {
         props.onStateChange?.(fields.state, current);
         if (typeof synchronizeParcelCloudRecords === "function") void synchronizeParcelCloudRecords().catch(() => undefined);
       }
+      if (active() && isJdExpressParcel(current)) setJdPull(n => n + 1);
     } catch (error) {
       if (active()) writeDiagnostic("platform.parcel_detail.unavailable", diagnosticErrorDetails(error), "warning");
     } finally {
@@ -972,7 +1032,7 @@ export function DetailPage(props: {
     const [result] = await Promise.all([fields, watchCloud ?? refreshCloudMetadata()]);
     if (signal.aborted) return;
     if (result) {
-      showShipment(result.shipment);
+      animateSmooth(0.25, () => showShipment(result.shipment));
       if (typeof synchronizeParcelCloudRecords === "function") {
         void synchronizeParcelCloudRecords().catch(() => undefined);
       }
@@ -1200,6 +1260,9 @@ export function DetailPage(props: {
             imageDiagnostics={imageDiagnostics}
             imageURL={shipment.identity.productImageURL}
             cloudImage={cloudImageProp}
+            signPhoto={jdSignPhoto}
+            interactiveToggle={true}
+            onInspectPhoto={inspectDetailPhoto}
           />
           <VStack alignment="leading" spacing={4} frame={{ maxWidth: "infinity" }}>
             <HStack alignment="center" spacing={6} contentShape="rect"
@@ -1273,23 +1336,41 @@ export function DetailPage(props: {
         </Section>
       ) : null}
 
-      {pickup ? (
+      {pickup || signCode ? (
         <Section>
           <VStack alignment="leading" spacing={4} padding={{ vertical: 8 }}
             frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect"
             onTapGesture={() => {
-              if (!pickup.code.trim()) return;
-              void copyText(pickup.code).then((result) => {
-                setNotice(result === "copied" ? EXPRESS_TOAST_COPY.pickupCodeCopied : EXPRESS_TOAST_COPY.copyFailed);
+              const targetCode = pickup ? pickup.code : signCode;
+              if (!targetCode.trim()) return;
+              void copyText(targetCode).then((result) => {
+                setNotice(result === "copied"
+                  ? (pickup ? EXPRESS_TOAST_COPY.pickupCodeCopied : "已复制签收码")
+                  : EXPRESS_TOAST_COPY.copyFailed);
               });
             }}>
-            <HStack alignment="firstTextBaseline" spacing={6}>
-              <Text font="subheadline" fontWeight="regular" foregroundStyle="secondaryLabel"
-                fixedSize={{ horizontal: true, vertical: false }}>取件码</Text>
-              <Text font="body" fontWeight="semibold" foregroundStyle="label" monospacedDigit
-                fixedSize={{ horizontal: false, vertical: true }}>{pickup.code}</Text>
-            </HStack>
-            {pickup.location ? (
+            {pickup ? (
+              <HStack alignment="firstTextBaseline" spacing={6}>
+                <Text font="subheadline" fontWeight="regular" foregroundStyle="secondaryLabel"
+                  fixedSize={{ horizontal: true, vertical: false }}>取件码</Text>
+                <Text font="body" fontWeight="semibold" foregroundStyle="label" monospacedDigit
+                  fixedSize={{ horizontal: false, vertical: true }}>{pickup.code}</Text>
+              </HStack>
+            ) : null}
+            {signCode ? (
+              <HStack alignment="firstTextBaseline" spacing={6} contentShape="rect"
+                onTapGesture={() => {
+                  void copyText(signCode).then((result) => {
+                    setNotice(result === "copied" ? "已复制签收码" : EXPRESS_TOAST_COPY.copyFailed);
+                  });
+                }}>
+                <Text font="subheadline" fontWeight="regular" foregroundStyle="secondaryLabel"
+                  fixedSize={{ horizontal: true, vertical: false }}>签收码</Text>
+                <Text font="body" fontWeight="semibold" foregroundStyle="label" monospacedDigit
+                  fixedSize={{ horizontal: false, vertical: true }}>{signCode}</Text>
+              </HStack>
+            ) : null}
+            {pickup?.location ? (
               <HStack alignment="firstTextBaseline" spacing={4}>
                 <Image systemName="house.fill" font="footnote" imageScale="small"
                   foregroundStyle="secondaryLabel" accessibilityHidden />
@@ -1355,6 +1436,7 @@ export function DetailPage(props: {
                       ? statusColor
                       : "tertiaryLabel"
                   }
+                  contentTransition="symbolEffectReplace"
                   frame={{ width: 12 }}
                 />
                 <Text
@@ -1385,5 +1467,15 @@ export function DetailPage(props: {
         )}
       </Section>
     </List>
+  );
+}
+
+function DetailPhoto({ image }: { image: UIImage }) {
+  const dismiss = Navigation.useDismiss();
+  return (
+    <VStack frame={{ maxWidth: "infinity", maxHeight: "infinity" }}
+      background="black" contentShape="rect" onTapGesture={dismiss}>
+      <Image image={image} resizable scaleToFit frame={{ maxWidth: "infinity", maxHeight: "infinity" }} />
+    </VStack>
   );
 }

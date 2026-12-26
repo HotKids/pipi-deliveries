@@ -28,6 +28,7 @@ import type { AppState, RefreshSummary, Shipment, StatusSemantic } from "../mode
 import { ShipmentRow } from "../components/ShipmentRow";
 import { EmptyTabState } from "../components/EmptyDeliveryVehicle";
 import { RootTabList } from "../components/RootPageHeader";
+import { animateSmooth } from "../components/motion";
 import { DeliveryNoticeRow } from "../components/DeliveryNoticeRow";
 import { ROOT_PAGE_BG, TAB_FAB_SCROLL_INSET, TabFloatingActionButton } from "../components/TabFloatingActionButton";
 import { synchronizeParcelCloudRecords } from "../services/parcel-cloud-sync";
@@ -270,10 +271,14 @@ export function HomePage(props: {
   function showFilter(next: ShipmentFilter) {
     if (!visibleFilters.includes(next)) return;
     const items = groups[next];
-    if (selectedFilter !== next) setSelectedFilter(next);
-    if (selection.current.filter === next && selection.current.items === items) return;
-    selection.current = { filter: next, items };
-    observableItems.setValue(items);
+    const apply = () => {
+      if (selectedFilter !== next) setSelectedFilter(next);
+      if (selection.current.filter === next && selection.current.items === items) return;
+      selection.current = { filter: next, items };
+      observableItems.setValue(items);
+    };
+    if (selectedFilter !== next) animateSmooth(0.28, apply);
+    else apply();
   }
 
   useEffect(() => {
@@ -450,7 +455,7 @@ export function HomePage(props: {
       return;
     }
     scrollStateRef.current.moving = false;
-    props.onStateChange(result.state);
+    animateSmooth(0.30, () => props.onStateChange(result.state));
     if (typeof synchronizeParcelCloudRecords === "function") {
       void synchronizeParcelCloudRecords().catch(() => undefined);
     }
@@ -492,7 +497,7 @@ export function HomePage(props: {
       return;
     }
     scrollStateRef.current.moving = false;
-    props.onStateChange(result.state);
+    animateSmooth(0.30, () => props.onStateChange(result.state));
     if (typeof synchronizeParcelCloudRecords === "function") {
       void synchronizeParcelCloudRecords().catch(() => undefined);
     }
@@ -521,7 +526,7 @@ export function HomePage(props: {
       onDismiss={() => setDismissedAccessKeyNotice(shownAccessKeyNotice)} />
   ) : null;
 
-  const shipmentListFooter = (
+  const shipmentListFooter = useMemo(() => (
     <Text
       font="caption"
       foregroundStyle="tertiaryLabel"
@@ -530,7 +535,26 @@ export function HomePage(props: {
     >
       只显示 14 天内的快递
     </Text>
-  );
+  ), []);
+
+  // Memoize the list section so navigationDestination state changes do not rebuild rows.
+  const shipmentListSection = useMemo(() => (shipments.length ? (
+    <Section listSectionMargins={{ edges: "vertical", length: 0 }}
+      footer={shipmentListFooter}
+      listSectionSeparator={{ visibility: "hidden", edges: "top" }}>
+      <ForEach data={observableItems} builder={({ id, shipment, deleting, completing }) => (
+        <ShipmentRow
+          key={id}
+          shipment={shipment}
+          onOpen={rowHandlersFor(id, shipment).onOpen}
+          onDelete={rowHandlersFor(id, shipment).onDelete}
+          onComplete={rowHandlersFor(id, shipment).onComplete}
+          deleteDisabled={deleting}
+          completeDisabled={completing}
+        />
+      )} />
+    </Section>
+  ) : null), [shipments.length, shipmentListFooter, observableItems]);
 
   return (
     <NavigationStack toolbarBackgroundVisibility={{ visibility: "hidden", bars: ["navigationBar"] }}>
@@ -636,23 +660,7 @@ export function HomePage(props: {
               onDismiss={() => props.onDismissExpiredLogin?.(target)} />
           ))}
           {accessKeyNotice}
-          {shipments.length ? (
-            <Section listSectionMargins={{ edges: "vertical", length: 0 }}
-              footer={shipmentListFooter}
-              listSectionSeparator={{ visibility: "hidden", edges: "top" }}>
-              <ForEach data={observableItems} builder={({ id, shipment, deleting, completing }) => (
-                <ShipmentRow
-                  key={id}
-                  shipment={shipment}
-                  onOpen={rowHandlersFor(id, shipment).onOpen}
-                  onDelete={rowHandlersFor(id, shipment).onDelete}
-                  onComplete={rowHandlersFor(id, shipment).onComplete}
-                  deleteDisabled={deleting}
-                  completeDisabled={completing}
-                />
-              )} />
-            </Section>
-          ) : null}
+          {shipmentListSection}
         </RootTabList>
       </VStack>
     </NavigationStack>

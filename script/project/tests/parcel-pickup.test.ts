@@ -1738,7 +1738,7 @@ assert.match(floatingButtonSource, /export const TAB_FAB_DIAMETER = 58;/,
   "FAB uses the 58pt Liquid Glass RoundButton spec");
 assert.match(floatingButtonSource, /UIGlass\.clear\(\)\.interactive\(true\)/,
   "RoundButton and FAB use clear interactive Liquid Glass on iOS 26+");
-assert.match(pickupSource, /onLocationTap=\{canSwitch \? \(\) => setShowAddress\(!showAddress\)/);
+assert.match(pickupSource, /onLocationTap=\{canSwitch \? \(\) => animateSmooth\(0\.22, \(\) => setShowAddress\(!showAddress\)\)/);
 const stationIdentitySource = readFileSync(new URL("../pages/StationIdentityPage.tsx", import.meta.url), "utf8");
 assert.match(stationIdentitySource,
   /<Button buttonStyle="plain" listRowInsets=\{DETAIL_ROW_INSETS\} action=\{\(\) => void openRecovery\("app"\)\}>\s*<Text font=\{16\} foregroundStyle="accentColor"\s*frame=\{\{ maxWidth: "infinity", minHeight: DETAIL_ROW_HEIGHT \}\} contentShape="rect">\s*在\{providerName\}内打开/,
@@ -1785,8 +1785,8 @@ assert.match(stationIdentitySource,
   "the Cainiao number heading specifies the switch target");
 assert.match(stationIdentitySource, /<StationIdentityContent key=\{`\$\{generation\}:\$\{variant\}`\}/,
   "switching providers or bindings discards the previous scan immediately");
-assert.match(stationIdentitySource, /const revealResult = Transition\.asymmetric\(Transition\.opacity\(\), Transition\.identity\(\)\)/);
-assert.match(stationIdentitySource, /<Form navigationTitle=\{IDENTITY_CODE_TITLES\[variant\]\}[^]*?animation=\{\{ animation: Animation\.easeOut\(0\.18\), value: `\$\{valid\}:\$\{showNumber\}:\$\{showRecovery\}` \}\}/,
+assert.match(stationIdentitySource, /const revealResult = Transition\.asymmetric\(\s*Transition\.scale\(0\.96\)\.combined\(Transition\.opacity\(\)\),\s*Transition\.identity\(\),\s*\)/);
+assert.match(stationIdentitySource, /<Form navigationTitle=\{IDENTITY_CODE_TITLES\[variant\]\}[^]*?animation=\{\{ animation: Animation\.spring\(\{ duration: 0\.30, bounce: 0\.10 \}\), value: `\$\{valid\}:\$\{showNumber\}:\$\{showRecovery\}` \}\}/,
   "only result visibility drives the form transition, so countdown ticks cannot restart it");
 assert.match(stationIdentitySource, /listRowInsets=\{valid \? SCAN_ROW_INSETS : DETAIL_ROW_INSETS\}/);
 assert.match(stationIdentitySource, /<Text font=\{16\} foregroundStyle="secondaryLabel" multilineTextAlignment="center"\s*frame=\{\{ maxWidth: "infinity", minHeight: DETAIL_ROW_HEIGHT \}\}>\s*\{status\}/,

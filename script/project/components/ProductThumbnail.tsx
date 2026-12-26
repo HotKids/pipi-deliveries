@@ -1,4 +1,4 @@
-import { AbortController, Image, VStack, useEffect, useState } from "scripting";
+import { AbortController, Button, Image, VStack, useEffect, useState } from "scripting";
 import { initialProductImage, loadProductImage, warmCachedProductImage } from "../services/product-images";
 import { cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, currentCainiaoImageCacheKey,
   pddImageCacheKey, productImageCacheKey } from "../services/product-image-cache";
@@ -12,6 +12,7 @@ import { sharedData, withSharedFileTransaction } from "../services/shared-file-t
 import type { DiagnosticDetails } from "../services/logger";
 import { CourierIcon } from "./CourierIcon";
 import { iconTileShape } from "./icon-tile";
+import { animateSpring, scaleOpacityTransition } from "./motion";
 
 // Thumbnails checking one committed state version share its stored shipments, grouped by lifecycle in
 // stored order. A new state version, or a found owner that retention no longer keeps, rebuilds it once.
@@ -62,8 +63,12 @@ export function ProductThumbnail(props: {
   postPaintReady?: boolean;
   imageDiagnostics?: DiagnosticDetails;
   size: number;
+  signPhoto?: UIImage | null;
+  interactiveToggle?: boolean;
+  onInspectPhoto?: (kind: "product" | "sign", image: UIImage) => void;
 }) {
   const [unavailableGeneration, setUnavailableGeneration] = useState("");
+  const [slot, setSlot] = useState<"auto" | "carrier" | "product" | "sign">("auto");
   const cainiao = !props.cacheKey ? props.shipment.platformFields?.cainiaoImage : undefined;
   const deferDisk = props.deferDiskDecode === true;
   const postPaintReady = props.postPaintReady !== false;
@@ -188,8 +193,22 @@ export function ProductThumbnail(props: {
         ? loaded.image : syncFirstPaintImage();
     }
   } catch { /* A failed authoritative read cannot expose an unverified lifecycle's image. */ }
-  if (!image) {
-    return (
+
+  const signPhoto = props.signPhoto ?? null;
+  const availableSlots: Array<"carrier" | "product" | "sign"> = ["carrier"];
+  if (image) availableSlots.push("product");
+  if (signPhoto) availableSlots.push("sign");
+  const defaultSlot = image ? "product" : "carrier";
+  const resolvedSlot = slot === "auto" || !availableSlots.includes(slot) ? defaultSlot : slot;
+  const canCycle = props.interactiveToggle === true && availableSlots.length > 1;
+  const cycleSlot = canCycle ? () => {
+    const idx = availableSlots.indexOf(resolvedSlot);
+    animateSpring(0.32, 0.12, () => setSlot(availableSlots[(idx + 1) % availableSlots.length]!));
+  } : undefined;
+  const swapTransition = canCycle ? scaleOpacityTransition(0.94) : undefined;
+
+  if (resolvedSlot === "carrier") {
+    const icon = (
       <CourierIcon
         courierCode={props.courierCode}
         companyName={props.companyName}
@@ -197,19 +216,42 @@ export function ProductThumbnail(props: {
         size={props.size}
       />
     );
+    if (!cycleSlot) return icon;
+    return (
+      <VStack contentShape="rect" onTapGesture={cycleSlot}>
+        <VStack key="carrier" transition={swapTransition}>
+          {icon}
+        </VStack>
+      </VStack>
+    );
   }
+
+  const displayedImage = resolvedSlot === "sign" ? signPhoto! : image!;
+  const menu = props.onInspectPhoto ? {
+    menuItems: (
+      <Button
+        title={resolvedSlot === "sign" ? "查看签收照片" : "查看大图"}
+        action={() => props.onInspectPhoto?.(resolvedSlot === "sign" ? "sign" : "product", displayedImage)}
+      />
+    ),
+  } : undefined;
 
   return (
     <VStack
       frame={{ width: props.size, height: props.size }}
       background="tertiarySystemFill"
       clipShape={iconTileShape(props.size)}
+      contentShape="rect"
+      onTapGesture={cycleSlot}
+      contextMenu={menu}
     >
       <Image
-        image={image}
+        key={resolvedSlot}
+        image={displayedImage}
         resizable
         scaleToFill
         frame={{ width: props.size, height: props.size }}
+        transition={swapTransition}
       />
     </VStack>
   );

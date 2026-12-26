@@ -72,12 +72,51 @@ const MOBILE_WEB_USER_AGENT = "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebK
 const pddVerifyUntil = new Map<string, number>();
 const pddProfileReads = new Set<string>();
 
+export const TAOBAO_VERIFICATION_FALLBACK_URL = "https://main.m.taobao.com/olist/index.html";
+
+/** Accepts only HTTPS Taobao/Tmall URLs without credentials; falls back to official orders page. */
+export function trustedTaobaoVerifyUrl(raw: unknown): string {
+  if (typeof raw !== "string") return TAOBAO_VERIFICATION_FALLBACK_URL;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return TAOBAO_VERIFICATION_FALLBACK_URL;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const trusted = host === "taobao.com" || host.endsWith(".taobao.com") ||
+      host === "tmall.com" || host.endsWith(".tmall.com");
+    if (parsed.protocol !== "https:" || parsed.port || parsed.username || parsed.password || !trusted) {
+      return TAOBAO_VERIFICATION_FALLBACK_URL;
+    }
+    return parsed.href;
+  } catch {
+    return TAOBAO_VERIFICATION_FALLBACK_URL;
+  }
+}
+
 export class PlatformWireError extends Error {
   constructor(readonly reason: "expired" | "verification" | "unavailable" | "changed",
-    readonly status?: number, readonly upstreamCode?: number, readonly responseFormat?: DiagnosticDetails["responseFormat"]) {
+    readonly status?: number, readonly upstreamCode?: number,
+    readonly responseFormat?: DiagnosticDetails["responseFormat"],
+    readonly verifyUrl?: string) {
     super("Parcel provider " + reason);
     this.name = "PlatformWireError";
   }
+}
+
+export class PlatformNetworkError extends PlatformWireError {
+  constructor(status?: number) { super("unavailable", status); }
+}
+
+let cainiaoPause: { generation: string; api: string; until: number; error: PlatformWireError } | undefined;
+
+export function cainiaoVerificationUrl(generation?: string): string {
+  return generation && cainiaoPause?.generation === generation ? cainiaoPause.error.verifyUrl || "" : "";
+}
+
+export function cainiaoReadPaused(generation: string): boolean {
+  return cainiaoPause?.generation === generation && Date.now() < cainiaoPause.until;
 }
 
 export const JD_ORDERS_PAGE = "https://my.m.jd.com/index.html?sceneval=2";
@@ -168,7 +207,8 @@ export async function providerRequest(url: string, headers: Record<string, strin
       handleRedirect: async () => null,
     });
   } catch {
-    throw new PlatformWireError("unavailable");
+    if (signal?.aborted) throw new PlatformWireError("changed");
+    throw new PlatformNetworkError();
   }
 }
 
@@ -218,7 +258,7 @@ async function mtopOnce(api: string, data: string, cookies: readonly PlatformCoo
   const payload = jsonObject(await response.text());
   const ret = Array.isArray(payload?.ret) ? String(payload.ret[0] ?? "").toUpperCase() : "";
   return {
-    ret,
+    ret, status: response.status,
     data: payload?.data,
     ok: response.ok && ret.startsWith("SUCCESS"),
     cookies: mergeMtopCookies(cookies, providerCookies("cainiao", response.cookies ?? [])),
@@ -250,6 +290,47 @@ async function mtop(api: string, body: JsonObject, cookies: readonly PlatformCoo
   return JSON.stringify(fresh) === JSON.stringify(cookies) ? first : mtopOnce(api, data, fresh, signal);
 }
 
+export function cainiaoLoginProof(cookies: readonly PlatformCookie[]) {
+  const apiCookies = cookiesForURL(cookies, "https://h5api.m.taobao.com/h5/");
+  const id = cookieValue(apiCookies, "unb") || cookieValue(apiCookies, "lgc") || cookieValue(apiCookies, "_nk_");
+  const proof = cookieValue(apiCookies, "cookie2") || cookieValue(apiCookies, "sgcookie");
+  if (!id || !proof) return null;
+  let identifier = id;
+  try { identifier = decodeURIComponent(id); } catch { /* Keep the provider identifier verbatim. */ }
+  return { id: identifier, proof };
+}
+
+export async function presentCainiaoVerification(generation: string): Promise<boolean> {
+  const challenge = cainiaoPause;
+  const address = cainiaoVerificationUrl(generation);
+  const account = currentPlatformSession("cainiao", generation);
+  if (!address || account?.credentials.kind !== "web") return false;
+  const before = account.credentials.cookies;
+  const controller = await openProviderController("cainiao", before, "default", Date.now() + 15_000);
+  const current = () => challenge === cainiaoPause && !!currentPlatformSession("cainiao", generation);
+  const unsubscribe = onPlatformAccountsChanged(() => {
+    if (!current()) controller.dismiss();
+  });
+  try {
+    if (!current()) return false;
+    const shown = controller.present({ fullscreen: true, navigationTitle: "完成安全验证" });
+    const loaded = waitForRefresh(controller.loadURL(address), Date.now() + 15_000)
+      .catch(() => false).then(ok => { if (!ok) controller.dismiss(); return ok; });
+    await shown;
+    if (!await loaded || !current()) return false;
+    const incoming = providerCookies("cainiao", await waitForRefresh(controller.getAllCookies(), Date.now() + 5_000));
+    const proof = cainiaoLoginProof(incoming);
+    if (!current() || !proof || sha256Hex("cainiao:" + proof.id) !== account.ownerKey) return false;
+    const verified = await checkCainiaoLogin(incoming);
+    if (!current() || !replacePlatformCookies("cainiao", generation, before, verified)) return false;
+    cainiaoPause = undefined;
+    return true;
+  } finally {
+    unsubscribe();
+    controller.dispose();
+  }
+}
+
 export async function checkCainiaoLogin(cookies: readonly PlatformCookie[]): Promise<PlatformCookie[]> {
   const result = await mtop(CAINIAO_COUNT, { appName: "GUOGUO" }, cookies);
   if (!result.ok) throw new PlatformWireError("unavailable");
@@ -275,6 +356,7 @@ export async function readCainiao(session: PlatformSession, api: string, params:
   const generation = session.generation;
   const active = currentPlatformSession("cainiao", generation);
   if (active?.credentials.kind !== "web") throw new PlatformWireError("changed");
+  if (cainiaoPause && cainiaoReadPaused(generation)) throw cainiaoPause.error;
   const before = active.credentials.cookies;
   const current = () => currentPlatformSession("cainiao", generation) != null;
   const result = await mtop(api, params, before, current, signal);
@@ -291,7 +373,23 @@ export async function readCainiao(session: PlatformSession, api: string, params:
     throw new PlatformWireError("expired");
   }
   replacePlatformCookies("cainiao", generation, before, result.cookies);
-  if (!result.ok || !isPlainObject(result.data)) throw new PlatformWireError("unavailable");
+  const rawDataUrl = isPlainObject(result.data) && typeof result.data.url === "string" ? result.data.url : "";
+  if (!result.ok) {
+    const verify = /USER_VALIDATE|RGV587|PUNISH/i.test(result.ret + " " + rawDataUrl);
+    if (verify || result.status === 429 || /TRAFFIC_LIMIT|FLOW_LIMIT/.test(result.ret)) {
+      const error = verify
+        ? new PlatformWireError("verification", undefined, undefined, undefined, trustedTaobaoVerifyUrl(rawDataUrl))
+        : new PlatformWireError("unavailable", 429);
+      cainiaoPause = { generation, api, error, until: Date.now() + 60_000 };
+      throw error;
+    }
+    if (result.status >= 500 || /FAIL_SYS_SERVICE_UNAVAILABLE|FAIL_SYS_REQUEST_TIMEOUT/.test(result.ret)) {
+      throw new PlatformNetworkError(result.status);
+    }
+    throw new PlatformWireError("unavailable");
+  }
+  if (!isPlainObject(result.data)) throw new PlatformWireError("unavailable");
+  if (cainiaoPause?.generation === generation && cainiaoPause.api === api) cainiaoPause = undefined;
   if (api === CAINIAO_RECIPIENT_LIST && isPlainObject(result.data.data)) return result.data.data;
   return result.data;
 }

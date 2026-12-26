@@ -9,7 +9,7 @@ import {
 } from "../services/platform-accounts";
 import { requestFengchaoCode, signInFengchao, type FengchaoChallenge } from "../services/fengchao-account";
 import {
-  checkCainiaoLogin, jdLoginProof, openProviderController, PlatformWireError, refreshPddNickname, retainJdLoginView,
+  cainiaoLoginProof, checkCainiaoLogin, jdLoginProof, openProviderController, PlatformWireError, refreshPddNickname, retainJdLoginView,
 } from "../services/platform-wire";
 import { asPlainObject, cleanString } from "../services/value-guards";
 import { transientToast } from "../services/ui-feedback";
@@ -28,10 +28,6 @@ export function PlatformIcon({ platform, size = 36 }: {
   ) : <Image systemName="shippingbox.fill" frame={{ width: size, height: size }} />;
 }
 
-function decoded(text: string): string {
-  try { return decodeURIComponent(text); } catch { return text; }
-}
-
 // Only provider-owned account pages and the presence of their login cookies can finish the login.
 async function verifiedLogin(platform: WebPlatform, controller: WebViewController, previousProof: string) {
   const nickname = platform === "pinduoduo"
@@ -46,11 +42,8 @@ async function verifiedLogin(platform: WebPlatform, controller: WebViewControlle
   const url = new URL(address);
   const cookies = providerCookies(platform, await controller.getAllCookies());
   if (platform === "cainiao") {
-    const apiCookies = cookiesForURL(cookies, "https://h5api.m.taobao.com/h5/");
-    const id = cookieValue(apiCookies, "unb") || cookieValue(apiCookies, "lgc") || cookieValue(apiCookies, "_nk_");
-    const session = cookieValue(apiCookies, "cookie2") || cookieValue(apiCookies, "sgcookie");
-    if (!id || !session || session === previousProof) return null;
-    return { id: decoded(id), proof: session, cookies, nickname: "" };
+    const candidate = cainiaoLoginProof(cookies);
+    return candidate && candidate.proof !== previousProof ? { ...candidate, cookies, nickname: "" } : null;
   }
   if (platform === "pinduoduo") {
     if (!["mobile.yangkeduo.com", "mobile.pinduoduo.com", "m.pinduoduo.com"].includes(url.hostname) ||

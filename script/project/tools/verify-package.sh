@@ -140,6 +140,9 @@ for required in \
   services/platform-parcel-sync.ts \
   services/platform-web-parcels.ts \
   services/platform-wire.ts \
+  services/cainiao-goods.ts \
+  services/jd-express-enhancement.ts \
+  services/pdd-direct-http.ts \
   services/refresh-coordination.ts \
   services/routes.ts \
   services/script-source.ts \
@@ -372,6 +375,18 @@ while IFS= read -r network_url; do
       if rg -l -F "$network_url" "$TEMP_DIR" |
         rg -v '/pages/RecognitionSettingsPage\.tsx$' >/dev/null; then
         printf 'Example Base URL is reserved for the settings placeholder\n' >&2
+        exit 1
+      fi
+      ;;
+    'https://main.m.taobao.com/olist/index.html')
+      if rg -l -F "$network_url" "$TEMP_DIR" | grep -Fvx "$TEMP_DIR/services/platform-wire.ts" >/dev/null; then
+        printf 'Taobao verification fallback is reserved for the platform account reader\n' >&2
+        exit 1
+      fi
+      ;;
+    'https://lop-proxy.jd.com'|'https://logistics-mrd.jd.com'|'https://m.jd.com')
+      if rg -l -F "$network_url" "$TEMP_DIR" | grep -Fvx "$TEMP_DIR/services/jd-express-enhancement.ts" >/dev/null; then
+        printf 'JD Express origins are reserved for the JD Express reader\n' >&2
         exit 1
       fi
       ;;

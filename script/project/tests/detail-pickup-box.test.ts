@@ -255,7 +255,7 @@ test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Ty
   assert.ok(productBoxMatch, "located DetailPage product-name Section");
   assert.match(productBoxMatch[1]!, /spacing=\{4\}\s+padding=\{\{ vertical: 8 \}\}/);
 
-  const pickupStart = detailSource.indexOf("{pickup ? (");
+  const pickupStart = detailSource.indexOf("{pickup || signCode ? (");
   assert.ok(pickupStart > 0, "located DetailPage pickup Section");
   const pickupBraceEnd = findMatchingBrace(detailSource, pickupStart);
   const pickupJsxExpr = detailSource.slice(pickupStart + 1, pickupBraceEnd);
@@ -283,6 +283,7 @@ test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Ty
     "setNotice",
     "EXPRESS_TOAST_COPY",
     "formatCjkSpacing",
+    "signCode",
     compiledPickupExpr,
   ) as (
     hFn: typeof h,
@@ -296,6 +297,7 @@ test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Ty
     noticeFn: (msg: string) => void,
     toastCopy: typeof EXPRESS_TOAST_COPY,
     cjkSpacing: typeof formatCjkSpacing,
+    signCode?: string,
   ) => VNode | null;
 
   const baseShipment: Shipment = {
@@ -440,6 +442,16 @@ test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Ty
   assert.ok(codeOnlySection);
   const codeOnlyVStack = codeOnlySection.children[0] as VNode;
   assert.equal(codeOnlyVStack.children.length, 1, "when location is empty, only the code row is rendered");
+  const signOnly = renderPickupSection(
+    h, "Section", "VStack", "HStack", "Text", "Image",
+    undefined, async text => { copiedPayloads.push(text); return "copied"; },
+    () => {}, EXPRESS_TOAST_COPY, formatCjkSpacing, "4821",
+  );
+  assert.equal(signOnly?.type, "Section");
+  const signBox = signOnly!.children[0] as VNode;
+  assert.equal(signBox.children.length, 1);
+  (signBox.props.onTapGesture as () => void)();
+  assert.equal(copiedPayloads.at(-1), "4821", "a lone JD code occupies the pickup slot and copies its own value");
 });
 
 test("2026-12-04 §C (lines 242 & 248): iOS unknown subtype label falls back by DELIVERY semantic to orange, and notification comparison ignores label rename", () => {

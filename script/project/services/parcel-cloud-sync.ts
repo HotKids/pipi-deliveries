@@ -57,7 +57,9 @@ import {
 } from "./waybill-reuse";
 import { requestWidgetReload } from "./widgets";
 
-export { mergeParcelCloudMetadata, mergeParcelCloudPddLink };
+import { isInvalidPullSnapshotError, mergeParcelCloudWatchFeedback, parcelPullRequest, recoverInvalidPullState } from "./parcel-cloud-pull-request";
+
+export { mergeParcelCloudMetadata, mergeParcelCloudPddLink, mergeParcelCloudWatchFeedback, parcelPullRequest };
 
 const CLOUD_ROOT = "/api/cloud-records/scripting-parcels/";
 const PARCEL_CLOUD_FILE = "parcel-cloud-sync-v1.json";
@@ -598,32 +600,6 @@ function parseEnvelope(raw: unknown): ParcelCloudEnvelope | null {
   };
 }
 
-export function parcelPullRequest(state: ParcelCloudSnapshot): Record<string, unknown> {
-  if (!state.session) throw new Error("Missing parcel cloud sync session");
-  const { session, snapshot } = state;
-  return {
-    schemaVersion: 1,
-    generation: session.generation,
-    epoch: snapshot?.epoch ?? (state.cursor !== null ? session.epoch : ""),
-    cursor: snapshot?.cursor ?? (state.cursor ?? 0),
-    ...(snapshot ? { pageToken: snapshot.token } : {}),
-    includeEditTime: true,
-    includeExpressNotes: true,
-    includeExpressMetadata: true,
-    ...(session.expressTitleClockSupported ? { includeExpressTitleClock: true } : {}),
-    includeExpressPddLink: true,
-    includePddPrivacyExtension: true,
-    includeParcelHandoffs: true,
-    includeParcelCodeNotes: true,
-    includeParcelCodeLinks: true,
-    includePdd: true,
-    includeVivoDouyin: true,
-    ...(session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true } : {}),
-    ...(state.recordDetailsSnapshot && session.recordDetailsSupported ? { includeRecordDetails: true } : {}),
-    ...(state.recordDetailsV2Snapshot && session.recordDetailsV2Supported ? { includeRecordDetailsV2: true } : {}),
-  };
-}
-
 function isWholeRecordType(type: ParcelCloudRecordType): boolean {
   return (
     type === "express" ||
@@ -842,37 +818,10 @@ export function prepareParcelBatch(
     const cloud = state.remote[edit.recordId];
     if (edit.deleted) {
       if (!cloud || cloud.deleted) continue;
-      const batch: ParcelCloudBatch = {
-        schemaVersion: 1,
-        generation: state.session.generation,
-        epoch: state.session.epoch,
-        sequence: state.session.nextSequence,
-        requestId,
-        includeExpressMetadata: true,
-        ...(state.session.expressTitleClockSupported ? { includeExpressTitleClock: true } : {}),
-        includeExpressPddLink: true,
-        includeParcelCodeNotes: true,
-        includeParcelCodeLinks: true,
-        includePdd: true,
-        includeVivoDouyin: true,
-        ...(state.session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true } : {}),
-        ...(state.recordDetailsSnapshot && state.session.recordDetailsSupported ? { includeRecordDetails: true } : {}),
-        ...(state.recordDetailsV2Snapshot && state.session.recordDetailsV2Supported ? { includeRecordDetailsV2: true } : {}),
-        mutations: [{
-          mutationId: edit.mutationId,
-          recordId: edit.recordId,
-          baseRevision: cloud.revision,
-          type: edit.type,
-          operation: "delete",
-          editedAt: edit.editedAt,
-        }],
-      };
-      return { ...state, batch };
-    }
-    if (!edit.payload || edit.payload.jdOrderConflict !== undefined ||
+    } else if (!edit.payload || edit.payload.jdOrderConflict !== undefined ||
         ((edit.payload.jdOrderId !== undefined || edit.payload.returnPlatform !== undefined) &&
           !(state.recordDetailsV2Snapshot && state.session.recordDetailsV2Supported))) continue;
-    const operation: "put" | "restore" = cloud?.deleted ? "restore" : "put";
+    const operation = edit.deleted ? "delete" : cloud?.deleted ? "restore" : "put";
     const batch: ParcelCloudBatch = {
       schemaVersion: 1,
       generation: state.session.generation,
@@ -895,10 +844,9 @@ export function prepareParcelBatch(
         baseRevision: cloud?.revision ?? 0,
         type: edit.type,
         operation,
-        lifecycle: edit.lifecycle,
-        historyAt: edit.historyAt,
+        ...(edit.deleted ? {} : { lifecycle: edit.lifecycle, historyAt: edit.historyAt }),
         editedAt: edit.editedAt,
-        payload: edit.payload,
+        ...(edit.deleted ? {} : { payload: edit.payload }),
       }],
     };
     return { ...state, batch };
@@ -1036,25 +984,6 @@ export function applyParcelReceipt(
     session: { ...state.session, nextSequence: session.nextSequence },
     batch: undefined,
   };
-}
-
-/** Matches Worker `mergeExpressWatchFeedback` (`cloud_records.js:383-392`). */
-export function mergeParcelCloudWatchFeedback(
-  previous: Record<string, unknown> | undefined,
-  incoming: Record<string, unknown>,
-): Record<string, unknown> {
-  if (!previous) return { ...incoming };
-  if (previous.waybill !== incoming.waybill) {
-    throw new Error("invalid_cloud_record_payload");
-  }
-  const prevActed = integer(previous.actedAt, 1) ? previous.actedAt : 0;
-  const nextActed = integer(incoming.actedAt, 1) ? incoming.actedAt : 0;
-  if (nextActed > prevActed) return { ...incoming };
-  if (nextActed < prevActed) return { ...previous };
-  if (incoming.action !== previous.action) {
-    return incoming.action === "deleted" ? { ...incoming } : { ...previous };
-  }
-  return incoming.watchRecordId ? { ...incoming } : { ...previous };
 }
 
 /** Matches Worker omission-preservation rule on `parcel_pickup` / `parcel_handoff` (`cloud_records.js:1190-1192`). */
@@ -3477,7 +3406,7 @@ async function runParcelCloudSync(scope: string, budgetMs: number): Promise<Parc
 
     let pulled = false;
     let reconciled = false;
-    let processedRecords = false;
+    let processedRecords = false; let processedSnapshotReset = false;
 
     for (let step = 0; step < MAX_STEPS && Date.now() < deadlineAtMs; step++) {
       let state = readParcelCloudState(scope);
@@ -3569,19 +3498,14 @@ async function runParcelCloudSync(scope: string, budgetMs: number): Promise<Parc
         continue;
       }
       if (!pulled || state.snapshot) {
-        let response: Record<string, unknown>;
-        let generationConflict = false;
+        let response: Record<string, unknown>; let pullError = "";
         try {
-          response = await request("pull", parcelPullRequest(state), (value) => {
-            generationConflict = value.error === "endpoint_generation_conflict";
-          });
+          response = await request("pull", parcelPullRequest(state), (value) => { pullError = typeof value.error === "string" ? value.error : ""; });
         } catch (error) {
-          if (!generationConflict || mealCredentialScope() !== scope) throw error;
-          updateParcelCloudState(scope, (current) =>
-            current.batch || current.session?.generation !== state.session?.generation
-              ? current
-              : { ...current, session: undefined, cursor: null, snapshot: undefined },
-          );
+          const invalidSnapshot = isInvalidPullSnapshotError(pullError, Boolean(state.snapshot));
+          if (mealCredentialScope() !== scope || (pullError !== "endpoint_generation_conflict" && (!invalidSnapshot || processedSnapshotReset))) throw error;
+          if (invalidSnapshot) processedSnapshotReset = true;
+          updateParcelCloudState(scope, (current) => recoverInvalidPullState(current, state.session?.generation, pullError, Boolean(state.snapshot)) ?? current);
           continue;
         }
         updateParcelCloudState(scope, (current) => applyParcelPage(current, state, response));

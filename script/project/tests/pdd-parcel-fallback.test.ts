@@ -18,7 +18,7 @@ const shipping = { tracking_number: waybill, shipping_id: shippingId, order_sn: 
 
 function scenario(t: TestContext, options: {
   billMs?: number; orderMs?: number; needsTraces?: boolean; wrongPackage?: Partial<typeof shipping>;
-  verification?: boolean; abort?: boolean; detail?: Record<string, unknown>;
+  verification?: boolean; abort?: boolean; imageOnly?: boolean; detail?: Record<string, unknown>;
 } = {}) {
   memory.clear();
   let clock = NOW;
@@ -52,7 +52,8 @@ function scenario(t: TestContext, options: {
     }
     async evaluateJavaScript(script: string) {
       const byOrder = this.page.searchParams.get("_t_module_name") === "goods_express";
-      const data = { shipping: { ...shipping, ...options.wrongPackage } };
+      const data = { shipping: { ...shipping, ...options.wrongPackage,
+        ...(options.imageOnly ? { thumb_url: "https://img.pddpic.com/synthetic.jpg" } : {}) } };
       class Request {
         status = 200;
         listener = () => {};
@@ -81,7 +82,7 @@ function scenario(t: TestContext, options: {
           new Request(url, "text").send();
         }
         await window.fetch("/proxy/api/order/" + order + "/shipping");
-      } else if (options.needsTraces) {
+      } else if (options.needsTraces || options.imageOnly) {
         new Request("/proxy/api/api/express/shipping/track?shipping_id=" + shippingId +
           "&tracking_number=" + waybill, "json").send();
       }
@@ -95,8 +96,8 @@ function scenario(t: TestContext, options: {
     const extension = fetchPddPrivacyExtension(platformSession("pinduoduo")!, order, waybill, () => true, controller.signal);
     return { result: Promise.resolve(undefined), extension, visits, reads };
   }
-  const result = fetchPddParcelDetails(platformSession("pinduoduo")!, shippingId, waybill, false, true, false,
-    () => true, controller.signal, options.needsTraces, undefined, order);
+  const result = fetchPddParcelDetails(platformSession("pinduoduo")!, shippingId, waybill, false,
+    !options.imageOnly, !!options.imageOnly, () => true, controller.signal, options.needsTraces, undefined, order);
   return { result, visits, reads, extension: Promise.resolve("") };
 }
 
@@ -131,6 +132,18 @@ for (const key of ["tracking_number", "shipping_id", "order_sn"] as const) {
     assert.equal(visits.length, 2);
   });
 }
+
+test("image-only capture verifies the order without visiting the estimate page", async t => {
+  const { result, visits } = scenario(t, { imageOnly: true });
+  assert.equal((await result)?.productImageURL, "https://img.pddpic.com/synthetic.jpg");
+  assert.deepEqual(visits, ["assistant_waybill"]);
+});
+
+test("image-only capture cannot save another order on the same waybill", async t => {
+  const { result, visits } = scenario(t, { imageOnly: true, wrongPackage: { order_sn: order + "1" } });
+  await assert.rejects(result, OperationTimeoutError);
+  assert.deepEqual(visits, ["assistant_waybill"]);
+});
 
 test("verification blocks order fallback", async t => {
   const { result, visits } = scenario(t, { verification: true });

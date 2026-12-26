@@ -27,7 +27,6 @@ import type { CabinetParcel } from "../fengchao-account";
 import { normalizeWaybill } from "../status";
 import { displayWaybill, unprojectedAccountOrder } from "../shipment-policy";
 import { ShipmentLifecycleChangedError } from "../shipment-lifecycle";
-import { cainiaoImageCacheKey, productImageCacheFiles } from "../product-image-cache";
 import { stableJson } from "./envelope";
 import { privateHash } from "./account-state";
 import { visibleShipments } from "./retention";
@@ -258,13 +257,6 @@ export function savePlatformParcelData(input: {
           candidates.some(([other]) => other !== parcel && other.waybill && other.waybill !== parcel.waybill &&
             matchPlatformParcel(visible, other, input.owner)?.identity.id === target.identity.id)) continue;
         const saved = latest.pddImport;
-        const savedImage = latest.platformFields?.cainiaoImage;
-        const productImageURL = parcel.source === "cainiao" && parcel.productImageURL && savedImage &&
-          savedImage.generation === input.cainiaoGeneration && savedImage.url !== parcel.productImageURL &&
-          latest.platformFields?.waybill === parcel.waybill &&
-          latest.platformFields?.waybillGeneration === (latest.waybillReuseAtMs ?? 0) &&
-          productImageCacheFiles(cainiaoImageCacheKey(latest)).length
-            ? savedImage.url : parcel.productImageURL;
         let next = latest;
         if (input.detailTarget) {
           if (!samePlatformTarget(input.detailTarget, latest) ||
@@ -277,19 +269,16 @@ export function savePlatformParcelData(input: {
             source: parcel.source, waybill: parcel.waybill,
             title: !fields.title || refreshTitle ? parcel.title : undefined,
             estimate: deliveryEstimateApplies(latest) ? parcel.estimate : undefined,
-            productImageURL,
+            productImageURL: parcel.productImageURL,
+            privacyExtension: parcel.privacyExtension,
             shippingId: parcel.shippingId,
+            orderIds: parcel.orderIds,
             traces: parcel.source === "pinduoduo" && latest.identity.manuallyAdded &&
               saved?.ownerKey === input.owner && saved?.shippingId && saved.shippingId === parcel.shippingId &&
               parcel.waybill === displayWaybill(latest) ? parcel.traces : undefined,
-          }, now, input.cainiaoGeneration);
-          if (parcel.source === "pinduoduo" && parcel.waybill === displayWaybill(latest) &&
-              saved?.ownerKey === input.owner && saved?.orderId && saved.shippingId && saved.shippingId === parcel.shippingId &&
-              !saved.privacyExtension && parcel.privacyExtension && /^[0-9]{4}$/.test(parcel.privacyExtension)) {
-            next = { ...next, pddImport: { ...saved, privacyExtension: parcel.privacyExtension } };
-          }
+          }, now, input.cainiaoGeneration, input.owner);
         } else {
-          next = enrichPlatformParcel(latest, { ...parcel, productImageURL }, now, undefined, input.owner);
+          // The first verified image and its association must be part of the same save.
           if (parcel.source === "pinduoduo" && input.owner && parcel.waybill === displayWaybill(latest) &&
             parcel.orderIds?.length === 1 && acceptsPddParcelSource(latest)) {
             if (!saved) {
@@ -306,6 +295,7 @@ export function savePlatformParcelData(input: {
               next = { ...next, pddImport: { ...saved, orderId: parcel.orderIds[0], shippingId: parcel.shippingId } };
             }
           }
+          next = enrichPlatformParcel(next, parcel, now, undefined, input.owner);
         }
         if (next !== latest) updated.set(target.identity.id, { ...next, updatedAtMs: Math.max(now, latest.updatedAtMs + 1) });
         if (parcel.source === "cainiao" && parcel.waybill && parcel.code && next.pickup?.code === parcel.code && !next.pickup.completedAtMs) {

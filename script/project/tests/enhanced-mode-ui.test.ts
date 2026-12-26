@@ -344,7 +344,7 @@ const imageProps = { imageURL: "", cacheKey: "", courierCode: "JD", companyName:
 const thumbnail = mountHandlers(thumbnailSource.slice(0, thumbnailSource.indexOf("export function ProductThumbnail("))
   .replace(/^import[\s\S]*?;\n/gm, "") + thumbnailSource.slice(
   thumbnailSource.indexOf("export function ProductThumbnail("),
-  thumbnailSource.indexOf("  if (!image) {"),
+  thumbnailSource.indexOf("  const signPhoto ="),
 ), "ProductThumbnail", imageProps, "image", {
   cachedProductImage: () => null,
   initialProductImage: () => null,

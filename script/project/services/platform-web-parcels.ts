@@ -7,7 +7,7 @@ import {
 } from "./platform-accounts";
 import {
   jsForecastMatchesFunction, normalizeParcelDeliveryEstimate, objectList, pddParcelDetailPath, productTitle, uniqueDeliveryForecast,
-  type PddTrace, type PlatformParcel,
+  type PlatformParcel,
 } from "./platform-parcel-data";
 import { jdParcelURL } from "./account-app-links";
 import { capturedJdOrder, deliveryEstimateApplies, displayedPlatformFields, mayDiscoverJdOrder } from "./platform-parcel-merge";
@@ -16,6 +16,7 @@ import {
 } from "./platform-wire";
 import { platformPickupCode } from "./fengchao-account";
 import { pddProductImageURL } from "./product-image-url";
+import { fetchPddOrdersDirect, fetchPddParcelDetailsDirect, pddOrdersFromRows, sanitizePddTraces, type PddOrderRead } from "./pdd-direct-http";
 import { acquireProjectionViewport, projectionSceneActive, releaseProjectionViewport, type ProjectionViewportHost } from "./projection-viewport";
 import { displayWaybill } from "./shipment-policy";
 import { normalizeWaybill, shipmentPresentationStatus } from "./status";
@@ -1561,17 +1562,6 @@ export async function presentPddParcelH5(appURL: string, session: PlatformSessio
   }
 }
 
-function sanitizePddTraces(value: unknown): PddTrace[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const out: PddTrace[] = [];
-  for (const item of objectList(value).slice(0, 100)) {
-    const time = cleanScalarText(item.time);
-    const info = cleanScalarText(item.info);
-    if (time && info) out.push({ time, info });
-  }
-  return out.length ? out : undefined;
-}
-
 // Shared with PddH5Client via tools/sync_pdd_capture.py.
 const pddCaptureRules = String.raw`
   const doc = new URL(location.href);
@@ -1646,17 +1636,23 @@ export function fetchPddPrivacyExtension(session: PlatformSession, order: string
   }, signal, undefined, background);
 }
 
-export function fetchPddParcelDetails(session: PlatformSession, shippingId: string, waybill: string,
+export async function fetchPddParcelDetails(session: PlatformSession, shippingId: string, waybill: string,
   needsTitle: boolean, needsEstimate: boolean, needsImage: boolean,
   eligible: () => boolean, signal?: AbortSignal, needsTraces = false,
   background?: PlatformBackgroundRun, orderId?: string): Promise<PlatformParcel | undefined> {
   const detailPath = pddParcelDetailPath(shippingId, waybill);
   if (!detailPath) return Promise.resolve(undefined);
+  if (eligible() && !signal?.aborted) {
+    const direct = await fetchPddParcelDetailsDirect(
+      session, shippingId, waybill, needsTitle, needsEstimate, needsImage, needsTraces, signal, orderId);
+    if (direct && eligible()) return direct;
+  }
   const url = "https://mobile.yangkeduo.com" + detailPath;
-  const order = needsEstimate && orderId && /^[0-9]{6}-[0-9]{8,24}$/.test(orderId) ? orderId : "";
+  const expectedOrder = orderId && /^[0-9]{6}-[0-9]{8,24}$/.test(orderId) ? orderId : "";
+  const order = needsEstimate ? expectedOrder : "";
   const orderURL = "https://mobile.yangkeduo.com/psnl_goods_help.html?_t_module_name=goods_express&order_sn=" + order;
   const route = String.raw`
-    const waybill = ${JSON.stringify(waybill)}, shippingId = ${JSON.stringify(shippingId)}, order = ${JSON.stringify(order)};
+    const waybill = ${JSON.stringify(waybill)}, shippingId = ${JSON.stringify(shippingId)}, order = ${JSON.stringify(expectedOrder)};
     ${pddCaptureRules}
     if (!byOrder && !byBill) return;
     ${pddForecastScript}
@@ -1769,7 +1765,17 @@ export function fetchPddParcelDetails(session: PlatformSession, shippingId: stri
 
 export async function fetchPddOrders(session: PlatformSession, inspection?: PddOrderInspection,
   background?: PlatformBackgroundRun): Promise<PlatformParcel[]> {
+  return (await fetchPddOrderList(session, background, inspection)).orders;
+}
+
+export async function fetchPddOrderList(session: PlatformSession, background?: PlatformBackgroundRun,
+  inspection?: PddOrderInspection): Promise<PddOrderRead> {
   const signal = background?.signal ?? inspection?.signal;
+  if (!inspection) {
+    const direct = await fetchPddOrdersDirect(session, signal,
+      () => assertCurrent("pinduoduo", session, signal, background), background?.deadlineAtMs);
+    if (direct) return direct;
+  }
   return withProviderPage("pinduoduo", session, async (web, deadline) => {
     const account = session.credentials.kind === "web"
       ? cookieValue(cookiesForURL(session.credentials.cookies, PDD_ORDERS), "pdd_user_id") : "";
@@ -1788,33 +1794,10 @@ export async function fetchPddOrders(session: PlatformSession, inspection?: PddO
       return result && selectedControl ? { ...result, selectedControl } : result ?? null;
     ` : "return window.__pipiDeliveriesPddRead?.() ?? null;"),
     deadline, undefined, (value) => Array.isArray(asPlainObject(value).orders), signal, undefined, inspection?.onControl, background);
-    const orders = new Map<string, PlatformParcel>();
-    const conflicts = new Set<string>();
     const capture = asPlainObject(response);
-    for (const item of objectList(Array.isArray(response) ? response : capture.orders)) {
-      const waybill = normalizeWaybill(cleanScalarText(item.waybill));
-      const id = cleanScalarText(item.orderId);
-      const shippingId = cleanScalarText(item.shippingId);
-      if (!waybill || waybill.length < 6 || waybill === normalizeWaybill(id)) continue;
-      const previous = orders.get(waybill);
-      if (previous?.orderIds?.length && id && !previous.orderIds.includes(id)) conflicts.add(waybill);
-      if (previous?.shippingId && shippingId && previous.shippingId !== shippingId) conflicts.add(waybill);
-      const traces = sanitizePddTraces(item.traces);
-      const bestTraces = traces && (!previous?.traces || traces.length >= previous.traces.length) ? traces : previous?.traces;
-      const image = pddProductImageURL(item.image) || previous?.productImageURL;
-      orders.set(waybill, {
-        source: "pinduoduo", waybill, orderIds: id ? [id] : previous?.orderIds,
-        shippingId: /^[1-9][0-9]{0,19}$/.test(shippingId) ? shippingId : previous?.shippingId,
-        title: productTitle(item.title) || previous?.title,
-        ...(image ? { productImageURL: image } : {}),
-        estimate: uniqueDeliveryForecast(Array.isArray(item.forecast) ? item.forecast : [item.forecast], Date.now()) || previous?.estimate,
-        shippedAt: cleanScalarText(item.shippedAt) || previous?.shippedAt,
-        ...(bestTraces ? { traces: bestTraces } : {}),
-      });
-    }
-    const matched = [...orders.values()].filter(({ waybill }) => !conflicts.has(waybill));
+    const matched = pddOrdersFromRows(objectList(Array.isArray(response) ? response : capture.orders));
     if (!matched.length && capture.orderListRead !== true) throw pddOrderResponseError(capture);
-    return matched;
+    return { orders: matched, partial: false };
   }, signal, inspection?.viewport, background).catch(error => {
     if (signal?.aborted) throw new PlatformWireError("changed");
     if (error instanceof PlatformWireError && error.reason === "unavailable" && !(error instanceof PddOrderReadError)) {

@@ -519,6 +519,26 @@ export function cainiaoParcelDetails(data: JsonObject, waybill: string, now: num
     ...(productImageURL ? { productImageURL } : {}) };
 }
 
+export function cainiaoAllTraceDetails(data: JsonObject, waybill: string): PlatformParcel | undefined {
+  const result = data.result;
+  const rows = (Array.isArray(result) ? objectList(result) : [isPlainObject(result) ? result : data])
+    .filter((row) => waybill === normalizeWaybill(firstCleanScalarText(row, "mailNo", "mail_no")));
+  if (!rows.length) return undefined;
+  let title = "";
+  let productImageURL = "";
+  for (const item of rows.flatMap(row => objectList(row.packageItems)).reverse()) {
+    const image = cainiaoProductImageURL(item.itemPic) || cainiaoProductImageURL(item.allPicUrl);
+    if (!title) {
+      title = productTitle(item.goodsName);
+      if (title && image) productImageURL = image;
+    }
+    productImageURL ||= image;
+    if (title && productImageURL) break;
+  }
+  if (!title && !productImageURL) return undefined;
+  return { source: "cainiao", waybill, ...(title ? { title } : {}), ...(productImageURL ? { productImageURL } : {}) };
+}
+
 const CAINIAO_RECIPIENT_UPDATE_TIMES = ["updateTime", "modifyTime", "lastTime", "statusTime", "gmtModified", "createTime"];
 
 function cainiaoArrivalTime(parcel: JsonObject, station: JsonObject, now: number): number | undefined {

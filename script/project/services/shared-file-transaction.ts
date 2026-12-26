@@ -5,6 +5,10 @@ import { sha256Hex } from "./scripting-data";
 import type { ExpressPlatform } from "./platform-accounts";
 
 type SharedData = {
+  platformPeriodicRetries?: Partial<Record<ExpressPlatform, {
+    generation: string; failedAt: number; streak: number;
+    pending?: { startedAt: number; dueAt: number; retry: boolean };
+  }>>;
   platformLoginReminders?: Partial<Record<ExpressPlatform, string>>;
   platformLoginDismissals?: Partial<Record<ExpressPlatform, string>>;
   refresh?: unknown;

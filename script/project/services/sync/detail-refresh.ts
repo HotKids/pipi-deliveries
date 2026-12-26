@@ -8,7 +8,7 @@ import type { AccountParcelDto } from "../account-parser";
 import { queryManualForSource, type ManualQueryOutcome } from "../manual-query";
 import { replayPendingShipmentNotifications } from "../notifications";
 import { loadOrderProjectionReference, saveOrderProjectionReferences } from "../routes";
-import { activateCainiaoManualFallback, applyManualShipment, rebaseManualTimelineCaches, applyTargetedAccountShipment, cainiaoAutomaticNeedsH5Supplement, clearCainiaoManualFallback, displayWaybill, FORCED_COMPLETION_REFRESH_WINDOW_MS, forcedCompletedAt, hasCachedKdniaoTimeline, hasEligibleShunFengManualTimeline, hasPickerTimelineStart, hasSettledTimelineHistory, hasUsableShipmentDynamics, hasTimelineStartBeforeKdniao, isJingDongSourceShipment, isShunFengSourceShipment, shipmentDetailCandidateEvidence, jingDongFeedReachedPickup, jingDongSignedGapCompletionAt, jingDongSignedHistoryGap, needsAutomaticManualFallback, needsDetailFallback, selectShipmentDetailTimeline, selectShipmentTimeline, shipmentDetailComplete, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, shouldScheduleManualRefresh, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, usesManualSourceQuery, withDetailSelection, withoutForcedCompletion } from "../shipment-policy";
+import { activateCainiaoManualFallback, applyManualShipment, rebaseManualTimelineCaches, applyTargetedAccountShipment, cainiaoAutomaticNeedsH5Supplement, clearCainiaoManualFallback, displayWaybill, FORCED_COMPLETION_REFRESH_WINDOW_MS, forcedCompletedAt, hasCachedKdniaoTimeline, hasEligibleShunFengManualTimeline, hasPickerTimelineStart, hasSettledTimelineHistory, hasUsableShipmentDynamics, hasTimelineStartBeforeKdniao, isJingDongSourceShipment, isShunFengSourceShipment, shipmentDetailCandidateEvidence, jingDongFeedReachedPickup, jingDongSignedGapCompletionAt, jingDongSignedHistoryGap, needsAutomaticManualFallback, needsDetailEntryQuery, needsDetailFallback, selectShipmentDetailTimeline, selectShipmentTimeline, shipmentDetailComplete, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, shouldScheduleManualRefresh, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, usesManualSourceQuery, withDetailSelection, withoutForcedCompletion } from "../shipment-policy";
 import { bindingsForSource, commitTargetShipmentRefresh, loadState, stateRetentionExpired, pruneRoutesForState as safelyPruneRoutes, refreshValueFingerprint as shipmentEffectiveFingerprint } from "../storage";
 import { normalizeWaybill, normalizedProjectedWaybill, containsTimelinePickupTrack, timedTracks, timelineLatestTrackAt } from "../status";
 import { acquireRenewingDurableRefreshLease, durableRefreshLeaseRemainingMs } from "../refresh-runtime-state";
@@ -336,7 +336,8 @@ async function runShipmentRefreshFlow(
     original = current;
   };
   if (original.identity.manuallyAdded && carrierUnmatched(original)) await commitRecognizedCarrier();
-  if (trigger === "detail_open") {
+  const manualEntry = trigger === "detail_open" && original.identity.manuallyAdded && needsDetailEntryQuery(original);
+  if (trigger === "detail_open" && !manualEntry) {
     if (signedFrozen) return skipSignedFrozen(original, base);
     const entry = await runDetailEntryQuery(base, original, lease, runtime.refreshAccountParcel, flowId, false, undefined, runtimeState);
     // Entry query text may resolve the identity. Otherwise the original projection path runs
@@ -381,8 +382,7 @@ async function runShipmentRefreshFlow(
   // A projected order keeps its own repair below; any other automatic row is asked here (T23).
   if (!original.identity.manuallyAdded && !original.identity.accountOrder &&
       carrierUnmatched(original)) await commitRecognizedCarrier();
-  // Only an explicit detail pull can finish incomplete source history after the shared freeze.
-  if (signedFrozen) {
+  if (signedFrozen && !manualEntry) {
     const forcedAt = forcedCompletedAt(original);
     // An explicit pull may finish source history; it cannot bypass the independent 72-hour sign-off freeze.
     const repairHistory = trigger === "detail_pull" &&
@@ -434,7 +434,7 @@ async function runShipmentRefreshFlow(
       missingHistoryRefresh
     );
   const explicitTimelineRefresh = historyRefreshOpen && (
-    missingHistoryRefresh ||
+    missingHistoryRefresh || manualEntry ||
     pull ||
     trigger === "manual_submit" ||
     requestedJingDongDetailSupplement
@@ -1130,14 +1130,14 @@ async function runShipmentRefreshFlow(
       // 用户 2026-10-02「付费快递鸟按原链（前面都没起点证据才问，其冷却也照旧）」：状态对齐强刷越过的那几道闸
       // （完整缓存、feed 自己的揽收、缓存里完整的京粉页）不替付费快递鸟打开；这一行在普通下拉里问得到快递鸟时，
       // 强刷才问，问之前照旧看前面各级攒下的起点证据（hasTimelineStartBeforeKdniao）。
-      const paidFallbackGateOpen = !aligning || (!detailComplete && (
+      const paidFallbackGateOpen = !manualEntry && (!aligning || (!detailComplete && (
         isJingDongSourceShipment(enrichmentBase)
           ? !jingDongFeedReachedPickup(enrichmentBase) && !cachedJingDongH5.some(
             timeline => shipmentDetailCandidateEvidence(enrichmentBase, timeline).detailComplete)
           : supportsOrdinaryAutomaticDetailSupplement(enrichmentBase)
             ? needsAutomaticManualFallback(enrichmentBase)
             : true
-      ));
+      )));
       // Automatic feed pickup and a complete same-waybill H5 package stop the manual chain
       // before Picker. A cached manual origin is evaluated only after refreshing Picker.
       // The alignment run passes the owner's own pickup (用户 2026-10-02「同取件码强刷」).
@@ -1279,7 +1279,7 @@ async function runShipmentRefreshFlow(
       // 其余行的强刷照旧不问。问过之后这一轮的其余各级照旧各跑一次。
       const alignmentAsksOnline = aligning && isShunFengSourceShipment(enrichmentBase);
       let pickerSupplementSucceeded = false;
-      if (pickerSupplementRequested && (!aligning || alignmentAsksOnline) &&
+      if (pickerSupplementRequested && !manualEntry && (!aligning || alignmentAsksOnline) &&
           trigger !== "detail_pull" && !unprojectedAccountOrder(enrichmentBase)) {
         stage = "picker_query";
         const pickerOutcome = await runtime.queryManualForSource({

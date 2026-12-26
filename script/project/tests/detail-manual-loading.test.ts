@@ -50,6 +50,8 @@ function pageHarness(seed = shipment()) {
     imageScope: seed.identity.id,
     imageDownloadScope: "",
     needsParcelDetailFields: () => false,
+    isJdExpressParcel: () => false,
+    animateSmooth: (_duration: number, update: () => void) => update(),
     syncedInternational: false,
     readOwnerState: () => ({ bindings: [] }),
     refreshCloudMetadata: async () => {},

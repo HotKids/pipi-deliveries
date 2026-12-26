@@ -31,6 +31,7 @@ import {
   hasSourceProvider,
   isShunFengSourceShipment,
   forcedCompletedAt,
+  hasPddParcelSource,
   displayWaybill,
   unprojectedAccountOrder,
   sourceTimelineOwnsShipment,
@@ -549,6 +550,16 @@ export function detailEntryQueryReason(input: Shipment): DetailEntryQueryReason 
   return shouldRefreshShipment({ ...shipment, timeline: selected }) ? "refresh" : null;
 }
 
+export function hasSinglePddDetailTrack(shipment: Shipment): boolean {
+  return shipment.identity.manuallyAdded && !forcedCompletedAt(shipment) && hasPddParcelSource(shipment) &&
+    timedTracks(selectShipmentDetailTimeline(shipment).tracks).length === 1;
+}
+
 export function needsDetailEntryQuery(shipment: Shipment): boolean {
+  // A background PDD import can have a single structured signing before the manual history round runs.
+  if (shipment.identity.manuallyAdded) {
+    return hasSinglePddDetailTrack(shipment) && shipmentPresentationStatus(shipment).semantic === "COMPLETED" &&
+      !shipmentDetailComplete(shipment);
+  }
   return detailEntryQueryReason(shipment) !== null;
 }

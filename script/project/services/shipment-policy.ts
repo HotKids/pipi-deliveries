@@ -39,6 +39,7 @@ export {
   type DetailEntryQueryReason,
   detailEntryQueryReason,
   needsDetailEntryQuery,
+  hasSinglePddDetailTrack,
 } from "./shipment-policy/refresh";
 export {
   AUTOMATIC_TAKEOVER_COOLDOWN_MS,
@@ -72,6 +73,8 @@ export {
   isJingDongCarrierShipment,
   isFrozenJingDongShipment,
   forcedCompletedAt,
+  currentPddCloudOrigin,
+  hasPddParcelSource,
   displayWaybill,
   unprojectedAccountOrder,
   isCompletedUnprojectedAccountOrder,

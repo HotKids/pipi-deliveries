@@ -1,11 +1,10 @@
 import { statusProjectionFields } from "../worker-status";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
-import type { Shipment, StatusSemantic, TimelinePackage, TrackNode } from "../../models";
+import type { PddCloudOrigin, Shipment, StatusSemantic, TimelinePackage, TrackNode } from "../../models";
 import {
   accountListOriginAtMs,
   compareTimelinePackageCompleteness,
   containsTimelinePickupTrack,
-  containsTimelineStartTrack,
   latestTimelineTrackSemantic,
   isAccountUpdateSummary,
   isHeadlinePlaceholder,
@@ -473,6 +472,15 @@ export function displayWaybill(shipment: Shipment): string {
   );
 }
 
+export function currentPddCloudOrigin(shipment: Shipment, origin: PddCloudOrigin | undefined): PddCloudOrigin | undefined {
+  return origin && origin.waybill === normalizeWaybill(displayWaybill(shipment)) &&
+    origin.waybillGeneration === (shipment.waybillReuseAtMs ?? 0) ? origin : undefined;
+}
+
+export function hasPddParcelSource(shipment: Shipment): boolean {
+  return Boolean(shipment.pddImport || currentPddCloudOrigin(shipment, shipment.pddCloudOrigin));
+}
+
 export function unprojectedAccountOrder(shipment: Shipment): boolean {
   return Boolean(
     shipment.identity.accountOrder &&
@@ -628,10 +636,6 @@ function feedOwnTracks(tracks: readonly TrackNode[]): readonly TrackNode[] {
     String(track.raw?._pipiStatusSource || "").trim().toLowerCase() !==
       "jingdong_h5"
   );
-}
-
-function containsFeedTimelineStartTrack(tracks: readonly TrackNode[]): boolean {
-  return containsTimelineStartTrack(feedOwnTracks(tracks));
 }
 
 /** An empty presentation may use a whole cached package, without relabelling its tracks. */

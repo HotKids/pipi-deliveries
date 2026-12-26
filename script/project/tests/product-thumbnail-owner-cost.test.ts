@@ -27,13 +27,13 @@ type Props = {
 const DAY = 86_400_000;
 const ACCOUNT_KEY = "pipi.deliveries.platform.v1.cainiao";
 const thumbnail = readFileSync(new URL("../components/ProductThumbnail.tsx", import.meta.url), "utf8");
-const carrierReturn = /return \(\s+<CourierIcon[\s\S]*?\/>\s+\);/;
-const imageReturn = /return \(\s+<VStack[\s\S]*?<\/VStack>\s+\);/;
+const carrierReturn = /const icon = \(\s+<CourierIcon[\s\S]*?\/>\s+\);[\s\S]*?\n    \);/;
+const imageReturn = /const menu = props\.onInspectPhoto[\s\S]*?<Image\s+key=\{resolvedSlot\}\s+image=\{displayedImage\}[\s\S]*?<\/VStack>\s+\);/;
 assert.match(thumbnail, carrierReturn);
 assert.match(thumbnail, imageReturn);
 const thumbnailModule = stripTypeScriptTypes(thumbnail.replace(/^import[\s\S]*?;\n/gm, "").replace(/^export /gm, "")
   .replace(carrierReturn, 'return { type: "CourierIcon" };')
-  .replace(imageReturn, 'return { type: "Image", image };'), { mode: "transform" });
+  .replace(imageReturn, 'return { type: "Image", image: displayedImage };'), { mode: "transform" });
 
 const services = {
   cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, pddImageCacheKey, productImageCacheKey,

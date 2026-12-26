@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { memory, NOW } from "./state-storage-mock";
@@ -13,15 +14,17 @@ import { parseCloudPddShipmentPage } from "../services/pdd-cloud-records";
 import { pddParcelAppURL } from "../services/platform-parcel-data";
 import {
   adoptCloudPddParcelSource, enrichPlatformParcel, displayedPlatformFields, hasPddParcelSource, pddParcelProductImage,
+  withAbsorbedParcelFields,
 } from "../services/platform-parcel-merge";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
 import { applyAccountShipment, selectShipmentDetailPresentation } from "../services/shipment-policy";
 import { shipmentDetailPresentationStatus } from "../services/status";
 import { needsParcelDetailFields } from "../services/parcel-detail-fields";
 import {
-  emptyState, loadState, saveCloudPddParcels, saveCloudPddParcelSource, saveState, visibleShipments,
+  emptyState, loadState, saveCloudPddParcels, saveCloudPddParcelSource, savePlatformParcelData, saveState, visibleShipments,
 } from "../services/storage";
 import { refreshAllShipments } from "../services/sync";
+import { selectForegroundShipmentsProjection } from "../services/ui-state";
 
 // 同一票快递的来源次序「已确认 PDD > 自动来源 > 普通手动来源」（用户 2026-11-20「pdd 图标这条把优先级提到最高」）：
 // 同一寄递周期、不是寄件人的件有了拼多多确认证据，详情页的来源与外跳就是拼多多；状态、轨迹、取件码仍归自动来源。
@@ -143,6 +146,32 @@ async function listRound(records: readonly unknown[], at: number) {
 const byId = (id: string) => loadState().shipments.find((shipment) => shipment.identity.id === id);
 const accountId = (waybill: string) => `interface5:account:${waybill}`;
 const manualRows = () => loadState().shipments.filter((shipment) => shipment.identity.manuallyAdded);
+
+{
+  const waybill = "YT8200000000001";
+  const link = pddImportFor(waybill);
+  const base = { ...pddManual(waybill, "import"), platformFields: undefined };
+  const observation = { source: "pinduoduo" as const, waybill, orderIds: [link.orderId],
+    shippingId: link.shippingId, productImageURL: IMAGE };
+  const write = (parcel: typeof observation, owner = OWNER) => savePlatformParcelData({
+    observed: loadState(), owner, parcels: [parcel], current: () => true,
+  }, ++clock);
+  seed([base]);
+  write(observation, "other-owner");
+  write({ ...observation, orderIds: ["other-order"] });
+  write({ ...observation, shippingId: "4444" });
+  assert.equal(pddParcelProductImage(loadState().shipments[0]!), "", "conflicting associations cannot seed the image");
+  write(observation);
+  assert.equal(pddParcelProductImage(loadState().shipments[0]!), IMAGE);
+  for (const pddImport of [undefined, { ownerKey: OWNER, orderId: link.orderId }]) {
+    seed([{ ...base, pddImport }]);
+    write(observation);
+    assert.deepEqual(loadState().shipments[0]?.pddImport, link);
+    assert.equal(pddParcelProductImage(loadState().shipments[0]!), IMAGE, "first save includes the first image");
+    write({ ...observation, productImageURL: "https://img.pddpic.com/later.jpg" });
+    assert.equal(pddParcelProductImage(loadState().shipments[0]!), IMAGE, "reload preserves the original image");
+  }
+}
 
 // The detail page's source and external entry, evaluated from its own source text (the same slice as
 // detail-external-app.test.ts): the button name and the source artwork follow `pddOrigin`.
@@ -499,3 +528,108 @@ const accountApp = () => "菜鸟";
   assert.deepEqual(pddQueryPhoneTails("other", "", ["1111"], same), ["1111"]);
   assert.deepEqual(pddQueryPhoneTails(OWNER, "3333", ["1111"], null), ["3333", "1111"]);
 }
+
+test("a conflicting PDD order cannot supply another parcel's fields or privacy extension", () => {
+  const waybill = "YT8200000000001";
+  const row = { ...pddManual(waybill, "import"), platformFields: undefined };
+  const saved = row.pddImport!;
+  const parcel = { source: "pinduoduo" as const, waybill, orderIds: ["other-order"],
+    shippingId: saved.shippingId, title: "Other order", privacyExtension: "0042", productImageURL: IMAGE };
+  seed([row]);
+  for (const detail of [false, true]) {
+    const observed = loadState();
+    const result = savePlatformParcelData({ observed, owner: OWNER, parcels: [parcel],
+      detailTarget: detail ? observed.shipments[0] : undefined, current: () => true }, ++clock);
+    assert.equal(result.state.shipments[0]?.platformFields?.title, undefined);
+    assert.equal(result.state.shipments[0]?.pddImport?.privacyExtension, undefined);
+    assert.equal(result.changed, false);
+  }
+});
+
+test("a partial rebuild retains the verified PDD image and extension only for the same association", () => {
+  const waybill = "YT8200000000001";
+  const row = pddManual(waybill, "import");
+  const saved = { ...row, pddImport: { ...row.pddImport!, privacyExtension: "0042" } };
+  for (const replaced of [false, true]) {
+    seed([saved]);
+    const pddImport = replaced ? { ...row.pddImport!, orderId: "replacement" } : row.pddImport!;
+    const rebuilt = { ...row, pddImport, updatedAtMs: ++clock,
+      platformFields: { waybill, waybillGeneration: 0, title: PDD_TITLE } };
+    saveState({ ...loadState(), shipments: [rebuilt] }, clock);
+    const reread = loadState().shipments[0]!;
+    assert.equal(pddParcelProductImage(reread), replaced ? "" : IMAGE);
+    assert.equal(reread.pddImport?.privacyExtension, replaced ? undefined : "0042");
+  }
+});
+
+test("foreground snapshots invalidate stale parcel metadata without replacing equal rows", () => {
+  const row = pddManual("YT8200000000001", "import");
+  const fields = { ...row.platformFields!, cainiaoImage: { url: "https://img.alicdn.com/first.jpg", generation: "original" },
+    jdOrder: { id: "10000011", generation: "original" } };
+  const original = { ...row, platformFields: fields };
+  const previous = [original];
+  for (const next of [
+    { ...original, identity: { ...row.identity, productImageURL: IMAGE } },
+    { ...original, pddImport: { ...row.pddImport!, ownerKey: "replacement" } },
+    { ...original, pddImport: { ...row.pddImport!, orderId: "replacement" } },
+    { ...original, pddImport: { ...row.pddImport!, shippingId: "44" } },
+    { ...original, pddImport: { ...row.pddImport!, privacyExtension: "0042" } },
+    { ...row, platformFields: { ...fields, pddImage: { url: IMAGE, association: "replacement" } } },
+    { ...row, platformFields: { ...fields, cainiaoImage: { ...fields.cainiaoImage, generation: "replacement" } } },
+    { ...row, platformFields: { ...fields, jdOrder: { ...fields.jdOrder, generation: "replacement" } } },
+    { ...row, platformFields: { ...fields, jdOrder: { ...fields.jdOrder, id: "10000012" } } },
+  ]) {
+    const updated = [next];
+    assert.equal(selectForegroundShipmentsProjection(previous, updated), updated);
+  }
+  assert.equal(selectForegroundShipmentsProjection(previous, JSON.parse(JSON.stringify(previous))), previous);
+});
+
+test("takeover fills missing PDD fields only from the same owner, order and carrier", () => {
+  const row = pddManual("YT8200000000001", "import");
+  const link = row.pddImport!;
+  const saved = { ...row, pddImport: { ...link, privacyExtension: "0042" } };
+  const survivor = { ...row, platformFields: undefined, identity: { ...row.identity, id: "survivor" } };
+  for (const shippingId of [link.shippingId, undefined]) {
+    const next = withAbsorbedParcelFields({ ...survivor, pddImport: { ...link, shippingId } }, saved);
+    assert.deepEqual(next.pddImport, saved.pddImport);
+    assert.equal(pddParcelProductImage(next), IMAGE);
+  }
+  for (const replacement of [{ ownerKey: "another" }, { orderId: "other" }, { shippingId: "43" }]) {
+    const pddImport = { ...link, ...replacement };
+    const next = withAbsorbedParcelFields({ ...survivor, pddImport }, saved);
+    assert.deepEqual(next.pddImport, pddImport);
+    assert.equal(next.platformFields?.title, undefined);
+    assert.equal(pddParcelProductImage(next), "");
+  }
+});
+
+test("changing a PDD association retires its platform title, estimate, image and extension", () => {
+  const row = pddManual("YT8200000000001", "import");
+  seed([{ ...row, pddImport: { ...row.pddImport!, privacyExtension: "0042" },
+    platformFields: { ...row.platformFields!, estimate: { source: "pinduoduo", text: "Synthetic", capturedAtMs: NOW } } }]);
+  const pddImport = { ...row.pddImport!, orderId: "other" };
+  saveState({ ...loadState(), shipments: [{ ...row, pddImport, updatedAtMs: ++clock, platformFields: undefined }] }, clock);
+  const next = loadState().shipments[0]!;
+  assert.deepEqual(next.pddImport, pddImport);
+  assert.equal(next.platformFields?.title, undefined);
+  assert.equal(next.platformFields?.estimate, undefined);
+  assert.equal(next.platformFields?.pddImage, undefined);
+  assert.equal(next.platformFields?.manualTitle, EDITED_TITLE);
+});
+
+test("the first matching detail saves the PDD extension and blocks later replacement", () => {
+  const row = pddManual("YT8200000000001", "import");
+  const { ownerKey, orderId, shippingId } = row.pddImport!;
+  seed([row]);
+  const capture = (order: string, privacyExtension: string) => {
+    const observed = loadState();
+    const result = savePlatformParcelData({ observed, owner: ownerKey, current: () => true,
+      detailTarget: observed.shipments[0], parcels: [{ source: "pinduoduo", waybill: row.timeline.waybill,
+        shippingId, orderIds: [order], privacyExtension }] }, ++clock);
+    return result.state.shipments[0]?.pddImport?.privacyExtension;
+  };
+  assert.equal(capture("other-order", "3210"), undefined);
+  assert.equal(capture(orderId, "0042"), "0042");
+  assert.equal(capture(orderId, "9876"), "0042");
+});

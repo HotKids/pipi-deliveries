@@ -113,7 +113,7 @@ assert.doesNotMatch(
 );
 assert.match(
   homeSource,
-  /const shipmentListFooter = \(\s*<Text[\s\S]*?foregroundStyle="tertiaryLabel"[\s\S]*?>\s*只显示 14 天内的快递\s*<\/Text>[\s\S]*?<Section[\s\S]*?footer=\{shipmentListFooter\}[^>]*>\s*<ForEach/,
+  /const shipmentListFooter = useMemo\(\(\) => \(\s*<Text[\s\S]*?foregroundStyle="tertiaryLabel"[\s\S]*?>\s*只显示 14 天内的快递\s*<\/Text>[\s\S]*?<Section[\s\S]*?footer=\{shipmentListFooter\}[^>]*>\s*<ForEach/,
   "the populated list section carries the 14-day history footer",
 );
 
@@ -186,6 +186,7 @@ const select = new Function(
   "observableItems",
   "getSelectedFilter",
   "setSelectedFilter",
+  "animateSmooth",
   stripTypeScriptTypes(showFilter).replace(/\bselectedFilter\b/g, "getSelectedFilter()") + "\nreturn showFilter;",
 )(
   { all: allItems, transit: transitItems },
@@ -201,6 +202,7 @@ const select = new Function(
   (next: string) => {
     currentSelectedFilter = next;
   },
+  (_duration: number, apply: () => void) => apply(),
 );
 select("all");
 select("pickup");

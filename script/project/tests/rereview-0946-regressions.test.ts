@@ -1605,6 +1605,7 @@ test("In3 + Phase 2: DetailPage post-paint hydration runs once without self-abor
       refreshGenerationRef: { current: 1 },
       shipmentLifecycleKey: () => params.cloudLifecycle,
       needsParcelDetailFields: () => true,
+      animateSmooth: (_duration: number, update: () => void) => update(),
       readOwnerState: () => ({ shipments: [row] }),
       refreshCloudMetadata: async () => undefined,
       showShipment: () => {},

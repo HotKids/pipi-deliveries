@@ -6,7 +6,6 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -760,20 +759,6 @@ final class ExpressRepositoryOwnership {
                 null, null, null, "1")) {
             return cursor.moveToFirst() && cursor.getInt(0) != 0;
         }
-    }
-
-    private static Map<String, AutomaticOwnershipState> automaticOwnershipStates(
-            SQLiteDatabase db) {
-        Map<String, AutomaticOwnershipState> states = new HashMap<>();
-        try (Cursor cursor = db.query(
-                ExpressDatabase.AUTOMATIC_OWNERSHIP_TABLE, null,
-                null, null, null, null, null)) {
-            while (cursor.moveToNext()) {
-                AutomaticOwnershipState state = automaticOwnershipState(cursor);
-                states.put(state.normalizedWaybill, state);
-            }
-        }
-        return states;
     }
 
     static AutomaticOwnershipState automaticOwnershipState(Cursor cursor) {

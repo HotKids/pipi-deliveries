@@ -30,6 +30,7 @@ import { PhoneBindingPage } from "./PhoneBindingPage";
 import { SettingsRowIcon } from "../components/SettingsRowIcon";
 import { PlatformIcon, presentPlatformLogin } from "./PlatformAccountPages";
 import { SamsungAssistantPage } from "./SamsungAssistantPage";
+import { cainiaoVerificationUrl, presentCainiaoVerification } from "../services/platform-wire";
 import { StationIdentityMark } from "./StationIdentityPage";
 import {
   accountStatus, clearPlatformLogin, onPlatformAccountsChanged, platformAccountSubtitle, platformRecoveryAction, PLATFORM_NAMES, PLATFORM_SOURCES,
@@ -309,6 +310,16 @@ export function PhoneManagerPage(props: PhoneManagerPageProps) {
       const current = accountStatus(platform);
       const name = PLATFORM_NAMES[platform];
       if (current.state === "active") {
+        if (platform === "cainiao" && cainiaoVerificationUrl(current.generation)) {
+          const choice = await Dialog.actionSheet({
+            title: "请完成安全验证",
+            actions: [{ label: "完成安全验证" }, { label: "退出登录", destructive: true }],
+          });
+          if (choice === 0 && await presentCainiaoVerification(current.generation) && mountedRef.current) {
+            await syncPlatforms(platform);
+          }
+          if (choice !== 1) return;
+        }
         await confirmPlatformLogout(platform, current.generation);
         return;
       }

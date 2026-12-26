@@ -13,7 +13,8 @@ import { code128Widths } from "../services/code128";
 import { currentPlatformSession, onPlatformAccountsChanged, platformSession,
   type IdentityPlatform, type PlatformSession } from "../services/platform-accounts";
 import { CAINIAO_OUTBOUND_APP_URL, CAINIAO_OUTBOUND_WEB_URL, fetchStationIdentity, identityWebCookies,
-  IDENTITY_APP_URL, IDENTITY_WEB_URL, openProviderController, PlatformWireError, type StationIdentityCode } from "../services/platform-wire";
+  IDENTITY_APP_URL, IDENTITY_WEB_URL, openProviderController, PlatformWireError, presentCainiaoVerification,
+  type StationIdentityCode } from "../services/platform-wire";
 import { transientToast } from "../services/ui-feedback";
 
 type IdentityVariant = IdentityPlatform | "cainiao-outbound";
@@ -46,7 +47,11 @@ export function StationIdentityMark({ asset, size = 28 }: { asset: IdentityPlatf
   /> : <Image systemName="person.text.rectangle" frame={frame} />;
 }
 
-async function openWebIdentity(platform: IdentityPlatform, session: PlatformSession, variant: IdentityVariant) {
+async function openWebIdentity(
+  platform: IdentityPlatform,
+  session: PlatformSession,
+  variant: IdentityVariant,
+) {
   const cookies = identityWebCookies(platform, session);
   const controller = await openProviderController(platform, cookies);
   try {
@@ -226,7 +231,15 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
       if (destination === "app" && await Safari.openURL(app).catch(() => false)) return;
       if (mounted.current && currentSession()) {
         setNotice(PICKUP_TOAST_COPY.identityCodeOpening);
-        await openWebIdentity(platform, session, variant);
+        if (destination === "verification" && platform === "cainiao") {
+          const verified = await presentCainiaoVerification(session.generation);
+          if (mounted.current && currentSession()) {
+            setNotice("");
+            if (verified) await refresh(true);
+          }
+        } else {
+          await openWebIdentity(platform, session, variant);
+        }
       }
     } catch {
       if (mounted.current && currentSession()) setNotice(PICKUP_TOAST_COPY.identityCodeWebUnavailable);
@@ -358,7 +371,10 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
   const showNumber = valid || (platform === "cainiao" && !busy && failure !== null);
   const showRecovery = !valid && !busy && !accountChanged;
   // Never fade out an expired barcode or its number during an identity change.
-  const revealResult = Transition.asymmetric(Transition.opacity(), Transition.identity());
+  const revealResult = Transition.asymmetric(
+    Transition.scale(0.96).combined(Transition.opacity()),
+    Transition.identity(),
+  );
   const status = busy ? "正在获取身份码…" : accountChanged
     ? "账号已变更或登录已失效，请重新打开身份码"
     : failure === "verification" ? "请完成安全验证"
@@ -371,7 +387,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onSwitc
   return (
     <Form navigationTitle={IDENTITY_CODE_TITLES[variant]} listSectionSpacing={PICKUP_CARD_SPACING}
       navigationBarTitleDisplayMode="inline"
-      animation={{ animation: Animation.easeOut(0.18), value: `${valid}:${showNumber}:${showRecovery}` }}
+      animation={{ animation: Animation.spring({ duration: 0.30, bounce: 0.10 }), value: `${valid}:${showNumber}:${showRecovery}` }}
       toast={transientToast(notice, setNotice)}
       toolbar={{
         topBarTrailing: (

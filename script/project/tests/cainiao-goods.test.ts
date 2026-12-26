@@ -1,0 +1,214 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import test from "node:test";
+import { memory } from "./state-storage-mock";
+import type { Shipment } from "../models";
+import { platformSession, savePlatformLogin } from "../services/platform-accounts";
+import { cainiaoAllTraceDetails } from "../services/platform-parcel-data";
+import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
+import { emptyState, loadState, saveState, visibleShipments } from "../services/storage";
+import { fillCainiaoGoods, goodsQueue } from "../services/cainiao-goods";
+import { presentCainiaoVerification } from "../services/platform-wire";
+import { cainiaoVerificationUrl } from "../services/platform-parcel-sync";
+
+const bill = "YT000000008123";
+const first = "https://img.alicdn.com/first.jpg";
+const later = "https://img.alicdn.com/later.jpg";
+function parcel(waybill = bill, semantic: Shipment["timeline"]["semantic"] = "WAITING_PICKUP"): Shipment {
+  const now = Date.now();
+  return {
+    identity: { id: "fixture-" + waybill, bindingSource: null, sourceOwner: "manual", sourceId: waybill,
+      phoneTail: "", courierCode: "YTO", companyName: "YTO", manuallyAdded: true, sourceProvider: "cainiao",
+      createdAtMs: now - 20000 },
+    timeline: { provider: "picker", waybill, courierCode: "YTO", companyName: "YTO", semantic,
+      statusEventAtMs: now - 10000, latestTimeText: "2026-12-26 10:00", latestDetail: "Synthetic",
+      tracks: [{ timeMs: now - 10000, timeText: "2026-12-26 10:00", detail: "Synthetic", statusCode: "", raw: {} }],
+      successAtMs: now - 10000 },
+    updatedAtMs: now - 10000,
+  };
+}
+const cookie = { name: "cookie2", domain: ".taobao.com", path: "/", isHTTPOnly: true, isSecure: true,
+  isSessionOnly: false, value: "synthetic" };
+function setup(t: test.TestContext, existing = false) {
+  memory.clear();
+  t.mock.method(UUID, "string", randomUUID);
+  const previousCrypto = globalThis.Crypto;
+  Object.assign(globalThis, { Crypto: { ...previousCrypto,
+    md5: (s: string) => ({ toHexString: () => createHash("md5").update(s).digest("hex") }) } });
+  t.after(() => { Object.assign(globalThis, { Crypto: previousCrypto }); memory.clear(); });
+  savePlatformLogin("cainiao", "", { kind: "web", cookies: [cookie, { ...cookie, name: "unb", value: "fixture" }] }, "fixture", "Example");
+  const session = platformSession("cainiao")!;
+  const row = parcel();
+  saveState({ ...emptyState(), shipments: [existing ? { ...row, platformFields: { waybill: bill, waybillGeneration: 0,
+    cainiaoImage: { generation: session.generation, url: first } } } : row] }, Date.now());
+  return session;
+}
+const response = (result: unknown) => new Response(JSON.stringify({ ret: ["SUCCESS"], data: { result } }));
+const open = () => refreshParcelDetailFields(visibleShipments(loadState())[0], () => true, loadState, undefined, true);
+
+test("an evicted thumbnail never invalidates the first verified Cainiao URL", async t => {
+  setup(t, true);
+  const fetch = t.mock.method(globalThis, "fetch", async () => response([{ mailNo: bill, packageItems: [{ itemPic: later }] }]));
+  await open();
+  assert.equal(loadState().shipments[0].platformFields?.cainiaoImage?.url, first);
+  assert.equal(fetch.mock.callCount(), 1);
+  fetch.mock.mockImplementation(async () => response([{ mailNo: bill, goodsList: [{ itemPic: later }] }]));
+  await open();
+  assert.equal(loadState().shipments[0].platformFields?.cainiaoImage?.url, first);
+});
+
+test("all-trace uses the last non-empty title and its image for this waybill", () => {
+  const result = cainiaoAllTraceDetails({ result: [{ mailNo: bill, packageItems: [
+    { goodsName: "A", itemPic: first }, { goodsName: "B", itemPic: later }, { goodsName: " " },
+  ] }, { mailNo: "OTHER000000", packageItems: [{ goodsName: "Other" }] }] }, bill);
+  assert.equal(result?.title, "B");
+  assert.equal(result?.productImageURL, later);
+});
+
+test("transport failure alone can take the carrier lookup and all-trace route", async t => {
+  setup(t);
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input);
+    const api = url.searchParams.get("api")!;
+    calls.push(api);
+    if (api.endsWith("mailNo.get")) throw Error("offline");
+    if (api.endsWith("queryCpByMailNo")) return response([{ tpCode: "YTO" }]);
+    const body = JSON.parse(url.searchParams.get("data")!);
+    return response([{ mailNo: body.mailNo, packageItems: [{ itemPic: body.cpCode === "YTO" ? first : later }] }]);
+  });
+  await open();
+  assert.equal(loadState().shipments[0].platformFields?.cainiaoImage?.url, first);
+  assert.equal(calls.length, 3);
+});
+
+test("detail challenges stay with the originating session and stop auxiliary requests", async t => {
+  const session = setup(t);
+  const url = "https://sec.taobao.com/synthetic";
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
+    ret: ["RGV587_ERROR"], data: { url },
+  })));
+  await open();
+  assert.equal(cainiaoVerificationUrl(session.generation), url);
+  assert.equal(cainiaoVerificationUrl("another"), "");
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("a missing image is checked once a day, and each reuse has its own clock", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const session = setup(t);
+  const fetch = t.mock.method(globalThis, "fetch", async () => response([{ mailNo: bill, packageItems: [] }]));
+  await fillCainiaoGoods(session, () => {}, () => true);
+  assert.equal(fetch.mock.callCount(), 1);
+  const row = visibleShipments(loadState())[0];
+  assert.deepEqual(goodsQueue([row], session), []);
+  assert.equal(goodsQueue([{ ...row, waybillReuseAtMs: now }], session).length, 1);
+  now += 86_400_000;
+  fetch.mock.mockImplementation(async () => response([{ mailNo: bill, packageItems: [{ itemPic: first }] }]));
+  await fillCainiaoGoods(session, () => {}, () => true);
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(loadState().shipments[0].platformFields?.cainiaoImage?.url, first);
+  now += 86_400_000;
+  await fillCainiaoGoods(session, () => {}, () => true);
+  assert.equal(fetch.mock.callCount(), 2);
+});
+
+test("pickup images go first and a batch covers at most twelve recipients", t => {
+  const session = setup(t);
+  const rows = Array.from({ length: 14 }, (_, i) => parcel("YT000000102" + i, "TRANSIT"));
+  assert.deepEqual(goodsQueue([parcel(bill, "CANCELLED")], session), []);
+  const queue = goodsQueue([...rows, parcel(), parcel()], session);
+  assert.equal(new Set(queue.map(row => row.timeline.waybill)).size, 12);
+  assert.equal(queue.length, 12);
+  assert.equal(queue[0].timeline.waybill, bill);
+});
+
+test("verification reads back only the challenged account, then resumes its detail", async t => {
+  const session = setup(t);
+  const address = "https://sec.taobao.com/synthetic";
+  let user = "switched", calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (!calls++) return new Response(JSON.stringify({ ret: ["USER_VALIDATE"], data: { url: address } }));
+    return response([{ mailNo: bill, goodsList: [{ itemPic: first }] }]);
+  });
+  const prior = globalThis.WebViewController;
+  Object.assign(globalThis, { WebViewController: class {
+    async setCookie() { return true; }
+    async present() {}
+    async loadURL(url: string) { assert.equal(url, address); return true; }
+    async getAllCookies() { return [cookie, { ...cookie, name: "unb", value: user }]; }
+    dismiss() {}
+    dispose() {}
+  } });
+  t.after(() => { globalThis.WebViewController = prior; });
+  await open();
+  assert.equal(await presentCainiaoVerification(session.generation), false);
+  assert.equal(calls, 1);
+  user = "fixture";
+  assert.equal(await presentCainiaoVerification(session.generation), true);
+  assert.equal(cainiaoVerificationUrl(session.generation), "");
+  await open();
+  assert.equal(loadState().shipments[0].platformFields?.cainiaoImage?.url, first);
+});
+
+test("a provider rate limit never triggers a carrier lookup or an all-trace request", async t => {
+  setup(t);
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
+    ret: ["FAIL_SYS_TRAFFIC_LIMIT"], data: {},
+  })));
+  await open();
+  await open();
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("a missing image does not throttle the separate transport fallback for parcel details", async t => {
+  const session = setup(t);
+  let itemsRequested: boolean | undefined;
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    const url = new URL(input);
+    const api = url.searchParams.get("api")!;
+    if (api.endsWith("mailNo.get")) throw Error("offline");
+    if (api.endsWith("queryCpByMailNo")) return response([{ tpCode: "YTO" }]);
+    itemsRequested = JSON.parse(url.searchParams.get("data")!).isShowItem;
+    return response([{ mailNo: bill, packageItems: [] }]);
+  });
+  await fillCainiaoGoods(session, () => {}, () => true);
+  assert.equal(itemsRequested, true);
+  await open();
+  assert.equal(itemsRequested, false);
+});
+
+test("a partial update cannot drop a verified image or move it to a replacement generation", t => {
+  const session = setup(t, true);
+  const state = loadState();
+  const row = state.shipments[0]!;
+  const base = { waybill: bill, waybillGeneration: 0, manualTitle: "Synthetic" };
+  const write = (platformFields: Shipment["platformFields"]) => {
+    const now = Date.now();
+    saveState({ ...loadState(), shipments: [{ ...row, updatedAtMs: now, platformFields }] }, now);
+    return loadState().shipments[0]?.platformFields?.cainiaoImage;
+  };
+  assert.equal(write(base)?.url, first);
+  assert.equal(write({ ...base, cainiaoImage: { generation: session.generation, url: later } })?.url, first);
+  assert.equal(write({ ...base, cainiaoImage: { generation: "replacement", url: later } })?.url, later);
+});
+
+test("an automatic detail read rests only for the current waybill lifecycle", async t => {
+  setup(t);
+  const calls = t.mock.method(globalThis, "fetch", async () => response([{ mailNo: bill, packageItems: [{ itemPic: first }] }]));
+  const read = () => refreshParcelDetailFields(visibleShipments(loadState())[0]!, () => true);
+  await read();
+  const count = calls.mock.callCount();
+  assert.ok(count > 0);
+  await read();
+  assert.equal(calls.mock.callCount(), count);
+  const state = loadState();
+  const row = state.shipments[0]!;
+  const now = Date.now();
+  const replacement = { ...row, waybillReuseAtMs: now, updatedAtMs: now + 1, platformFields: undefined };
+  saveState({ ...state, shipments: [replacement] }, now + 1);
+  assert.equal(visibleShipments(loadState())[0]?.waybillReuseAtMs, now);
+  await read();
+  assert.ok(calls.mock.callCount() > count);
+});

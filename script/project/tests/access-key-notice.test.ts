@@ -48,7 +48,8 @@ assert.equal((row.match(/foregroundStyle="secondaryLabel"/g) ?? []).length, 2);
 assert.doesNotMatch(banner, /Storage|Keychain|fetch|postGateway|refreshAllShipments|saveGatewayToken/,
   "dismissing the common Home banner adds neither a persistent setting nor network work");
 assert.match(row, /<Section listSectionMargins=\{0\} listSectionSpacing=\{16\} listSectionSeparator="hidden">/);
-assert.match(home, /\{accessKeyNotice\}\s*\{shipments\.length \? \(/, "notices stay ahead of the shipment rows");
+assert.match(home, /const shipmentListSection = useMemo\(\(\) => \(shipments\.length \? \(/);
+assert.match(home, /\{accessKeyNotice\}\s*\{shipmentListSection\}/, "notices stay ahead of the shipment rows");
 assert.match(row, /listRowInsets=\{\{ top: 0, bottom: 0, leading: ROOT_PAGE_MARGIN, trailing: ROOT_PAGE_MARGIN \}\}/,
   "the notice and the filter use the same left and right inset");
 assert.match(row, /accessibilityLabel="关闭提示" role="close" buttonStyle="plain" action=\{props\.onDismiss\}/);

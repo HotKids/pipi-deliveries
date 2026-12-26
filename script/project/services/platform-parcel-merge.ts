@@ -1,12 +1,12 @@
-import type { AppState, CloudPddParcelTombstone, ParcelPlatformFields, PddCloudOrigin, Shipment } from "../models";
+import type { AppState, CloudPddParcelTombstone, ParcelPlatformFields, PddParcelImport, Shipment } from "../models";
 import { projectedCarrierPresentation } from "./carrier-presentation";
 import { pendingManualPreviewExpired, pendingManualPreviewShipment } from "./manual-preview";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
-import { displayWaybill, selectShipmentDetailPresentation, selectShipmentTimeline, unprojectedAccountOrder } from "./shipment-policy";
+import { currentPddCloudOrigin, displayWaybill, hasPddParcelSource, selectShipmentDetailPresentation, selectShipmentTimeline, unprojectedAccountOrder } from "./shipment-policy";
 import { mergeTimelineAuthorities, normalizeWaybill, shipmentDetailPresentationStatus, shipmentPresentationStatus } from "./status";
 import { matchesParcelMetadataLifecycle } from "./waybill-reuse";
 import { displayDeliveryEstimate, pddParcelNativeAppURL, pddTimelineFromTraces, type PlatformParcel } from "./platform-parcel-data";
-import { pddProductImageURL } from "./product-image-url";
+import { cainiaoProductImageURL, pddProductImageURL } from "./product-image-url";
 import { internationalShipment } from "./international-records";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
 
@@ -56,6 +56,12 @@ function sameFields(shipment: Shipment, fields: ParcelPlatformFields): boolean {
   return fields.waybillGeneration === (shipment.waybillReuseAtMs ?? 0) && fields.waybill === bill;
 }
 
+export function cainiaoParcelProductImage(shipment: Shipment, generation: string): string {
+  const fields = shipment.platformFields;
+  return fields?.cainiaoImage?.generation === generation && sameFields(shipment, fields)
+    ? cainiaoProductImageURL(fields.cainiaoImage.url) : "";
+}
+
 export function capturedJdOrder(shipment: Shipment, generation: string | undefined): string {
   const fields = shipment.platformFields;
   return generation && fields?.jdOrder?.generation === generation && sameFields(shipment, fields)
@@ -70,16 +76,30 @@ export function mayDiscoverJdOrder(shipment: Shipment, now: number): boolean {
   return !fields.title || (deliveryEstimateApplies(shipment) && !fields.estimate);
 }
 
-function pddProductAssociation(shipment: Shipment): string {
-  const parcel = shipment.pddImport;
+function pddProductAssociation(parcel: Shipment["pddImport"]): string {
   return parcel?.orderId && parcel.shippingId ? JSON.stringify([parcel.ownerKey, parcel.orderId, parcel.shippingId]) : "";
 }
 
 export function pddParcelProductImage(shipment: Shipment): string {
   const fields = shipment.platformFields;
-  const association = pddProductAssociation(shipment);
+  const association = pddProductAssociation(shipment.pddImport);
   return fields && sameFields(shipment, fields) && association && fields.pddImage?.association === association
     ? pddProductImageURL(fields.pddImage.url) : "";
+}
+
+function samePddOrder(a: PddParcelImport, b: PddParcelImport): boolean {
+  return a.ownerKey === b.ownerKey && a.orderId === b.orderId &&
+    (!a.shippingId || !b.shippingId || a.shippingId === b.shippingId);
+}
+
+function mergePddImport(preferred: Shipment["pddImport"], fallback: Shipment["pddImport"]) {
+  if (!preferred || !fallback) return preferred || fallback;
+  if (!samePddOrder(preferred, fallback)) return preferred;
+  if (!preferred.shippingId && fallback.shippingId) return fallback;
+  if (!preferred.privacyExtension && fallback.shippingId && /^[0-9]{4}$/.test(fallback.privacyExtension || "")) {
+    return { ...preferred, privacyExtension: fallback.privacyExtension };
+  }
+  return preferred;
 }
 
 export function keepPlatformFields(previous: Shipment | undefined, current: Shipment): Shipment {
@@ -100,7 +120,23 @@ export function keepPlatformFields(previous: Shipment | undefined, current: Ship
           ...(retained.cloudProductNameObservedAtMs != null ? { cloudProductNameObservedAtMs: retained.cloudProductNameObservedAtMs } : {}) }
       : undefined
     : retained;
-  let platformFields = current.platformFields ?? carried;
+  const changedOrder = !!current.pddImport && !!previous.pddImport && !samePddOrder(current.pddImport, previous.pddImport);
+  const pddImport = changedOrder ? current.pddImport : mergePddImport(previous.pddImport, current.pddImport);
+  let platformFields: ParcelPlatformFields | undefined = current.platformFields ?? carried;
+  if (platformFields && retained && !internationalShipment(current) && sameFields(current, platformFields)) {
+    const { cainiaoImage, pddImage } = retained;
+    if (cainiaoImage && (!platformFields.cainiaoImage || platformFields.cainiaoImage.generation === cainiaoImage.generation) &&
+        cainiaoParcelProductImage(previous, cainiaoImage.generation)) {
+      platformFields = { ...platformFields, cainiaoImage };
+    }
+    if (changedOrder && !current.platformFields) {
+      platformFields = { ...platformFields, pddImage: undefined,
+        title: retained.title?.source === "pinduoduo" ? undefined : retained.title,
+        estimate: retained.estimate?.source === "pinduoduo" ? undefined : retained.estimate };
+    } else if (pddImage && pddImage.association === pddProductAssociation(pddImport) && pddParcelProductImage(previous)) {
+      platformFields = { ...platformFields, pddImage };
+    }
+  }
   if (platformFields && retained && sameFields(current, platformFields) &&
       (retained.manualTitleEditedAtMs ?? 0) > (platformFields.manualTitleEditedAtMs ?? 0)) {
     platformFields = {
@@ -124,20 +160,13 @@ export function keepPlatformFields(previous: Shipment | undefined, current: Ship
   return {
     ...current,
     platformFields,
-    pddImport: current.pddImport || previous.pddImport,
+    pddImport,
     pddCloudOrigin: currentPddCloudOrigin(current, current.pddCloudOrigin ?? previous.pddCloudOrigin),
     ...(cloudExpressOrigin ? { cloudExpressOrigin } : {}),
   };
 }
 
-function currentPddCloudOrigin(shipment: Shipment, origin: PddCloudOrigin | undefined): PddCloudOrigin | undefined {
-  return origin && origin.waybill === normalizeWaybill(displayWaybill(shipment)) &&
-    origin.waybillGeneration === (shipment.waybillReuseAtMs ?? 0) ? origin : undefined;
-}
-
-export function hasPddParcelSource(shipment: Shipment): boolean {
-  return Boolean(shipment.pddImport || currentPddCloudOrigin(shipment, shipment.pddCloudOrigin));
-}
+export { hasPddParcelSource };
 
 export type CloudPddParcel = Readonly<{
   waybill: string;
@@ -184,36 +213,30 @@ export function adoptCloudPddParcelSource(shipment: Shipment, parcel: CloudPddPa
  * product. The automatic source keeps its status, timeline and pickup data.
  *
  * The caller has already decided that the two rows are one parcel and not a reused waybill. The survivor's own values
- * keep priority except for a newer delivery forecast. A sender row or a JingDong business source never takes the source. `stored` is the survivor's
- * saved row; its platform fields count as the survivor's own, as storage keeps them (`keepPlatformFields`).
+ * keep priority except for a newer delivery forecast. A sender row or a JingDong business source never takes the source.
  */
-function withAbsorbedPddParcelSource(survivor: Shipment, absorbed: Shipment, stored?: Shipment): Shipment {
+function withAbsorbedPddParcelSource(survivor: Shipment, absorbed: Shipment): Shipment {
   if (absorbed.identity.sender || !hasPddParcelSource(absorbed) || !acceptsPddParcelSource(survivor)) return survivor;
   const waybill = normalizeWaybill(displayWaybill(survivor));
   if (!waybill || waybill !== normalizeWaybill(displayWaybill(absorbed))) return survivor;
-  const target = keepPlatformFields(stored, survivor);
-  const generation = target.waybillReuseAtMs ?? 0;
-  const pddImport = target.pddImport || absorbed.pddImport;
-  const pddCloudOrigin = currentPddCloudOrigin(target, target.pddCloudOrigin) ||
+  const generation = survivor.waybillReuseAtMs ?? 0;
+  const pddImport = mergePddImport(survivor.pddImport, absorbed.pddImport);
+  const pddCloudOrigin = currentPddCloudOrigin(survivor, survivor.pddCloudOrigin) ||
     (currentPddCloudOrigin(absorbed, absorbed.pddCloudOrigin) ? { waybill, waybillGeneration: generation } : undefined);
-  const own = target.platformFields && sameFields(target, target.platformFields) ? target.platformFields : undefined;
+  const own = survivor.platformFields && sameFields(survivor, survivor.platformFields) ? survivor.platformFields : undefined;
   const carried = absorbed.platformFields && sameFields(absorbed, absorbed.platformFields)
     ? absorbed.platformFields : undefined;
-  const association = pddImport ? pddProductAssociation({ ...target, pddImport }) : "";
-  const title = !own?.title && carried?.title?.source === "pinduoduo" ? carried.title : undefined;
+  const association = pddProductAssociation(pddImport);
+  const sameOrder = !survivor.pddImport || !!absorbed.pddImport && samePddOrder(survivor.pddImport, absorbed.pddImport);
+  const title = sameOrder && !own?.title && carried?.title?.source === "pinduoduo" ? carried.title : undefined;
   const named = !own?.manualTitle && carried?.manualTitle ? carried : undefined;
-  const sameOrder = !target.pddImport || !!absorbed.pddImport &&
-    target.pddImport.ownerKey === absorbed.pddImport.ownerKey &&
-    target.pddImport.orderId === absorbed.pddImport.orderId &&
-    (!target.pddImport.shippingId || !absorbed.pddImport.shippingId ||
-      target.pddImport.shippingId === absorbed.pddImport.shippingId);
   const estimate = sameOrder && carried?.estimate?.source === "pinduoduo" &&
     (!own?.estimate || carried.estimate.capturedAtMs > own.estimate.capturedAtMs) ? carried.estimate : undefined;
   const pddImage = !own?.pddImage && association && carried?.pddImage?.association === association
     ? carried.pddImage : undefined;
   const platformFields = title || named || estimate || pddImage ? {
     ...own,
-    waybill: displayWaybill(target),
+    waybill: displayWaybill(survivor),
     waybillGeneration: generation,
     ...(title ? { title } : {}),
     ...(estimate ? { estimate } : {}),
@@ -222,7 +245,7 @@ function withAbsorbedPddParcelSource(survivor: Shipment, absorbed: Shipment, sto
     ...(pddImage ? { pddImage } : {}),
   } : undefined;
   return {
-    ...target,
+    ...survivor,
     ...(pddImport ? { pddImport } : {}),
     ...(pddCloudOrigin ? { pddCloudOrigin } : {}),
     ...(platformFields ? { platformFields } : {}),
@@ -262,7 +285,7 @@ export function withAbsorbedParcelFields(
   }
   let target = keepPlatformFields(stored, base);
   if (!options.skipPddSource) {
-    target = withAbsorbedPddParcelSource(target, absorbed, stored);
+    target = withAbsorbedPddParcelSource(target, absorbed);
   }
   const generation = target.waybillReuseAtMs ?? 0;
   const absorbedGen = absorbed.waybillReuseAtMs ?? 0;
@@ -541,18 +564,19 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
   }
   const waybill = unprojectedAccountOrder(next) ? "" : displayWaybill(next);
   const waybillGeneration = next.waybillReuseAtMs ?? 0;
-  const cainiaoImage = parcel.source === "cainiao" && parcel.productImageURL && cainiaoGeneration
-    ? { url: parcel.productImageURL, generation: cainiaoGeneration } : undefined;
+  // The URL belongs to the parcel even when the thumbnail file has been evicted.
+  const cainiaoURL = parcel.source === "cainiao" && waybill && parcel.waybill === waybill && cainiaoGeneration &&
+    !cainiaoParcelProductImage(next, cainiaoGeneration) ? cainiaoProductImageURL(parcel.productImageURL) : "";
+  const cainiaoImage = cainiaoURL && cainiaoGeneration ? { url: cainiaoURL, generation: cainiaoGeneration } : undefined;
   const pddURL = parcel.source === "pinduoduo" ? pddProductImageURL(parcel.productImageURL) : "";
-  const association = pddURL ? pddProductAssociation(next) : "";
-  const pddOwnerMatches = !platformOwner || next.pddImport?.ownerKey === platformOwner;
-  const pddOrderMatches = !parcel.orderIds?.length || !next.pddImport?.orderId ||
-    parcel.orderIds.length === 1 && parcel.orderIds[0] === next.pddImport.orderId;
-  const pddShippingMatches = parcel.shippingId
-    ? parcel.shippingId === next.pddImport?.shippingId
-    : Boolean(next.pddImport?.shippingId && pddOwnerMatches && pddOrderMatches);
-  const pddImage = association && parcel.waybill === waybill && pddShippingMatches &&
-    !pddParcelProductImage(next) ? { url: pddURL, association } : undefined;
+  const association = pddURL ? pddProductAssociation(next.pddImport) : "";
+  const saved = next.pddImport;
+  const matched = parcel.source !== "pinduoduo" || !!waybill && parcel.waybill === waybill &&
+    (!saved || (!platformOwner || saved.ownerKey === platformOwner) &&
+      (!parcel.orderIds?.length || !saved.orderId || parcel.orderIds.length === 1 && parcel.orderIds[0] === saved.orderId) &&
+      (!parcel.shippingId || !saved.shippingId || parcel.shippingId === saved.shippingId));
+  if (!matched) return shipment;
+  const pddImage = association && !pddParcelProductImage(next) ? { url: pddURL, association } : undefined;
   const jdOrder = parcel.source === "jingdong" && waybill && parcel.waybill === waybill &&
     !next.identity.manuallyAdded && next.identity.sourceProvider?.toLowerCase() === "jingdong" &&
     /^\d{8,32}$/.test(parcel.jdOrder?.id || "") ? parcel.jdOrder : undefined;
@@ -562,12 +586,7 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
     const prefer = (source: string) => source === parcel.source || parcel.source === "cainiao";
     const title = parcel.title && (!fields?.title || prefer(fields.title.source))
       ? { text: parcel.title, source: parcel.source } : fields?.title;
-    const saved = next.pddImport;
-    const matched = parcel.source !== "pinduoduo" || !!waybill && parcel.waybill === waybill &&
-      (!saved || (!platformOwner || saved.ownerKey === platformOwner) &&
-        (!parcel.orderIds?.length || !saved.orderId || parcel.orderIds.length === 1 && parcel.orderIds[0] === saved.orderId) &&
-        (!parcel.shippingId || !saved.shippingId || parcel.shippingId === saved.shippingId));
-    const estimate = parcel.estimate && matched && (!fields?.estimate || now >= fields.estimate.capturedAtMs)
+    const estimate = parcel.estimate && (!fields?.estimate || now >= fields.estimate.capturedAtMs)
       ? {
         text: parcel.estimate, source: parcel.source,
         capturedAtMs: fields?.estimate?.text === parcel.estimate ? fields.estimate.capturedAtMs : now,
@@ -579,6 +598,11 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
     if (JSON.stringify(platformFields) !== JSON.stringify(fields) || waybill !== fields?.waybill) {
       next = { ...next, platformFields };
     }
+  }
+  if (parcel.source === "pinduoduo" && saved?.ownerKey === platformOwner && saved?.orderId &&
+      saved.shippingId && saved.shippingId === parcel.shippingId && !saved.privacyExtension &&
+      parcel.privacyExtension && /^[0-9]{4}$/.test(parcel.privacyExtension)) {
+    next = { ...next, pddImport: { ...saved, privacyExtension: parcel.privacyExtension } };
   }
   if (parcel.source === "pinduoduo" && parcel.traces?.length && waybill && !next.forcedCompletedAtMs) {
     const pddTimeline = pddTimelineFromTraces(

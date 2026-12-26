@@ -144,10 +144,6 @@ final class ExpressRepositoryList {
         return new HomeRows(visible, processing);
     }
 
-    private List<ExpressItem> listVisibleInternal(String bindingSource) {
-        return visibleRows(bindingSource, true);
-    }
-
     /**
      * Rows for per-row work before display-only headline alignment ({@link #alignHeadlineToStatus}).
      * Unlike {@link #listVisible}, this includes completed short-order placeholders so their existing
@@ -156,17 +152,13 @@ final class ExpressRepositoryList {
      * display surfaces read the aligned headline and omit those placeholders.
      */
     List<ExpressItem> listVisibleAsStored(String bindingSource) {
-        return visibleRows(ExpressRepository.clean(bindingSource).toLowerCase(Locale.ROOT), false);
+        return visibleRows(repo.database(), ExpressRepository.clean(bindingSource).toLowerCase(Locale.ROOT), false);
     }
 
     /**
      * {@code alignHeadlines} selects display rows and applies {@link #alignHeadlineToStatus}; false keeps
      * short-order placeholders in the processing view described by {@link #listVisibleAsStored}.
      */
-    private List<ExpressItem> visibleRows(String bindingSource, boolean alignHeadlines) {
-        return visibleRows(repo.database(), bindingSource, alignHeadlines);
-    }
-
     private List<ExpressItem> visibleRows(
             SQLiteDatabase db, String bindingSource, boolean alignHeadlines) {
         ArrayList<ExpressItem> rows = new ArrayList<>();

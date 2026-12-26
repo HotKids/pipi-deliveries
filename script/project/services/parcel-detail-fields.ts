@@ -2,25 +2,21 @@ import type { AbortSignal } from "scripting";
 import type { Shipment } from "../models";
 import { currentPlatformSession, platformFieldGeneration, platformSession, type ExpressPlatform, type PlatformSession } from "./platform-accounts";
 import { diagnosticErrorDetails, writeDiagnostic } from "./logger";
-import { cainiaoParcelDetails, type PlatformParcel } from "./platform-parcel-data";
+import { goodsDue, isCainiaoParcel, readCainiaoDetail } from "./cainiao-goods";
+import type { PlatformParcel } from "./platform-parcel-data";
 import { capturedJdOrder, deliveryEstimateApplies, displayedPlatformFields, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
 import { resolveParcelCodeCarrier } from "./carrier-query";
 import { parcelPrivacyExtension } from "./parcel-cloud-sync";
 import { fetchJdParcelDetails, fetchPddParcelDetails, fetchPddPrivacyExtension } from "./platform-web-parcels";
-import { readCainiao } from "./platform-wire";
 import { projectionSceneActive } from "./projection-viewport";
 import { acquireDurableRefreshLease } from "./refresh-runtime-state";
-import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
+import { displayWaybill, hasSinglePddDetailTrack, unprojectedAccountOrder } from "./shipment-policy";
+import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { normalizeWaybill } from "./status";
 import { loadState, privateHash, savePlatformParcelData, visibleShipments } from "./storage";
 import { attachedProjectedOrders } from "./waybill-ownership";
 
-const CAINIAO_PARCEL_DETAIL = "mtop.cainiao.logisticsdetail.packages.pid.orderCode.mailNo.get";
 const DETAIL_FIELDS_INTERVAL_MS = 3_600_000;
-
-function isCainiaoParcel(shipment: Shipment): boolean {
-  return !shipment.pddImport && /^(?:cainiao|taobao)$/i.test(shipment.identity.sourceProvider?.trim() || "");
-}
 
 function hasLocalParcelTitle(shipment: Shipment): boolean {
   const fields = shipment.platformFields;
@@ -30,17 +26,17 @@ function hasLocalParcelTitle(shipment: Shipment): boolean {
   return Boolean(fields.manualTitle || fields.title?.text);
 }
 
-export function needsParcelDetailFields(shipment: Shipment, refreshEstimate = false): boolean {
+export function needsParcelDetailFields(shipment: Shipment, detailRead = false): boolean {
   const fields = displayedPlatformFields(shipment);
-  if (!hasLocalParcelTitle(shipment) || ((refreshEstimate || !fields.estimate) && deliveryEstimateApplies(shipment))) return true;
+  if (!hasLocalParcelTitle(shipment) || ((detailRead || !fields.estimate) && deliveryEstimateApplies(shipment))) return true;
   if (shipment.pddImport?.orderId && shipment.pddImport.shippingId) {
-    return !shipment.identity.productImageURL && !pddParcelProductImage(shipment);
+    if (!shipment.identity.productImageURL && !pddParcelProductImage(shipment)) return true;
+    return detailRead && hasSinglePddDetailTrack(shipment);
   }
   if (!isCainiaoParcel(shipment) || shipment.identity.productImageURL) return false;
   try {
     const account = platformSession("cainiao");
-    const active = account && platformFieldGeneration(account);
-    return Boolean(active && shipment.platformFields?.cainiaoImage?.generation !== active);
+    return Boolean(account && goodsDue(shipment, account));
   } catch {
     return false;
   }
@@ -72,17 +68,16 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
   if (!owner || !userPull && !needsParcelDetailFields(owner, true)) return undefined;
   const nativeSource = owner.identity.sourceProvider?.trim().toLowerCase();
   const pdd = owner.pddImport;
-  const cainiao = !pdd && (nativeSource === "cainiao" || nativeSource === "taobao") ? platformSession("cainiao") : null;
+  const cainiao = isCainiaoParcel(owner) ? platformSession("cainiao") : null;
   const pddSession = pdd?.orderId && /^[1-9][0-9]{0,19}$/.test(pdd.shippingId || "") ? platformSession("pinduoduo") : null;
   const jdAccount = platformSession("jingdong");
   const jdOrder = jdOrderFor(owner, observed.shipments, jdAccount?.generation);
   const jd = jdOrder ? jdAccount : null;
   if (!cainiao && !(pddSession && pddSession.ownerKey === pdd?.ownerKey) && !jd) return undefined;
-  const sessionKey = [cainiao?.generation, pddSession?.generation, jd?.generation].filter(Boolean).join("|");
-  // Cainiao keeps the existing image-selector lease across successful captures; include session generations
-  // so re-authenticating an account can retry immediately, and release the lease if every attempt aborts/throws.
-  const lease = cainiao ? "parcel-detail-fields:cainiao-goods-v2:" : "parcel-detail-fields:";
-  const key = lease + privateHash(`${waybill}\u0000${sessionKey}`);
+  const key = "parcel-detail-fields:" + privateHash(JSON.stringify([
+    shipmentLifecycleKey(owner), waybill, cainiao?.generation,
+    pddSession?.generation, pdd?.orderId, pdd?.shippingId, jd?.generation, jdOrder,
+  ]));
   // A pull may skip an automatic rest, but never another active read for this parcel and account.
   const reading = acquireDurableRefreshLease(key + ":reading", 90_000);
   if (!reading) return undefined;
@@ -99,10 +94,10 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       if (!active() || !current() || !reading?.isCurrent() || (reservation && !reservation.isCurrent())) return false;
       const state = readState();
       const row = ownerIn(state);
-      if (!row || !userPull && !needsParcelDetailFields(row, true)) return false;
+      if (!row || !userPull && platform !== "cainiao" && !needsParcelDetailFields(row, true)) return false;
       return platform === "jingdong" ? jdOrderFor(row, state.shipments, session.generation) === jdOrder :
         platform === "pinduoduo" ? JSON.stringify(row.pddImport) === JSON.stringify(pdd) :
-          !row.pddImport && row.identity.sourceProvider?.trim().toLowerCase() === nativeSource;
+          isCainiaoParcel(row) && row.identity.sourceProvider?.trim().toLowerCase() === nativeSource;
     };
     // D128: each platform read that runs ends with one line (committed, unchanged or empty); a failure keeps its
     // unavailable line with its category. A read that does not start (no longer eligible) writes nothing.
@@ -136,12 +131,11 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
     }
   }
   try {
-    if (cainiao) await read("cainiao", cainiao, async () =>
-      cainiaoParcelDetails(await readCainiao(cainiao, CAINIAO_PARCEL_DETAIL, { mailNo: waybill }, signal), waybill, Date.now()));
+    if (cainiao) await read("cainiao", cainiao, eligible => readCainiaoDetail(owner, cainiao, eligible, signal));
     if (pddSession && pddSession.ownerKey === pdd?.ownerKey && pdd.shippingId) {
       const shippingId = pdd.shippingId;
       const estimate = deliveryEstimateApplies(owner);
-      const image = userPull || !owner.identity.productImageURL && !pddParcelProductImage(owner);
+      const image = !owner.identity.productImageURL && !pddParcelProductImage(owner);
       await read("pinduoduo", pddSession, async (eligible) => {
         const parcel = await fetchPddParcelDetails(pddSession, shippingId, waybill, userPull || !hasLocalParcelTitle(owner), estimate, image,
           eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId);
