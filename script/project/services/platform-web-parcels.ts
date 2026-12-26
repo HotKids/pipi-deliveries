@@ -1663,14 +1663,24 @@ export function fetchPddPrivacyExtension(session: PlatformSession, order: string
 export async function fetchPddParcelDetails(session: PlatformSession, shippingId: string, waybill: string,
   needsTitle: boolean, needsEstimate: boolean, needsImage: boolean,
   eligible: () => boolean, signal?: AbortSignal, needsTraces = false,
-  background?: PlatformBackgroundRun, orderId?: string): Promise<PlatformParcel | undefined> {
+  background?: PlatformBackgroundRun, orderId?: string,
+  commitPartial?: (fields: PlatformParcel) => void): Promise<PlatformParcel | undefined> {
   const detailPath = pddParcelDetailPath(shippingId, waybill);
-  if (!detailPath) return Promise.resolve(undefined);
-  if (eligible() && !signal?.aborted) {
-    const direct = await fetchPddParcelDetailsDirect(
-      session, shippingId, waybill, needsTitle, needsEstimate, needsImage, needsTraces, signal, orderId);
-    if (direct && eligible()) return direct;
+  if (!detailPath || !eligible() || signal?.aborted) return undefined;
+  const direct = await fetchPddParcelDetailsDirect(
+    session, shippingId, waybill, needsTitle, needsEstimate, needsImage, needsTraces, signal, orderId);
+  if (!eligible() || signal?.aborted) return undefined;
+  if (direct) {
+    needsTitle &&= !direct.title;
+    needsEstimate &&= !direct.estimate;
+    needsImage &&= !direct.productImageURL;
+    needsTraces &&= !direct.traces?.length;
+    if (!needsTitle && !needsEstimate && !needsImage && !needsTraces) return direct;
+    commitPartial?.(direct);
+    if (!eligible() || signal?.aborted) return undefined;
   }
+  // Discovery has no saved row yet. Keep its verified fields until the import can commit them together.
+  const pending = commitPartial ? undefined : direct;
   const url = "https://mobile.yangkeduo.com" + detailPath;
   const expectedOrder = orderId && /^[0-9]{6}-[0-9]{8,24}$/.test(orderId) ? orderId : "";
   const order = needsEstimate ? expectedOrder : "";
@@ -1681,7 +1691,7 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
     if (!byOrder && !byBill) return;
     ${pddForecastScript}
   `;
-  return withProviderPage("pinduoduo", session, async (web, deadline) => {
+  const page = await withProviderPage<PlatformParcel | undefined>("pinduoduo", session, async (web, deadline) => {
     if (!eligible()) return undefined;
     if (needsEstimate || needsImage || needsTraces) await addPddCapture(web, `(() => { ${route}` + String.raw`
       function keep(body) {
@@ -1696,7 +1706,7 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
         const thumb = shipping.thumb_url ?? shipping.thumbUrl;
         if (${needsImage} && typeof thumb === 'string' && thumb.trim() && thumb.length <= 2048)
           window.__pipiDeliveriesPddProductImage = thumb;
-        window.__pipiDeliveriesParcelForecast = forecastValues(shipping);
+        if (${needsEstimate}) window.__pipiDeliveriesParcelForecast = forecastValues(shipping);
         if (${needsTraces}) {
           const traces = waybillTraces(shipping);
           if (traces.length >= (window.__pipiDeliveriesPddTraces?.length || 0))
@@ -1732,10 +1742,10 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
       if (/安全验证|滑动验证/.test(document.body?.innerText || '')) return { state: 'verification' };
       if (byOrder !== ${orderPage}) return;
       const initial = firstShipping();
-      const forecasts = window.__pipiDeliveriesParcelForecast?.length ? window.__pipiDeliveriesParcelForecast :
+      const forecasts = !${needsEstimate} ? [] : window.__pipiDeliveriesParcelForecast?.length ? window.__pipiDeliveriesParcelForecast :
         matches(initial) ? forecastValues(initial) : [];
       if (byOrder) return { state: forecasts.length ? 'complete' : 'pending', waybill, shippingId, forecasts };
-      const titles = Array.from(document.querySelectorAll('.assistant-waybill .move-order-goods .goods-name'),
+      const titles = !${needsTitle} ? [] : Array.from(document.querySelectorAll('.assistant-waybill .move-order-goods .goods-name'),
         node => (node.textContent || '').trim()).filter(Boolean);
       const title = titles.length ? titles[titles.length - 1] : '';
       const initialImage = ${needsImage} && matches(initial) &&
@@ -1781,10 +1791,17 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
       }
     }
     if (primaryTimeout && !estimate) throw primaryTimeout;
-    const traces = sanitizePddTraces(row.traces);
-    return { source: "pinduoduo", waybill, shippingId, title: productTitle(row.title), estimate,
-      productImageURL: pddProductImageURL(row.image), ...(traces ? { traces } : {}) };
-  }, signal, undefined, background);
+    return { source: "pinduoduo", waybill, shippingId,
+      ...(needsTitle ? { title: productTitle(row.title) } : {}),
+      ...(needsEstimate ? { estimate } : {}),
+      ...(needsImage ? { productImageURL: pddProductImageURL(row.image) } : {}),
+      ...(needsTraces ? { traces: sanitizePddTraces(row.traces) } : {}) };
+  }, signal, undefined, background).catch(error => {
+    if (!pending || !eligible() || signal?.aborted) throw error;
+    return undefined;
+  });
+  if (!eligible() || signal?.aborted) return undefined;
+  return pending ? { ...pending, ...page } : page;
 }
 
 export async function fetchPddOrders(session: PlatformSession, inspection?: PddOrderInspection,

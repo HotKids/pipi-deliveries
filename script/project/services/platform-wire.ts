@@ -109,14 +109,20 @@ export class PlatformNetworkError extends PlatformWireError {
   constructor(status?: number) { super("unavailable", status); }
 }
 
-let cainiaoPause: { generation: string; api: string; until: number; error: PlatformWireError } | undefined;
+let cainiaoChallenge: { generation: string; error: PlatformWireError } | undefined;
+let cainiaoLimit: { generation: string; until: number; error: PlatformWireError } | undefined;
 
 export function cainiaoVerificationUrl(generation?: string): string {
-  return generation && cainiaoPause?.generation === generation ? cainiaoPause.error.verifyUrl || "" : "";
+  return generation && cainiaoChallenge?.generation === generation ? cainiaoChallenge.error.verifyUrl || "" : "";
+}
+
+function cainiaoBlock(generation: string): PlatformWireError | undefined {
+  if (cainiaoChallenge?.generation === generation) return cainiaoChallenge.error;
+  if (cainiaoLimit?.generation === generation && Date.now() < cainiaoLimit.until) return cainiaoLimit.error;
 }
 
 export function cainiaoReadPaused(generation: string): boolean {
-  return cainiaoPause?.generation === generation && Date.now() < cainiaoPause.until;
+  return !!cainiaoBlock(generation);
 }
 
 export const JD_ORDERS_PAGE = "https://my.m.jd.com/index.html?sceneval=2";
@@ -152,8 +158,13 @@ function replaceJdBrowser(next?: JdBrowser): void {
   }
 }
 
-onPlatformAccountsChanged(() => {
+onPlatformAccountsChanged((platform) => {
   if (jdBrowser && !currentPlatformSession("jingdong", jdBrowser.generation)) replaceJdBrowser();
+  if (platform === "cainiao") {
+    const generation = platformSession(platform)?.generation;
+    if (cainiaoChallenge?.generation !== generation) cainiaoChallenge = undefined;
+    if (cainiaoLimit?.generation !== generation) cainiaoLimit = undefined;
+  }
 });
 
 export function retainJdLoginView(generation: string, view: WebViewController, detached: Promise<void>): void {
@@ -256,11 +267,14 @@ async function mtopOnce(api: string, data: string, cookies: readonly PlatformCoo
     "User-Agent": MOBILE_WEB_USER_AGENT,
   }, undefined, api === TAOBAO_PROFILE ? 3 : 10, signal);
   const payload = jsonObject(await response.text());
-  const ret = Array.isArray(payload?.ret) ? String(payload.ret[0] ?? "").toUpperCase() : "";
+  const ret = Array.isArray(payload?.ret) ? payload.ret.join(" ").toUpperCase() : "";
+  const url = isPlainObject(payload?.data) && typeof payload.data.url === "string" ? payload.data.url : "";
+  const verifyUrl = /USER_VALIDATE|RGV587|PUNISH/i.test(ret + " " + url) ? trustedTaobaoVerifyUrl(url) : "";
+  const limited = response.status === 429 || /TRAFFIC_LIMIT|FLOW_LIMIT/.test(ret);
   return {
-    ret, status: response.status,
+    ret, status: response.status, verifyUrl, limited,
     data: payload?.data,
-    ok: response.ok && ret.startsWith("SUCCESS"),
+    ok: response.ok && ret.startsWith("SUCCESS") && !verifyUrl && !limited,
     cookies: mergeMtopCookies(cookies, providerCookies("cainiao", response.cookies ?? [])),
   };
 }
@@ -270,7 +284,7 @@ async function mtop(api: string, body: JsonObject, cookies: readonly PlatformCoo
   const data = JSON.stringify(body);
   const first = await mtopOnce(api, data, cookies, signal);
   if (signal?.aborted) throw new PlatformWireError("changed");
-  if (!/TOKEN_EMPTY|TOKEN_EXPIRED|TOKEN_EXOIRED|ILLEGAL_ACCESS/.test(first.ret)) return first;
+  if (first.verifyUrl || first.limited || !/TOKEN_EMPTY|TOKEN_EXPIRED|TOKEN_EXOIRED|ILLEGAL_ACCESS/.test(first.ret)) return first;
   let fresh = first.cookies;
   if ((api === TAOBAO_IDENTITY_API || api === CAINIAO_OUTBOUND_CODE) &&
       JSON.stringify(fresh) === JSON.stringify(cookies)) {
@@ -301,13 +315,13 @@ export function cainiaoLoginProof(cookies: readonly PlatformCookie[]) {
 }
 
 export async function presentCainiaoVerification(generation: string): Promise<boolean> {
-  const challenge = cainiaoPause;
+  const challenge = cainiaoChallenge;
   const address = cainiaoVerificationUrl(generation);
   const account = currentPlatformSession("cainiao", generation);
   if (!address || account?.credentials.kind !== "web") return false;
   const before = account.credentials.cookies;
   const controller = await openProviderController("cainiao", before, "default", Date.now() + 15_000);
-  const current = () => challenge === cainiaoPause && !!currentPlatformSession("cainiao", generation);
+  const current = () => challenge === cainiaoChallenge && !!currentPlatformSession("cainiao", generation);
   const unsubscribe = onPlatformAccountsChanged(() => {
     if (!current()) controller.dismiss();
   });
@@ -323,7 +337,7 @@ export async function presentCainiaoVerification(generation: string): Promise<bo
     if (!current() || !proof || sha256Hex("cainiao:" + proof.id) !== account.ownerKey) return false;
     const verified = await checkCainiaoLogin(incoming);
     if (!current() || !replacePlatformCookies("cainiao", generation, before, verified)) return false;
-    cainiaoPause = undefined;
+    cainiaoChallenge = undefined;
     return true;
   } finally {
     unsubscribe();
@@ -339,7 +353,7 @@ export async function checkCainiaoLogin(cookies: readonly PlatformCookie[]): Pro
 
 export async function readCainiaoProfileNickname(session: PlatformSession): Promise<string> {
   if (session.credentials.kind !== "web") return "";
-  const profile = await mtop(TAOBAO_PROFILE, {}, session.credentials.cookies);
+  const profile = await readSessionMtop(session, TAOBAO_PROFILE, {});
   if (!profile.ok) return "";
   const header = asPlainObject(asPlainObject(profile.data).h5HeaderValve);
   const nickname = cleanScalarText(asPlainObject(header.userInfo).nickName);
@@ -351,15 +365,31 @@ function isCainiaoSenderApi(api: string): boolean {
   return api === CAINIAO_SENDER_LIST || api === CAINIAO_SENT_LIST || api === CAINIAO_SENDER_DETAIL;
 }
 
-export async function readCainiao(session: PlatformSession, api: string, params: JsonObject, signal?: AbortSignal): Promise<JsonObject> {
+async function readSessionMtop(session: PlatformSession, api: string, params: JsonObject, signal?: AbortSignal) {
   if (signal?.aborted) throw new PlatformWireError("changed");
   const generation = session.generation;
   const active = currentPlatformSession("cainiao", generation);
   if (active?.credentials.kind !== "web") throw new PlatformWireError("changed");
-  if (cainiaoPause && cainiaoReadPaused(generation)) throw cainiaoPause.error;
+  const block = cainiaoBlock(generation);
+  if (block) throw block;
   const before = active.credentials.cookies;
-  const current = () => currentPlatformSession("cainiao", generation) != null;
+  const current = () => !cainiaoReadPaused(generation) && currentPlatformSession("cainiao", generation) != null;
   const result = await mtop(api, params, before, current, signal);
+  if (signal?.aborted || !currentPlatformSession("cainiao", generation)) throw new PlatformWireError("changed");
+  // An older in-flight success or a rate limit cannot clear a pending user challenge.
+  if (result.verifyUrl && cainiaoChallenge?.generation !== generation) {
+    cainiaoChallenge = { generation, error: new PlatformWireError("verification", undefined, undefined, undefined, result.verifyUrl) };
+  } else if (!result.verifyUrl && result.limited) {
+    cainiaoLimit = { generation, until: Date.now() + 60_000, error: new PlatformWireError("unavailable", 429) };
+  }
+  const paused = cainiaoBlock(generation);
+  if (paused) throw paused;
+  return { ...result, before };
+}
+
+export async function readCainiao(session: PlatformSession, api: string, params: JsonObject, signal?: AbortSignal): Promise<JsonObject> {
+  const generation = session.generation;
+  const result = await readSessionMtop(session, api, params, signal);
   if (signal?.aborted || !currentPlatformSession("cainiao", generation)) throw new PlatformWireError("changed");
   if (/SESSION_EXPIRED|USER_NOT_LOGIN|NOT_LOGIN|NEED_LOGIN/.test(result.ret)) {
     if (api === CAINIAO_OUTBOUND_CODE || api === CAINIAO_STATION_PACKAGES || api === CAINIAO_PICKUP_USER) {
@@ -372,24 +402,14 @@ export async function readCainiao(session: PlatformSession, api: string, params:
     await expirePlatformLogin("cainiao", generation);
     throw new PlatformWireError("expired");
   }
-  replacePlatformCookies("cainiao", generation, before, result.cookies);
-  const rawDataUrl = isPlainObject(result.data) && typeof result.data.url === "string" ? result.data.url : "";
+  replacePlatformCookies("cainiao", generation, result.before, result.cookies);
   if (!result.ok) {
-    const verify = /USER_VALIDATE|RGV587|PUNISH/i.test(result.ret + " " + rawDataUrl);
-    if (verify || result.status === 429 || /TRAFFIC_LIMIT|FLOW_LIMIT/.test(result.ret)) {
-      const error = verify
-        ? new PlatformWireError("verification", undefined, undefined, undefined, trustedTaobaoVerifyUrl(rawDataUrl))
-        : new PlatformWireError("unavailable", 429);
-      cainiaoPause = { generation, api, error, until: Date.now() + 60_000 };
-      throw error;
-    }
     if (result.status >= 500 || /FAIL_SYS_SERVICE_UNAVAILABLE|FAIL_SYS_REQUEST_TIMEOUT/.test(result.ret)) {
       throw new PlatformNetworkError(result.status);
     }
     throw new PlatformWireError("unavailable");
   }
   if (!isPlainObject(result.data)) throw new PlatformWireError("unavailable");
-  if (cainiaoPause?.generation === generation && cainiaoPause.api === api) cainiaoPause = undefined;
   if (api === CAINIAO_RECIPIENT_LIST && isPlainObject(result.data.data)) return result.data.data;
   return result.data;
 }

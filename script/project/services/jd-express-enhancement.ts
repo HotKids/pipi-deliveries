@@ -8,6 +8,7 @@ import { sha256Hex } from "./scripting-data";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { normalizeWaybill } from "./status";
+import { isPlainObject, type JsonObject } from "./value-guards";
 
 const LOP_HOST = "https://lop-proxy.jd.com";
 const ORIGIN = "https://logistics-mrd.jd.com";
@@ -42,11 +43,16 @@ type ListCache = { key: string; fetchedAt: number; entry?: ListEntry };
 const cooldownUntil = new Map<string, number>();
 let listCache: ListCache | null = null;
 const memoryPhotos = new Map<string, UIImage>();
+const photoChecks = new Map<string, {
+  current: () => boolean;
+  promise: Promise<JdExpressEnhancement | null>;
+}>();
 
 export function resetJdExpressCacheForTest(): void {
   cooldownUntil.clear();
   listCache = null;
   memoryPhotos.clear();
+  photoChecks.clear();
 }
 
 export function isJdExpressParcel(shipment: Shipment | undefined): boolean {
@@ -240,7 +246,7 @@ export function loadCachedJdSignPhoto(shipment: Shipment, fullSize = false): UII
 }
 
 async function postLop(cookie: string, path: string, bodyItem: unknown, generation: string,
-  signal?: AbortSignal): Promise<unknown> {
+  signal?: AbortSignal) {
   const res = await fetch(`${LOP_HOST}${path}`, {
     method: "POST",
     timeout: 8,
@@ -261,9 +267,24 @@ async function postLop(cookie: string, path: string, bodyItem: unknown, generati
     cooldownUntil.set(generation, Date.now() + AUTH_COOLDOWN_MS);
     throw new Error("jd_express_401");
   }
-  if (!res.ok) return null;
-  const text = await res.text();
-  try { return JSON.parse(text); } catch { return null; }
+  if (!res.ok) throw new Error("jd_express_http");
+  const payload: unknown = JSON.parse(await res.text());
+  if (!isPlainObject(payload) || lopError(payload.error) ||
+      ("success" in payload && payload.success !== true && clean(payload.success).toLowerCase() !== "true") ||
+      ("code" in payload && !["0", "200"].includes(clean(payload.code)))) {
+    throw new Error("jd_express_unavailable");
+  }
+  return payload;
+}
+
+function lopError(value: unknown): boolean {
+  if (value == null || value === false || value === 0) return false;
+  return typeof value !== "string" || !/^(?:0|false)?$/i.test(value.trim());
+}
+
+function emptyLopResult(response: JsonObject): boolean {
+  return !Object.keys(response).length || response.data === null ||
+    typeof response.data === "string" && !response.data.trim();
 }
 
 async function fetchAndSaveSignPhoto(url: string, key: string, current: () => boolean, signal?: AbortSignal): Promise<boolean> {
@@ -312,7 +333,8 @@ async function fetchListEntry(auth: { cookie: string; generation: string }, key:
       extendProps: { volumeUnit: "M3", version: 1 },
     }, auth.generation, signal) as { packageReceiveData?: { orderInfos?: unknown[] } } | null;
     const rows = response?.packageReceiveData?.orderInfos;
-    if (!current() || !Array.isArray(rows)) return;
+    if (!current()) return;
+    if (!Array.isArray(rows)) throw new Error("jd_express_list_unavailable");
     const entries = parseJdExpressOrderList(response);
     const entry = entries.get(waybill);
     const before = seen.size;
@@ -331,27 +353,44 @@ export async function refreshJdEnhancement(shipment: Shipment, signal?: AbortSig
   const auth = jdCookieForLop();
   if (!waybill || !auth) return null;
   const current = () => !signal?.aborted && !!currentPlatformSession("jingdong", auth.generation) && eligible();
+  const key = keyOf(auth.generation, shipment);
+  const request = () => requestJdEnhancement(shipment, auth, key, waybill, force, current, signal);
+  if (shipment.timeline.semantic !== "COMPLETED") return request();
+
+  // Coalesce live readers without consuming the first completed-state check on interruption.
+  const pending = photoChecks.get(key);
+  if (pending?.current()) {
+    const result = await pending.promise;
+    return current() ? result : null;
+  }
+  const check = { current, promise: request() };
+  photoChecks.set(key, check);
+  try {
+    return await check.promise;
+  } finally {
+    if (photoChecks.get(key) === check) photoChecks.delete(key);
+  }
+}
+
+async function requestJdEnhancement(shipment: Shipment, auth: { cookie: string; generation: string },
+  key: string, waybill: string, force: boolean, current: () => boolean, signal?: AbortSignal): Promise<JdExpressEnhancement | null> {
   const now = Date.now();
   if (now < (cooldownUntil.get(auth.generation) ?? 0)) return readCachedJdEnhancement(shipment);
 
-  const key = keyOf(auth.generation, shipment);
   const previous = readStore()[key];
   const cached = readCachedJdEnhancement(shipment);
   const wantsPhoto = shipment.timeline.semantic === "COMPLETED" && !cached?.hasSignPhoto;
   const showCode = jdSignCodeVisible(shipment);
-  const fresh = previous && now >= previous.checkedAt && now - previous.checkedAt < DETAIL_TTL_MS;
-  const completionOnly = !force && fresh && wantsPhoto && !previous.completionCheckedAt;
+  const fresh = previous && previous.checkedAt > 0 && now >= previous.checkedAt && now - previous.checkedAt < DETAIL_TTL_MS;
+  const completionOnly = !force && fresh && wantsPhoto && (!previous.completionCheckedAt || previous.hasSignPhoto);
   if (!force && fresh && !completionOnly) return cached;
-  if (completionOnly) {
-    // A transition to completed gets one immediate photo check even during the in-transit cooldown.
-    writeStore({ ...readStore(), [key]: { ...previous, signCode: "", completionCheckedAt: now } });
-  }
 
   let courierName = cached?.courierName || "";
   let productName = cached?.productName || "";
   let courierPhone = cached?.courierPhone || "";
   let signCode = cached?.signCode || "";
   let hasSignPhoto = previous?.hasSignPhoto ?? false;
+  let checked = false;
   try {
     if (!completionOnly && (showCode || !courierName || !courierPhone)) {
       const entry = await fetchListEntry(auth, key, waybill, current, signal);
@@ -362,26 +401,38 @@ export async function refreshJdEnhancement(shipment: Shipment, signal?: AbortSig
       if (entry?.staffPhone) courierPhone = entry.staffPhone;
     }
     if (!completionOnly && (force || !courierName || !courierPhone)) {
-      const staff = parseJdStaffInfo(await postLop(auth.cookie, "/order/queryStaffInfoFromTrace",
-        { waybillCode: waybill, pin: "" }, auth.generation, signal));
+      const response = await postLop(auth.cookie, "/order/queryStaffInfoFromTrace",
+        { waybillCode: waybill, pin: "" }, auth.generation, signal);
       if (!current()) return null;
+      if (!emptyLopResult(response) && !isPlainObject(response.data)) throw new Error("jd_staff_unavailable");
+      const staff = parseJdStaffInfo(response);
       if (staff.name) courierName = staff.name;
       if (staff.phone) courierPhone = staff.phone;
     }
     if (wantsPhoto) {
-      const photoResp = await postLop(auth.cookie, "/order/getSignImageOssUrlWithPin", waybill, auth.generation, signal) as { data?: unknown } | null;
-      const url = sanitizeJdSignImageURL(photoResp?.data);
-      if (url && current()) hasSignPhoto = await fetchAndSaveSignPhoto(url, key, current, signal).catch(() => false);
+      const response = await postLop(auth.cookie, "/order/getSignImageOssUrlWithPin", waybill, auth.generation, signal);
+      if (!current()) return null;
+      if (!emptyLopResult(response)) {
+        const url = sanitizeJdSignImageURL(response.data);
+        if (!url || !await fetchAndSaveSignPhoto(url, key, current, signal)) throw new Error("jd_photo_unavailable");
+        hasSignPhoto = true;
+      } else hasSignPhoto = false;
     }
+    checked = true;
   } catch {
-    return current() ? readCachedJdEnhancement(shipment) : null;
+    if (!current()) return null;
+    if (Date.now() < (cooldownUntil.get(auth.generation) ?? 0)) return cached;
+    // Keep fields already read without delaying a retry for the unfinished work.
+    if (courierName === (cached?.courierName || "") && courierPhone === (cached?.courierPhone || "") &&
+        productName === (cached?.productName || "") && signCode === (cached?.signCode || "")) return cached;
   }
   if (!current()) return null;
   // Other detail pages can publish while this one awaits the network.
   const store = readStore();
   if ((store[key]?.checkedAt ?? 0) > now) return readCachedJdEnhancement(shipment);
-  store[key] = { courierName, courierPhone, signCode, productName, hasSignPhoto, checkedAt: now,
-    completionCheckedAt: shipment.timeline.semantic === "COMPLETED" ? now : 0 };
+  store[key] = { courierName, courierPhone, signCode, productName, hasSignPhoto,
+    checkedAt: checked ? now : previous?.checkedAt ?? 0,
+    completionCheckedAt: !checked ? previous?.completionCheckedAt ?? 0 : shipment.timeline.semantic === "COMPLETED" ? now : 0 };
   writeStore(store);
   return { courierName, courierPhone, signCode, productName, hasSignPhoto: hasSignPhoto && shipment.timeline.semantic === "COMPLETED" };
 }

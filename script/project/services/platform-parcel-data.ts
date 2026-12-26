@@ -506,10 +506,33 @@ function cainiaoParcelFields(parcel: JsonObject, now: number) {
   };
 }
 
-export function cainiaoParcelDetails(data: JsonObject, waybill: string, now: number): PlatformParcel | undefined {
+function cainiaoMatchingRows(data: JsonObject, waybill: string): JsonObject[] {
   const result = data.result;
-  const matches = (Array.isArray(result) ? objectList(result) : [isPlainObject(result) ? result : data])
+  return (Array.isArray(result) ? objectList(result) : [isPlainObject(result) ? result : data])
     .filter((row) => waybill === normalizeWaybill(firstCleanScalarText(row, "mailNo", "mail_no")));
+}
+
+export function cainiaoCarrierCode(data: JsonObject, waybill: string): string {
+  const result = data.result;
+  const single = Array.isArray(result) && result.length === 1 ? result[0] : result;
+  // The single-carrier response can omit the waybill. A list must identify exactly one target.
+  if (isPlainObject(single) && !firstCleanScalarText(single, "mailNo", "mail_no")) return cleanScalarText(single.tpCode);
+  const matches = cainiaoMatchingRows(data, waybill);
+  return matches.length === 1 ? cleanScalarText(matches[0].tpCode) : "";
+}
+
+export function cainiaoImageConfirmedMissing(data: JsonObject, waybill: string): boolean {
+  if (Array.isArray(data.result) && !data.result.length) return true;
+  const rows = cainiaoMatchingRows(data, waybill);
+  if (rows.length !== 1) return false;
+  const items = rows[0].packageItems;
+  // A discarded or malformed image field does not establish absence.
+  return Array.isArray(items) && items.every(item => isPlainObject(item) &&
+    [item.itemPic, item.allPicUrl].every(raw => raw == null || raw === ""));
+}
+
+export function cainiaoParcelDetails(data: JsonObject, waybill: string, now: number): PlatformParcel | undefined {
+  const matches = cainiaoMatchingRows(data, waybill);
   if (matches.length !== 1) return undefined;
   const goods = matches[0].goodsList;
   const items = Array.isArray(goods) ? objectList(goods) : [asPlainObject(goods)];
@@ -520,9 +543,7 @@ export function cainiaoParcelDetails(data: JsonObject, waybill: string, now: num
 }
 
 export function cainiaoAllTraceDetails(data: JsonObject, waybill: string): PlatformParcel | undefined {
-  const result = data.result;
-  const rows = (Array.isArray(result) ? objectList(result) : [isPlainObject(result) ? result : data])
-    .filter((row) => waybill === normalizeWaybill(firstCleanScalarText(row, "mailNo", "mail_no")));
+  const rows = cainiaoMatchingRows(data, waybill);
   if (!rows.length) return undefined;
   let title = "";
   let productImageURL = "";

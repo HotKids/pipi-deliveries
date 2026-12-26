@@ -125,6 +125,55 @@ test("cancelled requests do not fetch another page", async t => {
   assert.equal(hits, 1);
 });
 
+test("partial direct responses remain retryable and a rejected response still rests", async t => {
+  const session = login();
+  const item = order(1);
+  let hits = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    ++hits;
+    return new Response("window.rawData=" + JSON.stringify({ store: { traceData: { shipping: {
+      ...item, goodsName: "Synthetic title", ...(hits > 2 ? { orderSn: "another" } : {}),
+    } } } }));
+  });
+  const read = (title: boolean) => fetchPddParcelDetailsDirect(session, item.shippingId, item.trackingNumber,
+    title, true, false, false, undefined, item.orderSn);
+  assert.equal(await read(false), undefined);
+  assert.equal((await read(true))?.title, "Synthetic title");
+  assert.equal(await read(true), undefined);
+  assert.equal(await read(true), undefined);
+  assert.equal(hits, 3);
+});
+
+test("partial direct fallback bounds refusal entries and keeps recent denials", async t => {
+  const session = login();
+  let hits = 0;
+  t.mock.method(globalThis, "fetch", async () => { hits++; return new Response("", { status: 403 }); });
+  const read = (n: number) => fetchPddParcelDetailsDirect(session, "4242", "YT0000000" + (1000 + n),
+    true, false, false, false);
+  for (let n = 0; n <= 256; n++) await read(n);
+  await read(256);
+  assert.equal(hits, 257);
+  await read(0);
+  assert.equal(hits, 258);
+});
+
+test("partial direct reads require a carrier for images and traces and reject conflicting identities", async t => {
+  const session = login();
+  const { shippingId, ...item } = order(1);
+  const shipping = { ...item, goodsName: "Parcel", thumbUrl: "https://img.pddpic.com/direct.jpg",
+    traces: [{ time: "10:20", info: "Synthetic scan" }] };
+  let fields: object = shipping;
+  t.mock.method(globalThis, "fetch", async () => new Response("window.rawData=" +
+    JSON.stringify({ store: { traceData: { shipping: fields } } })));
+  const read = () => fetchPddParcelDetailsDirect(session, shippingId, item.trackingNumber, true, false, true, true);
+  const result = await read();
+  assert.equal(result?.title, "Parcel");
+  assert.equal(result?.productImageURL, undefined);
+  assert.equal(result?.traces, undefined);
+  fields = { ...shipping, shipping_id: shippingId, shippingId: "4243" };
+  assert.equal(await read(), undefined);
+});
+
 test("image-only direct read rejects an order conflict on the same carrier", async t => {
   const session = login();
   const item = order(1);

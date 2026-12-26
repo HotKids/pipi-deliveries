@@ -88,10 +88,11 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
   }
   let changed = false;
   let settledRead = false;
-  async function read(platform: ExpressPlatform, session: PlatformSession, fetch: (eligible: () => boolean) => Promise<PlatformParcel | undefined>) {
+  async function read(platform: ExpressPlatform, session: PlatformSession,
+    fetch: (eligible: () => boolean, commit: (parcel: PlatformParcel) => void) => Promise<PlatformParcel | undefined>) {
     const current = () => projectionSceneActive() && !!currentPlatformSession(platform, session.generation);
     const eligible = () => {
-      if (!active() || !current() || !reading?.isCurrent() || (reservation && !reservation.isCurrent())) return false;
+      if (signal?.aborted || !active() || !current() || !reading?.isCurrent() || (reservation && !reservation.isCurrent())) return false;
       const state = readState();
       const row = ownerIn(state);
       if (!row || !userPull && platform !== "cainiao" && !needsParcelDetailFields(row, true)) return false;
@@ -105,23 +106,27 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
     const end = (result: "committed" | "unchanged" | "empty") => writeDiagnostic("platform.parcel_detail.completed", {
       sourceProvider: platform, result, durationMs: Date.now() - startedAt,
     });
-    try {
-      if (!eligible()) return;
-      const parcel = await fetch(eligible);
-      if (parcel?.waybill !== waybill || !(parcel.title || parcel.estimate || parcel.productImageURL || parcel.traces?.length || parcel.privacyExtension)) {
-        if (eligible()) {
-          settledRead = true;
-          end("empty");
-        }
-        return;
-      }
-      if (!eligible()) return;
+    let result: "committed" | "unchanged" | undefined;
+    const commit = (parcel: PlatformParcel) => {
+      if (parcel.waybill !== waybill || !(parcel.title || parcel.estimate || parcel.productImageURL ||
+          parcel.traces?.length || parcel.privacyExtension) || !eligible()) return;
       const saved = savePlatformParcelData({ observed, owner: session.ownerKey, detailTarget: owner, userPull,
         cainiaoGeneration: platform === "cainiao" ? platformFieldGeneration(session) : undefined, parcels: [parcel], current: eligible }).state;
       settledRead = true;
-      if (saved.revision !== observed.revision) changed = true;
-      end(saved.revision !== observed.revision ? "committed" : "unchanged");
+      if (saved.revision !== observed.revision) {
+        changed = true;
+        result = "committed";
+      } else result ??= "unchanged";
       observed = saved;
+    };
+    try {
+      if (!eligible()) return;
+      const parcel = await fetch(eligible, commit);
+      if (parcel) commit(parcel);
+      if (result || eligible()) {
+        settledRead = true;
+        end(result ?? "empty");
+      }
     } catch (error) {
       if (active() && current()) {
         writeDiagnostic("platform.parcel_detail.unavailable", {
@@ -131,14 +136,14 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
     }
   }
   try {
-    if (cainiao) await read("cainiao", cainiao, eligible => readCainiaoDetail(owner, cainiao, eligible, signal));
+    if (cainiao) await read("cainiao", cainiao, (eligible, commit) => readCainiaoDetail(owner, cainiao, eligible, signal, commit));
     if (pddSession && pddSession.ownerKey === pdd?.ownerKey && pdd.shippingId) {
       const shippingId = pdd.shippingId;
       const estimate = deliveryEstimateApplies(owner);
       const image = !owner.identity.productImageURL && !pddParcelProductImage(owner);
-      await read("pinduoduo", pddSession, async (eligible) => {
+      await read("pinduoduo", pddSession, async (eligible, commit) => {
         const parcel = await fetchPddParcelDetails(pddSession, shippingId, waybill, userPull || !hasLocalParcelTitle(owner), estimate, image,
-          eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId);
+          eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId, commit);
         if (!pdd.orderId || parcelPrivacyExtension(owner) || !resolveParcelCodeCarrier(owner.identity.courierCode, waybill)?.requiresPhoneTail) return parcel;
         const extension = await fetchPddPrivacyExtension(pddSession, pdd.orderId, waybill, eligible, signal).catch(() => "");
         return extension ? { source: "pinduoduo", waybill, shippingId, ...parcel, privacyExtension: extension } : parcel;

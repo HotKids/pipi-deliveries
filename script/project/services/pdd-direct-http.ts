@@ -1,6 +1,5 @@
 // Pure-Cookie direct HTTP fast path for PDD orders and parcel details.
-// Any refusal, challenge, or incomplete payload enters a 10-minute cooldown and returns undefined
-// so callers seamlessly fall back to the existing WebView flow.
+// Refused or untrusted responses back off. Optional fields can arrive on different reads.
 import { fetch, type AbortSignal } from "scripting";
 import { pauseWhileActive, remainingTimeoutMs } from "./deadline";
 import { cookieHeader, cookieValue, cookiesForURL, type PlatformSession } from "./platform-accounts";
@@ -15,6 +14,7 @@ const ORDERS_URL = `${PDD_ORIGIN}/orders.html`;
 const ORDER_LIST_API = `${PDD_ORIGIN}/proxy/api/api/aristotle/order_list_v4`;
 const MOBILE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
 const COOLDOWN_MS = 10 * 60_000;
+const MAX_REFUSALS = 256;
 const cooldownUntil = new Map<string, number>();
 
 export function clearPddDirectCooldownForTest(): void {
@@ -22,11 +22,15 @@ export function clearPddDirectCooldownForTest(): void {
 }
 
 function isCooling(key: string, now: number): boolean {
-  const until = cooldownUntil.get(key) ?? 0;
-  return now < until;
+  for (const [id, until] of cooldownUntil) {
+    if (until <= now) cooldownUntil.delete(id);
+  }
+  return cooldownUntil.has(key);
 }
 
 function refuse(key: string, now: number): void {
+  cooldownUntil.delete(key);
+  if (cooldownUntil.size >= MAX_REFUSALS) cooldownUntil.delete(cooldownUntil.keys().next().value!);
   cooldownUntil.set(key, now + COOLDOWN_MS);
 }
 
@@ -239,7 +243,7 @@ export async function fetchPddParcelDetailsDirect(session: PlatformSession, ship
   needsTraces: boolean, signal?: AbortSignal, orderId?: string): Promise<PlatformParcel | undefined> {
   const detailPath = pddParcelDetailPath(shippingId, waybill);
   const auth = pddOrderHeaders(session, ORDERS_URL);
-  if (!detailPath || !auth) return undefined;
+  if (!detailPath || !auth || signal?.aborted || !(needsTitle || needsEstimate || needsImage || needsTraces)) return undefined;
   const now = Date.now();
   const key = `${session.generation}:detail:${waybill}`;
   if (isCooling(key, now)) return undefined;
@@ -251,11 +255,13 @@ export async function fetchPddParcelDetailsDirect(session: PlatformSession, ship
       headers: auth.headers,
       handleRedirect: async () => null,
     });
+    if (signal?.aborted) return undefined;
     if (!res.ok) {
       refuse(key, now);
       return undefined;
     }
     const rawData = extractWindowRawData(await res.text());
+    if (signal?.aborted) return undefined;
     const store = isPlainObject(rawData?.stores) && isPlainObject(rawData.stores.store)
       ? rawData.stores.store
       : isPlainObject(rawData?.store) ? rawData.store : null;
@@ -265,16 +271,16 @@ export async function fetchPddParcelDetailsDirect(session: PlatformSession, ship
       refuse(key, now);
       return undefined;
     }
-    const bill = normalizeWaybill(cleanScalarText(shipping.tracking_number ?? shipping.trackingNumber));
-    const carrier = cleanScalarText(shipping.shipping_id ?? shipping.shippingId);
+    const bills = [shipping.tracking_number, shipping.trackingNumber].map(value => cleanScalarText(value)).filter(Boolean);
+    const carriers = [shipping.shipping_id, shipping.shippingId].map(value => cleanScalarText(value)).filter(Boolean);
     const order = firstCleanScalarText(shipping, "order_sn", "orderSn", "order_id", "orderId");
-    if (bill !== waybill || ((needsImage || needsTraces || carrier) && carrier !== shippingId)
+    if (!bills.length || bills.some(value => normalizeWaybill(value) !== waybill) || carriers.some(value => value !== shippingId)
         || (orderId && order && orderId !== order)) {
       refuse(key, now);
       return undefined;
     }
     const title = needsTitle ? productTitle(shipping.goods_name ?? shipping.goodsName) : "";
-    const image = needsImage ? pddProductImageURL(shipping.thumb_url ?? shipping.thumbUrl) : "";
+    const image = needsImage && carriers.length ? pddProductImageURL(shipping.thumb_url ?? shipping.thumbUrl) : "";
     const forecastRaw = shipping.time_forecast ?? shipping.timeForecast;
     const estimate = needsEstimate
       ? uniqueDeliveryForecast(
@@ -284,15 +290,8 @@ export async function fetchPddParcelDetailsDirect(session: PlatformSession, ship
         now,
       )
       : "";
-    const traces = needsTraces ? sanitizePddTraces(shipping.traces) : undefined;
-    const satisfied = (!needsTitle || Boolean(title)) &&
-      (!needsImage || Boolean(image)) &&
-      (!needsEstimate || Boolean(estimate)) &&
-      (!needsTraces || Boolean(traces?.length));
-    if (!satisfied) {
-      refuse(key, now);
-      return undefined;
-    }
+    const traces = needsTraces && carriers.length ? sanitizePddTraces(shipping.traces) : undefined;
+    if (!title && !image && !estimate && !traces?.length) return undefined;
     return {
       source: "pinduoduo",
       waybill,
@@ -303,7 +302,7 @@ export async function fetchPddParcelDetailsDirect(session: PlatformSession, ship
       ...(traces ? { traces } : {}),
     };
   } catch {
-    refuse(key, now);
+    if (!signal?.aborted) refuse(key, now);
     return undefined;
   }
 }

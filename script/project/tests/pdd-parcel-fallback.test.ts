@@ -4,6 +4,9 @@ import { test, type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { memory, NOW } from "./state-storage-mock";
 import { platformSession, savePlatformLogin } from "../services/platform-accounts";
+import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
+import { pddParcelProductImage } from "../services/platform-parcel-merge";
+import type { PlatformParcel } from "../services/platform-parcel-data";
 import { OperationTimeoutError } from "../services/deadline";
 import { fetchPddParcelDetails, fetchPddPrivacyExtension } from "../services/platform-web-parcels";
 import { mergeParcelCloudPddLink } from "../services/parcel-cloud-metadata";
@@ -17,6 +20,7 @@ const shipping = { tracking_number: waybill, shipping_id: shippingId, order_sn: 
   time_forecast: { time_forecast_desc: "预计明天送达" }, traces: [{ time: "10:20", info: "Synthetic scan" }] };
 
 function scenario(t: TestContext, options: {
+  savedRow?: boolean; direct?: boolean; partial?: (fields: PlatformParcel) => void;
   billMs?: number; orderMs?: number; needsTraces?: boolean; wrongPackage?: Partial<typeof shipping>;
   verification?: boolean; abort?: boolean; imageOnly?: boolean; detail?: Record<string, unknown>;
 } = {}) {
@@ -27,8 +31,14 @@ function scenario(t: TestContext, options: {
   t.mock.method(UUID, "string", randomUUID);
   t.mock.method(Date, "now", () => clock);
   const controller = new AbortController();
-  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [{ name: "PDDAccessToken", value: "synthetic",
-    domain: ".yangkeduo.com", path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: false }] }, "synthetic");
+  const cookie = { domain: ".yangkeduo.com", path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: false };
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [
+    { ...cookie, name: "PDDAccessToken", value: "synthetic" },
+    ...(options.direct ? [{ ...cookie, name: "pdd_user_id", value: "4242" }] : []),
+  ] }, "synthetic");
+  if (options.direct) t.mock.method(globalThis, "fetch", async () => new Response("window.rawData=" +
+    JSON.stringify({ store: { traceData: { shipping: { ...shipping, time_forecast: null,
+      goods_name: "Synthetic parcel", thumb_url: "https://img.pddpic.com/direct.jpg" } } } })));
   const original = globalThis.WebViewController;
   registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
   t.after(() => {
@@ -92,14 +102,68 @@ function scenario(t: TestContext, options: {
     }
     dispose() {}
   } });
+  if (options.savedRow) {
+    const timeMs = NOW - 1000;
+    const timeText = "2026-09-08 13:59:59";
+    const ownerKey = platformSession("pinduoduo")!.ownerKey;
+    saveState({ ...loadState(), shipments: [{
+      identity: { id: "fixture", bindingSource: null, sourceOwner: "manual", sourceId: waybill, phoneTail: "",
+        courierCode: "YTO", companyName: "YTO", manuallyAdded: true, createdAtMs: NOW - 20_000 },
+      timeline: { provider: "picker", waybill, courierCode: "YTO", companyName: "YTO", semantic: "TRANSIT",
+        statusEventAtMs: timeMs, latestTimeText: timeText, latestDetail: "Synthetic",
+        tracks: [{ timeMs, timeText, detail: "Synthetic", statusCode: "", raw: {} }], successAtMs: timeMs },
+      updatedAtMs: timeMs, pddImport: { ownerKey, orderId: order, shippingId },
+    }] }, NOW);
+    const result = refreshParcelDetailFields(loadState().shipments[0]!, () => true, loadState, controller.signal, true)
+      .then(() => undefined);
+    return { result, visits, reads, extension: Promise.resolve("") };
+  }
   if (options.detail) {
     const extension = fetchPddPrivacyExtension(platformSession("pinduoduo")!, order, waybill, () => true, controller.signal);
     return { result: Promise.resolve(undefined), extension, visits, reads };
   }
-  const result = fetchPddParcelDetails(platformSession("pinduoduo")!, shippingId, waybill, false,
-    !options.imageOnly, !!options.imageOnly, () => true, controller.signal, options.needsTraces, undefined, order);
+  const result = fetchPddParcelDetails(platformSession("pinduoduo")!, shippingId, waybill, !!options.direct,
+    !options.imageOnly, !!options.imageOnly || !!options.direct, () => true, controller.signal, options.needsTraces,
+    undefined, order, options.partial);
   return { result, visits, reads, extension: Promise.resolve("") };
 }
+
+test("partial direct fields survive a failed page in persisted parcel details", async t => {
+  const { result, visits } = scenario(t, { savedRow: true, direct: true, verification: true });
+  await result;
+  assert.deepEqual(visits, ["assistant_waybill"]);
+  const parcel = loadState().shipments[0]!;
+  assert.equal(parcel.platformFields?.title?.text, "Synthetic parcel");
+  assert.equal(pddParcelProductImage(parcel), "https://img.pddpic.com/direct.jpg");
+});
+
+test("partial direct fields commit before verification interrupts the remaining forecast", async t => {
+  const saved: PlatformParcel[] = [];
+  const { result, visits } = scenario(t, { direct: true, verification: true, partial: fields => { saved.push(fields); } });
+  await assert.rejects(result, { reason: "verification" });
+  assert.deepEqual(visits, ["assistant_waybill"]);
+  assert.deepEqual(saved.map(row => [row.title, row.productImageURL]), [["Synthetic parcel", "https://img.pddpic.com/direct.jpg"]]);
+});
+
+test("partial direct fields only ask the page for the missing forecast", async t => {
+  const saved: PlatformParcel[] = [];
+  const { result, visits } = scenario(t, { direct: true, needsTraces: true, partial: fields => { saved.push(fields); } });
+  const page = await result;
+  assert.equal(saved[0]?.traces?.length, 1);
+  assert.equal(page?.estimate, "预计明天送达");
+  assert.equal(page?.traces, undefined);
+  assert.equal(page?.title, undefined);
+  assert.equal(page?.productImageURL, undefined);
+  assert.deepEqual(visits, ["assistant_waybill"]);
+});
+
+test("partial direct discovery keeps the original image and title while adding a forecast", async t => {
+  const parcel = await scenario(t, { direct: true, imageOnly: false, needsTraces: true }).result;
+  assert.equal(parcel?.estimate, "预计明天送达");
+  assert.equal(parcel?.title, "Synthetic parcel");
+  assert.equal(parcel?.productImageURL, "https://img.pddpic.com/direct.jpg");
+  assert.equal(parcel?.traces?.length, 1);
+});
 
 test("a slow waybill navigation falls back to a matching order within the shared deadline", async t => {
   const { result, visits } = scenario(t, { billMs: 3_100 });

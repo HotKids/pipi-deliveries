@@ -437,8 +437,8 @@ public final class PromotedNotificationPublisher {
             ActiveLivePost removed = ACTIVE_LIVE_POSTS.remove(key);
             cancelProbeLocked(key);
             key.cancel(manager);
-            if (removed != null && !ACTIVE_LIVE_POSTS.isEmpty()) {
-                reassertTopRemainingLocked(manager);
+            if (removed != null) {
+                reassertTopRemainingLocked(manager, removed.priority);
             }
         }
     }
@@ -799,7 +799,7 @@ public final class PromotedNotificationPublisher {
         });
         for (ActiveLivePost entry : higher) {
             try {
-                entry.key.notify(manager, entry.notification);
+                reassertLocked(manager, entry);
             } catch (RuntimeException error) {
                 Log.w(TAG, "Unable to re-assert higher priority live update key="
                         + entry.key.logLabel() + " kind=" + error.getClass().getSimpleName());
@@ -808,7 +808,8 @@ public final class PromotedNotificationPublisher {
         }
     }
 
-    private static void reassertTopRemainingLocked(NotificationManager manager) {
+    private static void reassertTopRemainingLocked(
+            NotificationManager manager, LiveActivityPriority removedPriority) {
         if (ACTIVE_LIVE_POSTS.isEmpty()) return;
         long now = clock.getAsLong();
         ActiveLivePost top = null;
@@ -833,14 +834,31 @@ public final class PromotedNotificationPublisher {
                 top = entry;
             }
         }
-        if (top == null) return;
+        if (top == null || top.priority.outranks(removedPriority)) return;
         try {
-            top.key.notify(manager, top.notification);
+            reassertLocked(manager, top);
         } catch (RuntimeException error) {
             Log.w(TAG, "Unable to re-assert top remaining live update key="
                     + top.key.logLabel() + " kind=" + error.getClass().getSimpleName());
             ACTIVE_LIVE_POSTS.remove(top.key);
         }
+    }
+
+    private static void reassertLocked(NotificationManager manager, ActiveLivePost entry) {
+        Notification notification = entry.notification;
+        if (entry.timeoutAt > 0L) {
+            // Each notify restarts Android's relative timer. Account for time spent
+            // checking active cards and leave the original notification untouched.
+            long remaining = entry.timeoutAt - clock.getAsLong();
+            if (remaining <= 0L) {
+                ACTIVE_LIVE_POSTS.remove(entry.key);
+                return;
+            }
+            notification = Notification.Builder.recoverBuilder(entry.app, notification.clone())
+                    .setTimeoutAfter(remaining)
+                    .build();
+        }
+        entry.key.notify(manager, notification);
     }
 
     private static boolean shouldPruneActiveLocked(
