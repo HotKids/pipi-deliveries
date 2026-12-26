@@ -255,14 +255,11 @@ public final class PromotedNotificationPublisher {
                 existingProbe.generation = generation;
                 existingProbe.generic = generic;
                 existingProbe.pickupFallback = enhanced;
-                existingProbe.expectedFingerprint =
-                        NotificationDismissalStore.activeFingerprint(app, key);
-                existingProbe.expectedToken =
-                        NotificationDismissalStore.activeToken(app, key);
                 try {
                     key.notify(manager, nowBarCandidate);
                     recordLiveNowBarPostLocked(app, key, nowBarCandidate);
-                    recordActiveLivePostLocked(app, key, effectivePriority, nowBarCandidate);
+                    existingProbe.post = recordActiveLivePostLocked(
+                            app, key, effectivePriority, nowBarCandidate);
                     reassertHigherPriorityLocked(manager, key, effectivePriority);
                     return;
                 } catch (IllegalArgumentException rejected) {
@@ -321,9 +318,10 @@ public final class PromotedNotificationPublisher {
                     try {
                         key.notify(manager, nowBarCandidate);
                         recordLiveNowBarPostLocked(app, key, nowBarCandidate);
-                        recordActiveLivePostLocked(app, key, effectivePriority, nowBarCandidate);
+                        ActiveLivePost post = recordActiveLivePostLocked(
+                                app, key, effectivePriority, nowBarCandidate);
                         reassertHigherPriorityLocked(manager, key, effectivePriority);
-                        scheduleProbeLocked(app, manager, key, generation, generic, enhanced);
+                        scheduleProbeLocked(manager, post, generation, generic, enhanced);
                         return;
                     } catch (IllegalArgumentException rejected) {
                         LIVE_NOW_BAR_POSTS.remove(key);
@@ -337,8 +335,10 @@ public final class PromotedNotificationPublisher {
             if (SamsungNowBarCompat.useGenericFallback(app)) {
                 fallbackGeneration = generation;
             } else {
-                postEnhancedLocked(app, manager, key, generation, enhanced, generic,
-                        effectivePriority, true);
+                key.notify(manager, enhanced);
+                ActiveLivePost post = recordActiveLivePostLocked(app, key, effectivePriority, enhanced);
+                reassertHigherPriorityLocked(manager, key, effectivePriority);
+                probeEnhancedLocked(manager, post, generation, generic);
                 return;
             }
         }
@@ -360,21 +360,14 @@ public final class PromotedNotificationPublisher {
         }
     }
 
-    private static void postEnhancedLocked(Context app, NotificationManager manager,
-                                           NotificationKey key, long generation,
-                                           Notification enhanced, Notification generic,
-                                           LiveActivityPriority priority,
-                                           boolean reassertHigher) {
-        key.notify(manager, enhanced);
-        recordActiveLivePostLocked(app, key, priority, enhanced);
-        if (reassertHigher) {
-            reassertHigherPriorityLocked(manager, key, priority);
-        }
+    private static void probeEnhancedLocked(NotificationManager manager, ActiveLivePost post,
+                                            long generation, Notification generic) {
+        Context app = post.app;
         if (SamsungNowBarCompat.shouldProbeDelivery(app)
-                && canProbeDelivery(app, manager, enhanced)) {
-            scheduleProbeLocked(app, manager, key, generation, generic, null);
+                && canProbeDelivery(app, manager, post.notification)) {
+            scheduleProbeLocked(manager, post, generation, generic, null);
         } else {
-            finishProbeLocked(key, generation);
+            finishProbeLocked(post.key, generation);
         }
     }
 
@@ -385,35 +378,29 @@ public final class PromotedNotificationPublisher {
                 PROBE_DELIVERY_MARGIN_MS) && canObserveDelivery(app, manager, notification);
     }
 
-    private static void scheduleProbeLocked(Context app, NotificationManager manager,
-                                            NotificationKey key, long generation,
+    private static void scheduleProbeLocked(NotificationManager manager, ActiveLivePost post,
+                                            long generation,
                                             Notification generic, Notification pickupFallback) {
-        String expectedFingerprint = NotificationDismissalStore.activeFingerprint(app, key);
-        String expectedToken = NotificationDismissalStore.activeToken(app, key);
-        ProbeState state = new ProbeState(
-                generation, generic, pickupFallback, expectedFingerprint, expectedToken);
-        PROBES.put(key, state);
+        ProbeState state = new ProbeState(generation, generic, pickupFallback, post);
+        PROBES.put(post.key, state);
         state.future = PROBE_EXECUTOR.schedule(
-                () -> probeInFlight(app, manager, key, false),
+                () -> probeInFlight(manager, state, false),
                 PROBE_DELAY_MS, TimeUnit.MILLISECONDS);
     }
 
-    private static void probeInFlight(Context context, NotificationManager manager,
-                                      NotificationKey key, boolean confirmation) {
+    private static void probeInFlight(NotificationManager manager, ProbeState state,
+                                      boolean confirmation) {
         final long generation;
         final Notification generic;
-        final String expectedFingerprint;
-        final String expectedToken;
+        final ActiveLivePost post;
         synchronized (LOCK) {
-            ProbeState state = PROBES.get(key);
-            if (state == null) return;
+            post = state.post;
+            if (PROBES.get(post.key) != state) return;
             generation = state.generation;
             generic = state.generic;
-            expectedFingerprint = state.expectedFingerprint;
-            expectedToken = state.expectedToken;
         }
-        probe(context, manager, key, generation, generic,
-                expectedFingerprint, expectedToken, confirmation);
+        probe(post.app, manager, post.key, generation, generic,
+                post.dismissalFingerprint, post.dismissalToken, confirmation);
     }
 
     /** Posts an ordinary replacement while invalidating an older live probe for the same ID. */
@@ -458,7 +445,12 @@ public final class PromotedNotificationPublisher {
                               String expectedFingerprint, String expectedToken,
                               boolean confirmation) {
         // First generation check: do no SystemUI work for a cancelled/replaced post.
-        if (!GENERATIONS.isCurrent(key, generation)) return;
+        final ProbeState state;
+        synchronized (LOCK) {
+            if (!GENERATIONS.isCurrent(key, generation)) return;
+            state = PROBES.get(key);
+            if (state == null) return;
+        }
         if (!canObserveDelivery(context, manager, genericAndroid)) {
             finishProbe(key, generation);
             return;
@@ -481,9 +473,9 @@ public final class PromotedNotificationPublisher {
         }
 
         boolean pickupNowBar;
+        ActiveLivePost post;
         synchronized (LOCK) {
-            ProbeState state = PROBES.get(key);
-            if (state == null) return;
+            if (PROBES.get(key) != state) return;
             // Second generation check: cancellation may have happened during the framework query.
             if (!GENERATIONS.isCurrent(key, generation)) {
                 // Allow a surviving notification to keep its in-flight confirmation schedule across
@@ -495,11 +487,19 @@ public final class PromotedNotificationPublisher {
                 return;
             }
             pickupNowBar = state.pickupFallback != null;
+            post = state.post;
             String namespace = SamsungNowBarCompat.namespaceOf(key);
+            if (post.timeoutAt > 0L && clock.getAsLong() >= post.timeoutAt) {
+                ACTIVE_LIVE_POSTS.remove(key, post);
+                LIVE_NOW_BAR_POSTS.remove(key);
+                if (pickupNowBar) SamsungNowBarCompat.clearPendingNowBarProbeIfMatches(key);
+                finishProbeLocked(key, state.generation);
+                return;
+            }
             if (active) {
                 if (!confirmation) {
                     state.future = PROBE_EXECUTOR.schedule(
-                            () -> probeInFlight(context, manager, key, true),
+                            () -> probeInFlight(manager, state, true),
                             PROBE_CONFIRM_DELAY_MS,
                             TimeUnit.MILLISECONDS);
                     if (!pickupNowBar) {
@@ -539,15 +539,15 @@ public final class PromotedNotificationPublisher {
                 return;
             }
             if (pickupNowBar && !SamsungNowBarCompat.useGenericFallback(context)) {
-                SamsungNowBarCompat.recordNowBarRejection(context, namespace);
-                Log.w(TAG, "Now Bar template removed; restoring established notification namespace="
-                        + namespace + " key=" + key.logLabel());
                 try {
-                    ActiveLivePost existing = ACTIVE_LIVE_POSTS.get(key);
-                    LiveActivityPriority keptPriority =
-                            existing == null ? LiveActivityPriority.LOWEST : existing.priority;
-                    postEnhancedLocked(context, manager, key, generation,
-                            state.pickupFallback, genericAndroid, keptPriority, false);
+                    if (!restoreFallbackLocked(manager, post, state.pickupFallback)) {
+                        finishProbeLocked(key, generation);
+                        return;
+                    }
+                    SamsungNowBarCompat.recordNowBarRejection(context, namespace);
+                    Log.w(TAG, "Now Bar template removed; restoring established notification namespace="
+                            + namespace + " key=" + key.logLabel());
+                    probeEnhancedLocked(manager, post, generation, genericAndroid);
                 } catch (RuntimeException failure) {
                     finishProbeLocked(key, generation);
                     Log.w(TAG, "Unable to restore established notification"
@@ -574,23 +574,13 @@ public final class PromotedNotificationPublisher {
                 finishProbeLocked(key, generation);
                 return;
             }
-            if (pickupNowBar) {
-                SamsungNowBarCompat.recordNowBarRejection(context, namespace);
-                Log.w(TAG, "Now Bar template removed; restoring generic notification namespace="
-                        + namespace + " key=" + key.logLabel());
-            } else {
-                int failures = SamsungNowBarCompat.recordProbe(context, false);
-                Log.w(TAG, "SystemUI removed enhanced live update key=" + key.logLabel()
-                        + " failures=" + failures
-                        + "; reposting generic Android live update");
-            }
-            if (!GENERATIONS.isCurrent(key, generation)) return;
             try {
-                ActiveLivePost existing = ACTIVE_LIVE_POSTS.get(key);
-                LiveActivityPriority keptPriority =
-                        existing == null ? LiveActivityPriority.LOWEST : existing.priority;
-                key.notify(manager, compacted);
-                recordActiveLivePostLocked(context, key, keptPriority, compacted);
+                if (!restoreFallbackLocked(manager, post, compacted)) return;
+                if (pickupNowBar) {
+                    SamsungNowBarCompat.recordNowBarRejection(context, namespace);
+                } else {
+                    SamsungNowBarCompat.recordProbe(context, false);
+                }
             } finally {
                 finishProbeLocked(key, generation);
             }
@@ -751,12 +741,12 @@ public final class PromotedNotificationPublisher {
         return copy;
     }
 
-    private static void recordActiveLivePostLocked(
+    private static ActiveLivePost recordActiveLivePostLocked(
             Context app, NotificationKey key, LiveActivityPriority priority,
             Notification postedNotification) {
         long now = clock.getAsLong();
         long timeoutAfter = postedNotification.getTimeoutAfter();
-        ACTIVE_LIVE_POSTS.put(key, new ActiveLivePost(
+        ActiveLivePost post = new ActiveLivePost(
                 app,
                 key,
                 priority == null ? LiveActivityPriority.LOWEST : priority,
@@ -764,7 +754,9 @@ public final class PromotedNotificationPublisher {
                 now,
                 timeoutAfter > 0L ? now + timeoutAfter : 0L,
                 NotificationDismissalStore.activeFingerprint(app, key),
-                NotificationDismissalStore.activeToken(app, key)));
+                NotificationDismissalStore.activeToken(app, key));
+        ACTIVE_LIVE_POSTS.put(key, post);
+        return post;
     }
 
     private static void reassertHigherPriorityLocked(
@@ -844,21 +836,39 @@ public final class PromotedNotificationPublisher {
         }
     }
 
+    private static boolean restoreFallbackLocked(
+            NotificationManager manager, ActiveLivePost post, Notification fallback) {
+        Notification replacement = withRemainingTimeoutLocked(post, fallback);
+        if (replacement == null) {
+            SamsungNowBarCompat.clearPendingNowBarProbeIfMatches(post.key);
+            return false;
+        }
+        post.key.notify(manager, replacement);
+        post.notification = replacement;
+        ACTIVE_LIVE_POSTS.put(post.key, post);
+        return true;
+    }
+
     private static void reassertLocked(NotificationManager manager, ActiveLivePost entry) {
-        Notification notification = entry.notification;
+        Notification notification = withRemainingTimeoutLocked(entry, entry.notification);
+        if (notification != null) entry.key.notify(manager, notification);
+    }
+
+    private static Notification withRemainingTimeoutLocked(
+            ActiveLivePost entry, Notification notification) {
         if (entry.timeoutAt > 0L) {
             // Each notify restarts Android's relative timer. Account for time spent
             // checking active cards and leave the original notification untouched.
             long remaining = entry.timeoutAt - clock.getAsLong();
             if (remaining <= 0L) {
-                ACTIVE_LIVE_POSTS.remove(entry.key);
-                return;
+                ACTIVE_LIVE_POSTS.remove(entry.key, entry);
+                return null;
             }
             notification = Notification.Builder.recoverBuilder(entry.app, notification.clone())
                     .setTimeoutAfter(remaining)
                     .build();
         }
-        entry.key.notify(manager, notification);
+        return notification;
     }
 
     private static boolean shouldPruneActiveLocked(
@@ -876,7 +886,7 @@ public final class PromotedNotificationPublisher {
         final Context app;
         final NotificationKey key;
         final LiveActivityPriority priority;
-        final Notification notification;
+        Notification notification;
         final long postedAt;
         final long timeoutAt;
         final String dismissalFingerprint;
@@ -930,21 +940,19 @@ public final class PromotedNotificationPublisher {
         long generation;
         Notification generic;
         Notification pickupFallback;
-        String expectedFingerprint;
-        String expectedToken;
+        // Priority reconciliation can prune a missing card before its fallback probe runs.
+        ActiveLivePost post;
         ScheduledFuture<?> future;
 
         ProbeState(
                 long generation,
                 Notification generic,
                 Notification pickupFallback,
-                String expectedFingerprint,
-                String expectedToken) {
+                ActiveLivePost post) {
             this.generation = generation;
             this.generic = generic;
             this.pickupFallback = pickupFallback;
-            this.expectedFingerprint = expectedFingerprint == null ? "" : expectedFingerprint;
-            this.expectedToken = expectedToken == null ? "" : expectedToken;
+            this.post = post;
         }
     }
 }

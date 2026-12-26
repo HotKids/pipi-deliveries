@@ -2,7 +2,7 @@
 // Sign photos are downloaded and cached locally as bytes; signed OSS URLs are never uploaded to cloud sync.
 import { fetch, Path, type AbortSignal } from "scripting";
 import type { Shipment } from "../models";
-import { cookieHeader, cookiesForURL, currentPlatformSession, platformSession } from "./platform-accounts";
+import { cookieHeader, cookiesForURL, currentPlatformSession, onPlatformAccountsChanged, platformSession } from "./platform-accounts";
 import { writeDiagnostic, type DiagnosticDetails } from "./logger";
 import { productTitle } from "./platform-parcel-data";
 import { sha256Hex } from "./scripting-data";
@@ -20,6 +20,8 @@ const META_KEY = "pipi.jdExpressEnhancement.v1";
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 16 * 1024 * 1024;
 const THUMB_EDGE = 432;
+const MAX_THUMBNAILS = 32;
+const MAX_ENTRIES = 256;
 const LIST_CACHE_MS = 10 * 60_000;
 const DETAIL_TTL_MS = 30 * 60_000;
 const AUTH_COOLDOWN_MS = 10 * 60_000;
@@ -71,6 +73,8 @@ export type JdExpressEnhancement = Readonly<{
 type StoredEntry = JdExpressEnhancement & {
   checkedAt: number;
   completionCheckedAt?: number;
+  generation?: string;
+  rowKey?: string;
 };
 
 type ListEntry = { signCode: string; staffName: string; staffPhone: string; productName?: string };
@@ -120,11 +124,35 @@ function readStore(): Record<string, StoredEntry> {
   }
 }
 
-function writeStore(next: Record<string, StoredEntry>): void {
+function writeStore(store: Record<string, StoredEntry>, generation: string, pinned?: string): void {
   try {
-    Storage.set(META_KEY, next);
+    const keys = Object.keys(store);
+    const retained = keys.filter(key => {
+      const entry = store[key];
+      return generation && (!entry?.generation || entry.generation === generation) &&
+        (!pinned || key === pinned || entry?.rowKey !== store[pinned].rowKey);
+    }).sort((a, b) => Number(b === pinned) - Number(a === pinned) ||
+      store[b].checkedAt - store[a].checkedAt).slice(0, MAX_ENTRIES);
+    if (!pinned && retained.length === keys.length) return;
+    const next = Object.fromEntries(retained.map(key => [key, store[key]]));
+    if (!Storage.set(META_KEY, next)) return;
+    for (const key of keys) {
+      if (key in next || !/^[a-f0-9]{64}$/.test(key)) continue;
+      memoryPhotos.delete(key);
+      const path = signPhotoPath(key);
+      try {
+        if (FileManager.isFileSync(path)) FileManager.removeSync(path);
+      } catch { /* The system can reclaim temporary files. */ }
+    }
   } catch { /* Best-effort local metadata cache. */ }
 }
+
+onPlatformAccountsChanged(platform => {
+  if (platform !== "jingdong") return;
+  const generation = platformSession(platform)?.generation ?? "";
+  for (const scope of cooldownUntil.keys()) if (scope !== generation) cooldownUntil.delete(scope);
+  writeStore(readStore(), generation);
+});
 
 function clean(value: unknown): string {
   return typeof value === "string" ? value.trim() : typeof value === "number" ? String(value).trim() : "";
@@ -235,19 +263,43 @@ function jdCookieForLop(): { generation: string; cookie: string } | null {
   }
 }
 
-export function readCachedJdEnhancement(shipment: Shipment): JdExpressEnhancement | null {
-  if (!isJdExpressParcel(shipment)) return null;
-  const session = platformSession("jingdong");
-  const waybill = normalizeWaybill(displayWaybill(shipment));
-  if (!session || !waybill) return null;
-  const key = keyOf(session.generation, shipment);
-  const entry = readStore()[key];
+function rememberThumbnail(key: string, raw: UIImage): UIImage {
+  const thumb = raw.preparingThumbnail({ width: THUMB_EDGE, height: THUMB_EDGE }) || raw;
+  memoryPhotos.delete(key);
+  if (Math.max(thumb.width, thumb.height) <= THUMB_EDGE) {
+    memoryPhotos.set(key, thumb);
+    if (memoryPhotos.size > MAX_THUMBNAILS) memoryPhotos.delete(memoryPhotos.keys().next().value!);
+  }
+  return thumb;
+}
+
+function cachedPhoto(key: string, fullSize: boolean): UIImage | null {
+  const path = signPhotoPath(key);
+  if (!FileManager.existsSync(path)) {
+    memoryPhotos.delete(key);
+    return null;
+  }
+  const cached = memoryPhotos.get(key);
+  if (!fullSize && cached) {
+    memoryPhotos.delete(key);
+    memoryPhotos.set(key, cached);
+    return cached;
+  }
+  const data = FileManager.readAsDataSync(path);
+  const raw = data.size > 0 && data.size <= MAX_IMAGE_BYTES ? UIImage.fromData(data, 1) : null;
+  if (!raw || raw.width <= 0 || raw.height <= 0 || raw.width * raw.height > MAX_IMAGE_PIXELS) {
+    memoryPhotos.delete(key);
+    return null;
+  }
+  return fullSize ? raw : rememberThumbnail(key, raw);
+}
+
+function displayEntry(shipment: Shipment, key: string, entry: StoredEntry | undefined, verifyOriginal = false): JdExpressEnhancement | null {
   if (!entry) return null;
-  let hasSignPhoto = false;
-  try {
-    hasSignPhoto = shipment.timeline.semantic === "COMPLETED" && entry.hasSignPhoto && (memoryPhotos.has(key) || FileManager.existsSync(signPhotoPath(key)));
-  } catch {
-    hasSignPhoto = false;
+  let hasSignPhoto = shipment.timeline.semantic === "COMPLETED" && entry.hasSignPhoto;
+  if (hasSignPhoto) {
+    // Transient read failures leave the stored hint intact. Only confirmed misses warrant a new request.
+    try { hasSignPhoto = !!cachedPhoto(key, verifyOriginal); } catch { /* keep the original */ }
   }
   return {
     productName: productTitle(entry.productName),
@@ -258,24 +310,20 @@ export function readCachedJdEnhancement(shipment: Shipment): JdExpressEnhancemen
   };
 }
 
+export function readCachedJdEnhancement(shipment: Shipment): JdExpressEnhancement | null {
+  if (!isJdExpressParcel(shipment)) return null;
+  const session = platformSession("jingdong");
+  if (!session || !normalizeWaybill(displayWaybill(shipment))) return null;
+  const key = keyOf(session.generation, shipment);
+  return displayEntry(shipment, key, readStore()[key]);
+}
+
 export function loadCachedJdSignPhoto(shipment: Shipment, fullSize = false): UIImage | null {
   if (!isJdExpressParcel(shipment) || shipment.timeline.semantic !== "COMPLETED") return null;
   try {
     const session = platformSession("jingdong");
-    const waybill = normalizeWaybill(displayWaybill(shipment));
-    if (!session || !waybill) return null;
-    const key = keyOf(session.generation, shipment);
-    if (!fullSize && memoryPhotos.has(key)) return memoryPhotos.get(key)!;
-    const path = signPhotoPath(key);
-    if (!FileManager.existsSync(path)) return null;
-    const data = FileManager.readAsDataSync(path);
-    if (data.size <= 0 || data.size > MAX_IMAGE_BYTES) return null;
-    const raw = UIImage.fromData(data, 1);
-    if (!raw || raw.width <= 0 || raw.height <= 0 || raw.width * raw.height > MAX_IMAGE_PIXELS) return null;
-    if (fullSize) return raw;
-    const thumb = raw.preparingThumbnail({ width: THUMB_EDGE, height: THUMB_EDGE }) || raw;
-    memoryPhotos.set(key, thumb);
-    return thumb;
+    if (!session || !normalizeWaybill(displayWaybill(shipment))) return null;
+    return cachedPhoto(keyOf(session.generation, shipment), fullSize);
   } catch {
     return null;
   }
@@ -372,7 +420,7 @@ async function fetchAndSaveSignPhoto(url: string, key: string, current: () => bo
     if (!current()) return false;
     await FileManager.writeAsData(signPhotoPath(key), data);
     if (!current()) return false;
-    memoryPhotos.set(key, raw.preparingThumbnail({ width: THUMB_EDGE, height: THUMB_EDGE }) || raw);
+    rememberThumbnail(key, raw);
   } catch {
     throw new JdFailure("jd_sign_save", "write_failed");
   }
@@ -441,7 +489,7 @@ async function requestJdEnhancement(shipment: Shipment, auth: { cookie: string; 
   if (now < (cooldownUntil.get(auth.generation) ?? 0)) return readCachedJdEnhancement(shipment);
 
   const previous = readStore()[key];
-  const cached = readCachedJdEnhancement(shipment);
+  const cached = displayEntry(shipment, key, previous, force);
   const wantsPhoto = shipment.timeline.semantic === "COMPLETED" && !cached?.hasSignPhoto;
   const showCode = jdSignCodeVisible(shipment);
   const fresh = previous && previous.checkedAt > 0 && now >= previous.checkedAt && now - previous.checkedAt < DETAIL_TTL_MS;
@@ -503,11 +551,12 @@ async function requestJdEnhancement(shipment: Shipment, auth: { cookie: string; 
   }
   if (!current()) return null;
   // Other detail pages can publish while this one awaits the network.
-  const store = readStore();
+  const store = { ...readStore() };
   if ((store[key]?.checkedAt ?? 0) > now) return readCachedJdEnhancement(shipment);
   store[key] = { courierName, courierPhone, signCode, productName, hasSignPhoto,
+    generation: auth.generation, rowKey: sha256Hex(shipment.identity.id),
     checkedAt: checked ? now : previous?.checkedAt ?? 0,
     completionCheckedAt: !checked ? previous?.completionCheckedAt ?? 0 : shipment.timeline.semantic === "COMPLETED" ? now : 0 };
-  writeStore(store);
+  writeStore(store, auth.generation, key);
   return { courierName, courierPhone, signCode, productName, hasSignPhoto: hasSignPhoto && shipment.timeline.semantic === "COMPLETED" };
 }

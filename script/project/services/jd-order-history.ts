@@ -193,10 +193,11 @@ export async function refreshJdOrderHistory(row: Shipment, base: readonly TrackN
   if (raw.length > 1024 * 1024) return finish("jd_invalid_response");
   let payload: Json | null;
   try { payload = JSON.parse(raw); } catch { payload = null; }
-  code = String(payload?.code ?? "");
+  code = String(payload?.code ?? "").trim();
   const at = Date.now();
-  if (!payload || (response.status >= 300 && response.status < 400) ||
-      [401, 403, 429].includes(response.status) || /^(3|302|60\d)$/.test(code)) {
+  // A gateway can replace the JD reply with an empty or HTML error page.
+  if ((response.status >= 300 && response.status < 400) || [401, 403, 429].includes(response.status) ||
+      /^(3|302|60\d)$/.test(code) || (!payload && (response.status < 500 || response.status >= 600))) {
     Storage.set(REFUSAL, { generation, at });
     return finish(payload ? "jd_refused" : "jd_invalid_response");
   }

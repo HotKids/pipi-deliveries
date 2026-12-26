@@ -175,6 +175,27 @@ try {
   assert.equal(partial.timeline.tracks, local);
   assert.equal(partial.timeline.semantic, "COMPLETED");
   assert.equal(partial.timeline.statusEventAtMs, now);
+
+  const other = "3300000000009990";
+  const nextOrder: Shipment = { ...shipment,
+    identity: { ...shipment.identity, id: "other-order", sourceId: other, orderId: other },
+    timeline: { ...shipment.timeline, waybill: other } };
+  for (const [status, body, blocked] of [
+    [502, "<html>Bad gateway</html>", false], [503, "", false],
+    [504, "<html>Gateway timeout</html>", false], [502, '{"code":500}', false],
+    [401, "", true], [429, "", true], [200, "invalid", true], [503, '{"code":601}', true],
+  ] as const) {
+    login();
+    const generation = platformSession("jingdong")!.generation;
+    let attempts = 0;
+    globalThis.fetch = async () => ++attempts === 1 ? new Response(body, { status })
+      : new Response(JSON.stringify({ code: "0", orderId: other, orderMessageList: messages }));
+    assert.equal(await load(), undefined);
+    tick += 1_000;
+    assert.deepEqual(await refresh(nextOrder), blocked ? undefined : tracks, "HTTP " + status);
+    assert.equal(attempts, blocked ? 1 : 2);
+    assert.equal(platformSession("jingdong")?.generation, generation);
+  }
 } finally {
   globalThis.fetch = previousFetch;
   Date.now = clock;

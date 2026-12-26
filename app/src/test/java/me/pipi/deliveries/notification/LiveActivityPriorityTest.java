@@ -17,6 +17,9 @@ import android.service.notification.StatusBarNotification;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.RunnableScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.After;
@@ -103,8 +106,7 @@ public final class LiveActivityPriorityTest {
 
     @Test
     public void lowerPriorityPostNeverDemotesAndReassertsHigherPriorityCardsLast() {
-        ReflectionHelpers.setStaticField(Build.class, "MANUFACTURER", "samsung");
-        SamsungNowBarCompat.resetCacheForTest();
+        enableSamsungProbes();
         NotificationKey takeoutKey = NotificationKey.singleton("takeout.live", 101);
         NotificationKey taxiKey = NotificationKey.singleton("taxi.live", 102);
         NotificationKey weatherKey = NotificationKey.singleton("weather.alert", 103);
@@ -299,6 +301,111 @@ public final class LiveActivityPriorityTest {
         NOTIFY_ORDER.clear();
         PromotedNotificationPublisher.cancel(manager, taxi);
         assertTrue(NOTIFY_ORDER.isEmpty());
+    }
+
+    @Test
+    public void genericFallbackKeepsDeadlineAndPriorityEvenWhenAnotherPostPrunesTheCard()
+            throws Exception {
+        enableSamsungProbes();
+        NotificationKey trip = NotificationKey.singleton("trip.live", 501);
+        Notification original = postLive(trip, LiveActivityPriority.TRIP, 30_000L);
+        manager.cancel(trip.id);
+        now.addAndGet(1_200L);
+        postLive(NotificationKey.singleton("weather.alert", 502), LiveActivityPriority.LOWEST, 0L);
+        runProbe(trip);
+        Notification fallback = Shadows.shadowOf(manager).getNotification(trip.id);
+        assertNotNull(fallback);
+        assertEquals(28_800L, fallback.getTimeoutAfter());
+        assertEquals(30_000L, original.getTimeoutAfter());
+        assertFalse(fallback.extras.containsKey("android.showSmallIcon"));
+
+        now.addAndGet(400L);
+        postLive(NotificationKey.singleton("weather.alert", 503), LiveActivityPriority.LOWEST, 0L);
+        assertEquals(28_400L, Shadows.shadowOf(manager).getNotification(trip.id).getTimeoutAfter());
+    }
+
+    @Test
+    public void reusedNowBarProbeAndBothFallbacksUseTheUpdatedDeadline() throws Exception {
+        enableSamsungProbes();
+        NotificationKey pickup = NotificationKey.singleton("pickup.live", 504);
+        postPickupCandidate(pickup, 30_000L);
+        now.addAndGet(900L);
+        postPickupCandidate(pickup, 15_000L);
+        manager.cancel(pickup.id);
+        now.addAndGet(300L);
+        runProbe(pickup);
+        Notification restored = Shadows.shadowOf(manager).getNotification(pickup.id);
+        assertNotNull(restored);
+        assertEquals(14_700L, restored.getTimeoutAfter());
+        assertFalse(restored.extras.containsKey("android.ongoingActivityNoti.style"));
+
+        manager.cancel(pickup.id);
+        now.addAndGet(1_200L);
+        runProbe(pickup);
+        assertEquals(13_500L, Shadows.shadowOf(manager).getNotification(pickup.id).getTimeoutAfter());
+    }
+
+    @Test
+    public void expiredProbesDoNotRestoreOrTeachSamsungToRejectTheTemplate() throws Exception {
+        enableSamsungProbes();
+        NotificationKey pickup = NotificationKey.singleton("pickup.live", 505);
+        NotificationKey trip = NotificationKey.singleton("trip.live", 506);
+        postPickupCandidate(pickup, 30_000L);
+        postLive(trip, LiveActivityPriority.TRIP, 30_000L);
+        manager.cancelAll();
+        now.addAndGet(30_000L);
+        NOTIFY_ORDER.clear();
+        runProbe(pickup);
+        now.addAndGet(2_000L);
+        runProbe(trip);
+        assertTrue(NOTIFY_ORDER.isEmpty());
+        assertTrue(SamsungNowBarCompat.shouldTryPickupNowBar(context));
+        assertFalse(SamsungNowBarCompat.hasPendingNowBarProbe(context, "pickup.live"));
+        assertEquals(1, SamsungNowBarCompat.recordProbe(context, false));
+    }
+
+    @Test
+    public void cancellationAndReplacementInvalidateTheScheduledFallback() {
+        enableSamsungProbes();
+        NotificationKey key = NotificationKey.singleton("trip.live", 507);
+        postLive(key, LiveActivityPriority.TRIP, 30_000L);
+        RunnableScheduledFuture<?> old = pendingProbe(key);
+        postLive(key, LiveActivityPriority.TRIP, 60_000L);
+        RunnableScheduledFuture<?> current = pendingProbe(key);
+        manager.cancel(key.id);
+        NOTIFY_ORDER.clear();
+        old.run();
+        assertTrue(old.isCancelled());
+        PromotedNotificationPublisher.cancel(manager, key);
+        current.run();
+        assertTrue(current.isCancelled());
+        assertTrue(NOTIFY_ORDER.isEmpty());
+    }
+
+    private void enableSamsungProbes() {
+        ReflectionHelpers.setStaticField(Build.class, "MANUFACTURER", "samsung");
+        SamsungNowBarCompat.resetCacheForTest();
+    }
+
+    private void postPickupCandidate(NotificationKey key, long timeoutMs) {
+        Notification enhanced = buildLive(key, "Pickup", "A01", LiveActivityPriority.PICKUP, timeoutMs);
+        PromotedNotificationPublisher.post(context, manager, key, enhanced, enhanced,
+                SamsungNowBarCompat.nowBarCandidate(enhanced, "A01", "Pickup", "A01"),
+                LiveActivityPriority.PICKUP);
+    }
+
+    private RunnableScheduledFuture<?> pendingProbe(NotificationKey key) {
+        Map<NotificationKey, ?> probes = ReflectionHelpers.getStaticField(
+                PromotedNotificationPublisher.class, "PROBES");
+        Object state = probes.get(key);
+        assertNotNull(state);
+        return ReflectionHelpers.getField(state, "future");
+    }
+
+    private void runProbe(NotificationKey key) throws Exception {
+        RunnableScheduledFuture<?> task = pendingProbe(key);
+        task.run();
+        task.get(1, TimeUnit.SECONDS);
     }
 
     private Notification postLive(NotificationKey key, LiveActivityPriority priority, long timeoutMs) {
