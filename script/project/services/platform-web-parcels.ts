@@ -68,7 +68,29 @@ const READ_JD_PROFILE = String.raw`
   return nickname && nickname !== '京东用户' ? { nickname } : null;
 `;
 
-const READ_JD_ORDERS = JD_ACCOUNT_PAGE_CHECK + String.raw`
+// Keep a title paired with its own SKU. Among equally ranked products, the last name wins.
+const JD_PRODUCT_READER = String.raw`
+  const selectJdProduct = (wares, nodes) => {
+    const marked = value => value === true || value === 1 || value === '1' ||
+      (typeof value === 'string' && value.toLowerCase() === 'true');
+    const skus = Array.isArray(wares) ? wares : [];
+    const rows = nodes?.length ? nodes : skus;
+    let last;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const node = nodes?.[i];
+      const sku = rows.length === skus.length ? skus[i] || {} : {};
+      if (marked(sku.isGift) || node?.closest?.('[class*="gift" i]')) continue;
+      const title = [node?.textContent, sku.wname, sku.wareName]
+        .find(v => typeof v === 'string' && v.trim() && v.trim().length <= 512)?.trim();
+      if (!title || /^(?:【\s*赠品\s*】|\[\s*赠品\s*\]|\(\s*赠品\s*\)|（\s*赠品\s*）|赠品(?:[：:\s]|$))/.test(title)) continue;
+      if (marked(sku.isMain)) return {title, sku};
+      if (!last) last = {title, sku};
+    }
+    return last;
+  };
+`;
+
+const READ_JD_ORDERS = JD_ACCOUNT_PAGE_CHECK + JD_PRODUCT_READER + String.raw`
   if (!['https://my.m.jd.com','https://trade.m.jd.com','https://home.m.jd.com','https://o.m.jd.com'].includes(location.origin)) {
     return { state: 'pending', stage: 'jd_sync_unexpected_page', scheme: location.protocol, hostname: location.hostname };
   }
@@ -147,10 +169,11 @@ const READ_JD_ORDERS = JD_ACCOUNT_PAGE_CHECK + String.raw`
           const orderId = String(item?.orderId || '').trim();
           if (!/^[0-9]{8,32}$/.test(orderId) || seen.has(orderId)) continue;
           seen.add(orderId);
-          const wares = Array.isArray(item?.orderMsg?.wareInfoList) ? item.orderMsg.wareInfoList : [];
-          const namedWares = !item?.isVirtualOrder ? wares.filter(w => String(w?.wname || '').trim()) : [];
-          const sku = (namedWares.length ? namedWares[namedWares.length - 1] : null) || wares[0] || {};
-          const title = namedWares.length ? String(sku.wname || '').trim() : '';
+          const nested = item?.orderMsg?.wareInfoList;
+          const root = item?.wareInfoList;
+          const product = !item?.isVirtualOrder && (selectJdProduct(nested) || selectJdProduct(root));
+          const title = product?.title || '';
+          const sku = product?.sku || nested?.[0] || root?.[0] || {};
           const tp = item?.trackProgress || (Array.isArray(item?.trackProgressList) ? item.trackProgressList[0] : null) || item?.stepFloor || {};
           const forecast = [tp?.title, tp?.subTitle, tp?.message]
             .map(v => typeof v === 'string' ? v.trim() : '')
@@ -163,8 +186,8 @@ const READ_JD_ORDERS = JD_ACCOUNT_PAGE_CHECK + String.raw`
             forecast,
             state,
             ...(deliveryIds.has(orderId) ? { awaitingDelivery: true } : {}),
-            skuId: String(sku.wareId || sku.skuId || wares[0]?.wareId || wares[0]?.skuId || ''),
-            shopId: String(item?.shopId || ''),
+            skuId: String(sku.wareId || sku.skuId || ''),
+            shopId: String(item?.shopId || item?.shopInfo?.shopId || ''),
           });
         }
         return { orders };
@@ -202,12 +225,12 @@ const READ_JD_ORDERS = JD_ACCOUNT_PAGE_CHECK + String.raw`
     }).find(entry => /^[0-9]{8,32}$/.test(String(entry?.orderid || '')));
     if (!data || seen.has(String(data.orderid))) continue;
     seen.add(String(data.orderid));
-    const titles = Array.from(card.querySelectorAll('[class*="order_item"] [class*="desc"]')).map(text).filter(Boolean);
-    const skus = Array.isArray(data.orderSkus) ? data.orderSkus : [];
-    const sku = (skus.length ? skus[skus.length - 1] : null) || skus[0] || {};
-    orders.push({ orderId: String(data.orderid), title: titles.length ? titles[titles.length - 1] : '',
+    const nodes = card.querySelectorAll('[class*="order_item"] [class*="desc"]');
+    const product = selectJdProduct(data.orderSkus, nodes);
+    const sku = product?.sku || data.orderSkus?.[0] || {};
+    orders.push({ orderId: String(data.orderid), title: product?.title || '',
       forecast: text(card.querySelector('[class*="order_wuliubar"]')), state: text(state),
-      skuId: String(sku.skuid || skus[0]?.skuid || data.skuid || ''), shopId: String(data.shopId || sku.shopid || data.shopid || '') });
+      skuId: String(sku.skuid || sku.skuId || data.skuid || ''), shopId: String(data.shopId || sku.shopid || data.shopid || '') });
   }
   return orders.length ? { orders }
     : { state: 'pending', stage: 'jd_sync_order_cards' };
@@ -395,7 +418,7 @@ const CAPTURE_JD_FORECASTS = `(() => {
 })();`;
 
 function readJdParcel(order: string) {
-  return JD_ACCOUNT_PAGE_CHECK + String.raw`
+  return JD_ACCOUNT_PAGE_CHECK + JD_PRODUCT_READER + String.raw`
     if (location.origin !== 'https://trade.m.jd.com' || location.pathname !== '/order/deal_wuliu_jdm.shtml') return null;
     const orderIds = new URLSearchParams(location.search).getAll('dealId');
     if (orderIds.length !== 1 || orderIds[0] !== ` + JSON.stringify(order) + String.raw`) return null;
@@ -410,11 +433,12 @@ function readJdParcel(order: string) {
         waybills.add(item[1]);
       }
     }
-    const titles = Array.from(
-      summary?.querySelectorAll?.('[class*="Summary-module__single___"] [class*="Summary-module__text___"]') || [],
-      node => (node.textContent || '').trim()).filter(Boolean);
-    const title = structured ? (titles.length ? titles[titles.length - 1] : '')
-      : (text.match(/我要催单\s*([\s\S]{4,160}?)\s*(?:\d+\s*件|国内承运人|承运人|运单号|$)/)?.[1] || '').trim();
+    const nodes = summary?.querySelectorAll?.(
+      '[class*="Summary-module__single___"] [class*="Summary-module__text___"],' +
+      '[class*="Summary-module__multi"] [class*="Summary-module__text___"]');
+    const product = structured ? selectJdProduct([], nodes)
+      : selectJdProduct([{ wname: text.match(/我要催单\s*([\s\S]{4,160}?)\s*(?:\d+\s*件|国内承运人|承运人|运单号|$)/)?.[1] }]);
+    const title = product?.title || '';
     const codes = new Set(Array.from(text.matchAll(/(?:取件码|提货码|取货码|凭码|自提码)[:：\s]*([A-Za-z0-9-]{3,12})(?![A-Za-z0-9-])/g), item => item[1]));
     const estimates = new Set();
     ` + jsForecastMatchesFunction("extractForecastMatches") + String.raw`

@@ -21,7 +21,7 @@ import {
 } from "scripting";
 import { accountExternalAppName, fetchAccountExternalAppRoutes } from "../services/account-sync";
 import { formatCjkSpacing } from "../services/cjk-spacing";
-import { isJdExpressParcel, jdSignCodeVisible, loadCachedJdSignPhoto, readCachedJdEnhancement, refreshJdEnhancement } from "../services/jd-express-enhancement";
+import { isJdExpressParcel, jdSignCodeVisible, loadCachedJdSignPhoto, readCachedJdEnhancement, refreshJdEnhancement, type JdExpressEnhancement } from "../services/jd-express-enhancement";
 import { accountKuaidi100URL, kuaidi100MiniProgramURL, shunfengKuaidi100FallbackURL } from "../services/kuaidi100-app-link";
 import { trackPhoneText } from "../services/track-phone-links";
 import { internationalShipment } from "../services/international-records";
@@ -599,7 +599,13 @@ export function DetailPage(props: {
     String(shipment.identity.sourceProvider || "").toLowerCase();
   const detailSource = syncedInternational ? undefined : DETAIL_SOURCES[source];
   const detailSourceIcon = detailSource && bundledImage(detailSource[1]);
+  const jdScope = detailPostPaintReady && !syncedInternational && isJdExpressParcel(shipment) && waybill
+    ? JSON.stringify([cloudLifecycle, waybill, shipment.timeline.semantic, shipment.forcedCompletedAtMs]) : "";
+  const [jdDetail, setJdDetail] = useState<{ scope: string; signCode: string; productName?: string; photo: UIImage | null } | null>(null);
+  const jdCurrent = jdDetail?.scope === jdScope ? jdDetail : null;
   const rawPlatformFields = displayedPlatformFields(shipment, Date.now(), cloudDetails?.metadata);
+  // Receiving-list labels are display-only so the shopping order can still supply its own title.
+  rawPlatformFields.title ||= jdCurrent?.productName;
   const platformFields = { ...rawPlatformFields, title: formatCjkSpacing(rawPlatformFields.title) };
   const cloudImageProp = useMemo(
     () => cloudCredential && platformFields.productImageURL
@@ -613,12 +619,8 @@ export function DetailPage(props: {
     ...(shipment.identity.courierCode ? { carrierCode: shipment.identity.courierCode.trim().toUpperCase() } : {}),
     ...(shipment.identity.sourceProvider ? { sourceProvider: shipment.identity.sourceProvider.trim().toLowerCase() } : {}),
   }), [shipment, waybill]);
-  const jdScope = detailPostPaintReady && !syncedInternational && isJdExpressParcel(shipment) && waybill
-    ? JSON.stringify([cloudLifecycle, waybill, shipment.timeline.semantic, shipment.forcedCompletedAtMs]) : "";
-  const [jdDetail, setJdDetail] = useState<{ scope: string; signCode: string; photo: UIImage | null } | null>(null);
   const [jdPull, setJdPull] = useState(0);
   const [jdAccount, setJdAccount] = useState(0);
-  const jdCurrent = jdDetail?.scope === jdScope ? jdDetail : null;
   const signCode = jdCurrent && jdSignCodeVisible(shipment) ? jdCurrent.signCode : "";
   const jdSignPhoto = jdCurrent?.photo ?? null;
   useEffect(() => {
@@ -648,16 +650,16 @@ export function DetailPage(props: {
       return matches.length === 1 && shipmentLifecycleKey(row) === cloudLifecycle &&
         row.timeline.semantic === shipment.timeline.semantic && row.forcedCompletedAtMs === shipment.forcedCompletedAtMs;
     };
-    const render = (code: string) => setJdDetail({
-      scope: jdScope, signCode: code, photo: loadCachedJdSignPhoto(shipment),
+    const render = ({ signCode, productName }: JdExpressEnhancement) => setJdDetail({
+      scope: jdScope, signCode, productName, photo: loadCachedJdSignPhoto(shipment),
     });
     const load = async () => {
       const cached = readCachedJdEnhancement(shipment);
-      if (cached && current()) render(cached.signCode);
+      if (cached && current()) render(cached);
       await refreshInFlightRef.current;
       if (!current()) return;
       const result = await refreshJdEnhancement(shipment, controller.signal, force, current);
-      if (result && current()) animateSmooth(0.25, () => render(result.signCode));
+      if (result && current()) animateSmooth(0.25, () => render(result));
     };
     void load().catch(() => undefined);
     return () => controller.abort();

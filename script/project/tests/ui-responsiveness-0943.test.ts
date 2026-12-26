@@ -294,11 +294,19 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
   };
   let currentPage = new URL("about:blank");
   // Detail summary has waybill copy node + empty thumbnail elements (no text title, just like Fold8 JD0000000001001)
+  let detailTitles: string[] = [];
+  const detailWaybills = [jdWaybill];
+  let replayDetail: (() => unknown) | undefined;
+  let orderRows: Record<string, unknown>[] | undefined;
+  let capturedOrders: Array<{ title: string; skuId: string }> = [];
+  let listReads = 0;
   const detailSummary = {
-    querySelectorAll: (selector: string) =>
-      selector.includes("data-copy-cont")
-        ? [{ getAttribute: () => jdWaybill }]
-        : [],
+    querySelectorAll: (selector: string) => {
+      if (selector.includes("data-copy-cont")) return detailWaybills.map(bill => ({ getAttribute: () => bill }));
+      if (!selector.includes("Summary-module__text")) return [];
+      if (detailTitles.length > 1 && !selector.includes("Summary-module__multi")) return [];
+      return detailTitles.map(textContent => ({ textContent }));
+    },
   };
   const orderCard: any = {
     querySelector: (selector: string) => selector.includes("order_item") ? {} : null,
@@ -321,18 +329,33 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
       cookies: Cookie[] = [];
       async setCookie(value: Cookie) { this.cookies.push(value); return true; }
       async getAllCookies() { return this.cookies; }
-      async loadURL(url: string) { currentPage = new URL(url); return true; }
+      async loadURL(url: string) {
+        currentPage = new URL(url);
+        if (currentPage.pathname.endsWith("/orderlist_jdm.shtml")) {
+          listReads++;
+          if (orderRows) currentPage = new URL("https://o.m.jd.com/list");
+        }
+        return true;
+      }
       async evaluateJavaScript(script: string) {
         const onDetail = currentPage.pathname.endsWith("/deal_wuliu_jdm.shtml");
         const win: any = { top: null, innerWidth: 390, innerHeight: 844 };
         win.top = win;
+        const store = { state: () => ({ orderList: {
+          status: 0, data: { orderList: { newUserAllOrderList: orderRows } },
+        } }) };
         const doc = {
           readyState: "complete",
+          getElementById: (id: string) => id === "app" && orderRows
+            ? { __reactContainer$synthetic: { memoizedProps: { value: store } } } : null,
           body: { innerText: onDetail ? `运单号：${jdWaybill}\n运输中` : "待收货" },
           querySelector: (sel: string) => onDetail && sel.includes("Summary-module") ? detailSummary : null,
           querySelectorAll: () => onDetail ? [] : [orderState],
         };
-        const raw = runInNewContext(`(() => {${script}})()`, { window: win, document: doc, location: currentPage, URLSearchParams });
+        const evaluate = () => runInNewContext(`(() => {${script}})()`, { window: win, document: doc, location: currentPage, URLSearchParams });
+        const raw = evaluate();
+        if (onDetail && raw?.waybill) replayDetail = evaluate;
+        if (raw?.orders) capturedOrders = raw.orders;
         return raw === undefined ? undefined : JSON.parse(JSON.stringify(raw));
       }
       dispose() {}
@@ -349,6 +372,42 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
       savedOrderTitles = items.map((item) => item.title || "");
     });
     assert.deepEqual(savedOrderTitles, ["最后一件京东自营商品"]);
+
+    detailTitles = ["【赠品】Sample"];
+    orderRows = [
+      { orderId: "330000009980", orderMsg: { wareInfoList: [{ wname: "Unrelated" }] } },
+      { orderId: jdOrder, orderMsg: { wareInfoList: [] }, wareInfoList: [
+        { skuId: "7001", wareName: "Main product" }, { skuId: "7002", wareName: "Sample", isGift: "1" },
+      ] },
+      { orderId: "330000009981", orderMsg: { wareInfoList: [
+        { wareId: "7101", wname: "Primary" }, { wareId: "7102", wname: "Sample", isGift: true },
+      ] } },
+      { orderId: "330000009982", orderMsg: { wareInfoList: [
+        { wareId: "7201", wname: "First" }, { wareId: "7202", wname: "Second" }, { wname: " " },
+      ] } },
+      { orderId: "330000009983", isVirtualOrder: true, wareInfoList: [{ wareName: "Virtual" }] },
+      { orderId: "330000009984", orderMsg: { wareInfoList: [{ wname: "Sample", isGift: 1 }] } },
+      { orderId: "330000009985", orderMsg: { wareInfoList: [
+        { wareId: "7301", wname: "Bundle", isMain: true }, { wareId: "7302", wname: "Accessory" },
+      ] } },
+    ];
+    const beforeFallback = listReads;
+    const fallback = await fetchJdParcelDetails(session, jdOrder, jdWaybill, () => true);
+    assert.equal(fallback?.title, "Main product");
+    assert.equal(listReads, beforeFallback + 1);
+    assert.deepEqual(Array.from(capturedOrders, order => order.title),
+      ["Unrelated", "Main product", "Primary", "Second", "", "", "Bundle"]);
+    assert.equal(capturedOrders[6].skuId, "7301");
+    assert.deepEqual(Array.from(capturedOrders.slice(1, 4), order => order.skuId), ["7001", "7101", "7202"]);
+
+    detailTitles = ["Detail item", "【赠品】Sample"];
+    const detail = await fetchJdParcelDetails(session, jdOrder, jdWaybill, () => true);
+    assert.equal(detail?.title, "Detail item");
+    assert.equal(await fetchJdParcelDetails(session, jdOrder, "JD0000000001002", () => true), undefined);
+    assert.equal(listReads, beforeFallback + 1);
+    // An ambiguous summary normally causes a bounded wait. Replay its page reader directly.
+    detailWaybills.push("JD0000000001002");
+    assert.equal(replayDetail?.(), null);
   } finally {
     clearPlatformLogin("jingdong", session.generation);
     globalThis.WebViewController = originalWebView;

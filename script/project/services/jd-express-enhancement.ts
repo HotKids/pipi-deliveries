@@ -3,6 +3,7 @@
 import { fetch, Path, type AbortSignal } from "scripting";
 import type { Shipment } from "../models";
 import { cookieHeader, cookiesForURL, currentPlatformSession, platformSession } from "./platform-accounts";
+import { productTitle } from "./platform-parcel-data";
 import { sha256Hex } from "./scripting-data";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
@@ -27,18 +28,15 @@ export type JdExpressEnhancement = Readonly<{
   courierPhone: string;
   signCode: string;
   hasSignPhoto: boolean;
+  productName?: string;
 }>;
 
-type StoredEntry = {
-  courierName: string;
-  courierPhone: string;
-  signCode: string;
-  hasSignPhoto: boolean;
+type StoredEntry = JdExpressEnhancement & {
   checkedAt: number;
   completionCheckedAt?: number;
 };
 
-type ListEntry = { signCode: string; staffName: string; staffPhone: string };
+type ListEntry = { signCode: string; staffName: string; staffPhone: string; productName?: string };
 type ListCache = { key: string; fetchedAt: number; entry?: ListEntry };
 
 const cooldownUntil = new Map<string, number>();
@@ -125,13 +123,30 @@ export function sanitizeJdSignImageURL(value: unknown): string {
   }
 }
 
+function receivingProductName(goods: unknown): string {
+  if (!Array.isArray(goods)) return "";
+  const flagged = (value: unknown) => value === true || value === 1 || (typeof value === "string" && /^(?:1|true)$/i.test(value));
+  let last = "";
+  for (let i = goods.length - 1; i >= 0; i--) {
+    const item = goods[i];
+    const title = productTitle(item?.goodsName);
+    if (!title || flagged(item?.isGift) ||
+      /^(?:【\s*赠品\s*】|\[\s*赠品\s*\]|\(\s*赠品\s*\)|（\s*赠品\s*）|赠品(?:[：:\s]|$))/.test(title)) continue;
+    if (flagged(item.isMain)) return title;
+    if (!last) last = title;
+  }
+  return last;
+}
+
 export function parseJdExpressOrderList(response: unknown): Map<string, ListEntry> {
   const map = new Map<string, ListEntry>();
+  const conflictingNames = new Set<string>();
   const orders = (response as { packageReceiveData?: { orderInfos?: unknown[] } })?.packageReceiveData?.orderInfos;
   if (!Array.isArray(orders)) return map;
   for (const raw of orders) {
     const order = raw as {
       baseOrderInfo?: { customOrderNo?: unknown };
+      goodsInfos?: unknown;
       shipmentInfo?: {
         extendProps?: { signVerifyCode?: unknown };
         endStation?: { staffInfo?: { staffName?: unknown; staffTelephone?: unknown } };
@@ -140,7 +155,11 @@ export function parseJdExpressOrderList(response: unknown): Map<string, ListEntr
     const waybill = normalizeWaybill(clean(order?.baseOrderInfo?.customOrderNo));
     if (!waybill) continue;
     const staff = order?.shipmentInfo?.endStation?.staffInfo;
+    const previous = map.get(waybill)?.productName;
+    const productName = receivingProductName(order.goodsInfos) || previous;
+    if (previous && previous !== productName) conflictingNames.add(waybill);
     map.set(waybill, {
+      ...(productName && !conflictingNames.has(waybill) ? { productName } : {}),
       signCode: sanitizeJdSignCode(order?.shipmentInfo?.extendProps?.signVerifyCode),
       staffName: sanitizeJdStaffName(staff?.staffName),
       staffPhone: sanitizeJdStaffPhone(staff?.staffTelephone),
@@ -189,6 +208,7 @@ export function readCachedJdEnhancement(shipment: Shipment): JdExpressEnhancemen
     hasSignPhoto = false;
   }
   return {
+    productName: productTitle(entry.productName),
     courierName: clean(entry.courierName),
     courierPhone: clean(entry.courierPhone),
     signCode: jdSignCodeVisible(shipment) ? clean(entry.signCode) : "",
@@ -328,6 +348,7 @@ export async function refreshJdEnhancement(shipment: Shipment, signal?: AbortSig
   }
 
   let courierName = cached?.courierName || "";
+  let productName = cached?.productName || "";
   let courierPhone = cached?.courierPhone || "";
   let signCode = cached?.signCode || "";
   let hasSignPhoto = previous?.hasSignPhoto ?? false;
@@ -335,6 +356,7 @@ export async function refreshJdEnhancement(shipment: Shipment, signal?: AbortSig
     if (!completionOnly && (showCode || !courierName || !courierPhone)) {
       const entry = await fetchListEntry(auth, key, waybill, current, signal);
       if (!current()) return null;
+      if (entry?.productName) productName = entry.productName;
       if (showCode && entry?.signCode) signCode = entry.signCode;
       if (entry?.staffName) courierName = entry.staffName;
       if (entry?.staffPhone) courierPhone = entry.staffPhone;
@@ -358,8 +380,8 @@ export async function refreshJdEnhancement(shipment: Shipment, signal?: AbortSig
   // Other detail pages can publish while this one awaits the network.
   const store = readStore();
   if ((store[key]?.checkedAt ?? 0) > now) return readCachedJdEnhancement(shipment);
-  store[key] = { courierName, courierPhone, signCode, hasSignPhoto, checkedAt: now,
+  store[key] = { courierName, courierPhone, signCode, productName, hasSignPhoto, checkedAt: now,
     completionCheckedAt: shipment.timeline.semantic === "COMPLETED" ? now : 0 };
   writeStore(store);
-  return { courierName, courierPhone, signCode, hasSignPhoto: hasSignPhoto && shipment.timeline.semantic === "COMPLETED" };
+  return { courierName, courierPhone, signCode, productName, hasSignPhoto: hasSignPhoto && shipment.timeline.semantic === "COMPLETED" };
 }

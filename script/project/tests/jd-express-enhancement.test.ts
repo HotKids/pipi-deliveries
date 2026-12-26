@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { memory } from "./state-storage-mock";
 import type { Shipment } from "../models";
 import { savePlatformLogin, platformSession } from "../services/platform-accounts";
+import { displayedPlatformFields } from "../services/platform-parcel-merge";
 import {
   parseJdExpressOrderList,
   parseJdStaffInfo,
@@ -48,6 +51,26 @@ console.log("jd express enhancement: parsing and sign image allowlist passed");
 
 const now = Date.now();
 const bill = "JD000000001234";
+function receivingName(...orders: unknown[][]) {
+  const orderInfos = orders.map(goodsInfos => ({ baseOrderInfo: { customOrderNo: bill }, goodsInfos }));
+  return parseJdExpressOrderList({ packageReceiveData: { orderInfos } }).get(bill)?.productName;
+}
+const primary = { goodsName: "Primary" };
+const other = { goodsName: "Second" };
+for (const flag of [true, 1, "1", "true", "TRUE"]) {
+  assert.equal(receivingName([{ ...primary, isMain: flag }, other]), "Primary");
+  assert.equal(receivingName([primary, { ...other, isGift: flag, isMain: true }]), "Primary");
+}
+for (const goodsName of ["【赠品】 Sample", "[赠品] Sample", "赠品：Sample", "赠品 Sample", "赠品", "(赠品) Sample"]) {
+  assert.equal(receivingName([{ goodsName }]), undefined);
+  assert.equal(receivingName([primary, { goodsName }]), "Primary");
+}
+assert.equal(receivingName([primary, other, { goodsName: " " }]), "Second");
+assert.equal(receivingName([{ goodsName: "赠品包装袋" }]), "赠品包装袋");
+assert.equal(receivingName([{ goodsName: "Gift wrapping", isGift: "0" }]), "Gift wrapping");
+assert.equal(receivingName([primary, { goodsName: "x".repeat(513) }, null, { goodsName: 42 }]), "Primary");
+assert.equal(receivingName([primary], [other], [primary]), undefined, "conflicting rows for one bill");
+assert.equal(receivingName([primary], [primary]), "Primary");
 const shipment: Shipment = {
   identity: { id: "synthetic-jd", bindingSource: null, sourceOwner: "manual", sourceId: bill, phoneTail: "",
     courierCode: "JD", companyName: "JD", manuallyAdded: true, createdAtMs: now - 1000 },
@@ -85,6 +108,8 @@ Object.assign(globalThis, {
       if (replaceAccount) savePlatformLogin("jingdong", platformSession("jingdong")!.generation, credentials, "new-account");
       const rows = Array.from({ length: 20 }, (_, index) => ({
         baseOrderInfo: { customOrderNo: page === 3 && index === 19 || sendNewCode ? bill : "JDTEST00000" + page + index },
+        goodsInfos: sendNewCode ? [{ goodsName: "Reused" }] : page === 3 && index === 19
+          ? [primary, { goodsName: "Sample", isGift: true }] : [other],
         shipmentInfo: { extendProps: { signVerifyCode: sendNewCode ? "8123" : "4821" },
           endStation: { staffInfo: { staffName: "Synthetic", staffTelephone: "13800000002" } } },
       }));
@@ -104,15 +129,35 @@ try {
   const delivery = await refreshJdEnhancement(shipment, undefined, true);
   assert.deepEqual(pages, [1, 2, 3]);
   assert.equal(delivery?.signCode, "4821");
+  assert.equal(delivery?.productName, "Primary");
+  resetJdExpressCacheForTest();
+  assert.equal(readCachedJdEnhancement(shipment)?.productName, "Primary");
+  assert.equal(displayedPlatformFields(shipment).title, undefined, "shopping enrichment must remain eligible");
+  const detail = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
+  const projection = detail.slice(detail.indexOf("const rawPlatformFields ="), detail.indexOf("const cloudImageProp ="));
+  const fields = { waybill: bill, waybillGeneration: 0 };
+  function detailTitle(saved: object, jdCurrent: unknown = delivery) {
+    return runInNewContext(projection + "\nplatformFields.title", {
+      shipment: { ...shipment, platformFields: { ...fields, ...saved } }, displayedPlatformFields,
+      cloudDetails: undefined, jdCurrent, formatCjkSpacing: (value: string) => value,
+    });
+  }
+  assert.equal(detailTitle({}), "Primary");
+  assert.equal(detailTitle({}, null), undefined);
+  assert.equal(detailTitle({ title: { text: "Order" } }), "Order");
+  assert.equal(detailTitle({ manualTitle: "Edited" }), "Edited");
+  assert.equal(detailTitle({ cloudProductName: "Synced" }), "Synced");
   assert.equal(photoRequests, 0, "a forced delivery refresh must not request a sign photo");
   assert.equal(readCachedJdEnhancement({ ...shipment, forcedCompletedAtMs: now })?.signCode, "");
   const reused = { ...shipment, waybillReuseAtMs: now };
   assert.equal(readCachedJdEnhancement(reused), null, "same account, same row ID and bill, new lifecycle");
   sendNewCode = true;
   assert.equal((await refreshJdEnhancement(reused))?.signCode, "8123", "the list cache cannot cross lifecycles");
+  assert.equal(readCachedJdEnhancement(reused)?.productName, "Reused");
   const done: Shipment = { ...reused, timeline: { ...shipment.timeline, semantic: "COMPLETED" } };
   assert.equal(readCachedJdEnhancement(done)?.signCode, "");
   assert.equal((await refreshJdEnhancement(done))?.hasSignPhoto, true);
+  assert.equal(readCachedJdEnhancement(done)?.productName, "Reused", "photo-only checks preserve the title");
   assert.equal(loadCachedJdSignPhoto(done, true), bitmap);
   assert.equal(loadCachedJdSignPhoto({ ...done, waybillReuseAtMs: now + 1 }), null);
   assert.equal(loadCachedJdSignPhoto(reused), null);
