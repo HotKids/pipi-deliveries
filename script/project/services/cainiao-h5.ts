@@ -138,10 +138,7 @@ function readStoredBrandMap(): Record<string, JtCainiaoBrandCode> {
   }
 }
 
-export function rememberCainiaoH5BrandCode(waybill: string, brandCode: string): void {
-  const norm = normalizeWaybillKey(waybill);
-  const code = asJtBrandCode(brandCode);
-  if (!norm || !code) return;
+function cacheBrandCode(norm: string, code: JtCainiaoBrandCode): void {
   rememberedBrandByWaybill.delete(norm);
   rememberedBrandByWaybill.set(norm, code);
   while (rememberedBrandByWaybill.size > MAX_REMEMBERED_BRAND_CODES) {
@@ -149,6 +146,13 @@ export function rememberCainiaoH5BrandCode(waybill: string, brandCode: string): 
     if (oldest === undefined) break;
     rememberedBrandByWaybill.delete(oldest);
   }
+}
+
+export function rememberCainiaoH5BrandCode(waybill: string, brandCode: string): void {
+  const norm = normalizeWaybillKey(waybill);
+  const code = asJtBrandCode(brandCode);
+  if (!norm || !code) return;
+  cacheBrandCode(norm, code);
   const digest = waybillStorageDigest(norm);
   if (!digest) return;
   try {
@@ -170,16 +174,13 @@ export function rememberedCainiaoH5BrandCode(waybill: string): JtCainiaoBrandCod
   if (!norm) return "";
   const inMemory = rememberedBrandByWaybill.get(norm);
   if (inMemory) {
-    rememberedBrandByWaybill.delete(norm);
-    rememberedBrandByWaybill.set(norm, inMemory);
+    cacheBrandCode(norm, inMemory);
     return inMemory;
   }
   const digest = waybillStorageDigest(norm);
   if (!digest) return "";
   const persisted = readStoredBrandMap()[digest] ?? "";
-  if (persisted) {
-    rememberedBrandByWaybill.set(norm, persisted);
-  }
+  if (persisted) cacheBrandCode(norm, persisted);
   return persisted;
 }
 

@@ -13,6 +13,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
@@ -23,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 import me.pipi.deliveries.util.PipiExecutors;
 
@@ -60,14 +62,22 @@ public final class PromotedNotificationPublisher {
     private static final ScheduledExecutorService PROBE_EXECUTOR =
             Executors.newSingleThreadScheduledExecutor(
                     PipiExecutors.namedFactory("pipi-systemui-probe"));
-    private static volatile java.util.function.LongSupplier clock = System::currentTimeMillis;
+    // Only pending probes survive a reboot. In-memory posts follow Android's relative timer,
+    // including time asleep, even when the wall clock changes.
+    private static volatile LongSupplier wallClock = System::currentTimeMillis;
+    private static LongSupplier elapsedClock = SystemClock::elapsedRealtime;
 
     private PromotedNotificationPublisher() {}
 
-    static void setClockForTest(java.util.function.LongSupplier supplier) {
+    static void setClockForTest(LongSupplier supplier) {
+        setClocksForTest(supplier, supplier);
+    }
+
+    static void setClocksForTest(LongSupplier wall, LongSupplier elapsed) {
         synchronized (LOCK) {
-            clock = supplier == null ? System::currentTimeMillis : supplier;
-            if (supplier == null) {
+            wallClock = wall == null ? System::currentTimeMillis : wall;
+            elapsedClock = elapsed == null ? SystemClock::elapsedRealtime : elapsed;
+            if (wall == null && elapsed == null) {
                 for (ProbeState probe : PROBES.values()) {
                     if (probe != null && probe.future != null) probe.future.cancel(false);
                 }
@@ -88,7 +98,7 @@ public final class PromotedNotificationPublisher {
         if (app == null) app = context;
         NotificationManager manager = app.getSystemService(NotificationManager.class);
         if (manager == null) return;
-        reconcilePendingNowBarProbes(app, manager, clock.getAsLong());
+        reconcilePendingNowBarProbes(app, manager, wallClock.getAsLong());
     }
 
     static void reconcilePendingNowBarProbes(
@@ -257,8 +267,7 @@ public final class PromotedNotificationPublisher {
                 existingProbe.pickupFallback = enhanced;
                 try {
                     key.notify(manager, nowBarCandidate);
-                    recordLiveNowBarPostLocked(app, key, nowBarCandidate);
-                    existingProbe.post = recordActiveLivePostLocked(
+                    existingProbe.post = recordLiveNowBarPostLocked(
                             app, key, effectivePriority, nowBarCandidate);
                     reassertHigherPriorityLocked(manager, key, effectivePriority);
                     return;
@@ -275,7 +284,7 @@ public final class PromotedNotificationPublisher {
                             app,
                             manager,
                             SamsungNowBarCompat.readPendingNowBarProbe(app, namespace),
-                            clock.getAsLong());
+                            wallClock.getAsLong());
                 }
                 cancelProbeLocked(key);
             }
@@ -292,8 +301,7 @@ public final class PromotedNotificationPublisher {
                     } else {
                         try {
                             key.notify(manager, nowBarCandidate);
-                            recordLiveNowBarPostLocked(app, key, nowBarCandidate);
-                            recordActiveLivePostLocked(app, key, effectivePriority, nowBarCandidate);
+                            recordLiveNowBarPostLocked(app, key, effectivePriority, nowBarCandidate);
                             reassertHigherPriorityLocked(manager, key, effectivePriority);
                             finishProbeLocked(key, generation);
                             return;
@@ -310,15 +318,14 @@ public final class PromotedNotificationPublisher {
                     SamsungNowBarCompat.recordPendingNowBarProbe(
                             app,
                             key,
-                            clock.getAsLong(),
+                            wallClock.getAsLong(),
                             nowBarCandidate.getTimeoutAfter(),
                             nowBarCandidate.getChannelId(),
                             expectedFp,
                             expectedTok);
                     try {
                         key.notify(manager, nowBarCandidate);
-                        recordLiveNowBarPostLocked(app, key, nowBarCandidate);
-                        ActiveLivePost post = recordActiveLivePostLocked(
+                        ActiveLivePost post = recordLiveNowBarPostLocked(
                                 app, key, effectivePriority, nowBarCandidate);
                         reassertHigherPriorityLocked(manager, key, effectivePriority);
                         scheduleProbeLocked(manager, post, generation, generic, enhanced);
@@ -489,7 +496,7 @@ public final class PromotedNotificationPublisher {
             pickupNowBar = state.pickupFallback != null;
             post = state.post;
             String namespace = SamsungNowBarCompat.namespaceOf(key);
-            if (post.timeoutAt > 0L && clock.getAsLong() >= post.timeoutAt) {
+            if (post.timeoutAt > 0L && elapsedClock.getAsLong() >= post.timeoutAt) {
                 ACTIVE_LIVE_POSTS.remove(key, post);
                 LIVE_NOW_BAR_POSTS.remove(key);
                 if (pickupNowBar) SamsungNowBarCompat.clearPendingNowBarProbeIfMatches(key);
@@ -648,17 +655,18 @@ public final class PromotedNotificationPublisher {
         }
     }
 
-    private static void recordLiveNowBarPostLocked(
-            Context app, NotificationKey key, Notification nowBarCandidate) {
-        long now = clock.getAsLong();
-        long timeoutAfter = nowBarCandidate.getTimeoutAfter();
+    private static ActiveLivePost recordLiveNowBarPostLocked(
+            Context app, NotificationKey key, LiveActivityPriority priority,
+            Notification nowBarCandidate) {
+        ActiveLivePost post = recordActiveLivePostLocked(app, key, priority, nowBarCandidate);
         LIVE_NOW_BAR_POSTS.put(key, new LiveNowBarPost(
-                now,
-                timeoutAfter > 0L ? now + timeoutAfter : 0L,
+                post.postedAt,
+                post.timeoutAt,
                 nowBarCandidate.getChannelId(),
                 SamsungNowBarCompat.fingerprint(app),
-                NotificationDismissalStore.activeFingerprint(app, key),
-                NotificationDismissalStore.activeToken(app, key)));
+                post.dismissalFingerprint,
+                post.dismissalToken));
+        return post;
     }
 
     private static boolean wasConfirmedNowBarDroppedLocked(
@@ -670,7 +678,7 @@ public final class PromotedNotificationPublisher {
         LiveNowBarPost prev = LIVE_NOW_BAR_POSTS.get(key);
         if (prev == null) return false;
         if (!prev.compatFingerprint.equals(SamsungNowBarCompat.fingerprint(app))) return false;
-        long now = clock.getAsLong();
+        long now = elapsedClock.getAsLong();
         if (now - prev.postedAt < CONFIRMED_SURVIVAL_MIN_AGE_MS) return false;
         if (prev.timeoutAt > 0L && now >= prev.timeoutAt - PROBE_DELIVERY_MARGIN_MS) return false;
         if (!canObserveChannel(app, manager, prev.channelId)
@@ -744,7 +752,7 @@ public final class PromotedNotificationPublisher {
     private static ActiveLivePost recordActiveLivePostLocked(
             Context app, NotificationKey key, LiveActivityPriority priority,
             Notification postedNotification) {
-        long now = clock.getAsLong();
+        long now = elapsedClock.getAsLong();
         long timeoutAfter = postedNotification.getTimeoutAfter();
         ActiveLivePost post = new ActiveLivePost(
                 app,
@@ -763,7 +771,7 @@ public final class PromotedNotificationPublisher {
             NotificationManager manager, NotificationKey postedKey,
             LiveActivityPriority postedPriority) {
         if (ACTIVE_LIVE_POSTS.size() <= 1 || postedPriority == null) return;
-        long now = clock.getAsLong();
+        long now = elapsedClock.getAsLong();
         java.util.ArrayList<ActiveLivePost> higher = new java.util.ArrayList<>();
         Iterator<Map.Entry<NotificationKey, ActiveLivePost>> iterator =
                 ACTIVE_LIVE_POSTS.entrySet().iterator();
@@ -803,7 +811,7 @@ public final class PromotedNotificationPublisher {
     private static void reassertTopRemainingLocked(
             NotificationManager manager, LiveActivityPriority removedPriority) {
         if (ACTIVE_LIVE_POSTS.isEmpty()) return;
-        long now = clock.getAsLong();
+        long now = elapsedClock.getAsLong();
         ActiveLivePost top = null;
         Iterator<Map.Entry<NotificationKey, ActiveLivePost>> iterator =
                 ACTIVE_LIVE_POSTS.entrySet().iterator();
@@ -859,7 +867,7 @@ public final class PromotedNotificationPublisher {
         if (entry.timeoutAt > 0L) {
             // Each notify restarts Android's relative timer. Account for time spent
             // checking active cards and leave the original notification untouched.
-            long remaining = entry.timeoutAt - clock.getAsLong();
+            long remaining = entry.timeoutAt - elapsedClock.getAsLong();
             if (remaining <= 0L) {
                 ACTIVE_LIVE_POSTS.remove(entry.key, entry);
                 return null;

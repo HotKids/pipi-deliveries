@@ -56,6 +56,34 @@ test("displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 93 s
   }
 });
 
+test("dotted dates exclude amounts and units, including when a clock follows", () => {
+  const today = chinaNoonMs("2026-12-31");
+  for (const text of ["1.1", "2027.01.01"]) {
+    assert.equal(displayDeliveryEstimate(`预计 ${text} 送达`, today, today), "预计明天送达");
+  }
+  for (const text of [
+    "补贴￥1.5", "补贴¥  1.5", "1.5 元", "1.5 个小时", "1.5kg", "补贴￥1.5 18:00 前",
+    "0000.12.31", "2027.01.01 元",
+  ]) {
+    assert.equal(normalizeParcelDeliveryEstimate(`预计 ${text} 送达`, today), "", text);
+  }
+});
+
+test("undated clock windows last one day and a shortened date range can cross New Year", () => {
+  const today = chinaNoonMs("2026-12-31");
+  const tomorrow = chinaNoonMs("2027-01-01");
+  for (const raw of ["预计 9:00-12:00 送达", "预计 12:30 送达", "预计 24:00 前送达"]) {
+    assert.equal(displayDeliveryEstimate(raw, today, today), raw);
+    assert.equal(displayDeliveryEstimate(raw, today, tomorrow), "");
+  }
+  assert.equal(normalizeParcelDeliveryEstimate("预计 24:59 前送达", today), "");
+  const range = "预计 12 月 31 日-1 日送达";
+  assert.equal(normalizeParcelDeliveryEstimate(range, today), range);
+  assert.equal(displayDeliveryEstimate(range, today, tomorrow), range);
+  assert.equal(displayDeliveryEstimate(range, today, chinaNoonMs("2027-01-02")), "");
+  assert.equal(normalizeParcelDeliveryEstimate("预计 1 月 31 日-30 日送达", tomorrow), "");
+});
+
 test("M13-1 + [L-2]: conditional post-comma or 未送达/未到达/未抵达 clauses are never extracted or rendered as delivery forecasts", () => {
   const nov30 = chinaNoonMs("2026-11-30");
   for (const conditional of [

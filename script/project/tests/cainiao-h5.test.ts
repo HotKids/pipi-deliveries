@@ -961,4 +961,24 @@ assert.equal(blockedEvaluationDiagnostics, 0, "expired signal-bound reads publis
   assert.equal(rememberedCainiaoH5BrandCode("JT0000000044222"), "");
 }
 
+{
+  const { memory } = await import("./state-storage-mock");
+  const key = "pipi_deliveries_cainiao_brand_v1";
+  const id = (i: number) => "JTTEST" + String(i).padStart(5, "0");
+  clearRememberedCainiaoH5BrandCodes();
+  for (let i = 0; i < 256; i++) rememberCainiaoH5BrandCode(id(i), "JT");
+  // Reading recent entries changes memory recency without rewriting disk order.
+  for (let i = 0; i < 128; i++) assert.equal(rememberedCainiaoH5BrandCode(id(i)), "JT");
+  for (let i = 256; i < 384; i++) rememberCainiaoH5BrandCode(id(i), "HTKY");
+  const stored = memory.get(key);
+  for (let i = 128; i < 384; i++) {
+    assert.equal(rememberedCainiaoH5BrandCode(id(i)), i < 256 ? "JT" : "HTKY");
+  }
+  assert.equal(memory.get(key), stored);
+  memory.delete(key);
+  for (let i = 0; i < 128; i++) assert.equal(rememberedCainiaoH5BrandCode(id(i)), "");
+  for (let i = 128; i < 384; i++) assert.ok(rememberedCainiaoH5BrandCode(id(i)));
+  clearRememberedCainiaoH5BrandCodes();
+}
+
 console.log("Cainiao H5 timeline tests passed");

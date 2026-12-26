@@ -15,6 +15,7 @@ import android.content.Context;
 import android.os.Build;
 import android.service.notification.StatusBarNotification;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowNotificationManager;
+import org.robolectric.shadows.ShadowSystemClock;
 import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
@@ -301,6 +303,66 @@ public final class LiveActivityPriorityTest {
         NOTIFY_ORDER.clear();
         PromotedNotificationPublisher.cancel(manager, taxi);
         assertTrue(NOTIFY_ORDER.isEmpty());
+    }
+
+    @Test
+    public void wallClockRollbackDoesNotExtendTheSamsungFallback() throws Exception {
+        assertFallbackAfterClockChange(-120_000L);
+    }
+
+    @Test
+    public void wallClockAdvanceDoesNotExpireTheSamsungFallback() throws Exception {
+        assertFallbackAfterClockChange(120_000L);
+    }
+
+    private void assertFallbackAfterClockChange(long adjustment) throws Exception {
+        enableSamsungProbes();
+        PromotedNotificationPublisher.setClocksForTest(now::get, null);
+        NotificationKey pickup = NotificationKey.singleton("pickup.live", 508);
+        postPickupCandidate(pickup, 30_000L);
+        SamsungNowBarCompat.PendingNowBarProbe pending =
+                SamsungNowBarCompat.readPendingNowBarProbe(context, "pickup.live");
+        assertNotNull(pending);
+        assertEquals(now.get(), pending.postedAt);
+        assertEquals(now.get() + 30_000L, pending.timeoutAt);
+        NotificationKey trip = NotificationKey.singleton("trip.live", 513);
+        postLive(trip, LiveActivityPriority.TRIP, 30_000L);
+        manager.cancel(pickup.id);
+        manager.cancel(trip.id);
+
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1_200L));
+        now.addAndGet(1_200L + adjustment);
+        for (NotificationKey key : List.of(pickup, trip)) {
+            runProbe(key);
+            Notification fallback = Shadows.shadowOf(manager).getNotification(key.id);
+            assertNotNull(fallback);
+            assertEquals(28_800L, fallback.getTimeoutAfter());
+        }
+    }
+
+    @Test
+    public void clockCorrectionKeepsNewestPeerFirstAndDoesNotChangeReassertedTimeouts() {
+        PromotedNotificationPublisher.setClocksForTest(now::get, null);
+        NotificationKey first = NotificationKey.singleton("movie.live", 509);
+        NotificationKey second = NotificationKey.singleton("movie.live", 510);
+        NotificationKey taxi = NotificationKey.singleton("taxi.live", 511);
+        postLive(first, LiveActivityPriority.MOVIE, 30_000L);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100L));
+        now.addAndGet(-120_000L);
+        postLive(second, LiveActivityPriority.MOVIE, 30_000L);
+        postLive(taxi, LiveActivityPriority.TAXI, 0L);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(400L));
+        NOTIFY_ORDER.clear();
+        PromotedNotificationPublisher.cancel(manager, taxi);
+        assertEquals(List.of(second.id), NOTIFY_ORDER);
+        assertEquals(29_600L, Shadows.shadowOf(manager).getNotification(second.id).getTimeoutAfter());
+
+        now.addAndGet(240_000L);
+        NOTIFY_ORDER.clear();
+        NotificationKey weather = NotificationKey.singleton("weather.alert", 512);
+        postLive(weather, LiveActivityPriority.LOWEST, 0L);
+        assertEquals(List.of(weather.id, first.id, second.id), NOTIFY_ORDER);
+        assertEquals(29_500L, Shadows.shadowOf(manager).getNotification(first.id).getTimeoutAfter());
     }
 
     @Test

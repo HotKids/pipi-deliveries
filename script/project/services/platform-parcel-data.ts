@@ -124,22 +124,24 @@ function chinaDay(time: number): number {
 }
 
 const ESTIMATE_WEEKDAY_PART = "(?:\\s*[（(]?(?:周|星期)[一二三四五六日天][)）]?)?";
-const ESTIMATE_NON_DATE_UNIT_PART =
-  "(?:天|日|小时|时|点|分钟|分|秒|周|个?工作日|个?自然日)";
 const ESTIMATE_NON_DATE_UNIT_NO_RI =
-  "(?:天|小时|时|点|分钟|分|秒|周|个?工作日|个?自然日)";
+  "(?:(?:个\\s*)?(?:天|小时|时|点|分钟|分|秒|周|工作日|自然日)|元|块|折|%|(?:kg|g|ml|l|cm|mm|m)(?![a-z]))";
+const ESTIMATE_NON_DATE_UNIT_PART = `(?:日|号|${ESTIMATE_NON_DATE_UNIT_NO_RI})`;
+const ESTIMATE_DATE_PREFIX = "(?<![:\\d/.])(?<![¥￥]\\s*)";
 const ESTIMATE_DAY_RE = new RegExp(
   `(?<rel>今天|今日|明天|明日|次日|后天|今(?=\\s*[-~～至到—―–])|(?<=[-~～至到—―–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
     `|(?<![:\\d])(?:(?<ryr>\\d{4})\\s*[年/-]\\s*)?(?<rmo>\\d{1,2})\\s*月\\s*(?<rd1>\\d{1,2})\\s*[日号]?${ESTIMATE_WEEKDAY_PART}\\s*[-~～至到—―–]\\s*(?<rd2>\\d{1,2})\\s*[日号]${ESTIMATE_WEEKDAY_PART}` +
-    `|(?<![:\\d])(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d])(?:\\s*[日号])?)(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
-    `|(?<![:\\d])(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})`,
-  "g",
+    `|${ESTIMATE_DATE_PREFIX}(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*[日号])?)(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
+    `|${ESTIMATE_DATE_PREFIX}(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})`,
+  "gi",
 );
-const ESTIMATE_UNDATED_BEFORE_RE =
-  /^预计\s*(?:凌晨|早上|上午|中午|下午|傍晚|晚上|今[天日]|今晚|今夜)?\s*(?:(?:[01]?\d|2[0-4])(?::[0-5]\d|\s*[点时](?:\s*[0-5]\d\s*分?|\s*半)?)|中午|傍晚|午夜|凌晨)\s*前送达$/;
+const ESTIMATE_CLOCK = "(?:(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜间|今晚|今夜)\\s*)?(?:(?:[01]?\\d|2[0-3])(?::[0-5]\\d|\\s*[点时](?:\\s*[0-5]?\\d\\s*分?|\\s*半)?)|24(?::00|\\s*[点时]))";
+const ESTIMATE_UNDATED_CLOCK_RE = new RegExp(
+  `^预计\\s*(?:${ESTIMATE_CLOCK}(?:\\s*[-~～至到—―–]\\s*${ESTIMATE_CLOCK})?\\s*前?|(?:中午|傍晚|午夜|凌晨)\\s*前)\\s*送达$`,
+);
 
 function resolveMonthDay(yearRaw: string | undefined, month: number, date: number, observed: number): number | null {
-  let year = Number(yearRaw) || new Date(observed).getUTCFullYear();
+  let year = yearRaw ? Number(yearRaw) : new Date(observed).getUTCFullYear();
   let arrival = Date.UTC(year, month - 1, date);
   if (!yearRaw && arrival < observed - 10 * DAY) arrival = Date.UTC(++year, month - 1, date);
   const resolved = new Date(arrival);
@@ -188,10 +190,12 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
     const month = Number(groups.rmo);
     const startDay = Number(groups.rd1);
     const endDay = Number(groups.rd2);
-    if (endDay < startDay) return null;
     const start = resolveMonthDay(groups.ryr, month, startDay, observed);
-    const end = resolveMonthDay(groups.ryr, month, endDay, observed);
-    if (start == null || end == null || end < start) return null;
+    if (start == null) return null;
+    // A smaller trailing day belongs to the next month, including January after December.
+    const endMonth = month - 1 + (endDay < startDay ? 1 : 0);
+    const end = Date.UTC(new Date(start).getUTCFullYear(), endMonth, endDay);
+    if (new Date(end).getUTCDate() !== endDay) return null;
     return { match: day, arrivals: [start, end], isRelative: false };
   }
   if (groups.yyr) {
@@ -211,7 +215,7 @@ const ESTIMATE_DURATION_DAYS_RE =
 const ESTIMATE_DURATION_HOURS_RE =
   /(?<![:\d])(?:\d{1,2}\s*[-~～至到—―–]\s*)?\d{1,2}\s*(?:个)?(?:小时|分钟)/gu;
 const ESTIMATE_TIME_OF_DAY_RE =
-  /(?<!\d)(?:(?:[01]?\d|2[0-3]):[0-5]\d|24:00)(?!\d)|(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜间|今晚|明晚)?\s*(?:[01]?\d|2[0-4])\s*(?:点(?:半|\d{1,2}分)?|时\d{0,2}分?)|中午|傍晚|午夜|凌晨/gu;
+  new RegExp(`(?<!\\d)${ESTIMATE_CLOCK}(?!\\d)|中午|傍晚|午夜|凌晨`, "gu");
 const ESTIMATE_PHONE_OR_LONG_DIGITS_PATTERN = "(?:\\d{3,4}-\\d{5,}|\\d{5,})";
 const ESTIMATE_PHONE_OR_LONG_DIGITS_RE = new RegExp(ESTIMATE_PHONE_OR_LONG_DIGITS_PATTERN, "u");
 const ESTIMATE_NON_DELIVERY_ACTION_RE =
@@ -315,7 +319,7 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
   const allMatches = Array.from(text.matchAll(ESTIMATE_DAY_RE));
   const matches = allMatches.filter((match) => !isDayCountRangeMatch(match));
   if (!matches.length) {
-    if (!allMatches.length && ESTIMATE_UNDATED_BEFORE_RE.test(text) && observed >= today && observed <= observed + 60 * DAY) {
+    if (observed === today && ESTIMATE_UNDATED_CLOCK_RE.test(text)) {
       return formatCjkSpacing(text);
     }
     return "";
