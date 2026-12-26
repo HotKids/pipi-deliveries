@@ -1,4 +1,4 @@
-import { Button } from "scripting";
+import { Button, Image } from "scripting";
 
 export function SectionIconButton({ title, symbol, disabled, action }: {
   title: string;
@@ -7,9 +7,10 @@ export function SectionIconButton({ title, symbol, disabled, action }: {
   action: () => void;
 }) {
   return (
-    <Button title={title} systemImage={symbol} labelStyle="iconOnly" buttonStyle="plain"
-      font={17} fontWeight="medium" foregroundStyle={disabled ? "tertiaryLabel" : "systemBlue"}
-      frame={{ width: 28, height: 28, alignment: "trailing" }}
-      disabled={disabled} action={action} />
+    <Button accessibilityLabel={title} buttonStyle="plain" disabled={disabled} action={action}>
+      <Image systemName={symbol} font={17} fontWeight="medium"
+        foregroundStyle={disabled ? "tertiaryLabel" : "systemBlue"}
+        frame={{ width: 44, height: 44, alignment: "trailing" }} contentShape="rect" />
+    </Button>
   );
 }

@@ -655,7 +655,7 @@ export function HomePage(props: {
             <ShipmentFilterBar visibleFilters={visibleFilters} filter={filter} groups={groups} onSelect={showFilter} />
           ) : null}>
           {props.expiredLogins?.map(target => (
-            <DeliveryNoticeRow key={target.platform} message={PLATFORM_NAMES[target.platform] + "登录已失效，点击重新登录。"}
+            <DeliveryNoticeRow key={target.platform} expiredLogin message={PLATFORM_NAMES[target.platform] + "登录已失效，点击重新登录。"}
               onOpen={() => props.onOpenExpiredLogin?.(target)}
               onDismiss={() => props.onDismissExpiredLogin?.(target)} />
           ))}
@@ -857,7 +857,6 @@ function HomeSearchBar(props: {
     // An explicit query takes ownership of the already-running detection for its waybill.
     cancelCarrierDetection(submittedNormalized);
     carrierRequest.current = null;
-    setDetectedCarrier(null);
     // 统一 toast（AGENTS §11）：提交即短弹一次「正在查询」，不再常驻到查完。
     setNotice(EXPRESS_TOAST_COPY.manualQuerying);
     setValidation(null);
@@ -923,6 +922,7 @@ function HomeSearchBar(props: {
 
   return (
     <VStack
+      disabled={querying}
       spacing={8}
       alignment="leading"
       padding={{ horizontal: 16, top: 6, bottom: 40 }}
@@ -934,11 +934,11 @@ function HomeSearchBar(props: {
         frame={{ minHeight: INPUT_ROW_HEIGHT, maxWidth: "infinity" }}
         background={{ style: "secondarySystemGroupedBackground", shape: { type: "rect", cornerRadius: 16, style: "continuous" } }}
       >
-        <Image
-          systemName="magnifyingglass"
-          font={INPUT_ROW_ICON_SIZE}
-          foregroundStyle="label"
-        />
+        {querying ? (
+          <ProgressView progressViewStyle="circular" frame={{ width: INPUT_ROW_ICON_SIZE }} />
+        ) : (
+          <Image systemName="magnifyingglass" font={INPUT_ROW_ICON_SIZE} foregroundStyle="label" />
+        )}
         <TextField
           title="查询快递单号"
           value={waybill}
@@ -982,8 +982,6 @@ function HomeSearchBar(props: {
               {formatCjkSpacing(detectedCarrier.companyName)}
             </Text>
           </Button>
-        ) : querying ? (
-          <ProgressView progressViewStyle="circular" />
         ) : props.shortcutLookup ? (
           <Button title="查询" buttonStyle="plain" action={() => { void query(); }} />
         ) : null}

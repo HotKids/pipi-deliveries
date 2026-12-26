@@ -151,6 +151,17 @@ test("LIVE BUG 6 & I-2: LiveActivity.register & AppIntentManager.register are id
   assert.deepEqual([...registeredIntents].sort(), ["CompleteParcelActivityIntent", "RefreshPipiDeliveriesIntent"]);
 });
 
+test("sync and lock-screen preview buttons keep a 17-point trailing symbol inside a 44-point target", () => {
+  const button = readFileSync(new URL("../components/SectionIconButton.tsx", import.meta.url), "utf8");
+  const manager = readFileSync(new URL("../pages/PhoneManagerPage.tsx", import.meta.url), "utf8");
+  const preview = readFileSync(new URL("../pages/PickupSettingsPages.tsx", import.meta.url), "utf8");
+  assert.match(manager, /<SectionIconButton[^>]*symbol="arrow\.clockwise"/);
+  assert.match(preview, /<SectionIconButton[\s\S]*?symbol=\{activity\.previewing \? "stop\.circle" : "play\.circle"\}/);
+  assert.match(button, /<Button[^>]*accessibilityLabel=\{title\}[^>]*disabled=\{disabled\}[^>]*action=\{action\}>/);
+  assert.match(button, /<Image systemName=\{symbol\} font=\{17\} fontWeight="medium"[^>]*frame=\{\{ width: 44, height: 44, alignment: "trailing" \}\} contentShape="rect"/,
+    "the expanded hit region belongs to the button label");
+});
+
 test("LIVE BUG 3, IOS-SEP-03, U9, U10 & IOS-SR-07: List row separators, fixed TabView/FAB, RootPageHeader, and RecognitionSettingsPage", () => {
   for (const rel of [
     "../components/ShipmentRow.tsx",

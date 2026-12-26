@@ -1,6 +1,7 @@
 import {
   AbortController,
   Button,
+  EnvironmentValuesReader,
   ForEach,
   HStack,
   Image,
@@ -1226,7 +1227,13 @@ export function DetailPage(props: {
   }
 
   return (
-    <List
+    <EnvironmentValuesReader keys={["dynamicTypeSize"]}>
+      {({ dynamicTypeSize }) => renderDetail(dynamicTypeSize?.startsWith("accessibility") === true)}
+    </EnvironmentValuesReader>
+  );
+
+  function renderDetail(stacked: boolean) {
+    return <List
       navigationTitle="物流详情"
       navigationBarTitleDisplayMode="inline"
       toolbar={externalAppName ? {
@@ -1286,18 +1293,28 @@ export function DetailPage(props: {
                 <Text font="subheadline" monospacedDigit>{phoneTail}</Text>
               </HStack>
             ) : null}
-            <HStack
-              alignment="center"
-              spacing={0}
-              frame={{ maxWidth: "infinity", alignment: "leading" }}
-            >
-              <Text font="subheadline">{carrierDisplayName(shipment.identity.companyName)}：</Text>
-              <Text font="subheadline" monospacedDigit lineLimit={1} minScaleFactor={0.65}
-                allowsTightening={true} layoutPriority={1} contentShape="rect"
-                onTapGesture={copyWaybill}>
-                {waybill}
-              </Text>
-            </HStack>
+            {stacked ? (
+              <VStack alignment="leading" spacing={2}>
+                <Text font="subheadline">{carrierDisplayName(shipment.identity.companyName)}</Text>
+                <Text font="subheadline" monospacedDigit fixedSize={{ horizontal: false, vertical: true }}
+                  contentShape="rect" onTapGesture={copyWaybill}>
+                  {waybill}
+                </Text>
+              </VStack>
+            ) : (
+              <HStack
+                alignment="center"
+                spacing={0}
+                frame={{ maxWidth: "infinity", alignment: "leading" }}
+              >
+                <Text font="subheadline">{carrierDisplayName(shipment.identity.companyName)}：</Text>
+                <Text font="subheadline" monospacedDigit lineLimit={1} minScaleFactor={0.65}
+                  allowsTightening={true} layoutPriority={1} contentShape="rect"
+                  onTapGesture={copyWaybill}>
+                  {waybill}
+                </Text>
+              </HStack>
+            )}
             {hotline ? (
               <HStack spacing={0}>
                 <Text font="subheadline">官方电话：</Text>
@@ -1414,20 +1431,22 @@ export function DetailPage(props: {
                 spacing={11}
                 padding={{ vertical: 5 }}
               >
-                <VStack
-                  alignment="trailing"
-                  spacing={2}
-                  frame={{ width: 52, alignment: "trailing" }}
-                >
-                  <Text font={14} fontWeight="medium" monospacedDigit lineLimit={1}>
-                    {time.time || "--:--"}
-                  </Text>
-                  {time.date ? (
-                    <Text font={11} foregroundStyle="tertiaryLabel" monospacedDigit>
-                      {time.date}
+                {!stacked ? (
+                  <VStack
+                    alignment="trailing"
+                    spacing={2}
+                    frame={{ width: 52, alignment: "trailing" }}
+                  >
+                    <Text font={14} fontWeight="medium" monospacedDigit lineLimit={1}>
+                      {time.time || "--:--"}
                     </Text>
-                  ) : null}
-                </VStack>
+                    {time.date ? (
+                      <Text font={11} foregroundStyle="tertiaryLabel" monospacedDigit>
+                        {time.date}
+                      </Text>
+                    ) : null}
+                  </VStack>
+                ) : null}
                 <Image
                   systemName={index === 0 ? "circle.fill" : "circle"}
                   font={10}
@@ -1439,14 +1458,21 @@ export function DetailPage(props: {
                   contentTransition="symbolEffectReplace"
                   frame={{ width: 12 }}
                 />
-                <Text
-                  font="subheadline"
-                  lineSpacing={3}
-                  foregroundStyle={index === 0 ? "label" : "secondaryLabel"}
-                  frame={{ maxWidth: "infinity", alignment: "leading" }}
-                  styledText={trackPhoneText(formatCjkSpacing(trackDisplayDetail(detailTimeline.provider, track)),
-                    (phone) => { void dialPhone(phone); })}
-                />
+                <VStack alignment="leading" spacing={4}>
+                  {stacked ? (
+                    <Text font="footnote" foregroundStyle="secondaryLabel" monospacedDigit>
+                      {[time.date, time.time || "--:--"].filter(Boolean).join(" ")}
+                    </Text>
+                  ) : null}
+                  <Text
+                    font="subheadline"
+                    lineSpacing={3}
+                    foregroundStyle={index === 0 ? "label" : "secondaryLabel"}
+                    frame={{ maxWidth: "infinity", alignment: "leading" }}
+                    styledText={trackPhoneText(formatCjkSpacing(trackDisplayDetail(detailTimeline.provider, track)),
+                      (phone) => { void dialPhone(phone); })}
+                  />
+                </VStack>
               </HStack>
           )} />
         ) : (
@@ -1466,8 +1492,8 @@ export function DetailPage(props: {
           </VStack>
         )}
       </Section>
-    </List>
-  );
+    </List>;
+  }
 }
 
 function DetailPhoto({ image }: { image: UIImage }) {

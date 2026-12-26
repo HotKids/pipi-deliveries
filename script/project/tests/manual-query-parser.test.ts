@@ -125,6 +125,64 @@ import {
   resolveCarrierQuery,
 } from "../services/carrier-query";
 
+// Use equivalent clocks across arrival orders. Lexical order puts UTC on the wrong day.
+const newestMs = Date.UTC(2026, 11, 25, 17, 5);
+const olderTime = "2026-12-26 01:04:00";
+for (const [time, expectedMs] of [
+  ["2026-12-26 01:05", newestMs],
+  ["2026-12-25T17:05:00Z", newestMs],
+  ["2026-12-25T12:05:00.123456-05:00", newestMs + 123],
+  ["2026-12-26 01:05:00.099", newestMs + 99],
+] as const) {
+  for (const reverse of [false, true]) {
+    const events = [
+      { time, context: "Latest", statusCode: "304" },
+      { time: olderTime, context: "Earlier", statusCode: "501" },
+    ];
+    if (reverse) events.reverse();
+    const k100 = parseKuaidi100Timeline({ data: events });
+    assert.equal(k100.semantic, "COMPLETED", time);
+    assert.equal(k100.statusEventAtMs, expectedMs);
+    const moto = parseMotoTimeline({
+      data: { logisticsStatus: "STA_DELIVERING", fullTraceDetail: events.map(
+        event => ({ time: event.time, desc: event.context }),
+      ) },
+      normalizedStatus: { version: 1, scope: "SHIPMENT", semantic: "DELIVERY",
+        code: "STA_DELIVERING", text: "驿站派送中", priority: 1, eventAtMs: expectedMs, structured: true },
+    });
+    assert.equal(moto.tracks[0].raw.logisticsStatus, "STA_DELIVERING");
+    assert.equal(moto.tracks[1].raw.logisticsStatus, undefined);
+    for (const parsed of [k100, moto]) {
+      assert.equal(parsed.latestTimeText, time);
+      assert.equal(parsed.latestDetail, "Latest");
+      assert.deepEqual(parsed.tracks.map(t => t.timeMs), [expectedMs, newestMs - 60000]);
+    }
+  }
+}
+const invalidDate = parseKuaidi100Timeline({
+  data: [
+    { time: "2026-02-30T12:05:00Z", context: "Invalid", statusCode: "304" },
+    { time: olderTime, context: "Earlier", statusCode: "501" },
+  ],
+});
+assert.equal(invalidDate.latestDetail, "Earlier");
+assert.equal(invalidDate.tracks[1].timeMs, null);
+assert.equal(invalidDate.semantic, "WAITING_PICKUP");
+
+const recentMeizu = parseMeizuTimeline({ tracks: [
+  { time: olderTime, context: "Earlier", status: "TRANSIT" },
+  { time: "2026-12-25T17:05:00Z", context: "Latest", status: "SIGN" },
+] });
+const recentKdniao = parseKdniaoTimeline({ traces: [
+  { acceptTime: olderTime, acceptStation: "Earlier", action: "2" },
+  { acceptTime: "2026-12-26 01:05", acceptStation: "Latest", action: "311" },
+] });
+for (const parsed of [recentMeizu, recentKdniao]) {
+  assert.equal(parsed.latestDetail, "Latest");
+  assert.equal(parsed.semantic, "COMPLETED");
+  assert.equal(parsed.statusEventAtMs, newestMs);
+}
+
 const completed = parseKuaidi100Timeline({
   state: "3",
   data: [{

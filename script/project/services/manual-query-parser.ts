@@ -7,7 +7,7 @@ import {
   meizuCoarseStatus,
   meizuFailedDescriptionProjection,
   packageSemantic,
-  parseProviderTime,
+  parseListEventTime,
   semanticFromStored,
   usableTimedTracks,
 } from "./status";
@@ -69,14 +69,10 @@ function trackFrom(value: unknown, provider: string): TrackNode | null {
   const detail = firstText(item, "context", "desc", "detail");
   const statusCode = firstText(item, "statusCode");
   if (!Object.keys(item).length) return null;
-  // Every provider boundary drops forecast notes (AGENTS §9): K100's direct /query, Moto and
-  // KDNiao all reach this builder, and a "预计…送达" row here would otherwise be counted,
-  // ranked as the latest event, and shown as a track. Provider-error rows stay: they are
-  // evidence of a failed lookup and the diagnostics downstream still classify them.
-  // A forecast note is kept as a node (2026-09-04): only the headline skips it.
+  // Keep forecast notes in the history. Only the headline excludes them.
   return {
     timeText,
-    timeMs: parseProviderTime(timeText),
+    timeMs: parseListEventTime(timeText),
     detail,
     statusCode,
     raw: compactTrackRaw(item, provider),
@@ -342,8 +338,8 @@ function collectMeizuTimeline(
   const item = decoded as JsonObject;
   // `refresh`（queryByMailNoOnline）回的是列表记录形状：最新一条在 lastLogisticDetail /
   // logisticsGmtModified，没有 time/context（用户定 2026-09-04：顺丰列表轮用 refresh）。
-  const eventTimeText = firstText(item, "time", "logisticsGmtModified");
-  const eventAtMs = parseProviderTime(eventTimeText);
+  const eventTimeText = firstText(item, "time", "logisticsGmtModified", "ftime", "date");
+  const eventAtMs = parseListEventTime(eventTimeText);
   // Customs clearance (owner 2026-11-20): FAILED refined by its exact structured description, the
   // projection the Worker gives this node; a Worker projection already on the node decides itself.
   const local = responseNormalizedStatus(item) ? undefined
@@ -451,7 +447,7 @@ export function parseKdniaoTimeline(root: JsonObject): ParsedManualTimeline {
       );
       const action = firstText(item, "action");
       if (!timeText || !detail) return null;
-      const timeMs = parseProviderTime(timeText);
+      const timeMs = parseListEventTime(timeText);
       const semantic = kdniaoSemantic(action);
       if (timeMs != null && timeMs > latestTraceStatusAt) {
         latestTraceStatusAt = timeMs;

@@ -41,6 +41,11 @@ assert.match(settings, /useEffect\(\(\) => \{\s*if \(props\.rootRequest\) setDes
 assert.match(app, /<Tab key="settings" title="设置" systemImage="gearshape\.fill" value="settings">/);
 
 assert.match(row, /background="secondarySystemBackground"/);
+assert.doesNotMatch(banner, /expiredLogin/, "an Access Key notice keeps its flat surface");
+assert.match(home, /<DeliveryNoticeRow key=\{target\.platform\} expiredLogin\b/);
+assert.match(row, /props\.expiredLogin \? \([\s\S]*?<RoundedRectangle[^>]*fill="secondarySystemGroupedBackground"/);
+assert.match(row, /shadow=\{dark \? undefined : \{ color: "rgba\(0,0,0,0\.085\)", radius: 9, y: 3 \}\}/);
+assert.match(row, /stroke=\{dark \? \{ shapeStyle: "rgba\(255,255,255,0\.085\)", strokeStyle: \{ lineWidth: 0\.7 \} \} : undefined\}/);
 assert.match(row, /systemName="xmark"\s*font=\{16\}\s*foregroundStyle="secondaryLabel"/);
 assert.match(row, /frame=\{\{ width: 44, height: 44 \}\}/);
 assert.match(row, /cornerRadius: 20/);

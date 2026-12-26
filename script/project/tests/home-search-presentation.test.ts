@@ -103,6 +103,14 @@ assert.doesNotMatch(
 assert.doesNotMatch(homeSource, />\s*查询\s*<\/Text>/);
 assert.doesNotMatch(homeSource, /自动识别|识别中…|无法识别/);
 assert.match(homeSource, /submitLabel="search"/);
+const queryForm = homeSource.slice(homeSource.indexOf("function HomeSearchBar("));
+assert.match(queryForm, /<VStack\s+disabled=\{querying\}/, "the form disables all submit controls together");
+assert.match(queryForm, /\{querying \? \(\s*<ProgressView[^>]*progressViewStyle="circular"[\s\S]*?\) : \(\s*<Image systemName="magnifyingglass"[\s\S]*?<TextField[\s\S]*?\{detectedCarrier \? \(/,
+  "the leading spinner stays visible while the trailing carrier is known");
+assert.doesNotMatch(queryForm.slice(queryForm.indexOf("setQuerying(true)"), queryForm.indexOf("if (submittedCarrier)")),
+  /setDetectedCarrier\(null\)/, "submitting keeps the recognized carrier while detection resolves");
+assert.match(queryForm, /if \(queryingRef\.current\) return;[\s\S]*?finally \{\s*queryingRef\.current = false;\s*setQuerying\(false\)/,
+  "repeat keyboard submits are guarded and every exit releases the form");
 assert.match(
   homeSource,
   /onSubmit=\{\{[\s\S]*?triggers: "text"[\s\S]*?action: \(\) => \{[\s\S]*?void query\(\)/,

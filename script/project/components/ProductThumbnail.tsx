@@ -201,10 +201,18 @@ export function ProductThumbnail(props: {
   const defaultSlot = image ? "product" : "carrier";
   const resolvedSlot = slot === "auto" || !availableSlots.includes(slot) ? defaultSlot : slot;
   const canCycle = props.interactiveToggle === true && availableSlots.length > 1;
-  const cycleSlot = canCycle ? () => {
-    const idx = availableSlots.indexOf(resolvedSlot);
-    animateSpring(0.32, 0.12, () => setSlot(availableSlots[(idx + 1) % availableSlots.length]!));
-  } : undefined;
+  const nextSlot = canCycle ? availableSlots[(availableSlots.indexOf(resolvedSlot) + 1) % availableSlots.length] : undefined;
+  const cycleSlot = nextSlot
+    ? () => animateSpring(0.32, 0.12, () => setSlot(nextSlot))
+    : undefined;
+  const labels = { carrier: "承运商图标", product: "商品图", sign: "签收照片" };
+  const accessibility = props.interactiveToggle ? {
+    accessibilityElement: "ignore",
+    accessibilityLabel: labels[resolvedSlot],
+    accessibilityHint: nextSlot ? "切换到" + labels[nextSlot] : undefined,
+    accessibilityAddTraits: canCycle ? "isButton" : "isImage",
+    accessibilityAction: cycleSlot,
+  } as const : undefined;
   const swapTransition = canCycle ? scaleOpacityTransition(0.94) : undefined;
 
   if (resolvedSlot === "carrier") {
@@ -216,9 +224,9 @@ export function ProductThumbnail(props: {
         size={props.size}
       />
     );
-    if (!cycleSlot) return icon;
+    if (!props.interactiveToggle) return icon;
     return (
-      <VStack contentShape="rect" onTapGesture={cycleSlot}>
+      <VStack contentShape="rect" onTapGesture={cycleSlot} {...accessibility}>
         <VStack key="carrier" transition={swapTransition}>
           {icon}
         </VStack>
@@ -227,13 +235,12 @@ export function ProductThumbnail(props: {
   }
 
   const displayedImage = resolvedSlot === "sign" ? signPhoto! : image!;
+  const inspect = {
+    name: resolvedSlot === "sign" ? "查看签收照片" : "查看大图",
+    action: () => props.onInspectPhoto?.(resolvedSlot, displayedImage),
+  };
   const menu = props.onInspectPhoto ? {
-    menuItems: (
-      <Button
-        title={resolvedSlot === "sign" ? "查看签收照片" : "查看大图"}
-        action={() => props.onInspectPhoto?.(resolvedSlot === "sign" ? "sign" : "product", displayedImage)}
-      />
-    ),
+    menuItems: <Button title={inspect.name} action={inspect.action} />,
   } : undefined;
 
   return (
@@ -244,6 +251,8 @@ export function ProductThumbnail(props: {
       contentShape="rect"
       onTapGesture={cycleSlot}
       contextMenu={menu}
+      {...accessibility}
+      accessibilityActions={props.interactiveToggle && props.onInspectPhoto ? [inspect] : undefined}
     >
       <Image
         key={resolvedSlot}

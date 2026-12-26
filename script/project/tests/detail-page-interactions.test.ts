@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const projectRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const detailPage = readFileSync(
@@ -215,6 +216,16 @@ const timelineRows = detailPage.match(/<ForEach data=\{observableTracks\}[\s\S]*
 assert.match(timelineRows, /padding=\{\{ vertical: 5 \}\}[\s\S]*?systemName=\{index === 0 \? "circle\.fill" : "circle"\}/);
 assert.doesNotMatch(timelineRows, /overlay=|listRowSeparator="hidden"/,
   "the earlier timeline uses native row separators and individual dots");
+const dynamicType = detailPage.match(/<EnvironmentValuesReader keys=\{\["dynamicTypeSize"\]\}>\s*\{(.+?)\}\s*<\/EnvironmentValuesReader>/);
+assert.ok(dynamicType, "the detail reads the current system text size");
+const useStackedLayout = runInNewContext(`(${dynamicType[1]})`, { renderDetail: (stacked: boolean) => stacked });
+for (const size of [undefined, "xSmall", "large", "xxxLarge"]) assert.equal(useStackedLayout({ dynamicTypeSize: size }), false);
+for (let n = 1; n <= 5; n++) assert.equal(useStackedLayout({ dynamicTypeSize: "accessibility" + n }), true);
+const stackedHeader = headerSection.match(/\{stacked \? \(\s*(<VStack[\s\S]*?<\/VStack>)/)?.[1] ?? "";
+assert.match(stackedHeader, /carrierDisplayName[\s\S]+onTapGesture=\{copyWaybill\}[\s\S]+\{waybill\}/);
+assert.doesNotMatch(stackedHeader, /lineLimit|minScaleFactor/);
+assert.match(timelineRows, /!stacked[\s\S]*?width: 52/);
+assert.match(timelineRows, /\{stacked \?[\s\S]*?font="footnote"[\s\S]*?time.date[\s\S]*?time.time[\s\S]*?trackPhoneText/);
 assert.match(
   detailPage,
   /courierCode=\{shipment\.identity\.courierCode\}\s*companyName=\{shipment\.identity\.companyName\}\s*accountOrder=\{Boolean\(\s*unprojectedAccountOrder\(shipment\),?\s*\)\}/,

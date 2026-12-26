@@ -115,9 +115,13 @@ function mount(files = new Map<string, FakeData>(), options: {
   assert.match(thumbnailSource, /const displayedImage = resolvedSlot === "sign" \? signPhoto! : image!/);
   assert.match(thumbnailSource, carrierReturn);
   assert.match(thumbnailSource, imageReturn);
+  const carrierAccess = thumbnailSource.match(carrierReturn)![0].includes("{...accessibility}");
+  const imageAccess = thumbnailSource.match(imageReturn)![0].includes("{...accessibility}");
+  const inspection = thumbnailSource.match(imageReturn)![0].match(/accessibilityActions=\{(.*?)\}/)?.[1] ?? "undefined";
   const { ProductThumbnail } = evaluate(thumbnailSource
-    .replace(carrierReturn, 'return { type: "CourierIcon", props, tap: cycleSlot };')
-    .replace(imageReturn, 'return { type: "Image", props: { image: displayedImage }, tap: cycleSlot };'), "ProductThumbnail", {
+    .replace(carrierReturn, `return { type: "CourierIcon", props, tap: cycleSlot, ...(${carrierAccess} && accessibility) };`)
+    .replace(imageReturn, `return { type: "Image", props: { image: displayedImage }, tap: cycleSlot,
+      ...(${imageAccess} && accessibility), accessibilityActions: ${inspection} };`), "ProductThumbnail", {
       ...cache, ...images, ...evaluate(read("services/shipment-lifecycle.ts"), "shipmentLifecycleKey"),
       scaleOpacityTransition: () => undefined,
       animateSpring: (_duration: number, _bounce: number, update: () => void) => update(),
@@ -173,6 +177,44 @@ interactive().tap();
 assert.equal(interactive().type, "CourierIcon");
 interactive().tap();
 assert.equal(displayedImage(interactive()), remembered.image, "the JD detail cycles all three slots");
+
+const accessible = mount();
+const inspections: [string, unknown][] = [];
+assert.equal(accessible.render().accessibilityLabel, undefined, "noninteractive carrier artwork stays decorative");
+assert.equal(remembered.render().accessibilityLabel, undefined, "noninteractive product artwork stays decorative");
+const renderDetail = (photo?: unknown) => accessible.render({
+  interactiveToggle: true,
+  signPhoto: photo,
+  onInspectPhoto: (kind: string, image: unknown) => inspections.push([kind, image]),
+});
+assert.equal(renderDetail().accessibilityLabel, "承运商图标");
+assert.equal(renderDetail().accessibilityAction, undefined);
+assert.equal(renderDetail().accessibilityHint, undefined);
+assert.equal(renderDetail(signPhoto).accessibilityHint, "切换到签收照片");
+renderDetail(signPhoto).accessibilityAction();
+assert.equal(renderDetail(signPhoto).accessibilityLabel, "签收照片");
+assert.equal(renderDetail(signPhoto).accessibilityHint, "切换到承运商图标");
+renderDetail(signPhoto).accessibilityActions[0].action();
+assert.equal(renderDetail().accessibilityLabel, "承运商图标", "a removed photo cannot keep its label");
+assert.equal(renderDetail().accessibilityActions, undefined);
+
+const inspectable = () => remembered.render({
+  interactiveToggle: true,
+  signPhoto,
+  onInspectPhoto: (kind: string, image: unknown) => inspections.push([kind, image]),
+});
+assert.equal(inspectable().accessibilityLabel, "商品图");
+assert.equal(inspectable().accessibilityHint, "切换到签收照片");
+const productSlot = inspectable();
+assert.equal(productSlot.accessibilityAction, productSlot.tap);
+inspectable().accessibilityActions[0].action();
+assert.deepEqual(inspections, [["sign", signPhoto], ["product", remembered.image]]);
+inspectable().accessibilityAction();
+assert.equal(inspectable().accessibilityLabel, "签收照片");
+inspectable().accessibilityAction();
+assert.equal(inspectable().accessibilityHint, "切换到商品图");
+inspectable().accessibilityAction();
+assert.equal(remembered.render({ interactiveToggle: true }).accessibilityHint, "切换到承运商图标");
 
 const persisted = mount(new Map([[path, new FakeData(Buffer.from([1, 2, 3]))]]));
 assert.equal(displayedImage(persisted.render()), persisted.image,
