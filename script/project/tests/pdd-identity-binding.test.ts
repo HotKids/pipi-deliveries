@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import { memory } from "./state-storage-mock";
 import { clearDiagnostics, readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
-import { clearPlatformLogin, currentPlatformSession, onPlatformAccountsChanged, platformSession, savePlatformLogin } from "../services/platform-accounts";
+import { cookiesForURL, clearPlatformLogin, currentPlatformSession, onPlatformAccountsChanged, platformSession, savePlatformLogin } from "../services/platform-accounts";
 import { fetchStationIdentity, IDENTITY_APP_URL, IDENTITY_WEB_URL, identityWebCookies, PlatformWireError } from "../services/platform-wire";
 
 const check = "https://mobile.yangkeduo.com/proxy/api/api/apoc/binding/mobile/dsd/fast/bind/c/mobile/pre/check?pdduid=4242";
@@ -14,7 +14,7 @@ const generate = "https://api.pinduoduo.com/api/express_trackbox/generate_identi
 const code = { result: { identification_code: "001234", expire_mills: 60_000 } };
 Object.assign(globalThis, { UUID: { string: randomUUID } });
 
-function login(domain = ".yangkeduo.com") {
+function login(domain = ".yangkeduo.com", extra: { name: string; value: string; domain: string; path?: string }[] = []) {
   memory.clear();
   const cookie = { domain, path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: true };
   savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [
@@ -24,6 +24,7 @@ function login(domain = ".yangkeduo.com") {
       { ...cookie, domain: ".yangkeduo.com", name: "PDDAccessToken", value: "stale-session" },
       { ...cookie, domain: ".yangkeduo.com", name: "pdd_user_id", value: "1010" },
     ],
+    ...extra.map(field => ({ ...cookie, ...field })),
   ] }, "4242");
   return platformSession("pinduoduo")!;
 }
@@ -74,6 +75,67 @@ test("mobile login aliases send only the current account to the precheck", async
   assert.equal(url, check);
   assert.equal(new Headers(init.headers).get("accesstoken"), "synthetic-session");
   assert.doesNotMatch(new Headers(init.headers).get("cookie")!, /stale-session|1010/);
+});
+
+test("the PDD identity browser uses the prechecked owner on both targets without changing the saved account", () => {
+  const domain = ".pinduoduo.net";
+  const session = login(".pinduoduo.com", [
+    { domain, name: "pdd_user_id", value: "1010" },
+    { domain, name: "PDDAccessToken", value: "stale-session", path: "/mdkd" },
+    { domain, name: "api_uid", value: "stale-device" },
+    { domain, name: "theme", value: "light", path: "/mdkd" },
+  ]);
+  const selected = identityWebCookies("pinduoduo", session);
+  for (const url of [generate, IDENTITY_WEB_URL.pinduoduo]) {
+    const scoped = cookiesForURL(selected, url);
+    assert.deepEqual(scoped.filter(c => c.name === "pdd_user_id").map(c => c.value), ["4242"]);
+    assert.deepEqual(scoped.filter(c => c.name === "PDDAccessToken").map(c => c.value), ["synthetic-session"]);
+  }
+  assert.equal(selected.some(c => c.value.startsWith("stale-") || c.value === "1010"), false);
+  assert.equal(selected.find(c => c.name === "theme")?.path, "/mdkd");
+  assert.deepEqual(platformSession("pinduoduo"), session);
+});
+
+test("identity generation ignores a conflicting API account after a valid precheck", async t => {
+  const domain = ".pinduoduo.com";
+  const session = login(".yangkeduo.com", [
+    { domain, name: "pdd_user_id", value: "1010" },
+    { domain, name: "PDDAccessToken", value: "stale-session" },
+    { domain, name: "pdd_user_uin", value: "stale-extra" },
+  ]);
+  const requests: Headers[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    requests.push(new Headers(init.headers));
+    return Response.json(url === generate ? code : {});
+  });
+  assert.equal((await fetchStationIdentity("pinduoduo", session)).value, "001234");
+  assert.equal(requests.length, 2);
+  for (const headers of requests) {
+    assert.equal(headers.get("accesstoken"), "synthetic-session");
+    assert.doesNotMatch(headers.get("cookie")!, /stale-|1010/);
+  }
+});
+
+test("ambiguous, unmatched or split login fields cannot authorize a PDD identity request or page", async t => {
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json(code));
+  const domain = ".yangkeduo.com";
+  for (const variant of ["missing", "wrong", "split", "duplicate", "expired", "restricted"]) {
+    memory.clear();
+    const cookie = { domain, path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: true };
+    savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [
+      { ...cookie, name: "PDDAccessToken", value: "synthetic-session",
+        domain: variant === "split" ? "mobile.yangkeduo.com" : domain,
+        path: variant === "restricted" ? "/proxy" : "/",
+        expiresAtMs: variant === "expired" ? Date.now() - 1000 : undefined },
+      ...variant === "missing" ? [] : [{ ...cookie, name: "pdd_user_id", value: "4242" }],
+      ...variant === "duplicate" ? [{ ...cookie, name: "PDDAccessToken", value: "stale-session" }] : [],
+    ] }, variant === "wrong" ? "1010" : "4242");
+    const session = platformSession("pinduoduo")!;
+    assert.throws(() => identityWebCookies("pinduoduo", session), /expired/, variant);
+    await assert.rejects(fetchStationIdentity("pinduoduo", session), /expired/, variant);
+    assert.equal(request.mock.callCount(), 0);
+    assert.deepEqual(platformSession("pinduoduo"), session);
+  }
 });
 
 test("inconclusive PDD checks keep generation available, including partial and failed responses", async (t) => {
@@ -139,8 +201,12 @@ function pageAction(start: string, end: string) {
   return stripTypeScriptTypes(page.slice(from, to));
 }
 
-function localPage(options: { installed?: boolean; leaveDuringOpen?: boolean; prepareWeb?: () => void } = {}) {
-  const session = login();
+function localPage(options: {
+  installed?: boolean; leaveDuringOpen?: boolean; prepareWeb?: () => void | Promise<void>;
+  verify?: (current?: () => boolean) => Promise<boolean>; ambiguous?: boolean;
+} = {}) {
+  const session = login(".yangkeduo.com", options.ambiguous
+    ? [{ name: "PDDAccessToken", value: "conflict", domain: ".yangkeduo.com" }] : []);
   const calls: string[] = [];
   const mounted = { current: true };
   const active = { current: true };
@@ -150,21 +216,26 @@ function localPage(options: { installed?: boolean; leaveDuringOpen?: boolean; pr
   const identityCache = new Map([["pinduoduo", cached]]);
   let full = true;
   let disposed = 0;
-  const refresh = runInNewContext(`
+  let failure: string | null = null;
+  const { refresh, openRecovery } = runInNewContext(`
     ${pageAction("async function openWebIdentity(", "function Barcode(")}
     ${pageAction("async function openRecovery(", "async function copyIdentity(")}
     ${pageAction("function cancelCountdown(", "function tick(")}
+    ${pageAction("function showCode(", "async function refresh(")}
     ${pageAction("async function refresh(", "useEffect(() =>")}
-    refresh
+    ({ refresh, openRecovery })
   `, {
     currentSession: () => platformSession("pinduoduo")?.generation === session.generation ? session : null,
     mounted, active, generation, identityCache, scan, EMPTY_SCAN: ["", 0, 0, ""],
-    countdownTimer: {}, requestedRenewal: { current: 0 }, requestInFlight: {}, openingRecovery: { current: false },
-    platform: "pinduoduo", variant: "pinduoduo", cainiaoOutbound: false,
-    setRenewalFailed() {}, setLoading() {}, setFailure() {}, setAccountChanged() {}, setNotice() {},
+    countdownTimer: {}, requestedRenewal: { current: 0 }, requestInFlight: {}, openingRecovery: {},
+    setTimeout: () => 1, clearTimeout() {}, tick() {},
+    platform: options.verify ? "cainiao" : "pinduoduo", variant: "pinduoduo", cainiaoOutbound: false,
+    presentCainiaoVerification: (_generation: string, current?: () => boolean) => options.verify!(current),
+    setRenewalFailed() {}, setLoading() {}, setFailure(value: string | null) { failure = value; }, setAccountChanged() {}, setNotice() {},
     setFull(value: unknown) { full = value != null; },
     onClose() { calls.push("close"); },
-    IDENTITY_APP_URL, PlatformWireError, fetchStationIdentity, AbortController, PICKUP_TOAST_COPY: {},
+    IDENTITY_APP_URL, PlatformWireError, AbortController, PICKUP_TOAST_COPY: {},
+    fetchStationIdentity: options.verify ? async () => { calls.push("refresh"); return cached.code; } : fetchStationIdentity,
     Safari: { async openURL(url: string) {
       calls.push(url);
       if (options.leaveDuringOpen) { active.current = false; generation.current++; }
@@ -174,7 +245,7 @@ function localPage(options: { installed?: boolean; leaveDuringOpen?: boolean; pr
     observeOfficialPage: () => () => {},
     async openProviderController(provider: string) {
       assert.equal(provider, "pinduoduo");
-      options.prepareWeb?.();
+      await options.prepareWeb?.();
       return {
         async present() { calls.push("web"); },
         async loadURL(url: string) { assert.equal(url, IDENTITY_WEB_URL.pinduoduo); },
@@ -182,7 +253,8 @@ function localPage(options: { installed?: boolean; leaveDuringOpen?: boolean; pr
       };
     },
   });
-  return { refresh, calls, active, mounted, generation, identityCache, cached, disposed: () => disposed,
+  return { refresh, openRecovery, calls, active, mounted, generation, identityCache, cached, disposed: () => disposed,
+    shown: () => scan.value[0], failure: () => failure,
     cleared: () => !identityCache.size && !scan.value[0] && !full };
 }
 
@@ -235,5 +307,53 @@ test("preparing the official web page cannot outlive the originating identity vi
     await view.refresh("open");
     assert.equal(view.disposed(), 1, interruption);
     assert.deepEqual(view.calls, [IDENTITY_APP_URL.pinduoduo], interruption);
+  }
+});
+
+
+test("unverified ownership retires the displayed code and calls for login without changing the account", async t => {
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json(code));
+  const view = localPage({ ambiguous: true });
+  await view.refresh("manual");
+  assert.equal(view.cleared(), true);
+  assert.equal(view.failure(), "expired");
+  assert.deepEqual(view.calls, []);
+  assert.equal(request.mock.callCount(), 0);
+  assert.equal(platformSession("pinduoduo")?.generation, view.cached.generation);
+});
+
+test("manual refresh supersedes a pending independent web fallback without losing the new code", async t => {
+  const ready = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const view = localPage({ installed: false, prepareWeb() { ready.resolve(); return release.promise; } });
+  const updated = { result: { ...code.result, identification_code: "007654" } };
+  t.mock.method(globalThis, "fetch", async (url: string) => Response.json(url === generate ? updated : {}));
+  const pending = view.openRecovery("app");
+  await ready.promise;
+  await view.refresh("manual");
+  assert.equal(view.identityCache.get("pinduoduo")?.code.value, "007654");
+  assert.notEqual(view.identityCache.get("pinduoduo"), view.cached);
+  release.resolve();
+  await pending;
+  assert.equal(view.shown(), "007654");
+  assert.equal(view.failure(), null);
+  assert.equal(view.disposed(), 1);
+  assert.deepEqual(view.calls, [IDENTITY_APP_URL.pinduoduo]);
+});
+
+test("the verification callback cannot refresh a superseded identity view", async () => {
+  for (const interruption of ["exit", "background", "resume"]) {
+    const view = localPage({ async verify(current) {
+      assert.equal(current?.(), true);
+      if (interruption === "exit") view.mounted.current = false;
+      if (interruption === "background") view.active.current = false;
+      if (interruption === "resume") view.generation.current++;
+      assert.equal(current?.(), false);
+      view.calls.push("invalidated");
+      return true;
+    } });
+    await view.openRecovery("verification");
+    assert.deepEqual(view.calls, ["invalidated"]);
+    assert.equal(view.identityCache.get("pinduoduo"), view.cached);
   }
 });

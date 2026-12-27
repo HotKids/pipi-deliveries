@@ -152,6 +152,47 @@ test("verification reads back only the challenged account, then resumes its deta
   assert.equal(loadState().shipments[0].platformFields?.cainiaoImage?.url, first);
 });
 
+for (const interruption of ["preparation", "validation"]) {
+  test(`leaving identity during Cainiao ${interruption} preserves the challenge for account management`, async t => {
+    const { generation } = setup(t);
+    const address = "https://sec.taobao.com/synthetic";
+    const events: string[] = [];
+    let current = true;
+    const fetch = t.mock.method(globalThis, "fetch", async () => {
+      if (interruption === "validation") current = false;
+      return response([]);
+    });
+    fetch.mock.mockImplementationOnce(async () => Response.json({ ret: ["USER_VALIDATE"], data: { url: address } }));
+    await open();
+    assert.equal(cainiaoVerificationUrl(generation), address);
+    const before = platformSession("cainiao")!.credentials;
+    const prior = globalThis.WebViewController;
+    Object.assign(globalThis, { WebViewController: class {
+      async setCookie() {
+        if (interruption === "preparation") current = false;
+        return true;
+      }
+      async present() { events.push("present"); }
+      async loadURL(url: string) { events.push("load"); assert.equal(url, address); return true; }
+      async getAllCookies() {
+        return [{ ...cookie, value: "synthetic-updated" }, { ...cookie, name: "unb", value: "fixture" }];
+      }
+      dismiss() {}
+      dispose() { events.push("dispose"); }
+    } });
+    t.after(() => { globalThis.WebViewController = prior; });
+    const verified = await presentCainiaoVerification(generation, () => current);
+    assert.deepEqual(events, interruption === "preparation" ? ["dispose"] : ["present", "load", "dispose"]);
+    assert.equal(fetch.mock.callCount(), interruption === "preparation" ? 1 : 2);
+    assert.equal(verified, false);
+    assert.deepEqual(platformSession("cainiao")!.credentials, before);
+    assert.equal(cainiaoVerificationUrl(generation), address);
+    assert.equal(await presentCainiaoVerification(generation), true);
+    assert.equal(cainiaoVerificationUrl(generation), "");
+    assert.notDeepEqual(platformSession("cainiao")!.credentials, before);
+  });
+}
+
 test("a provider rate limit never triggers a carrier lookup or an all-trace request", async t => {
   setup(t);
   const fetch = t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({

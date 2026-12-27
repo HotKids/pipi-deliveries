@@ -729,12 +729,15 @@ test("PDD identity uses the provider lifetime and standard Code 128 symbols", ()
   assert.equal(trustedPlatformPage("pinduoduo", "https://mobile.yangkeduo.com.example.invalid/orders.html"), false);
 });
 
+function identityLogin(value = "synthetic-account", generation = "") {
+  const cookies = [sessionCookie, { ...sessionCookie, name: "pdd_user_id", value }];
+  savePlatformLogin("pinduoduo", generation, { kind: "web", cookies }, value);
+  return platformSession("pinduoduo")!;
+}
 test("PDD identity accepts Pipi's H5 response envelopes and preserves leading zeroes", async (t) => {
   memory.clear();
   t.mock.method(Date, "now", () => NOW);
-  const uid = { ...sessionCookie, name: "pdd_user_id", value: "4242" };
-  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie, uid] }, uid.value);
-  const session = platformSession("pinduoduo")!, value = "001234", expiry = 125_000;
+  const session = identityLogin("4242"), value = "001234", expiry = 125_000;
   const payload = { result: { identification_code: value, expire_mills: expiry } };
   const replies = [
     JSON.stringify(payload),
@@ -760,9 +763,8 @@ test("PDD identity accepts Pipi's H5 response envelopes and preserves leading ze
 
 test("an H5 sign-in reply to PDD identity still expires that account", async (t) => {
   memory.clear();
-  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-account");
-  const session = platformSession("pinduoduo")!;
-  t.mock.method(globalThis, "fetch", async () => new Response(
+  const session = identityLogin();
+  t.mock.method(globalThis, "fetch", async (url: string) => url.includes("/mobile/pre/check?") ? Response.json({}) : new Response(
     "<H5Response><FAIL>请先登录</FAIL><SERVICE_NAME>synthetic</SERVICE_NAME></H5Response>",
   ));
   await assert.rejects(fetchStationIdentity("pinduoduo", session), /expired/);
@@ -804,17 +806,16 @@ test("the Cainiao action requests the Taobao identity with the current account o
 
 test("old PDD identity response after logout cannot create an active code or clear a newer account", async () => {
   memory.clear();
-  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-account-one");
-  const first = platformSession("pinduoduo")!;
-  let respond!: (result: Response) => void;
+  const first = identityLogin("synthetic-account-one");
+  const ready = Promise.withResolvers<void>(), reply = Promise.withResolvers<Response>();
   const realFetch = globalThis.fetch;
-  globalThis.fetch = () => new Promise((resolve) => { respond = resolve; });
+  globalThis.fetch = async url => String(url).includes("/mobile/pre/check?") ? Response.json({}) : (ready.resolve(), reply.promise);
   try {
     const request = fetchStationIdentity("pinduoduo", first);
+    await ready.promise;
     clearPlatformLogin("pinduoduo", first.generation);
-    const loggedOut = accountStatus("pinduoduo");
-    savePlatformLogin("pinduoduo", loggedOut.generation, { kind: "web", cookies: [sessionCookie] }, "synthetic-account-two");
-    respond(new Response(JSON.stringify({ result: { identification_code: "A12345", expire_mills: 30_000 } })));
+    identityLogin("synthetic-account-two", accountStatus("pinduoduo").generation);
+    reply.resolve(new Response(JSON.stringify({ result: { identification_code: "A12345", expire_mills: 30_000 } })));
     await assert.rejects(request, /changed/);
     assert.notEqual(platformSession("pinduoduo")?.generation, first.generation);
     assert.equal(currentPlatformSession("pinduoduo", first.generation), null);
@@ -826,8 +827,7 @@ test("a PDD identity rejection records only the HTTP status and numeric provider
   memory.clear();
   setDiagnosticsEnabled(true);
   clearDiagnostics();
-  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-account");
-  const session = platformSession("pinduoduo")!;
+  const session = identityLogin();
   t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
     error_code: 54002, error_msg: "synthetic private response text",
   }), { status: 403 }));
@@ -848,8 +848,7 @@ test("an HTTP 200 HTML reply to PDD identity logs its format without logging the
   memory.clear();
   setDiagnosticsEnabled(true);
   clearDiagnostics();
-  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-account");
-  const session = platformSession("pinduoduo")!;
+  const session = identityLogin();
   t.mock.method(globalThis, "fetch", async () => new Response(
     "<html><title>Synthetic private response text</title><p>Example recovery page</p></html>",
   ));
@@ -941,7 +940,8 @@ test("the station identity entry prefers local codes, then the provider app, the
       }
 
       assert.equal(await stationIdentityDestination(platform, async () => {
-        savePlatformLogin(platform, "", { kind: "web", cookies: [cookie] }, "synthetic-account");
+        if (platform === "pinduoduo") identityLogin();
+        else savePlatformLogin(platform, "", { kind: "web", cookies: [cookie] }, "synthetic-account");
         return false;
       }), "local");
       const session = platformSession(platform)!;

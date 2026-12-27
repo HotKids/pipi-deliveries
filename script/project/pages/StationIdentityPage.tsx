@@ -212,12 +212,12 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
   const [loading, setLoading] = useState<"automatic" | "manual" | null>("automatic");
   const busy = loading !== null;
   const [notice, setNotice] = useState("");
-  const [failure, setFailure] = useState<"verification" | "unavailable" | null>(null);
+  const [failure, setFailure] = useState<"verification" | "unavailable" | "expired" | null>(null);
   const [accountChanged, setAccountChanged] = useState(false);
   const [renewalFailed, setRenewalFailed] = useState(false);
   const active = useRef(true);
   const mounted = useRef(true);
-  const openingRecovery = useRef(false);
+  const openingRecovery = useRef<number | undefined>(undefined);
   const requestInFlight = useRef<AbortController | undefined>(undefined);
   const countdownTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const generation = useRef(0);
@@ -230,18 +230,18 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
 
   async function openRecovery(destination: "app" | "verification") {
     const session = currentSession();
-    if (!session || openingRecovery.current) return false;
     const request = generation.current;
+    if (!session || !isActiveRequest(request) || openingRecovery.current === request) return false;
     const canPresent = () => isActiveRequest(request) && Boolean(currentSession());
-    openingRecovery.current = true;
+    openingRecovery.current = request;
     try {
       const app = cainiaoOutbound ? CAINIAO_OUTBOUND_APP_URL : IDENTITY_APP_URL[platform];
       if (destination === "app" && await Safari.openURL(app).catch(() => false)) return true;
       if (canPresent()) {
         setNotice(PICKUP_TOAST_COPY.identityCodeOpening);
         if (destination === "verification" && platform === "cainiao") {
-          const verified = await presentCainiaoVerification(session.generation);
-          if (mounted.current && currentSession()) {
+          const verified = await presentCainiaoVerification(session.generation, canPresent);
+          if (canPresent()) {
             setNotice("");
             if (verified) await refresh("manual");
           }
@@ -250,10 +250,11 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
           return true;
         }
       }
-    } catch {
-      if (canPresent()) setNotice(PICKUP_TOAST_COPY.identityCodeWebUnavailable);
+    } catch (error) {
+      if (canPresent()) setNotice(platform === "pinduoduo" && error instanceof PlatformWireError && error.reason === "expired"
+        ? EXPRESS_TOAST_COPY.pddLoginExpired : PICKUP_TOAST_COPY.identityCodeWebUnavailable);
     } finally {
-      openingRecovery.current = false;
+      if (openingRecovery.current === request) openingRecovery.current = undefined;
     }
     return false;
   }
@@ -319,7 +320,8 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
       setAccountChanged(true);
       return;
     }
-    const request = generation.current;
+    // A new code request supersedes any independent recovery still preparing its page.
+    const request = ++generation.current;
     const cached = identityCache.get(variant);
     const controller = new AbortController();
     requestInFlight.current = controller;
@@ -334,23 +336,27 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
       identityCache.set(variant, { generation: session.generation, code });
       showCode(code, request);
     } catch (error) {
-      const unbound = error instanceof PlatformWireError && error.reason === "mobile_unbound";
+      const reason = error instanceof PlatformWireError ? error.reason : "unavailable";
+      const retireCode = reason === "mobile_unbound" || (platform === "pinduoduo" && reason === "expired");
       // A scene change invalidates the presentation, but the binding result still applies to the old code.
-      if (unbound && cached?.generation === session.generation && identityCache.get(variant) === cached) {
+      if (retireCode && cached?.generation === session.generation && identityCache.get(variant) === cached) {
         identityCache.delete(variant);
       }
       if (isActiveRequest(request)) {
         if (!currentSession()) {
           clear();
           setAccountChanged(true);
-        } else if (unbound) {
+        } else if (retireCode) {
           clear(false);
           setFull(null);
+          if (reason === "expired") {
+            setFailure("expired");
+            return;
+          }
           // A timer or scene resume can retire a code but must not launch another app.
           closeAfterRequest = refreshSource === "automatic" || await openRecovery("app");
           if (!closeAfterRequest && isActiveRequest(request) && currentSession()) setFailure("unavailable");
         } else {
-          const reason = error instanceof PlatformWireError ? error.reason : "unavailable";
           setFailure(reason === "verification" ? reason : "unavailable");
           if (scan.value[0] && scan.value[1] > Date.now()) setRenewalFailed(true);
         }
@@ -407,6 +413,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
   );
   const status = busy ? "正在获取身份码…" : accountChanged
     ? "账号已变更或登录已失效，请重新打开身份码"
+    : failure === "expired" ? EXPRESS_TOAST_COPY.pddLoginExpired
     : failure === "verification" ? "请完成安全验证"
     : failure === "unavailable" ? "未获取到身份码，请点击右上角重试" : "身份码已过期";
   const manualProgress = loading === "manual"
