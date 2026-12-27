@@ -1248,7 +1248,7 @@ function isCloudRecordSemanticallyConverged(
   if (cloud.deleted || cloud.type !== type) return false;
   const cp = cloud.payload ?? {};
 
-  if (type === "express_metadata") {
+  if (type === "express_metadata" || type === "express_pdd_link" || type === "express_note") {
     if (cloud.lifecycle !== "active") return false;
     if (normalizeWaybill(cleanString(cp.waybill)) !== normalizeWaybill(cleanString(payload.waybill))) {
       return false;
@@ -1264,7 +1264,24 @@ function isCloudRecordSemanticallyConverged(
     if (remoteTerminal > 0 && localAnchor >= remoteTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
       return false;
     }
+    if (type === "express_note") return cleanString(cp.note) === cleanString(payload.note);
     if (remoteAnchor <= 0) return false;
+
+    if (type === "express_pdd_link") {
+      const localShip = cleanString(payload.shippingId);
+      const remoteShip = cleanString(cp.shippingId);
+      const localObs = cloudTime(payload.observedAt, now);
+      const remoteObs = cloudTime(cp.observedAt, now);
+      const shippingConverged =
+        !localShip ||
+        remoteShip === localShip ||
+        (remoteObs >= localObs && (Boolean(remoteShip) || remoteObs > 1));
+      const terminalConverged = localTerminal === 0 || remoteTerminal >= localTerminal;
+      const extensionConverged = !payload.privacyExtension || localShip !== remoteShip ||
+        Boolean(cp.privacyExtension);
+      return shippingConverged && terminalConverged && extensionConverged;
+    }
+
     const localName = productTitle(payload.productName);
     const localNameAt = cloudTime(payload.productNameObservedAt, now);
     const remoteName = productTitle(cp.productName);
@@ -1285,36 +1302,6 @@ function isCloudRecordSemanticallyConverged(
 
     const orderConverged = !payload.jdOrderId || cp.jdOrderId === payload.jdOrderId || cp.jdOrderConflict === true;
     return titleConverged && estimateConverged && orderConverged;
-  }
-
-  if (type === "express_pdd_link") {
-    if (cloud.lifecycle !== "active") return false;
-    if (normalizeWaybill(cleanString(cp.waybill)) !== normalizeWaybill(cleanString(payload.waybill))) {
-      return false;
-    }
-    const remoteAnchor = cloudTime(cp.anchorAt, now);
-    const remoteTerminal = cloudTime(cp.terminalAt, now);
-    const localAnchor = cloudTime(payload.anchorAt, now);
-    const localTerminal = cloudTime(payload.terminalAt, now);
-    if (localTerminal > 0 && remoteAnchor >= localTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
-      return true;
-    }
-    if (remoteTerminal > 0 && localAnchor >= remoteTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
-      return false;
-    }
-    if (remoteAnchor <= 0) return false;
-    const localShip = cleanString(payload.shippingId);
-    const remoteShip = cleanString(cp.shippingId);
-    const localObs = cloudTime(payload.observedAt, now);
-    const remoteObs = cloudTime(cp.observedAt, now);
-    const shippingConverged =
-      !localShip ||
-      remoteShip === localShip ||
-      (remoteObs >= localObs && (Boolean(remoteShip) || remoteObs > 1));
-    const terminalConverged = localTerminal === 0 || remoteTerminal >= localTerminal;
-    const extensionConverged = !payload.privacyExtension || localShip !== remoteShip ||
-      Boolean(cp.privacyExtension);
-    return shippingConverged && terminalConverged && extensionConverged;
   }
 
   if (type === "express") {
@@ -1359,24 +1346,6 @@ function isCloudRecordSemanticallyConverged(
           cleanString(cp.pickupLocation) === cleanString(payload.pickupLocation))) &&
       (remoteCompleted > 0) === (localCompleted > 0)
     );
-  }
-
-  if (type === "express_note") {
-    if (cloud.lifecycle !== "active") return false;
-    if (normalizeWaybill(cleanString(cp.waybill)) !== normalizeWaybill(cleanString(payload.waybill))) {
-      return false;
-    }
-    const remoteAnchor = cloudTime(cp.anchorAt, now);
-    const remoteTerminal = cloudTime(cp.terminalAt, now);
-    const localAnchor = cloudTime(payload.anchorAt, now);
-    const localTerminal = cloudTime(payload.terminalAt, now);
-    if (localTerminal > 0 && remoteAnchor >= localTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
-      return true;
-    }
-    if (remoteTerminal > 0 && localAnchor >= remoteTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
-      return false;
-    }
-    return cleanString(cp.note) === cleanString(payload.note);
   }
 
   if (type === "parcel_pickup") {

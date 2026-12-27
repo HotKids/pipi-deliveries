@@ -113,3 +113,81 @@ test("turning recording off or clearing the log drops every marker", () => {
   assert.deepEqual(openFlows(), {});
   runtimeA.setDiagnosticsEnabled(true);
 });
+
+for (const startEnabled of [false, true]) {
+  test(`an identity handoff cannot finish in a different recording, initially enabled: ${startEnabled}`, async () => {
+    const { stationIdentityDestination } = await import("../services/platform-wire");
+    reset();
+    if (!startEnabled) runtimeA.setDiagnosticsEnabled(false);
+    let open!: (result: boolean) => void;
+    const route = stationIdentityDestination("pinduoduo", () => new Promise<boolean>(resolve => { open = resolve; }));
+    if (startEnabled) runtimeA.setDiagnosticsEnabled(false);
+    runtimeA.setDiagnosticsEnabled(true);
+    open(true);
+    assert.equal(await route, "app");
+    assert.equal(await stationIdentityDestination("pinduoduo", async () => false), "login");
+    assert.deepEqual(runtimeA.readDiagnostics().map(entry => [entry.event, entry.details.result]),
+      [["platform.identity.completed", "login"]]);
+  });
+}
+
+test("a recording restarted by another host drops earlier completions and cancelled stages", async () => {
+  reset();
+  const flowId = runtimeA.createDiagnosticFlowId();
+  const checkpoint = runtimeA.beginDiagnosticFlow("widget.run.started", {
+    flowId, widgetSize: "small", sincePreviousMs: 117000,
+  });
+  const operation = runtimeA.beginDiagnosticOperation("cloud.sync");
+  const cut = new AbortController();
+  const deferred = runtimeA.openStageCancellationEnd("1001", cut.signal, () =>
+    runtimeA.writeDiagnostic("refresh.stage.failed", { flowId: "1001", errorCategory: "cancelled" }));
+  runtimeB.setDiagnosticsEnabled(false);
+  runtimeB.setDiagnosticsEnabled(true);
+  await Promise.resolve();
+  cut.abort();
+  deferred.end();
+  operation("failed");
+  assert.equal(checkpoint?.("present"), undefined);
+  runtimeA.writeDiagnostic("widget.run.completed", { flowId, result: "succeeded" });
+  runtimeA.writeDiagnostic("widget.run.completed", { flowId: "1002", result: "succeeded" });
+  assert.deepEqual(runtimeA.readDiagnostics().map(entry => entry.details.flowId), ["1002"]);
+  assert.deepEqual(openFlows(), {});
+});
+
+test("after recording expires, earlier triggers and stage data stay out of the next run", () => {
+  reset();
+  const now = Date.now;
+  try {
+    runtimeA.beginDiagnosticFlow("refresh.started", { flowId: "1003", trigger: "list_pull", baseRevision: 7 });
+    const finish = runtimeA.beginDiagnosticOperation("cloud.sync");
+    const deadline = runtimeA.diagnosticsRecordingDeadlineAtMs()!;
+    Date.now = () => deadline;
+    assert.equal(runtimeA.diagnosticsEnabled(), false);
+    runtimeA.setDiagnosticsEnabled(true);
+    finish("succeeded");
+    runtimeA.writeDiagnostic("account.sync.completed", { flowId: "1003", stage: "account_list" });
+    runtimeA.writeDiagnostic("refresh.succeeded", { flowId: "1003" });
+    runtimeA.writeDiagnostic("refresh.succeeded", { flowId: "1004" });
+    const rows = runtimeA.readDiagnostics();
+    assert.deepEqual(rows.map(entry => entry.details.flowId), ["1004"]);
+    assert.equal(rows[0]!.details.trigger, undefined);
+    assert.equal(rows[0]!.details.durationMs, undefined);
+  } finally {
+    Date.now = now;
+  }
+});
+
+test("a disabled widget and the previous recording's triggers do not affect independent records", () => {
+  reset();
+  runtimeA.writeDiagnostic("refresh.skipped", { flowId: "1005", trigger: "list_pull" });
+  runtimeA.flushDiagnostics();
+  runtimeA.setDiagnosticsEnabled(false);
+  runtimeA.beginDiagnosticFlow("widget.run.started", { flowId: "1006" });
+  runtimeA.setDiagnosticsEnabled(true);
+  runtimeA.writeDiagnostic("widget.run.completed", { flowId: "1006" });
+  runtimeA.writeDiagnostic("account.sync.completed", { flowId: "1005" });
+  const rows = runtimeA.readDiagnostics();
+  assert.deepEqual(rows.map(entry => entry.event), ["account.sync.completed", "refresh.skipped"]);
+  assert.equal(rows[0]!.details.trigger, undefined);
+  assert.equal(rows[1]!.details.trigger, "list_pull");
+});

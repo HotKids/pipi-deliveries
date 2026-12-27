@@ -17,11 +17,12 @@ import {
 } from "./diagnostic-store";
 import {
   clearOpenFlows, closeDiagnosticFlow, migrateLegacyOpenFlows, recordOpenFlow, readOpenFlows,
+  START_FAMILIES, STARTS_BY_END, type DiagnosticStartEvent, type StartFamily,
   RUNTIME_HOSTS, TRACKED_FLOW_EVENTS, UNFINISHED_AFTER_MS, type DiagnosticRuntimeHost,
 } from "./diagnostic-flows";
 import { sanitizeWidgetProgress, WIDGET_SIZES, type WidgetProgress, type WidgetCheckpoint } from "./widget-memory";
 
-export type { DiagnosticRuntimeHost } from "./diagnostic-flows";
+export type { DiagnosticRuntimeHost, DiagnosticStartEvent } from "./diagnostic-flows";
 export type DiagnosticLevel = "info" | "warning" | "error";
 
 export type DiagnosticDetails = WidgetProgress & RecognitionDetails & WebTimelineProbe & Partial<RequestTimeoutDetails & WaitTimeoutDetails> & {
@@ -1551,8 +1552,12 @@ const STOPPED_RECORDING_SESSION: RecordingSessionState = Object.freeze({
 });
 let fallbackMemorySession: RecordingSessionState | undefined;
 
-function nextDiagnosticSessionId(now: number): string {
-  return `s${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+function newRecordingSession(now: number): RecordingSessionState {
+  return {
+    enabled: true,
+    deadlineAtMs: now + DIAGNOSTIC_RECORDING_WINDOW_MS,
+    sessionId: `s${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+  };
 }
 
 function readSharedPositiveMs(key: string): number | null {
@@ -1626,17 +1631,12 @@ function reopenDiagnosticsForNewBeta(now = Date.now()): void {
   diagnosticsInstallChecked = true;
   if (!DIAGNOSTICS_DEFAULT_ENABLED) return;
   if (typeof Storage === "undefined") {
-    fallbackMemorySession = {
-      enabled: true,
-      deadlineAtMs: now + DIAGNOSTIC_RECORDING_WINDOW_MS,
-      sessionId: nextDiagnosticSessionId(now),
-    };
+    fallbackMemorySession = newRecordingSession(now);
     return;
   }
   try {
     if (Storage.get<string>(DIAGNOSTIC_BETA_VERSION_KEY, { shared: true }) === SCRIPT_VERSION) return;
-    const deadlineAtMs = now + DIAGNOSTIC_RECORDING_WINDOW_MS;
-    const sessionId = nextDiagnosticSessionId(now);
+    const { deadlineAtMs, sessionId } = newRecordingSession(now);
     if (Storage.set(DIAGNOSTIC_ENABLED_KEY, true, { shared: true }) === false) return;
     Storage.set(DIAGNOSTIC_STARTED_AT_KEY, now, { shared: true });
     Storage.set(DIAGNOSTIC_DEADLINE_KEY, deadlineAtMs, { shared: true });
@@ -1690,6 +1690,31 @@ function forgetDiagnosticsEnabledInTurn(): void {
   diagnosticsEnabledInTurn = undefined;
 }
 
+function closeLocalFlow(flowId: string): void {
+  closedFlowIds.add(flowId);
+  flowTriggers.delete(flowId);
+  while (closedFlowIds.size > MAX_CLOSED_FLOWS) closedFlowIds.delete(closedFlowIds.values().next().value!);
+}
+
+let localSessionId = "";
+function cacheRecordingSession(storageGet: unknown, state: RecordingSessionState): void {
+  if (localSessionId !== state.sessionId) {
+    // A stop, expiry or another host's restart also invalidates work still running here.
+    localSessionId = state.sessionId;
+    for (const { details } of startStash.values()) if (details.flowId) closeLocalFlow(details.flowId);
+    startStash.clear();
+    flowTriggers.clear();
+  }
+  diagnosticsEnabledInTurn = { get: storageGet, state };
+  if (!diagnosticsEnabledResetScheduled) {
+    diagnosticsEnabledResetScheduled = true;
+    void Promise.resolve().then(() => {
+      diagnosticsEnabledResetScheduled = false;
+      diagnosticsEnabledInTurn = undefined;
+    });
+  }
+}
+
 function evaluateRecordingSession(now = Date.now(), bypassTurnCache = false): RecordingSessionState {
   reopenDiagnosticsForNewBeta(now);
   retirePreHandleDiagnostics();
@@ -1704,11 +1729,7 @@ function evaluateRecordingSession(now = Date.now(), bypassTurnCache = false): Re
     if (!DIAGNOSTICS_DEFAULT_ENABLED) {
       state = STOPPED_RECORDING_SESSION;
     } else {
-      fallbackMemorySession ??= {
-        enabled: true,
-        deadlineAtMs: now + DIAGNOSTIC_RECORDING_WINDOW_MS,
-        sessionId: nextDiagnosticSessionId(now),
-      };
+      fallbackMemorySession ??= newRecordingSession(now);
       if (!fallbackMemorySession.enabled) {
         state = STOPPED_RECORDING_SESSION;
       } else if (now >= fallbackMemorySession.deadlineAtMs) {
@@ -1767,14 +1788,7 @@ function evaluateRecordingSession(now = Date.now(), bypassTurnCache = false): Re
         : STOPPED_RECORDING_SESSION;
     }
   }
-  diagnosticsEnabledInTurn = { get: storageGet, state };
-  if (!diagnosticsEnabledResetScheduled) {
-    diagnosticsEnabledResetScheduled = true;
-    void Promise.resolve().then(() => {
-      diagnosticsEnabledResetScheduled = false;
-      diagnosticsEnabledInTurn = undefined;
-    });
-  }
+  cacheRecordingSession(storageGet, state);
   return state;
 }
 
@@ -1793,52 +1807,23 @@ export function setDiagnosticsEnabled(enabled: boolean): boolean {
   reopenDiagnosticsForNewBeta(now);
   forgetDiagnosticsEnabledInTurn();
   try {
+    const state = enabled === true ? newRecordingSession(now) : STOPPED_RECORDING_SESSION;
     if (typeof Storage === "undefined") {
-      if (enabled === true) {
-        const session: RecordingSessionState = {
-          enabled: true,
-          deadlineAtMs: now + DIAGNOSTIC_RECORDING_WINDOW_MS,
-          sessionId: nextDiagnosticSessionId(now),
-        };
-        dropBufferedEntriesOutsideSession(now, session);
-        fallbackMemorySession = session;
-        forgetRepeatedLines();
-      } else {
-        fallbackMemorySession = STOPPED_RECORDING_SESSION;
-        bufferedEntries.length = 0;
-        pendingPublication = undefined;
-        clearOpenFlows();
-      }
-      return true;
-    }
-    if (Storage.set(DIAGNOSTIC_ENABLED_KEY, enabled === true, { shared: true }) === false) return false;
-    let state: RecordingSessionState;
-    if (enabled === true) {
-      const deadlineAtMs = now + DIAGNOSTIC_RECORDING_WINDOW_MS;
-      const sessionId = nextDiagnosticSessionId(now);
-      Storage.set(DIAGNOSTIC_STARTED_AT_KEY, now, { shared: true });
-      Storage.set(DIAGNOSTIC_DEADLINE_KEY, deadlineAtMs, { shared: true });
-      Storage.set(DIAGNOSTIC_SESSION_KEY, sessionId, { shared: true });
-      state = { enabled: true, deadlineAtMs, sessionId };
-      dropBufferedEntriesOutsideSession(now, state);
-      // A recording that starts begins with a clean repeat filter (G-MED-21).
-      forgetRepeatedLines();
+      fallbackMemorySession = state;
     } else {
-      clearRecordingSessionKeys();
-      state = STOPPED_RECORDING_SESSION;
-      bufferedEntries.length = 0;
-      pendingPublication = undefined;
-      // An operation that was running when recording stopped has nothing to report later.
-      clearOpenFlows();
+      if (Storage.set(DIAGNOSTIC_ENABLED_KEY, state.enabled, { shared: true }) === false) return false;
+      if (state.enabled) {
+        Storage.set(DIAGNOSTIC_STARTED_AT_KEY, now, { shared: true });
+        Storage.set(DIAGNOSTIC_DEADLINE_KEY, state.deadlineAtMs, { shared: true });
+        Storage.set(DIAGNOSTIC_SESSION_KEY, state.sessionId, { shared: true });
+      } else {
+        clearRecordingSessionKeys();
+      }
+      cacheRecordingSession(Storage.get, state);
     }
-    diagnosticsEnabledInTurn = { get: Storage.get, state };
-    if (!diagnosticsEnabledResetScheduled) {
-      diagnosticsEnabledResetScheduled = true;
-      void Promise.resolve().then(() => {
-        diagnosticsEnabledResetScheduled = false;
-        diagnosticsEnabledInTurn = undefined;
-      });
-    }
+    dropBufferedEntriesOutsideSession(now, state);
+    if (state.enabled) forgetRepeatedLines();
+    else clearOpenFlows();
     return true;
   } catch {
     return false;
@@ -1989,8 +1974,10 @@ export type DiagnosticOperationEnd = ((result: string, extra?: DiagnosticDetails
 export function beginDiagnosticOperation(event: OperationEvent, details: DiagnosticDetails = {}): DiagnosticOperationEnd {
   const startedAt = Date.now();
   const flowId = createDiagnosticFlowId(event);
+  let sessionId = "";
   try {
-    if (diagnosticsEnabled()) recordOpenFlow(flowId, { event, startedAtMs: startedAt, runtime: runtimeInstance, host: runtimeHost });
+    sessionId = evaluateRecordingSession(startedAt).sessionId;
+    if (sessionId) recordOpenFlow(flowId, { event, startedAtMs: startedAt, runtime: runtimeInstance, host: runtimeHost });
   } catch { /* Diagnostics are optional. */ }
   let finished = false;
   const end = (result: string, extra: DiagnosticDetails = {}, level: DiagnosticLevel = "info") => {
@@ -1998,6 +1985,7 @@ export function beginDiagnosticOperation(event: OperationEvent, details: Diagnos
     finished = true;
     try {
       closeDiagnosticFlow(flowId, event);
+      if (!sessionId || sessionId !== evaluateRecordingSession(Date.now(), true).sessionId) return;
       writeDiagnostic(event + ".completed", {
         ...details, ...extra, flowId, result, durationMs: Math.max(0, Date.now() - startedAt),
       }, level);
@@ -2011,62 +1999,6 @@ export function beginDiagnosticOperation(event: OperationEvent, details: Diagnos
   return Object.assign(end, { flowId, discard });
 }
 
-/**
- * D4 for the flows that used to write their own start line (owner 2026-11-21 「开始并入终态，卡住另记（推荐）」, applied
- * to every iOS start line in step 5): the start's details are kept in memory and merged into the first end line of the
- * same flow, which then carries the start's evidence, the end's own values and the flow's duration. A family names its
- * end events and the detail keys that tie an end line to its start. A `marker` family also keeps the device-local
- * marker, so a flow an earlier runtime left unfinished is reported at the next host start.
- */
-export type DiagnosticStartEvent =
-  | "refresh.started" | "refresh.wait.started" | "detail.refresh.started" | "detail.refresh.stage_started"
-  | "refresh.stage.started" | "account.sync.started" | "order.projection.started" | "binding.code.started"
-  | "binding.verify.started" | "notification.replay.started" | "widget.run.started" | "alignment.started";
-
-type StartFamily = Readonly<{
-  family: string;
-  ends: readonly string[];
-  keys: readonly (keyof DiagnosticDetails)[];
-  marker?: true;
-}>;
-
-const START_FAMILIES: Readonly<Record<DiagnosticStartEvent, StartFamily>> = {
-  "refresh.started": { family: "refresh", ends: ["refresh.succeeded", "refresh.failed"], keys: ["flowId"], marker: true },
-  "refresh.wait.started": { family: "refresh.wait", ends: ["refresh.wait.completed", "refresh.failed"], keys: ["flowId"] },
-  "detail.refresh.started": {
-    family: "detail.refresh", ends: ["detail.refresh.committed", "detail.refresh.skipped", "detail.refresh.failed"],
-    keys: ["flowId"], marker: true,
-  },
-  "detail.refresh.stage_started": {
-    family: "detail.refresh.stage",
-    ends: ["detail.refresh.stage_succeeded", "detail.refresh.stage_failed"],
-    keys: ["flowId", "stage", "waybillTail"],
-  },
-  "refresh.stage.started": {
-    family: "refresh.stage", ends: ["refresh.stage.succeeded", "refresh.stage.failed", "refresh.stage.skipped"],
-    keys: ["flowId", "stage", "waybillTail"],
-  },
-  "account.sync.started": { family: "account.sync", ends: ["account.sync.completed", "account.sync.failed"], keys: ["flowId", "stage"] },
-  "order.projection.started": {
-    family: "order.projection",
-    ends: ["order.projection.extracted", "order.projection.empty", "order.projection.failed", "order.projection.rejected",
-      "order.projection.skipped"],
-    keys: ["flowId", "ownerFingerprint"], marker: true,
-  },
-  "binding.code.started": { family: "binding.code", ends: ["binding.code.succeeded", "binding.code.failed"], keys: ["flowId"], marker: true },
-  "binding.verify.started": {
-    family: "binding.verify", ends: ["binding.verify.succeeded", "binding.verify.failed"], keys: ["flowId"], marker: true,
-  },
-  "notification.replay.started": {
-    family: "notification.replay", ends: ["notification.replay.completed"], keys: ["flowId"], marker: true,
-  },
-  "widget.run.started": { family: "widget.run", ends: ["widget.run.completed"], keys: ["flowId"], marker: true },
-  "alignment.started": { family: "alignment", ends: ["alignment.completed"], keys: ["flowId"] },
-};
-const STARTS_BY_END = new Map<string, StartFamily[]>();
-for (const family of Object.values(START_FAMILIES)) {
-  for (const end of family.ends) STARTS_BY_END.set(end, [...(STARTS_BY_END.get(end) || []), family]);
-}
 const START_STASH_LIMIT = 256;
 const startStash = new Map<string, { startedAtMs: number; details: DiagnosticDetails }>();
 
@@ -2086,14 +2018,20 @@ function startStashKey(family: StartFamily, details: DiagnosticDetails): string 
 export function beginDiagnosticFlow(event: DiagnosticStartEvent, details: DiagnosticDetails = {}): WidgetCheckpoint | undefined {
   try {
     const session = evaluateRecordingSession();
-    if (!session.enabled) return;
+    const flowId = String(details.flowId || "");
+    if (!session.enabled) {
+      if (flowId && SAFE_TEXT.test(flowId)) closeLocalFlow(flowId);
+      return;
+    }
     const family = START_FAMILIES[event];
+    // Only a new root operation may reuse a closed ID, never a late stage.
+    if (family.marker && family.keys.length === 1) closedFlowIds.delete(flowId);
+    else if (closedFlowIds.has(flowId)) return;
     const startedAtMs = Date.now();
     const key = startStashKey(family, details);
     startStash.delete(key);
     startStash.set(key, { startedAtMs, details });
     while (startStash.size > START_STASH_LIMIT) startStash.delete(startStash.keys().next().value!);
-    const flowId = String(details.flowId || "");
     if (flowId && details.trigger) {
       const trigger = sanitizeDetails({ trigger: details.trigger }).trigger;
       if (trigger) flowTriggers.set(flowId, trigger);
@@ -2157,7 +2095,10 @@ export function openStageCancellationEnd(
   signal: AbortSignal | undefined,
   write: () => void,
 ): StageCancellationEnd {
-  const entry: PendingStageEnd = { signal, ended: false, write };
+  const { sessionId } = evaluateRecordingSession();
+  const entry: PendingStageEnd = { signal, ended: false, write: () => {
+    if (sessionId && sessionId === evaluateRecordingSession(Date.now(), true).sessionId) write();
+  } };
   const key = flowId && signal ? flowId : "";
   if (key) {
     const open = pendingStageEnds.get(key) || new Set<PendingStageEnd>();
@@ -2175,7 +2116,7 @@ export function openStageCancellationEnd(
       close();
       if (entry.ended) return;
       entry.ended = true;
-      write();
+      entry.write();
     },
     close,
   };
@@ -2247,9 +2188,7 @@ function bufferDiagnosticBatch(
       sessionId: session.sessionId,
     });
     entries.push(entry);
-    if (flowId && (cleanEvent === "refresh.succeeded" || cleanEvent === "refresh.failed")) {
-      terminalFlowIds.add(flowId);
-    }
+    if (flowId && (cleanEvent === "refresh.succeeded" || cleanEvent === "refresh.failed")) terminalFlowIds.add(flowId);
   }
   if (!entries.length) return false;
   if (!bufferedEntries.length && !pendingPublication) bufferedEpoch = undefined;
@@ -2264,15 +2203,7 @@ function bufferDiagnosticBatch(
   } catch { /* Keep the sanitized buffer available when native file APIs are unavailable. */ }
   bufferedEntries.push(...entries);
   if (bufferedEntries.length > MAX_RECORDS) bufferedEntries.splice(0, bufferedEntries.length - MAX_RECORDS);
-  for (const flowId of terminalFlowIds) {
-    closedFlowIds.add(flowId);
-    flowTriggers.delete(flowId);
-    while (closedFlowIds.size > MAX_CLOSED_FLOWS) {
-      const oldest = closedFlowIds.values().next().value;
-      if (typeof oldest !== "string") break;
-      closedFlowIds.delete(oldest);
-    }
-  }
+  for (const flowId of terminalFlowIds) closeLocalFlow(flowId);
   return true;
 }
 

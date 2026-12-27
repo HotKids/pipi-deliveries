@@ -1,3 +1,4 @@
+import type { DiagnosticDetails } from "./logger";
 import { sanitizeWidgetProgress, widgetProgress, type WidgetCheckpoint, type WidgetProgress } from "./widget-memory";
 import { clearOpenFlowMarkers, openFlowMarkers, removeOpenFlowMarker, writeOpenFlowMarker } from "./diagnostic-store";
 
@@ -111,4 +112,61 @@ export function migrateLegacyOpenFlows(): void {
 export function closeDiagnosticFlow(flowId: string, event: string): void {
   try { removeOpenFlowMarker(openFlowFile(flowId, event)); }
   catch { /* A marker left behind is reported once by a later runtime. */ }
+}
+
+/**
+ * D4 for the flows that used to write their own start line (owner 2026-11-21 「开始并入终态，卡住另记（推荐）」, applied
+ * to every iOS start line in step 5): the start's details are kept in memory and merged into the first end line of the
+ * same flow, which then carries the start's evidence, the end's own values and the flow's duration. A family names its
+ * end events and the detail keys that tie an end line to its start. A `marker` family also keeps the device-local
+ * marker, so a flow an earlier runtime left unfinished is reported at the next host start.
+ */
+export type DiagnosticStartEvent =
+  | "refresh.started" | "refresh.wait.started" | "detail.refresh.started" | "detail.refresh.stage_started"
+  | "refresh.stage.started" | "account.sync.started" | "order.projection.started" | "binding.code.started"
+  | "binding.verify.started" | "notification.replay.started" | "widget.run.started" | "alignment.started";
+
+export type StartFamily = Readonly<{
+  family: string;
+  ends: readonly string[];
+  keys: readonly (keyof DiagnosticDetails)[];
+  marker?: true;
+}>;
+
+export const START_FAMILIES: Readonly<Record<DiagnosticStartEvent, StartFamily>> = {
+  "refresh.started": { family: "refresh", ends: ["refresh.succeeded", "refresh.failed"], keys: ["flowId"], marker: true },
+  "refresh.wait.started": { family: "refresh.wait", ends: ["refresh.wait.completed", "refresh.failed"], keys: ["flowId"] },
+  "detail.refresh.started": {
+    family: "detail.refresh", ends: ["detail.refresh.committed", "detail.refresh.skipped", "detail.refresh.failed"],
+    keys: ["flowId"], marker: true,
+  },
+  "detail.refresh.stage_started": {
+    family: "detail.refresh.stage",
+    ends: ["detail.refresh.stage_succeeded", "detail.refresh.stage_failed"],
+    keys: ["flowId", "stage", "waybillTail"],
+  },
+  "refresh.stage.started": {
+    family: "refresh.stage", ends: ["refresh.stage.succeeded", "refresh.stage.failed", "refresh.stage.skipped"],
+    keys: ["flowId", "stage", "waybillTail"],
+  },
+  "account.sync.started": { family: "account.sync", ends: ["account.sync.completed", "account.sync.failed"], keys: ["flowId", "stage"] },
+  "order.projection.started": {
+    family: "order.projection",
+    ends: ["order.projection.extracted", "order.projection.empty", "order.projection.failed", "order.projection.rejected",
+      "order.projection.skipped"],
+    keys: ["flowId", "ownerFingerprint"], marker: true,
+  },
+  "binding.code.started": { family: "binding.code", ends: ["binding.code.succeeded", "binding.code.failed"], keys: ["flowId"], marker: true },
+  "binding.verify.started": {
+    family: "binding.verify", ends: ["binding.verify.succeeded", "binding.verify.failed"], keys: ["flowId"], marker: true,
+  },
+  "notification.replay.started": {
+    family: "notification.replay", ends: ["notification.replay.completed"], keys: ["flowId"], marker: true,
+  },
+  "widget.run.started": { family: "widget.run", ends: ["widget.run.completed"], keys: ["flowId"], marker: true },
+  "alignment.started": { family: "alignment", ends: ["alignment.completed"], keys: ["flowId"] },
+};
+export const STARTS_BY_END = new Map<string, StartFamily[]>();
+for (const family of Object.values(START_FAMILIES)) {
+  for (const end of family.ends) STARTS_BY_END.set(end, [...(STARTS_BY_END.get(end) || []), family]);
 }
