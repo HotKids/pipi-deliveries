@@ -172,13 +172,23 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
   function readVision() {
     return traceRecognition(note, "vision_ocr", recognizeText, value => value.candidates.length);
   }
-  async function recognizeText() {
+  function requestText(source: UIImage, recognitionLanguages: string[]) {
     // A background Run Script can resume native QR and Vision work while refusing new JavaScript timers.
-    const recognized = await Vision.recognizeText(rawImage, {
-      recognitionLanguages: ["zh-Hans", "en"],
-      recognitionLevel: "accurate",
-      usesLanguageCorrection: false,
-    });
+    return Vision.recognizeText(source, { recognitionLanguages, recognitionLevel: "accurate", usesLanguageCorrection: false });
+  }
+  async function readMealRegion(source: UIImage, languages: string[]) {
+    if (!isCurrent() || mealCredentialScope() !== scope) return [];
+    try {
+      const result = await traceRecognition(note, "vision_ocr", () => requestText(source, languages),
+        value => value.candidates.length);
+      return uniqueVisionCandidates(result.candidates);
+    } catch {
+      // The first pass already found the order. A failed verification must not discard it.
+      return [];
+    }
+  }
+  async function recognizeText() {
+    const recognized = await requestText(rawImage, ["zh-Hans", "en"]);
     const width = image.width * image.scale, height = image.height * image.scale;
     // Vision can miss order-page buttons after a crop. Filter its original-image text in the cropped QR image's coordinates.
     const contentFraction = image.height / rawImage.height;
@@ -355,7 +365,7 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
     return { parcel };
   }
   const meal = await traceRecognition(note, "meal_recognition",
-    () => recognizeMealImage(image, candidates, capturedAtMs, rules, onlineMealFields, draftQR ?? barcodes),
+    () => recognizeMealImage(image, candidates, capturedAtMs, rules, onlineMealFields, draftQR ?? barcodes, readMealRegion),
     value => value.meals.length + (value.draft ? 1 : 0));
   if (!isCurrent() || mealCredentialScope() !== scope) return { ...none, cancelled: true };
   if (draftQR) {

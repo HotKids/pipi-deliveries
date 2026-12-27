@@ -53,14 +53,25 @@ const NEGATIVE_PRICE = /^[-−－]/u
 const SECTION_BOUNDARY = /^(?:支付方式|商品小计|商品总价|商品总额|用餐信息|用餐方式|就餐方式|就餐信息|实付|优惠明细|优惠合计|优惠卡券|总优惠|(?:产品)?小计)/u
 const SPEC_SEPARATORS = ["/", "、", "，", ",", " + "] as const
 
+// Correct OCR labels before both brand inference and field selection, never inside a name or passphrase.
+export function normalizePickupLine(source: string): string {
+  const text = normalizePickupText(source)
+  const label = text.startsWith("取") && /^取[餐餈饗䬸](门店|号|码)[：:]?$/u.exec(text.replaceAll(" ", ""))
+  return label ? "取餐" + label[1] : text.replace(/＞$/u, ">").replace(/飺厅$/u, "餐厅")
+}
+
+function orderedBlocks(input: PickupParseInput) {
+  return input.blocks
+    .map(block => ({ ...block, text: normalizePickupLine(block.text) }))
+    .sort((a, b) => a.top - b.top || a.left - b.left)
+}
+
 export function parsePickupCredentials(
   input: PickupParseInput,
   runtime: PickupRuntime,
 ): PickupCredential[] {
   validateInput(input)
-  let blocks = input.blocks
-    .map((block) => ({ ...block, text: normalizePickupText(block.text) }))
-    .sort((left, right) => left.top - right.top || left.left - right.left)
+  let blocks = orderedBlocks(input)
   if (blocks.length === 0) return []
 
   const rawText = blocks.map((block) => block.text).join("\n")
@@ -98,7 +109,7 @@ export function parsePickupCredentials(
     })
   }
   const baselineProduct = baselineProductName(blocks, runtime)
-  const productName = chooseProduct(
+  let productName = chooseProduct(
     baselineProduct,
     blocks,
     selected,
@@ -106,6 +117,15 @@ export function parsePickupCredentials(
     merchantChoice?.index ?? -1,
     runtime,
   )
+  if (!productName && selected.length === 1 && brand?.id === "mstand" && merchantChoice) {
+    // The compact receipt omits price, quantity and options between the store and status.
+    const item = merchantChoice.index + 1
+    if (item + 1 < blocks.length && !claimed.has(item) && isStatusText(blocks[item + 1].text, runtime)) {
+      const name = normalizedProduct(blocks[item].text, runtime)
+      if (classifyMealCategory(runtime, name) === "coffee" && !isStatusText(name, runtime)
+          && !/优惠|兑换|领取|满减|折扣|推荐|广告|券/u.test(name)) productName = name
+    }
+  }
   const expiresAtMs = input.recognizedAtMs + runtime.ttlSeconds * 1_000
 
   const waitTime = firstExtract(blocks, runtime.base.waitTime) || firstExtract(blocks, runtime.postV2.waitTime)
@@ -185,9 +205,7 @@ export function extractLocalOrderFields(
   input: PickupParseInput,
   runtime: PickupRuntime,
 ): { merchantName: string; productName: string; status: string; waitTime: string } {
-  const blocks = input.blocks
-    .map((row) => ({ ...row, text: normalizePickupText(row.text) }))
-    .sort((a, b) => a.top - b.top || a.left - b.left)
+  const blocks = orderedBlocks(input)
   if (blocks.length === 0) {
     return { merchantName: "", productName: "", status: "", waitTime: "" }
   }
@@ -230,9 +248,9 @@ function overlapsVerticallyMoreThanHalf(left: PickupOcrBlock, right: PickupOcrBl
   return overlap * 2 > minHeight
 }
 
-const phraseLabel = /^(?:取[单餐]|[一-龥]?快(?:™|TM)?)?口令[：:]?/iu
+export const phraseLabel = /^(?:取[单餐]|[一-龥]?快(?:™|TM)?)?口令[：:]?/iu
 
-function numberedPhrase(text: string, runtime: PickupRuntime): string {
+export function numberedPhrase(text: string, runtime: PickupRuntime): string {
   const code = cleanCode(text, runtime)
   return /^\d{1,2}[.·][一-龥]+$/u.test(code) && isValidCodeShape(code, runtime) ? code : ""
 }
@@ -1054,6 +1072,15 @@ function rankCodes(
 
     if (!runtime.postV2.codeLabelOnly.matches(line)) continue
     const freeform = runtime.postV2.codeFreeformLabel.matches(line)
+    // An aligned value on the right may sort just above the label.
+    const previous = blocks[index - 1]
+    if (direct && !freeform && previous && previous.left >= blocks[index].right
+        && overlapsVerticallyMoreThanHalf(blocks[index], previous) && ASCII_CREDENTIAL.test(previous.text)
+        && isValidCodeShape(previous.text, runtime)) {
+      const before = candidates.length
+      addCandidate(candidates, previous.text, index - 1, index, true, false, "", blocks, screenWidth, tallest, runtime)
+      if (candidates.length > before) continue
+    }
     const beforeForward = candidates.length
     for (let offset = 1; offset <= runtime.postV2.codeLabelLookahead; offset += 1) {
       const valueIndex = index + offset

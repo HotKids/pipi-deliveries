@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createPickupRuntime } from "../services/meal/pickup-runtime";
-import { recognizeMealText } from "../services/meal/recognize";
+import { recognizeMealImage, recognizeMealText } from "../services/meal/recognize";
 import { currentMeal, mergeLuckinDraft, putMealObservations, readMeals, stageLuckinDraft } from "../services/meal/records";
 import { installSharedFileMock } from "./shared-file-mock";
 
@@ -150,4 +150,67 @@ test("the WeChat Luckin pickup page keeps the store printed before 提取", () =
   assert.equal(meals[0].payload.brandId, "ruixing");
   assert.equal(meals[0].payload.code, "035");
   assert.equal(meals[0].payload.merchantName, branch);
+});
+
+test("compact coffee receipts need an unambiguous item between the store and status", () => {
+  const read = (...items: string[]) => recognizeMealText(
+    ["M Stand", "云桥示例店", ...items, "待取餐", "取餐码 P1234"].map((line, i) => row(line, 70 * i)),
+    width, height, capture, [], rules).meals[0].payload;
+  const meal = read("美式咖啡");
+  assert.deepEqual([meal.brandId, meal.productName, meal.code], ["mstand", "美式咖啡", "P1234"]);
+  for (const items of [["咖啡优惠券"], ["会员提示"], ["美式咖啡", "榛果拿铁"], []]) {
+    assert.equal(read(...items).productName, "");
+  }
+});
+
+test("a right-hand code slightly above its label beats an unrelated number", () => {
+  const page = [row("100", 20), row("订单详情", 90), row("喜茶", 180), row("制作中", 250),
+    row("4832", 450, 530), row("取餈号", 452), row("联系方式", 500)];
+  assert.deepEqual(recognizeMealText(page, width, height, capture, [], rules).meals.map(m => m.payload.code), ["4832"]);
+  const mc = ["订单详情", "取餐码 5621", "可取餐", "麦当劳云桥示例飺厅", "鸡翅 1份 ¥14"];
+  assert.equal(recognizeMealText(mc.map((s, i) => row(s, 70 * i)), width, height, capture, [], rules)
+    .meals[0].payload.merchantName, "麦当劳云桥示例餐厅");
+});
+
+test("only a single corroborated result in the same box disambiguates a mixed juice code", async () => {
+  const image = { width, height, scale: 1 } as UIImage;
+  const page = [row("订单详情", 40), row("混果汁", 90), row("TO42", 150, 300), row("取单号", 200, 300),
+    row("制作中", 255), row("云桥示例店", 330), row("苹果汁", 400), row("¥20", 450)];
+  const verify = async (second: ReturnType<typeof row>[], source = page) => {
+    const result = await recognizeMealImage(image, source, capture, rules, undefined, [], async (input, languages) => {
+      assert.equal(input, image);
+      assert.deepEqual(languages, ["en"]);
+      return second;
+    });
+    return result.meals[0].payload.code;
+  };
+  const right = row("T042", 150, 300);
+  assert.equal(await verify([right]), "T042");
+  for (const second of [[], [right, row("TO42", 150)], [row("T042", 285, 300)], [row("T043", 150, 300)],
+      [row("TO42", 150, 300)]]) assert.equal(await verify(second), "TO42");
+  assert.equal(await verify([right], page.filter(r => r.content !== "混果汁")), "TO42");
+  assert.equal(await verify([right], page.map(r => r.content === "取单号" ? row("取单号", 500) : r)), "TO42");
+});
+
+test("the missing Starbucks branch requires the original phrase and a single store", async () => {
+  const cropped = { width, height: 200, scale: 1 } as UIImage;
+  const image = { width, height, scale: 1, croppedTo: () => cropped } as unknown as UIImage;
+  const code = "29.落日微风"; // cjk-spacing-raw
+  const page = ["星巴克中国-啡快", "取单口令", code, "合成昵称的啡快订单商品", "榛果拿铁", "x2"]
+    .map((text, i) => row(text, 40 + i * 90));
+  const branch = "星巴克（云桥示例店）";
+  const verify = async (...second: string[]) => (await recognizeMealImage(image, page, capture, rules,
+    undefined, [], async (input, languages) => {
+      assert.equal(input, cropped);
+      assert.deepEqual(languages, ["zh-Hans", "en"]);
+      return second.map((text, i) => row(text, 40 * i));
+    })).meals[0].payload;
+  const result = await verify(code, branch);
+  assert.deepEqual([result.merchantName, result.code, result.productName], ["云桥示例店", code, "榛果拿铁"]);
+  assert.equal((await verify(code, branch, "星巴克（合成广场店）")).merchantName, "");
+  assert.equal((await verify("30.云影听风", branch)).merchantName, ""); // cjk-spacing-raw
+  assert.equal((await verify()).merchantName, "");
+  const brokenCrop = { width, height, scale: 1, croppedTo() { throw new Error("crop failed"); } } as unknown as UIImage;
+  const original = await recognizeMealImage(brokenCrop, page, capture, rules, undefined, [], async () => assert.fail());
+  assert.equal(original.meals[0].payload.code, code);
 });

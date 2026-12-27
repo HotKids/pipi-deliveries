@@ -65,6 +65,19 @@ function candidates(rows: readonly [string, number, number?, number?][]) {
 }
 
 {
+  for (const [badge, spec, expected] of [
+    ["", "", ""], ["(热员)", "冰沙", "cold"], ["（热卖）", "", ""], ["(热销)", "去冰", "cold"],
+    ["（热）", "", "hot"], ["（热饮）", "冰沙", ""],
+  ]) {
+    const lines = ["订单详情", "取餐码 Q4372", "制作中", "云桥示例店", "冰柠・茉莉乳茶", "¥20", badge, spec].filter(Boolean);
+    const page = candidates(lines.map((line, i) => [line, 40 + i * 50]));
+    const drink = recognizeMealText(page, width, height, now, [], rules).meals[0];
+    assert.equal(drink.payload.productName, "冰柠·茉莉乳茶");
+    assert.equal(drink.payload.drinkTemperature ?? "", expected);
+    assert.equal(!!alternateMealArtwork(drink.artwork), !expected);
+  }
+}
+{
   const checkedBrand = (pickupCode: string, productName: string, label: string, brand: string | null = null,
     onlineCode = pickupCode, other = "") => {
     const lines = ["订单详情", (label === "取单号" ? label : "取餐码") + " " + pickupCode, "制作中",
@@ -86,6 +99,13 @@ function candidates(rows: readonly [string, number, number?, number?][]) {
     assert.equal(checkedBrand(code, product, label), expected, code + label);
     const conflict = expected === "manner" ? "M Stand" : "Manner";
     assert.equal(checkedBrand(code, product, label, conflict), expected, code + label);
+  }
+  for (const label of ["取餐门店", "取饗门店", "取餈门店", "取 餈 门 店"]) {
+    const lines = ["订单详情", "取餐号", "S4631", "制作中", label, "◎ 云桥示例店 ＞", "冷萃咖啡", "¥20"];
+    const page = candidates(lines.map((line, i) => [line, 40 + i * 50]));
+    const local = recognizeMealText(page, width, height, now, [], rules).meals[0].payload;
+    assert.deepEqual([local.brandId, local.code, local.merchantName], ["bluebottle", "S4631", "云桥示例店"]);
+    assert.equal(checkedBrand("S4631", "冷萃咖啡", label, "Manner"), "bluebottle");
   }
   assert.equal(checkedBrand("S4631", "冷萃咖啡", "取饗门店"), "bluebottle");
   assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "M Stand"), "bluebottle");

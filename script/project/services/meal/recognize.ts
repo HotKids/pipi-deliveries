@@ -13,6 +13,9 @@ import {
   unlistedMealBrand,
   normalizePickupDots,
   normalizePickupText,
+  normalizePickupLine,
+  numberedPhrase,
+  phraseLabel,
   onlineBrand,
   onlineCategoryEvidence,
   parseLuckinDraft,
@@ -296,8 +299,58 @@ export async function readMealBarcodes(image: UIImage, rules: MealRules): Promis
     : [value];
 }
 
+type ReadMealText = (image: UIImage, languages: string[]) => Promise<readonly Candidate[]>;
+
+async function verifyLocalMeal(image: UIImage, rows: readonly Candidate[], meal: MealPayload,
+  rules: MealRules, read: ReadMealText): Promise<{ code: string } | { merchantName: string } | undefined> {
+  const { code, brandId } = meal;
+  if (!code) return;
+  if (brandId === "hunguozhi" && /^TO\d{2}$/u.test(code)) {
+    // TO is a valid prefix. Only a second reading of the same box can establish a leading zero.
+    const codes = rows.filter(row => row.content.trim() === code);
+    if (codes.length !== 1) return;
+    const box = codes[0].boundingBox;
+    const labels = rows.filter(row => row.content.trim() === "取单号");
+    if (labels.length !== 1) return;
+    const label = labels[0].boundingBox;
+    const gap = box.y - (label.y + label.height);
+    if (gap < 0 || gap > box.height || label.x >= box.x + box.width || label.x + label.width <= box.x) return;
+    const matches = (await read(image, ["en"])).filter(row => /^T[O0]\d{2}$/u.test(row.content.trim()));
+    if (matches.length !== 1) return;
+    const { content, boundingBox: other } = matches[0];
+    const centered = Math.abs(box.x + box.width / 2 - other.x - other.width / 2) < Math.min(box.width, other.width) / 2
+      && Math.abs(box.y + box.height / 2 - other.y - other.height / 2) < Math.min(box.height, other.height) / 2;
+    if (centered && content.trim() === "T0" + code.slice(2)) return { code: content.trim() };
+  }
+  if (brandId !== "xingbake" || meal.merchantName || typeof image.croppedTo !== "function") return;
+  const labels = rows.filter(row => phraseLabel.test(row.content.replace(/\s+/gu, "")));
+  const headings = rows.filter(row => isFeikuaiOrderHeading(row.content));
+  if (labels.length !== 1 || headings.length !== 1) return;
+  const top = ({ boundingBox: b }: Candidate) => (1 - b.y - b.height) * image.height;
+  const y = Math.max(0, Math.floor(top(labels[0])));
+  const height = Math.ceil(top(headings[0])) - y;
+  if (!(height > 0 && height < image.height)) return;
+  let crop: UIImage | null;
+  try {
+    crop = image.croppedTo({ x: 0, y, width: image.width, height });
+  } catch {
+    return;
+  }
+  if (!crop) return;
+  const section = await read(crop, ["zh-Hans", "en"]);
+  const phrases = section.map(row => numberedPhrase(row.content.replace(/\s+/gu, "").replace(phraseLabel, ""),
+    rules.parsed)).filter(Boolean);
+  if (phrases.length !== 1 || phrases[0] !== code) return;
+  const stores = section.filter(row => /星巴克.*店/u.test(row.content));
+  if (stores.length !== 1) return;
+  const blocks = stores.map(row => visionBoundingBoxToOcrBlock(row.content, row.boundingBox, crop.width, crop.height));
+  const { merchantName } = extractLocalOrderFields({ blocks, screenWidth: crop.width, recognizedAtMs: meal.createdAt },
+    rules.parsed);
+  if (merchantName) return { merchantName: chineseParentheses(merchantName) };
+}
+
 export async function recognizeMealImage(image: UIImage, candidates: readonly Candidate[], capturedAt: number,
-  rules: MealRules, model?: Record<string, unknown>, verifiedQR?: string | readonly string[]) {
+  rules: MealRules, model?: Record<string, unknown>, verifiedQR?: string | readonly string[], readAgain?: ReadMealText) {
   const width = image.width * image.scale, height = image.height * image.scale;
   const evidence = mealEvidence(rules, model, candidates);
   const { explicitRedemption, requiresQr } = evidence;
@@ -306,7 +359,13 @@ export async function recognizeMealImage(image: UIImage, candidates: readonly Ca
   }
   const qrPayloads = typeof verifiedQR === "string" ? [verifiedQR]
     : verifiedQR ?? (explicitRedemption ? await scanMealQRs(image) : await readMealBarcodes(image, rules));
-  return recognizeMealText(candidates, width, height, capturedAt, qrPayloads, rules, model, evidence);
+  const result = recognizeMealText(candidates, width, height, capturedAt, qrPayloads, rules, model, evidence);
+  if (readAgain && !model && result.meals.length === 1) {
+    const [meal] = result.meals;
+    const verified = await verifyLocalMeal(image, candidates, meal.payload, rules, readAgain);
+    if (verified) return { ...result, meals: [{ ...meal, payload: { ...meal.payload, ...verified } }] };
+  }
+  return result;
 }
 
 function compareText(text = "") {
@@ -333,15 +392,7 @@ function checkMealFields(online: MealObservation, local: ReturnType<typeof parse
     else if (!strong && (!named || rawBrand)) {
       // Reject weak keyword matches unless the order independently passes the complete code rule.
       const inferred = inferBrandFromCode(item.code, item.productName, visible, runtime, false);
-      if (inferred && inferred.id === item.brandId) {
-        // A misread store heading can select the more general S-code rule.
-        const cue = runtime.codeBrandRules.find(rule => rule.brandId === "bluebottle")?.requiredText;
-        const heading = rows.filter(row => row.includes("饗")).map(row => row.replaceAll("饗", "餐"))
-          .find(row => cue?.matches(row));
-        brand = heading
-          ? inferBrandFromCode(item.code, item.productName, visible + "\n" + heading, runtime, false) ?? inferred
-          : inferred;
-      }
+      if (inferred?.id === item.brandId) brand = inferred;
     }
   }
   if (brand?.requireQrCode || brand?.redemption) return online;
@@ -350,11 +401,6 @@ function checkMealFields(online: MealObservation, local: ReturnType<typeof parse
   if (store && seen(store) && (!seen(merchant) ||
       (brand && compareText(store) === compareText(brand.name + merchant)) ||
       (brand && compareText(merchant) === compareText(brand.name + "(" + store + ")")))) merchant = store;
-  // A misread restaurant suffix can prevent the local parser selecting a complete branch row.
-  if (brand && merchant.endsWith("餐厅") && !merchant.startsWith(brand.name)) {
-    const full = brand.name + merchant;
-    if (rows.some(row => row.replace(/飺厅$/u, "餐厅") === compareText(full))) merchant = full;
-  }
   let product = original.productName ?? "";
   const longerTitle = !!product && compareText(item.productName).startsWith(compareText(product)) &&
     /^[·(\-]/u.test(compareText(item.productName).slice(compareText(product).length));
@@ -393,11 +439,13 @@ export function recognizeMealText(
   const { modelRedemptionBrand, onlineBrandHint, onlineLuckin, explicitRedemptionCues, requiresQr } = evidence;
   const online = model && !requiresQr ? mealFromModel(model, capturedAt, rules, candidates, evidence) : null;
   if (online && !candidates.length) return { meals: [online] };
-  const blocks = candidates.map(candidate => visionBoundingBoxToOcrBlock(candidate.content, candidate.boundingBox, width, height));
+  const blocks = candidates.map(({ content, boundingBox }) =>
+    visionBoundingBoxToOcrBlock(normalizePickupLine(content), boundingBox, width, height));
   const input = { blocks, screenWidth: width, recognizedAtMs: capturedAt, rawBarcodes: qrPayloads };
   const parsed = parsePickupCredentials(input, rules.parsed);
   if (online && model) return { meals: [checkMealFields(online, parsed, blocks.map(b => b.text), model, rules)] };
   const evidenceText = blocks.map(block => block.text).join("\n");
+  const beverageText = evidenceText.replace(/^[（(] *热[员卖销] *[）)]$/gmu, "");
   function observation(result: ReturnType<typeof parsePickupCredentials>[number], metadata: boolean): MealObservation {
     const verifiedOnlineQR = (result.brandId === "chayanyuese" || result.brandId === "ruixing") && result.qrPayload
       ? model : undefined;
@@ -417,10 +465,9 @@ export function recognizeMealText(
         : result.waitTime ? { waitTime: result.waitTime } : {}),
       ...(verifiedOnlineQR ? onlineMetadata(verifiedOnlineQR) : {}),
     };
-    // The Starbucks order heading can contain a customer nickname with temperature words.
+    // A Starbucks nickname can contain a drink preference unrelated to this order.
     const artworkEvidence = result.brandId === "xingbake"
-      ? evidenceText.split("\n").filter(line => !isFeikuaiOrderHeading(line)).join("\n")
-      : evidenceText;
+      ? beverageText.split("\n").filter(line => !isFeikuaiOrderHeading(line)).join("\n") : beverageText;
     return mealObservation(payload, rules.raw, payload.productName ?? "", artworkEvidence);
   }
   const usableParsed = parsed.filter(value => {
