@@ -29,6 +29,17 @@ const functions = ["legacyBool", "bindingsCount", "providerText", "reasonText", 
   .map(name => stripTypeScriptTypes(page.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n}`))![0])).join("\n");
 const render = new Function(`${functions}; return detailsText;`)() as
   (item: { event: string; details: Record<string, unknown> }) => string;
+const activity = (result: string, trigger = "missing", skipReason?: string) => render({
+  event: "activity.parcel.operation.completed", details: { stage: "reconcile", result, trigger, skipReason },
+});
+assert.match(activity("active"), /核对实时活动/);
+assert.match(activity("active"), /仍在运行/);
+assert.match(activity("stale"), /内容已过时/);
+assert.match(activity("retained", "ended", "unsupported"), /当前版本不支持确认移除/);
+assert.match(activity("retention_elapsed"), /保留期已过/);
+assert.match(activity("survivor_unavailable", "duplicate"), /无法确认保留卡片仍在运行/);
+assert.doesNotMatch(activity("lookup_failed", "ended"), /登录提醒|lookup_failed|ended/);
+assert.match(render({ event: "login.reminder.completed", details: { stage: "reconcile", result: "active" } }), /核对登录提醒/);
 const vision = render({ event: "recognition.ocr.completed", details: { stage: "vision_ocr", records: 0, result: "empty" } });
 assert.match(vision, /文字块 0/);
 assert.match(vision, /未读到文字/);

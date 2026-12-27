@@ -389,7 +389,8 @@ function failureText(item: DiagnosticEntry): string | null {
   return parts.filter(Boolean).join(" · ") || null;
 }
 
-function stageText(value: string): string {
+function stageText(value: string, event?: string): string {
+  if (value === "reconcile" && event?.startsWith("activity.parcel.operation.")) return "核对实时活动";
   return ({
     // 统一用词（2026-09-05）：这一级就叫它的 level 词，不再翻成品牌词；旧日志里的名字也映过去。
     // 2026-11-12 与 Pipi 阶段表同一格式：账号列表写「vN_list 同步」，逐票查询写「<level> 查询」。
@@ -688,7 +689,15 @@ function eventTitle(item: DiagnosticEntry): string {
   return EVENT_TITLES[item.event] || RETIRED_EVENT_TITLES[item.event] || item.event;
 }
 
-function reasonText(value: string): string {
+function reasonText(value: string, event?: string): string {
+  if (event?.startsWith("activity.parcel.operation.")) {
+    const label = ({
+      missing: "系统列表未返回此卡片", ended: "实时活动已结束", duplicate: "清理重复卡片",
+      active: "仍在运行", stale: "内容已过时", retained: "保留原卡片",
+      unknown: "无法确认是否已移除", unsupported: "当前版本不支持确认移除",
+    } as Record<string, string>)[value];
+    if (label) return label;
+  }
   const issue = /^(missing|type|blank|format|masked)_([a-zA-Z]+)$/.exec(value);
   if (issue) {
     const field = ({
@@ -949,6 +958,10 @@ function reasonText(value: string): string {
     stale_target: "目标已变更",
     empty_timeline_hidden: "空轨迹已隐藏",
     not_running: "实时活动未运行",
+    dismissed: "卡片已移除",
+    retention_elapsed: "保留期已过",
+    lookup_failed: "查询实时活动状态失败",
+    survivor_unavailable: "无法确认保留卡片仍在运行",
     outdated_shortcut: "快捷指令需要更新",
     // The Shortcut screen and text recognition results (shortcut.screen, G-MED-21).
     luckin_rescan: "瑞幸二次识别",
@@ -1186,7 +1199,7 @@ function resultText(item: DiagnosticEntry, result: string): string {
       Record<string, string>)[result];
     if (label) return label;
   }
-  return reasonText(result);
+  return reasonText(result, item.event);
 }
 
 function detailsText(item: DiagnosticEntry): string {
@@ -1226,7 +1239,7 @@ function detailsText(item: DiagnosticEntry): string {
     details.waitElapsedMs != null ? `等待 ${details.waitElapsedMs} ms` : null,
     details.deadlineLagMs != null ? `截止延迟 ${details.deadlineLagMs} ms` : null,
     details.clientBuild != null ? `构建 ${details.clientBuild}` : null,
-    details.trigger ? `触发 ${reasonText(details.trigger)}` : null,
+    details.trigger ? `触发 ${reasonText(details.trigger, item.event)}` : null,
     // D226, D228 (owner 2026-11-21 「保留用词合同，只改页面显示（推荐）」): the common reason, link and phase keys read on the
     // page; `level` is the chain level, not the line's level.
     details.interface ? `接口 ${details.interface}` : null,
@@ -1433,7 +1446,9 @@ function detailsText(item: DiagnosticEntry): string {
       : null,
     details.skipReason && item.event === "recognition.online.completed"
       ? `校验失败 ${reasonText(details.skipReason)}`
-      : details.skipReason && details.skipReason !== details.onlineMissReason ? `跳过原因 ${reasonText(details.skipReason)}` : null,
+      : details.skipReason && item.event === "activity.parcel.operation.completed" && details.stage === "reconcile"
+        ? `移除确认 ${reasonText(details.skipReason, item.event)}`
+        : details.skipReason && details.skipReason !== details.onlineMissReason ? `跳过原因 ${reasonText(details.skipReason)}` : null,
     details.alignmentReason ? `对不上 ${reasonText(details.alignmentReason)}` : null,
     details.headlineAligned != null
       ? `头条${details.headlineAligned ? "已换成状态那一包的最新节点" : "未换"}`
@@ -1444,7 +1459,7 @@ function detailsText(item: DiagnosticEntry): string {
       ? `执行边界 ${executionBoundaryText(details.executionBoundary)}`
       : null,
     details.result ? `结果 ${resultText(item, details.result)}` : null,
-    details.stage ? `阶段 ${stageText(details.stage)}` : null,
+    details.stage ? `阶段 ${stageText(details.stage, item.event)}` : null,
     details.errorCategory ? `原因 ${errorText(details.errorCategory)}` : null,
     details.httpStatus != null ? `HTTP ${details.httpStatus}` : null,
     details.authRuntime ? `签名运行时 ${details.authRuntime}` : null,

@@ -27,7 +27,13 @@ export class ParcelActivityError extends Error {
 const REGISTRY_KEY = "pipi-deliveries.parcel-activity.v1";
 export const EMPTY_CONTENT: ParcelActivityContent = { title: "快递实时活动", location: "", code: "" };
 
-export type Receipt = Readonly<{ id: string; linkId?: string; target?: ParcelActivityTarget }>;
+export type Receipt = Readonly<{
+  id: string;
+  linkId?: string;
+  target?: ParcelActivityTarget;
+  startedAtMs?: number;
+  retainedUntilMs?: number;
+}>;
 export type ParcelActivityRegistry = Readonly<{
   showAll: boolean;
   receipts: Receipt[];
@@ -86,11 +92,11 @@ export function parcelForTarget(state: AppState, target: ParcelActivityTarget): 
     content.target.waybillGeneration === target.waybillGeneration ? withPickupArtwork(content, state.pickupArtworkChoices) : null;
 }
 
-export async function endActivity(id: string): Promise<void> {
+export async function endActivity(id: string, requireKnownState = false): Promise<void> {
   const activity = await LiveActivity.from<ParcelActivityState>(id, PARCEL_ACTIVITY_NAME);
   if (await activity?.end(EMPTY_CONTENT, { dismissTimeInterval: 0 })) return;
   const state = await LiveActivity.getActivityState(id);
-  if (state === "active" || state === "stale") {
+  if (state === "active" || state === "stale" || (requireKnownState && state === null)) {
     throw new ParcelActivityError("实时活动结束失败，请稍后重试。");
   }
 }

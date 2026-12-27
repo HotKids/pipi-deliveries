@@ -653,6 +653,8 @@ const refused = new Set<string>();
 const completions: string[] = [];
 const shortcutAlerts: { code: string; title: string; body: string }[] = [];
 const native = new Map<string, ReturnType<typeof makeActivity>>();
+const removed = new Set<string>();
+const omitted = new Set<string>();
 const activityUpdateListeners = new Set<(detail: { id: string; state: string }) => void>();
 let batchStatusReads = 0;
 const activeCodes = () => [...native.values()]
@@ -766,9 +768,14 @@ const activityGlobals = {
     },
     getAllActivities: async () => {
       batchStatusReads++;
-      return [...native.values()].map(({ activityId, state }) => ({ id: activityId, state }));
+      return [...native.values()].filter(item => !omitted.has(item.activityId))
+        .map(({ activityId, state }) => ({ id: activityId, state }));
     },
     getActivityState: async (id: string) => native.get(id)?.state ?? null,
+    waitForDismissal: async (id: string, { timeoutMs }: { timeoutMs: number }) => {
+      assert.ok(timeoutMs > 0 && timeoutMs < 1500, "the host wait is bounded within the shared lease acquisition window");
+      return removed.has(id) ? "dismissed" : native.has(id) ? "timedOut" : "unknown";
+    },
     from: async (id: string) => native.get(id) ?? null,
   },
   PipiParcelActivity: makeActivity,
@@ -785,10 +792,7 @@ const activityGlobals = {
   readMeals: () => null,
   mealCard: (scope: string, id: string) => meals.find(card => card.target && "mealId" in card.target &&
     card.target.mealId === id && card.target.mealScope === scope && (card.expiresAtMs ?? Infinity) > now) ?? null,
-  parcelCardKey: ({ target }: Pick<ParcelActivityContent, "target">) => target
-    ? "recordId" in target ? "record:" + target.recordId : "mealId" in target ? `${target.mealScope}:${target.mealId}` :
-      JSON.stringify([target.shipmentId, target.waybill, target.waybillGeneration])
-    : "",
+  parcelCardKey,
   loadState: () => { stateReads++; return snapshot(); },
   peekStateRevision: () => parcelRevision,
   stateLoadFailure: () => loadFailed,
@@ -831,7 +835,7 @@ const activityGlobals = {
   writeDiagnostic: () => {},
   beginDiagnosticOperation: () => () => {},
 };
-const createHost = () => runInNewContext(service + "\n({ startParcelActivity, startAllParcelActivities, stopParcelActivity, startParcelActivityPreview, stopParcelActivityPreview, onParcelActivityChanged, nativePickupTabCloseId, reconcileParcelActivity, reopenParcelActivities, retireCompletedParcelActivities, retireExpiredMealActivities, parcelActivitySceneChanged, parcelActivityStatus, parcelActivityTarget, resolveCabinetActivity, completeParcelActivity, showShortcutPickupActivities, setParcelLockScreenStyle });", { ...activityGlobals });
+const createHost = (overrides: Record<string, unknown> = {}) => runInNewContext(service + "\n({ startParcelActivity, startAllParcelActivities, stopParcelActivity, startParcelActivityPreview, stopParcelActivityPreview, onParcelActivityChanged, nativePickupTabCloseId, reconcileParcelActivity, reopenParcelActivities, retireCompletedParcelActivities, retireExpiredMealActivities, parcelActivitySceneChanged, parcelActivityStatus, parcelActivityTarget, resolveCabinetActivity, completeParcelActivity, showShortcutPickupActivities, setParcelLockScreenStyle });", { ...activityGlobals, ...overrides });
 const host = createHost();
 const hasActivity = async () => (await host.parcelActivityStatus()).count > 0;
 const target = parcelActivityContent(current)!.target;
@@ -1223,8 +1227,13 @@ await host.stopParcelActivity();
   native.get(restored.id)!.state = "ended";
   const cold = createHost();
   await refresh(cold);
-  assert.deepEqual(activeCodes(), [firstPickup.code], "a cold launch replaces a system-ended activity");
+  assert.deepEqual(activeCodes(), [], "a system-ended card can still occupy the Lock Screen");
+  assert.equal(receipts()[0].id, restored.id, "keep the ID until removal is confirmed");
+  removed.add(restored.id);
+  await refresh(createHost());
+  assert.deepEqual(activeCodes(), [firstPickup.code], "confirmed removal allows a new card on reopen");
   assert.notEqual(receipts()[0].id, restored.id);
+  removed.add(receipts()[0].id);
   native.delete(receipts()[0].id);
   await refresh(cold);
   assert.deepEqual(activeCodes(), [], "a missing native activity stays hidden within the visit");
@@ -1798,5 +1807,174 @@ assert.match(stationIdentitySource, /<VStack padding=\{12\} frame=\{\{ width: 20
   "the card pairs a 176pt QR code inside a 12pt white quiet zone with the barcode for every valid identity");
 assert.match(expandedScanSource, /<QRImage data=\{data\} size=\{qrSize\} \/>/,
   "the shared full-screen QR encodes the payload passed by the identity or meal page");
+
+// The app and a Shortcut see the same saved IDs but can receive different ActivityKit snapshots.
+{
+  const { memory } = await import("./state-storage-mock");
+  const log = await import("../services/logger");
+  const fresh = (api = activityGlobals.LiveActivity) => createHost({
+    LiveActivity: api, beginDiagnosticOperation: log.beginDiagnosticOperation,
+    writeDiagnostic: log.writeDiagnostic, diagnosticErrorDetails: log.diagnosticErrorDetails,
+  });
+  const refresh = async (app = fresh()) => {
+    app.reconcileParcelActivity(snapshot());
+    await app.parcelActivityStatus(false);
+  };
+  const operations = () => log.readDiagnostics().filter(entry => entry.event === "activity.parcel.operation.completed")
+    .map(entry => entry.details);
+  const api = activityGlobals.LiveActivity;
+  const hour = 3_600_000;
+  capacity = Infinity;
+  now = appointmentStart;
+  native.clear();
+  memory.clear();
+  session = null;
+  current = { ...parcel, pickup };
+  records = [];
+  meals = [];
+  log.setDiagnosticsEnabled(false);
+  const app = fresh();
+  await app.startAllParcelActivities();
+  const initial = receipts()[0];
+  Reflect.deleteProperty(initial, "startedAtMs"); // A receipt saved by an older installation.
+  omitted.add(initial.id);
+  await refresh();
+  assert.equal(receipts()[0].id, initial.id, "a missing batch entry is rechecked by ID before a new start");
+  assert.deepEqual(activeCodes(), [pickup.code]);
+  assert.deepEqual(operations(), [], "recovery emits nothing when recording is off");
+  log.setDiagnosticsEnabled(true);
+  log.clearDiagnostics();
+  await refresh();
+  assert.ok(operations().some(row => row.stage === "reconcile" && row.result === "active"));
+  const unsub = app.onParcelActivityChanged(() => {});
+  app.parcelActivitySceneChanged("background");
+  now += 8 * hour;
+  native.get(initial.id)!.state = "ended";
+  for (const listen of activityUpdateListeners) listen({ id: initial.id, state: "ended" });
+  await app.parcelActivityStatus(false);
+  unsub();
+  native.delete(initial.id);
+  now += hour;
+  meals = [{ ...brandedMeal, target: mealTarget, capturedAtMs: now, expiresAtMs: now + hour }];
+  assert.equal(await fresh().showShortcutPickupActivities([mealTarget]), true);
+  app.parcelActivitySceneChanged("active");
+  await refresh(app);
+  assert.deepEqual(activeCodes(), [brandedMeal.code], "a meal shortcut and resume do not duplicate a retained parcel");
+  assert.equal(receipts().length, 2);
+  assert.equal(activePickupCards(snapshot().shipments).length, 1);
+  now += 3 * hour - 1;
+  meals = [];
+  await refresh();
+  assert.equal(receipts()[0].id, initial.id, "an unknown result cannot move the original retention boundary");
+  assert.deepEqual(activeCodes(), []);
+  now++;
+  await refresh();
+  assert.deepEqual(activeCodes(), [pickup.code], "four hours after the end a still-pending parcel can return");
+  assert.ok(operations().some(row => row.stage === "reconcile" && row.result === "retained"));
+  assert.ok(operations().some(row => row.stage === "reconcile" && row.result === "retention_elapsed"));
+
+  const live = receipts()[0];
+  const legacy = { ...api };
+  Reflect.deleteProperty(legacy, "waitForDismissal");
+  omitted.add(live.id);
+  app.reconcileParcelActivity(snapshot(), []);
+  await app.parcelActivityStatus(false);
+  assert.equal(receipts()[0]?.id, live.id, "a stale page and an incomplete batch cannot discard a committed activity");
+  const lookupError = { ...legacy, getActivityState: async () => { throw Error("PRIVATE_HOST_ERROR"); } };
+  await refresh(fresh(lookupError));
+  assert.equal(receipts()[0].id, live.id, "a failed lookup cannot authorize a replacement");
+  const absent = { ...legacy, getActivityState: async () => null };
+  await refresh(fresh(absent));
+  assert.equal(receipts()[0].id, live.id, "a missing ID alone does not prove dismissal on an older host");
+  await refresh(fresh(legacy));
+  assert.deepEqual(activeCodes(), [pickup.code], "a transient omission preserves the original interactive activity");
+  native.get(live.id)!.state = "ended";
+  await refresh(fresh(legacy));
+  await app.stopParcelActivity();
+  await app.startAllParcelActivities();
+  assert.equal(receipts()[0]?.id, live.id, "toggling the switch cannot duplicate an already-ended snapshot");
+  const watcher = fresh(legacy);
+  const stop = watcher.onParcelActivityChanged(() => {});
+  for (const listen of activityUpdateListeners) listen({ id: live.id, state: "dismissed" });
+  await watcher.parcelActivityStatus(false);
+  stop();
+  native.delete(live.id);
+  await refresh(fresh(legacy));
+  assert.deepEqual(activeCodes(), [pickup.code], "a dismissal event releases the hold for the next visit");
+
+  const first = receipts()[0];
+  const duplicate = makeActivity();
+  await duplicate.start(parcelActivityContent(current)!);
+  const extra = { ...first, id: duplicate.activityId, linkId: "synthetic-duplicate-link" };
+  receipts().push(extra, { ...extra });
+  const unrelated = makeActivity();
+  await unrelated.start(parcelActivityContent(current)!);
+  records = [{ ...firstPickup, waybill: "TEST91234567", code: pickup.code }];
+  assert.equal(activePickupCards([current], records).length, 2);
+  failEnd = true;
+  await refresh();
+  assert.equal(receipts().filter(item => item.id === first.id || item.id === extra.id).length, 2,
+    "failed duplicate cleanup is retryable");
+  assert.ok(receipts().some(item => item.id !== first.id && item.id !== extra.id),
+    "failed cleanup does not block a distinct record with the same code");
+  failEnd = false;
+  await refresh(fresh({ ...api, from: async id => id === first.id ? null : api.from(id),
+    getActivityState: async id => id === first.id ? null : api.getActivityState(id) }));
+  assert.ok(receipts().some(item => item.id === first.id), "an inconclusive end cannot orphan the old copy");
+  await refresh(fresh({ ...api, getActivityState: async id => id === extra.id ? null : api.getActivityState(id) }));
+  assert.equal(native.get(first.id)!.state, "active", "verify the chosen survivor before closing its sibling");
+  await refresh();
+  await refresh();
+  assert.equal(native.get(first.id)!.state, "ended", "the older of two running copies is retired");
+  assert.equal(duplicate.state, "active", "the current action and activity stay together");
+  assert.equal(unrelated.state, "active", "an unregistered activity is never removed");
+  assert.equal(receipts().length, 2, "one receipt per distinct target");
+  const before = completions.length;
+  const stale = makeActivity();
+  await stale.start(parcelActivityContent(current)!);
+  stale.state = "stale";
+  receipts().push({ ...extra, id: stale.activityId, linkId: "synthetic-stale" });
+  await refresh();
+  assert.equal(stale.state, "ended", "a newer stale copy must not replace an active one");
+  assert.equal(duplicate.state, "active");
+  await fresh().completeParcelActivity({ kind: "pickup", linkId: first.linkId });
+  assert.equal(completions.length, before, "an obsolete action cannot complete the surviving card");
+  await fresh().completeParcelActivity({ kind: "pickup", linkId: extra.linkId });
+  assert.equal(completions.length, before + 1);
+  assert.equal(records[0].completedAtMs, undefined);
+  assert.ok(operations().some(row => row.trigger === "duplicate" && row.result === "succeeded"));
+  assert.ok(operations().some(row => row.trigger === "duplicate" && row.result === "failed"));
+  const output = JSON.stringify(log.readDiagnostics());
+  for (const secret of [pickup.code, pickup.locationName, number, initial.id, extra.linkId, brandedMeal.title, "PRIVATE_HOST_ERROR"]) {
+    assert.ok(!output.includes(secret), "lifecycle diagnostics contain decisions only");
+  }
+  log.setDiagnosticsEnabled(false);
+  await app.stopParcelActivity();
+
+  current = { ...parcel, pickup };
+  records = [];
+  await app.startAllParcelActivities();
+  const aged = receipts()[0];
+  now += 11 * hour;
+  native.get(aged.id)!.state = "ended";
+  await refresh();
+  now += hour;
+  native.delete(aged.id);
+  await refresh();
+  assert.notEqual(receipts()[0].id, aged.id, "late discovery must not extend the twelve-hour lifetime");
+  const pending = receipts()[0];
+  native.get(pending.id)!.state = "ended";
+  const changed = fresh({ ...api, waitForDismissal: async () => {
+    current = { ...current, forcedCompletedAtMs: now };
+    parcelRevision++;
+    return "dismissed";
+  } });
+  const beforeStart = events.filter(event => event.startsWith("start ")).length;
+  await refresh(changed);
+  await refresh();
+  assert.equal(events.filter(event => event.startsWith("start ")).length, beforeStart,
+    "a completion committed while dismissal is checked vetoes the pending restart");
+  await app.stopParcelActivity();
+}
 
 console.log("parcel OCR, tab entry, and Activity lifecycle tests passed");

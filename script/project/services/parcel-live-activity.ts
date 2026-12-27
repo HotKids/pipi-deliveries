@@ -64,7 +64,15 @@ function observeActivityState({ id, state }: LiveActivityDetail): void {
     if (!receipt) return;
     if (nativePickupTabCloseId() === id) notifyActivityChanged({ kind: "pickup-tab-empty", activityId: id });
     else if (receipt.target) notifyActivityChanged({ kind: "activity-ended", activityId: id });
-    if (!receipt.target) await withActivityOwnership(async isCurrent => forgetReceipt(receipt, isCurrent));
+    await withActivityOwnership(async isCurrent => {
+      if (!receipt.target) return forgetReceipt(receipt, isCurrent);
+      // A suspended app may receive the last event before the ID disappears from the host's list.
+      if (state === "ended") return setRetention(receipt, retentionLimit(receipt), isCurrent);
+      const registry = parcelActivityRegistry();
+      const key = parcelCardKey(receipt);
+      const sibling = registry.receipts.some(item => item.id !== id && parcelCardKey(item) === key);
+      forgetReceipt(receipt, isCurrent, registry.showAll && !sibling ? key : undefined);
+    });
   }).catch(() => writeDiagnostic("activity.parcel.end.observe.failed", {}, "warning"));
 }
 
@@ -104,9 +112,59 @@ function requireActivityOwnership(isCurrent: ActivityOwnership): void {
   if (!isCurrent()) throw new ParcelActivityError("实时活动状态已更新，请稍后重试。");
 }
 
-async function isRunning(receipt: Receipt): Promise<boolean> {
-  const state = await LiveActivity.getActivityState(receipt.id);
+type NativeState = LiveActivityDetail["state"];
+function runningState(state: NativeState | null | undefined): state is "active" | "stale" {
   return state === "active" || state === "stale";
+}
+
+async function isRunning(receipt: Receipt): Promise<boolean> {
+  return runningState(await LiveActivity.getActivityState(receipt.id));
+}
+
+// ActivityKit can retain the last snapshot for four hours after ending an activity (twelve hours total).
+const RETENTION_MS = 4 * 60 * 60 * 1000;
+const MAX_LIFETIME_MS = 12 * 60 * 60 * 1000;
+
+function retentionLimit(receipt: Receipt): number {
+  return Math.min(receipt.retainedUntilMs ?? Infinity, Date.now() + RETENTION_MS,
+    receipt.startedAtMs === undefined ? Infinity : receipt.startedAtMs + MAX_LIFETIME_MS);
+}
+
+function setRetention(receipt: Receipt, until: number | undefined, isCurrent: ActivityOwnership): void {
+  if (until === receipt.retainedUntilMs) return;
+  requireActivityOwnership(isCurrent);
+  const registry = parcelActivityRegistry();
+  const saved = registry.receipts.find(item => item.id === receipt.id);
+  if (!saved || saved.linkId !== receipt.linkId || saved.retainedUntilMs === until) return;
+  saveParcelActivityRegistry({ ...registry, receipts: registry.receipts.map(item =>
+    item === saved ? { ...item, retainedUntilMs: until } : item) });
+}
+
+async function recheckActivity(receipt: Receipt, listed: "ended" | undefined, content: ParcelActivityContent): Promise<NativeState> {
+  const finish = beginDiagnosticOperation("activity.parcel.operation", {
+    stage: "reconcile", trigger: listed ?? "missing", ...activitySurface(content),
+  });
+  try {
+    const state = await LiveActivity.getActivityState(receipt.id);
+    if (runningState(state) || state === "dismissed") {
+      finish(state);
+      return state;
+    }
+    // Older Scripting hosts lack the dismissal observer. A null lookup alone cannot prove removal.
+    const removal = await LiveActivity.waitForDismissal?.(receipt.id, { timeoutMs: 100 });
+    if (removal === "dismissed") {
+      finish("dismissed");
+      return "dismissed";
+    }
+    const elapsed = retentionLimit(receipt) <= Date.now();
+    finish(elapsed ? "retention_elapsed" : "retained", {
+      skipReason: removal === "timedOut" ? "timed_out" : removal === "unknown" ? "unknown" : "unsupported",
+    });
+    return elapsed ? "dismissed" : "ended";
+  } catch {
+    finish("lookup_failed", {}, "warning");
+    return retentionLimit(receipt) <= Date.now() ? "dismissed" : "ended";
+  }
 }
 
 export function parcelActivityStatus(includeRealCards = true): Promise<{ showAll: boolean; count: number; previewing: boolean; lockScreenStyle: ParcelLockScreenStyle }> {
@@ -281,7 +339,7 @@ async function registerActivity(content: ParcelActivityContent, lockScreenStyle:
     if (!id) throw new ParcelActivityError("无法保存实时活动，请稍后重试。");
     const registry = parcelActivityRegistry();
     saveParcelActivityRegistry({
-      ...registry, receipts: [...registry.receipts, { id, target: content.target, linkId }],
+      ...registry, receipts: [...registry.receipts, { id, target: content.target, linkId, startedAtMs: Date.now() }],
     });
   } catch (error) {
     await activity.end(EMPTY_CONTENT, { dismissTimeInterval: 0 });
@@ -305,13 +363,17 @@ function forgetReceipt(receipt: Receipt, isCurrent: ActivityOwnership, dismissed
   if (!receipt.target) notifyActivityChanged({ kind: "preview" });
 }
 
-async function closeActivity(receipt: Receipt, isCurrent: ActivityOwnership): Promise<void> {
+async function closeActivity(receipt: Receipt, isCurrent: ActivityOwnership, survivor?: Receipt): Promise<void> {
   const finish = beginDiagnosticOperation("activity.parcel.operation", {
-    stage: "end", trigger: receipt.target ? "pickup_card" : "preview",
+    stage: "end", trigger: survivor ? "duplicate" : receipt.target ? "pickup_card" : "preview",
   });
   try {
+    if (survivor && !await isRunning(survivor)) {
+      finish("survivor_unavailable", {}, "warning");
+      return;
+    }
     requireActivityOwnership(isCurrent);
-    await endActivity(receipt.id);
+    await endActivity(receipt.id, !!survivor);
     forgetReceipt(receipt, isCurrent);
     finish("succeeded");
   } catch (error) {
@@ -390,7 +452,8 @@ async function requireActivitiesEnabled(): Promise<void> {
 export function startParcelActivity(target: ParcelActivityTarget): Promise<void> {
   return serializeMutation(async isCurrent => {
     const registry = parcelActivityRegistry();
-    if (registry.showAll || (await Promise.all(registry.receipts.map(isRunning))).some(Boolean)) {
+    if (registry.showAll || registry.receipts.some(item => (item.retainedUntilMs ?? 0) > Date.now()) ||
+        (await Promise.all(registry.receipts.map(isRunning))).some(Boolean)) {
       throw new ParcelActivityError("请先结束当前实时活动。");
     }
     await requireActivitiesEnabled();
@@ -488,8 +551,33 @@ async function synchronizeActivities(
   const byKey = new Map(ranked.map((card) => [card.key, card]));
   const activityStates = new Map((registry.receipts.length ? await LiveActivity.getAllActivities() : [])
     .map(({ id, state }) => [id, state]));
+  const receipts = [...new Map(registry.receipts.map(item => [item.id, item])).values()];
+  if (receipts.length !== registry.receipts.length) {
+    requireActivityOwnership(isCurrent);
+    saveParcelActivityRegistry({ ...registry, receipts });
+  }
+  await Promise.all(receipts.map(async receipt => {
+    const key = parcelCardKey(receipt);
+    const next = byKey.get(key);
+    const listed = activityStates.get(receipt.id);
+    if (!next || (shortcutKeys && !shortcutKeys.has(key)) || (listed !== undefined && listed !== "ended")) return;
+    activityStates.set(receipt.id, await recheckActivity(receipt, listed, next.content));
+  }));
+  requireActivityOwnership(isCurrent);
+  if (receipts.length && (stateLoadFailure() || peekStateRevision() > state.revision)) return shown;
+
+  // Prefer a live card to a stale one, then the most recent registration and its matching action link.
+  const preferred = new Map<string, Receipt>();
+  for (const receipt of receipts) {
+    const key = parcelCardKey(receipt);
+    const state = activityStates.get(receipt.id);
+    if (!key || !runningState(state)) continue;
+    const prior = preferred.get(key);
+    if (!prior || state === "active" || activityStates.get(prior.id) !== "active") preferred.set(key, receipt);
+  }
+  const duplicates: Receipt[] = [];
   let latest: AppState | undefined;
-  for (const receipt of registry.receipts) {
+  for (const receipt of receipts) {
     const key = parcelCardKey(receipt);
     const next = byKey.get(key);
     const activityState = activityStates.get(receipt.id);
@@ -506,22 +594,46 @@ async function synchronizeActivities(
       }
       continue;
     }
-    if (activityState !== "active" && activityState !== "stale") {
-      if (!updateOnly) forgetReceipt(receipt, isCurrent, registry.showAll && next && !reopening ? key : undefined);
-    } else if (key && !next) {
+    if (key && !next) {
       if (updateOnly) continue;
-      // A page snapshot can predate a meal committed by the Shortcut's separate runtime.
+      // A page snapshot can predate a meal or parcel committed by the Shortcut's separate runtime.
       const target = receipt.target;
       if (cards && target && ("mealId" in target
         ? mealForActivityTarget(target) : parcelForTarget(latest ??= committedState(), target))) continue;
-      await closeActivity(receipt, isCurrent);
+      if (activityState === undefined || runningState(activityState)) await closeActivity(receipt, isCurrent);
+      else forgetReceipt(receipt, isCurrent);
+      continue;
+    }
+    if (next && activityState === "ended") {
+      setRetention(receipt, retentionLimit(receipt), isCurrent);
+      continue;
+    }
+    if (!runningState(activityState)) {
+      if (!updateOnly) forgetReceipt(receipt, isCurrent,
+        registry.showAll && next && !reopening && !preferred.has(key) ? key : undefined);
     } else if (next) {
+      if (preferred.get(key) !== receipt) {
+        duplicates.push(receipt);
+        continue;
+      }
+      setRetention(receipt, undefined, isCurrent);
       if (await updateActivity(receipt, next.content, lockScreenStyle, isCurrent, registry.showAll ? next.rank : undefined)) shown.add(key);
     } else if (!receipt.target) {
       await updateActivity(receipt, PARCEL_ACTIVITY_PREVIEW, lockScreenStyle, isCurrent);
     }
   }
-  if (updateOnly || !registry.showAll) return shown;
+  if (updateOnly) return shown;
+  for (const receipt of duplicates) {
+    const key = parcelCardKey(receipt);
+    const survivor = preferred.get(key);
+    if (!survivor || !shown.has(key)) continue;
+    try { await closeActivity(receipt, isCurrent, survivor); }
+    catch {
+      // Keep the failed receipt for the next pass without blocking a different pickup.
+      requireActivityOwnership(isCurrent);
+    }
+  }
+  if (!registry.showAll) return shown;
   const current = parcelActivityRegistry();
   const dismissed = reopening ? [] : shortcutKeys ? current.dismissed : current.dismissed.filter((key) => byKey.has(key));
   if (dismissed.length !== current.dismissed.length) {
@@ -641,6 +753,8 @@ export function stopParcelActivity(): Promise<void> {
     let failure: unknown;
     for (const receipt of registry.receipts) {
       try {
+        // Stopping a finished activity cannot remove its retained snapshot on every host.
+        if ((receipt.retainedUntilMs ?? 0) > Date.now() && !await isRunning(receipt)) continue;
         await closeActivity(receipt, isCurrent);
       } catch (error) {
         failure ??= error;
