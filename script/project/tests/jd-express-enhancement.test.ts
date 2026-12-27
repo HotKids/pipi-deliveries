@@ -136,10 +136,10 @@ try {
   const detail = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
   const projection = detail.slice(detail.indexOf("const rawPlatformFields ="), detail.indexOf("const cloudImageProp ="));
   const fields = { waybill: bill, waybillGeneration: 0 };
-  function detailTitle(saved: object, jdCurrent: unknown = delivery) {
+  function detailTitle(saved: object, jdCurrent: unknown = delivery, jdOrderTitle = "", metadata?: object) {
     return runInNewContext(projection + "\nplatformFields.title", {
       shipment: { ...shipment, platformFields: { ...fields, ...saved } }, displayedPlatformFields,
-      cloudDetails: undefined, jdCurrent, formatCjkSpacing: (value: string) => value,
+      cloudDetails: { metadata }, jdCurrent, jdOrderTitle, formatCjkSpacing: (value: string) => value,
     });
   }
   assert.equal(detailTitle({}), "Primary");
@@ -147,8 +147,27 @@ try {
   assert.equal(detailTitle({ title: { text: "Order" } }), "Order");
   assert.equal(detailTitle({ manualTitle: "Edited" }), "Edited");
   assert.equal(detailTitle({ cloudProductName: "Synced" }), "Synced");
+  const logistics = { waybill: bill, anchorAt: now - 1000, productName: "Carrier item" };
+  assert.equal(detailTitle({}, delivery, "Store item", logistics), "Store item");
+  assert.equal(detailTitle({ cloudProductName: "Carrier item" }, delivery, "Store item"), "Store item");
+  assert.equal(detailTitle({}, delivery, "Store item", { ...logistics, productName: "Shipped item",
+    productNameObservedAt: now }), "Shipped item");
+  assert.equal(detailTitle({ manualTitle: "Edited" }, delivery, "Store item", logistics), "Edited");
+  assert.equal(detailTitle({ title: { text: "Local" } }, delivery, "Store item", logistics), "Local");
   assert.equal(photoRequests, 0, "a forced delivery refresh must not request a sign photo");
   assert.equal(readCachedJdEnhancement({ ...shipment, forcedCompletedAtMs: now })?.signCode, "");
+  const { enqueueParcelMetadata } = await import("../services/parcel-cloud-metadata");
+  const outbound = (saved: object) => {
+    const edits: Record<string, unknown>[] = [];
+    enqueueParcelMetadata({ ...shipment, platformFields: { ...fields, ...saved } }, bill, now - 1000, 0, undefined,
+      { remote: {} } as any, { expressTitleClockSupported: true } as any, now, {},
+      (_id, _type, _lifecycle, _history, payload) => edits.push(payload));
+    return edits[0];
+  };
+  assert.equal(outbound({})?.productName, "Primary");
+  assert.equal(outbound({})?.productNameObservedAt, undefined, "receiving fallback cannot overwrite a clocked title");
+  assert.equal(outbound({ title: { text: "Shop" } })?.productName, "Shop");
+  assert.equal(outbound({ title: { text: "Shop" }, manualTitle: "Edited" })?.productName, "Edited");
   const reused = { ...shipment, waybillReuseAtMs: now };
   assert.equal(readCachedJdEnhancement(reused), null, "same account, same row ID and bill, new lifecycle");
   sendNewCode = true;

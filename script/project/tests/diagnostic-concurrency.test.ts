@@ -193,6 +193,73 @@ if (role !== "parent") {
     assert.equal(JSON.stringify(persisted).includes("synthetic-private-marker"), false, "migration sanitizes before creating a new surface");
     assert.equal(JSON.stringify(persisted).includes("synthetic-private-root"), false, "migration also excludes unknown top-level fields");
     (FileManager as any).appGroupDocumentsDirectory = previousGroup;
+
+    logger.clearDiagnostics();
+    logger.setDiagnosticsEnabled(false);
+    const time = new Date();
+    time.setMinutes(0, 0, 0);
+    const hour = time.getTime();
+    const day = 86_400_000;
+    const cutoff = hour - day;
+    const stamp = (id: string, at: number) => ({ ...make(id, 0), at: new Date(at).toISOString() });
+    store.publishDiagnosticBatch(store.diagnosticBatchId(), store.diagnosticEpoch(), [
+      stamp("past", cutoff - 1), stamp("boundary", cutoff), stamp("new", hour - 100),
+    ]);
+    assert.deepEqual(logger.readDiagnostics().map(row => row.id), ["new", "boundary", "past"]);
+    let current = hour - 25;
+    let sequence = 0;
+    const alarms = new Map<number, { fire: () => void; delay: number }>();
+    const original = { setTimeout, clearTimeout, now: Date.now };
+    const alarm = () => {
+      assert.equal(alarms.size, 1);
+      return [...alarms.values()][0]!;
+    };
+    const advance = (at: number) => {
+      const fire = alarm().fire;
+      alarms.clear();
+      current = at;
+      fire();
+    };
+    const saved = () => store.diagnosticFiles().map(row => (row.value as { id: string }).id);
+    try {
+      Date.now = () => current;
+      Object.assign(globalThis, {
+        setTimeout(fire: () => void, delay: number) { alarms.set(++sequence, { fire, delay }); return sequence; },
+        clearTimeout(id: number) { alarms.delete(id); },
+      });
+      const retention = logger.startDiagnosticRetention();
+      retention.scenePhaseChanged("active");
+      assert.equal(alarm().delay, 25);
+      advance(hour);
+      assert.deepEqual(saved(), ["boundary", "new"], "a stopped recorder still retires only rows strictly older than a day");
+      assert.deepEqual(logger.peekRecentDiagnostics().map(row => row.id), ["new", "boundary"]);
+      assert.equal(Storage.get("pipi_deliveries_diagnostic_enabled_v1"), false);
+      assert.equal(alarm().delay, 3_600_000);
+      const stale = alarm().fire;
+      retention.scenePhaseChanged("inactive");
+      retention.scenePhaseChanged("background");
+      assert.equal(alarms.size, 0);
+      current += 3_600_040;
+      retention.scenePhaseChanged("active");
+      stale();
+      assert.deepEqual(saved(), ["boundary", "new"], "no catch-up or stale callback in a new session");
+      assert.equal(alarm().delay, 3_599_960);
+      const deadline = current + 3_600_000;
+      Storage.set("pipi_deliveries_diagnostic_enabled_v1", true);
+      Storage.set("pipi_deliveries_diagnostic_deadline_ms_v1", deadline);
+      store.publishDiagnosticBatch(store.diagnosticBatchId(), store.diagnosticEpoch(), [stamp("sibling", current)]);
+      advance(hour + 7_200_000);
+      assert.deepEqual(saved(), ["new", "sibling"]);
+      assert.equal(Storage.get("pipi_deliveries_diagnostic_deadline_ms_v1"), deadline);
+      assert.equal(Storage.get("pipi_deliveries_diagnostic_enabled_v1"), true);
+      retention.stop();
+      retention.scenePhaseChanged("active");
+      assert.equal(alarms.size, 0, "an unmounted app cannot restart its timer");
+    } finally {
+      Date.now = original.now;
+      globalThis.setTimeout = original.setTimeout;
+      globalThis.clearTimeout = original.clearTimeout;
+    }
     console.log("diagnostic cross-process append/clear/crash/acknowledgement/retention/legacy tests passed");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

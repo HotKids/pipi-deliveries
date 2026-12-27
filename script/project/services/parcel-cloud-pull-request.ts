@@ -1,5 +1,7 @@
 import { integer } from "./parcel-cloud-metadata";
-import type { ParcelCloudSnapshot } from "./parcel-cloud-sync";
+import { MEAL_UUID } from "./meal/records";
+import { asPlainObject, isPlainObject } from "./value-guards";
+import type { ParcelCloudSnapshot, ParcelCloudSession, ParcelCloudEnvelope, ParcelCloudRecordType } from "./parcel-cloud-sync";
 
 export function parcelPullRequest(state: ParcelCloudSnapshot): Record<string, unknown> {
   if (!state.session) throw new Error("Missing parcel cloud sync session");
@@ -13,6 +15,7 @@ export function parcelPullRequest(state: ParcelCloudSnapshot): Record<string, un
     includeEditTime: true,
     includeExpressNotes: true,
     includeExpressMetadata: true,
+    ...(state.jdOrderTitlesSnapshot && session.jdOrderTitlesSupported ? { includeJdOrderTitles: true } : {}),
     ...(session.expressTitleClockSupported ? { includeExpressTitleClock: true } : {}),
     includeExpressPddLink: true,
     includePddPrivacyExtension: true,
@@ -67,4 +70,127 @@ export function mergeParcelCloudWatchFeedback(
     return incoming.action === "deleted" ? { ...incoming } : { ...previous };
   }
   return incoming.watchRecordId ? { ...incoming } : { ...previous };
+}
+
+const ALLOWED_TYPES = new Set<ParcelCloudRecordType>([
+  "express",
+  "express_metadata",
+  "express_pdd_link",
+  "express_note",
+  "parcel_pickup",
+  "parcel_handoff",
+  "express_watch_feedback",
+]);
+
+function uuid(value: unknown): value is string {
+  return typeof value === "string" && MEAL_UUID.test(value);
+}
+
+export function sessionFromParcelResponse(value: Record<string, unknown>): ParcelCloudSession {
+  if (
+    value.ok !== true ||
+    value.schemaVersion !== 1 ||
+    value.enabled !== true ||
+    typeof value.ownerId !== "string" ||
+    !/^[0-9a-f]{64}$/.test(value.ownerId) ||
+    typeof value.endpointId !== "string" ||
+    !/^scripting-parcel:[0-9a-f]{64}$/.test(value.endpointId) ||
+    !integer(value.generation, 1) ||
+    !uuid(value.epoch) ||
+    !integer(value.nextSequence, 1)
+  ) {
+    throw new Error("Invalid parcel cloud sync session");
+  }
+  return {
+    ownerId: value.ownerId,
+    endpointId: value.endpointId,
+    generation: value.generation,
+    epoch: value.epoch,
+    nextSequence: value.nextSequence,
+    ...(value.expressParcelDetailsSupported === true ? { expressParcelDetailsSupported: true as const } : {}),
+    ...(value.jdOrderTitlesSupported === true ? { jdOrderTitlesSupported: true as const } : {}),
+    ...(value.expressTitleClockSupported === true ? { expressTitleClockSupported: true as const } : {}),
+    ...(value.expressWatchFeedbackSupported === true ? { expressWatchFeedbackSupported: true as const } : {}),
+    ...(value.recordDetailsSupported === true ? { recordDetailsSupported: true as const } : {}),
+    ...(value.recordDetailsV2Supported === true ? { recordDetailsV2Supported: true as const } : {}),
+  };
+}
+
+export function sameEndpoint(a: ParcelCloudSession, b: ParcelCloudSession): boolean {
+  return (
+    a.ownerId === b.ownerId &&
+    a.endpointId === b.endpointId &&
+    a.generation === b.generation
+  );
+}
+
+export function parseEnvelope(raw: unknown): ParcelCloudEnvelope | null {
+  const record = asPlainObject(raw);
+  if (
+    !record ||
+    !uuid(record.recordId) ||
+    typeof record.type !== "string" ||
+    !ALLOWED_TYPES.has(record.type as ParcelCloudRecordType) ||
+    !integer(record.revision, 1) ||
+    !integer(record.changedAt) ||
+    (record.lifecycle !== "active" && record.lifecycle !== "history") ||
+    !integer(record.historyAt) ||
+    typeof record.deleted !== "boolean"
+  ) {
+    return null;
+  }
+  const editedAt = integer(record.editedAt) ? record.editedAt : record.changedAt;
+  if (record.deleted) {
+    const reason = record.reason === "user" || record.reason === "retention" ? record.reason : "retention";
+    return {
+      recordId: record.recordId,
+      type: record.type as ParcelCloudRecordType,
+      revision: record.revision,
+      changedAt: record.changedAt,
+      editedAt,
+      lifecycle: record.lifecycle,
+      historyAt: record.historyAt,
+      deleted: true,
+      reason,
+    };
+  }
+  if (!isPlainObject(record.payload)) return null;
+  return {
+    recordId: record.recordId,
+    type: record.type as ParcelCloudRecordType,
+    revision: record.revision,
+    changedAt: record.changedAt,
+    editedAt,
+    lifecycle: record.lifecycle,
+    historyAt: record.historyAt,
+    deleted: false,
+    payload: record.payload as Record<string, unknown>,
+  };
+}
+
+// A continuation and a pending batch both pin the old wire projection until completion.
+export function needsParcelProjectionUpgrade(state: ParcelCloudSnapshot): boolean {
+  const session = state.session;
+  return Boolean(session && !state.batch && !state.snapshot && (
+    (session.recordDetailsSupported && !state.recordDetailsSnapshot) ||
+    (session.recordDetailsV2Supported && !state.recordDetailsV2Snapshot) ||
+    (session.jdOrderTitlesSupported && !state.jdOrderTitlesSnapshot)));
+}
+
+export function upgradeParcelProjection(state: ParcelCloudSnapshot): ParcelCloudSnapshot {
+  const session = state.session;
+  if (!session || state.batch || state.snapshot) return state;
+  const initial = session.recordDetailsSupported && !state.recordDetailsSnapshot;
+  const details = session.recordDetailsV2Supported && !state.recordDetailsV2Snapshot;
+  const titles = session.jdOrderTitlesSupported && !state.jdOrderTitlesSnapshot;
+  if (!initial && !details && !titles) return state;
+  return {
+    ...state, cursor: null,
+    ...(titles ? { jdOrderTitlesSnapshot: true } : {}),
+    ...(initial ? { recordDetailsSnapshot: true } : {}),
+    ...(details ? { recordDetailsV2Snapshot: true,
+      synced: Object.fromEntries(Object.entries(state.synced).map(([id, entry]) =>
+        [id, entry.type === "parcel_handoff" ? { ...entry, revision: 0 } : entry])),
+    } : {}),
+  };
 }

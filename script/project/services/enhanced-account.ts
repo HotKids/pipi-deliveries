@@ -1,4 +1,5 @@
 import type { AbortSignal } from "scripting";
+import { accountAppTargets, type AccountAppTarget } from "./account-app-links";
 import { normalizedProductImageMetadataURL } from "./product-image-url";
 import type { AccountBinding, Shipment, TimelinePackage, TrackNode } from "../models";
 import type { AccountParcelDto } from "./account-parser";
@@ -186,10 +187,28 @@ export function withCurrentAccountEnhancement(parcel: AccountParcelDto, bindings
   };
 }
 
-function imageWaybill(value: unknown, orderId: string): string {
+function enhancementWaybill(value: unknown, orderId: string): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9-]{6,64}$/.test(value)) return "";
   const number = normalizeWaybill(value);
   return number.length >= 6 && number !== orderId ? number : "";
+}
+
+export async function enhancedJdAppTarget(binding: AccountBinding, orderId: string, waybill: string,
+  signal: AbortSignal, current: () => boolean): Promise<AccountAppTarget | undefined> {
+  if (signal.aborted || !binding.enhancedMode || !current()) return;
+  const identity = existingEnhancementIdentity();
+  if (!identity) return;
+  const fingerprint = enhancementIdentityFingerprint(identity);
+  if (binding.enhancedIdentityFingerprint && binding.enhancedIdentityFingerprint !== fingerprint) return;
+  const number = enhancementWaybill(waybill, orderId);
+  const response = await postGateway(ENHANCEMENT_ROUTE, {
+    operation: "sync", purpose: "jd_app", identity,
+    orders: [{ phone: binding.phone, orderId, ...(number ? { waybill: number } : {}) }],
+  }, { signal, timeoutMs: 5000, deadlineAtMs: Date.now() + 5000 });
+  if (signal.aborted || !current() || response.interface !== "v3") return;
+  const latest = existingEnhancementIdentity();
+  if (!latest || enhancementIdentityFingerprint(latest) !== fingerprint) return;
+  return accountAppTargets([{ type: "app", link: response.jdAppUrl }], "jingdong", orderId, "", "")[0];
 }
 
 export function enhancementRequested(parcel: AccountParcelDto, purpose: "waybill" | "image"): boolean {
@@ -315,7 +334,7 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
     const phone = enhancementPhone(parcel, bindings);
     if (!phone || !enhancementRequested(parcel, purpose)) return [];
     const orderId = parcel.orderId || parcel.ownerId;
-    const waybill = purpose === "image" ? imageWaybill(parcel.waybill, orderId) : "";
+    const waybill = purpose === "image" ? enhancementWaybill(parcel.waybill, orderId) : "";
     return [{ phone, orderId, ...(waybill ? { waybill } : {}) }];
   });
   const seen = new Set<string>();
@@ -425,9 +444,9 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
         (record as Record<string, unknown>).orderId === orderId);
       if (purpose === "waybill" && uniqueOrder && !sameOrder.length) return withWaybillMiss(parcel, bindings);
       if (purpose === "image") {
-        const number = imageWaybill(parcel.waybill, orderId);
+        const number = enhancementWaybill(parcel.waybill, orderId);
         const records = sameOrder.length ? sameOrder : number ? responseRecords.filter(record =>
-          record && typeof record === "object" && imageWaybill((record as Record<string, unknown>).realWaybill, orderId) === number) : [];
+          record && typeof record === "object" && enhancementWaybill((record as Record<string, unknown>).realWaybill, orderId) === number) : [];
         if (records.length !== 1) return parcel;
         const pair = `${phone}\0${orderId}`;
         matched.add(pair);

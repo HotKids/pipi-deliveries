@@ -1,4 +1,31 @@
+import type { DiagnosticEntry } from "./logger";
 import { appGroupLinkLeaf, removeBestEffort } from "./durable-files";
+
+// A single foreground refresh can emit dozens of causally related stage records.
+// Keep enough history to preserve several complete refresh flows for diagnosis.
+export const MAX_RECORDS = 200;
+export const DIAGNOSTIC_KEY = "pipi_deliveries_diagnostic_log_v1";
+export const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+export const SAFE_TEXT = /^[A-Za-z0-9._:-]{1,64}$/;
+
+export function validEntry(value: unknown, now: number): value is DiagnosticEntry {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Partial<DiagnosticEntry>;
+  const at = typeof item.at === "string" ? new Date(item.at).getTime() : NaN;
+  return Boolean(
+    typeof item.id === "string" &&
+      SAFE_TEXT.test(item.id) &&
+      typeof item.event === "string" &&
+      SAFE_TEXT.test(item.event) &&
+      (item.level === "info" || item.level === "warning" || item.level === "error") &&
+      Number.isFinite(at) &&
+      at <= now &&
+      now - at < MAX_AGE_MS &&
+      item.details &&
+      typeof item.details === "object" &&
+      !Array.isArray(item.details),
+  );
+}
 
 type StoredRow = { value: unknown; path: string; order: string };
 const DIRECTORY = "pipi-deliveries/diagnostics-v2";
@@ -151,7 +178,7 @@ export async function publishDiagnosticBatchAsync(
   return true;
 }
 
-export function diagnosticFiles(epoch = diagnosticEpoch()): StoredRow[] {
+export function diagnosticFiles(epoch = diagnosticEpoch(), olderThan?: number): StoredRow[] {
   const result: StoredRow[] = [];
   for (const name of names().filter(name => BATCH.test(name)).sort()) {
     const directory = `${root()}/${name.replace(/\.ready$/, ".batch")}`;
@@ -159,6 +186,7 @@ export function diagnosticFiles(epoch = diagnosticEpoch()): StoredRow[] {
       if (!linksTo(`${root()}/${name}`, directory)) continue;
       const metadata = JSON.parse(FileManager.readAsStringSync(`${directory}/meta.json`));
       if (metadata?.version !== 2 || metadata.epoch !== epoch) continue;
+      if (olderThan !== undefined && Number.isFinite(metadata.minEntryAtMs) && metadata.minEntryAtMs >= olderThan) continue;
       for (const row of FileManager.readDirectorySync(directory, false)) {
         const leaf = row.split("/").pop()!;
         if (!ROW.test(leaf)) continue;
@@ -171,11 +199,17 @@ export function diagnosticFiles(epoch = diagnosticEpoch()): StoredRow[] {
   return result;
 }
 
+export function retireLegacyDiagnostics(): void {
+  markDiagnosticLegacyImported();
+  try { Storage.remove(DIAGNOSTIC_KEY, { shared: true }); }
+  catch { /* Published immutable records remain authoritative if legacy cleanup fails. */ }
+}
+
 export function diagnosticLegacyImported(): boolean {
   return FileManager.existsSync(`${root()}/legacy-imported`);
 }
 
-export function markDiagnosticLegacyImported(): void {
+function markDiagnosticLegacyImported(): void {
   FileManager.createDirectorySync(root(), true);
   const marker = `${root()}/legacy-imported`;
   if (FileManager.existsSync(marker)) return;
@@ -460,4 +494,47 @@ export function pruneDiagnosticFiles(keep: ReadonlySet<string>, epoch: string, o
     } catch { /* A different cleaner can retire the same immutable batch concurrently. */ }
   }
   cleanupDiagnosticStagingAndEpochs(epoch, Date.now(), 7 * 24 * 60 * 60 * 1000);
+}
+
+/** Only the mounted app scene owns this clock. An inactive scene never catches up on resume. */
+export function startHourlyRetention(beforePrune: (cutoff: number) => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let generation = 0;
+  let stopped = false;
+  const cancel = () => {
+    generation++;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+  };
+  const schedule = () => {
+    const started = Date.now();
+    const local = new Date(started);
+    const delay = 3_600_000 - local.getMinutes() * 60_000 - local.getSeconds() * 1000 - local.getMilliseconds();
+    const boundary = started + delay;
+    const ticket = ++generation;
+    timer = setTimeout(() => {
+      if (ticket !== generation) return;
+      schedule();
+      if (Date.now() < boundary) return;
+      try {
+        const cutoff = boundary - 86_400_000;
+        beforePrune(cutoff);
+        const epoch = diagnosticEpoch();
+        const expired = diagnosticFiles(epoch, cutoff).filter(row => {
+          const at = (row.value as Partial<DiagnosticEntry> | null)?.at;
+          return typeof at === "string" && Date.parse(at) < cutoff;
+        });
+        if (expired.length) pruneDiagnosticFiles(new Set(), epoch, expired);
+      } catch { /* An unavailable shared store is retried at the next foreground hour. */ }
+    }, delay);
+  };
+  schedule();
+  return {
+    stop() { stopped = true; cancel(); },
+    scenePhaseChanged(phase: "active" | "inactive" | "background") {
+      if (stopped) return;
+      if (phase !== "active") cancel();
+      else if (timer === undefined) schedule();
+    },
+  };
 }

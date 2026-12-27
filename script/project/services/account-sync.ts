@@ -1,5 +1,6 @@
 import type { AbortSignal } from "scripting";
 import { statusProjectionFields } from "./worker-status";
+import { enhancedJdAppTarget } from "./enhanced-account";
 import { checkJdOrderRoute } from "./jd-order-history";
 import { localJdOrders } from "./parcel-cloud-jd";
 import { platformSession } from "./platform-accounts";
@@ -734,20 +735,39 @@ export async function fetchAccountExternalAppRoutes(
   if (order) {
     const tracking = jdOrderTrackingTarget(order);
     const originals = cached.filter(link => link.kind === "jd" && link.url !== tracking.url);
-    if (!originals.length) {
+    const recover = !originals.length && local && binding?.enhancedMode ? binding : undefined;
+    if (!originals.length && !recover) {
       writeDiagnostic("detail.external.routes", { ...context, result: "jd_order_page", records: 1, durationMs: Date.now() - startedAt });
       return [tracking];
     }
     const generation = platformSession("jingdong")?.generation;
     const current = () => !signal.aborted && currentPhones().length > 0 &&
       generation === platformSession("jingdong")?.generation && (local ? localOrder() : cloudOrder()) === order &&
-      JSON.stringify(loadAccountAppRoutes(record)) === JSON.stringify(cached);
+      JSON.stringify(loadAccountAppRoutes(record)) === JSON.stringify(cached) &&
+      (!recover || readState().bindings.some(b => b.source === recover.source && b.phone === recover.phone &&
+        b.enhancedMode && b.enhancedAtMs === recover.enhancedAtMs &&
+        b.enhancedIdentityFingerprint === recover.enhancedIdentityFingerprint));
     // Remote order hints authorize a tap only. Never use them in platform requests.
     const check = local ? await checkJdOrderRoute(shipment, order, signal, current)
       : { result: "jd_order_page", attempted: 0, selected: true };
     if (!check || !current()) return [];
     guardJdFallback?.(current);
-    const targets = check.selected ? [tracking, ...originals] : originals;
+    if (!check.selected && recover) {
+      try {
+        const target = await enhancedJdAppTarget(recover, order, waybill, signal, current);
+        if (!current()) return [];
+        if (target && target.url !== tracking.url) {
+          originals.push(target);
+          saveAccountAppRoutes([{ record, route: { targets: [target], secretKey: "" } }]);
+        }
+      } catch (error) {
+        if (signal.aborted) return [];
+        writeDiagnostic(originals.length ? "detail.external.cache_failed" : "detail.external.request_failed",
+          { ...context, stage: "v3_list", ...diagnosticErrorDetails(error) }, "warning");
+        if (!originals.length && !current()) return [];
+      }
+    }
+    const targets = check.selected || !originals.length ? [tracking, ...originals] : originals;
     writeDiagnostic("detail.external.routes", { ...context, ...check, stage: "jd_order_history",
       records: targets.length, durationMs: Date.now() - startedAt });
     return targets;

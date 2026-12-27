@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { memory } from "./state-storage-mock";
+import { saveGatewayToken } from "../services/credentials";
+import { ENHANCEMENT_ROUTE, loadEnhancementIdentity, enhancementIdentityFingerprint } from "../services/enhanced-account";
 import { AccountApi } from "../services/account-api";
 import { parseAccountSyncResponse } from "../services/account-parser";
 import { accountListAppRoutes, fetchAccountExternalAppRoutes, parcelToShipment } from "../services/account-sync";
@@ -276,6 +278,67 @@ try {
     beforeResponse = () => { login(); };
     assert.deepEqual(await openJd(), [], "an old JD session cannot redirect the new login");
     beforeResponse = () => {};
+    {
+      // A projected order may have only the computed tracking page. A complete
+      // carrier timeline does not say whether that page contains order messages.
+      Object.assign(Crypto, {
+        hmacSHA256: (value: string, key: string) => ({
+          toHexString: () => createHmac("sha256", key).update(value).digest("hex"),
+        }),
+        generateSymmetricKey: () => ({ toHexString: () => "0123456789abcdef0123456789abcdef" }),
+      });
+      Object.assign(Data, { fromFile: () => null });
+      const identity = loadEnhancementIdentity();
+      saveGatewayToken("Synthetic-Test01");
+      const enhanced = { ...owner, enhancedMode: true as const, enhancedAtMs: time,
+        enhancedIdentityFingerprint: enhancementIdentityFingerprint(identity) };
+      const parcel = { ...jd, identity: { ...jd.identity, projectedWaybill: "JDSYNTHETIC123", courierCode: "JD" } };
+      const restore = () => { current = { bindings: [other, enhanced], shipments: [parcel] }; };
+      restore();
+      const openMissing = () => fetchAccountExternalAppRoutes(parcel, controller.signal, enhanced, () => current);
+      pruneAccountAppRoutes([]);
+      const route = jdLink + "-official";
+      const legacy = { kind: "jd", url: route };
+      const preflight = globalThis.fetch;
+      let lookups = 0, issued = route, changed = false;
+      let requestBody: any;
+      globalThis.fetch = async (url, options) => {
+        if (new URL(String(url)).pathname !== ENHANCEMENT_ROUTE) return preflight(url, options);
+        lookups++;
+        requestBody = JSON.parse(String(options?.body));
+        if (changed) current = { ...current, bindings: [owner] };
+        return new Response(JSON.stringify({ interface: "v3", jdAppUrl: issued }));
+      };
+      time += 121_000;
+      response = { code: 0 };
+      assert.deepEqual(await openMissing(), [legacy], "zero JD messages use a verified Samsung App target even without jumpList");
+      assert.deepEqual(requestBody, { operation: "sync", purpose: "jd_app", identity,
+        orders: [{ phone: owner.phone, orderId: jdRow.mailNo, waybill: parcel.identity.projectedWaybill }] });
+      assert.deepEqual(await openMissing(), [legacy]);
+      assert.equal(lookups, 1, "a verified link survives subsequent opens");
+      assert.ok(!JSON.stringify(log()).includes(route));
+      pruneAccountAppRoutes([]);
+      changed = true;
+      assert.deepEqual(await openMissing(), [], "the binding was removed while resolving the link");
+      assert.deepEqual(loadAccountAppRoutes(parcel.accountRecord!), []);
+      restore();
+      changed = false;
+      issued = "https://invalid.example/";
+      assert.deepEqual(await openMissing(), [tracking], "an untrusted response cannot become a target");
+      assert.deepEqual(loadAccountAppRoutes(parcel.accountRecord!), []);
+      for (const result of [{ code: 0, orderMessageList: [{ message: "Synthetic", crateTime: "今天 11:10" }] },
+        { code: 0, orderId: "00000000123" }, null]) {
+        time += 121_000;
+        response = result;
+        const before = lookups;
+        assert.deepEqual(await openMissing(), [tracking]);
+        assert.equal(lookups, before, "a valid message, mismatch or transport failure never requests a generated link");
+      }
+      globalThis.fetch = preflight;
+      current = { bindings, shipments: [shipment, jd] };
+      assert.equal(cacheFeed({ ...jdRow, jumpList: [{ type: "app", link: renewed }] }), 1);
+      time += 121_000;
+    }
     response = { code: "601" };
     assert.deepEqual(await openJd(), [tracking, source]);
     const refused = requests;

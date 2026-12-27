@@ -10,8 +10,9 @@ import { sha256Hex } from "./scripting-data";
 import { OperationTimeoutError, type RequestTimeoutDetails, type WaitTimeoutDetails } from "./deadline";
 import { DIAGNOSTIC_EVENTS } from "./diagnostic-events";
 import {
+  MAX_RECORDS, MAX_AGE_MS, SAFE_TEXT, validEntry,
   claimDiagnosticHandleReset, claimOpenFlowMarker, clearDiagnosticFiles, diagnosticBatchId,
-  diagnosticEpoch, diagnosticFiles, diagnosticLegacyImported, markDiagnosticLegacyImported,
+  diagnosticEpoch, diagnosticFiles, diagnosticLegacyImported, DIAGNOSTIC_KEY, retireLegacyDiagnostics, startHourlyRetention,
   pruneDiagnosticBatchesAsync, pruneDiagnosticBatchesByMetadata, pruneDiagnosticFiles, publishDiagnosticBatch,
   publishDiagnosticBatchAsync, readDiagnosticEpoch, releaseDiagnosticHandleReset, retireUnkeyedDiagnosticBatches,
 } from "./diagnostic-store";
@@ -384,7 +385,6 @@ export type DiagnosticEntry = {
   details: DiagnosticDetails;
 };
 
-const DIAGNOSTIC_KEY = "pipi_deliveries_diagnostic_log_v1";
 /**
  * Recording is a user switch. Beta defaults to enabled; formal builds require an explicit opt-in.
  */
@@ -396,12 +396,7 @@ const DIAGNOSTIC_DEADLINE_KEY = "pipi_deliveries_diagnostic_deadline_ms_v1";
 const DIAGNOSTIC_STARTED_AT_KEY = "pipi_deliveries_diagnostic_started_at_ms_v1";
 const DIAGNOSTIC_SESSION_KEY = "pipi_deliveries_diagnostic_session_v1";
 export const DIAGNOSTIC_RECORDING_WINDOW_MS = 60 * 60 * 1000;
-// A single foreground refresh can emit dozens of causally related stage records.
-// Keep enough history to preserve several complete refresh flows for diagnosis.
-const MAX_RECORDS = 200;
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_CLOSED_FLOWS = 256;
-const SAFE_TEXT = /^[A-Za-z0-9._:-]{1,64}$/;
 const SOURCES = new Set<BindingSource>([SCRIPT_BINDING_SOURCE]);
 const closedFlowIds = new Set<string>();
 const flowTriggers = new Map<string, string>();
@@ -907,25 +902,6 @@ export function accountListFailureDetails(error: unknown): DiagnosticDetails {
   return { ...rest, failureCode, ...(workerCode ? { workerError: workerCode } : {}) };
 }
 
-function validEntry(value: unknown, now: number): value is DiagnosticEntry {
-  if (!value || typeof value !== "object") return false;
-  const item = value as Partial<DiagnosticEntry>;
-  const at = typeof item.at === "string" ? new Date(item.at).getTime() : NaN;
-  return Boolean(
-    typeof item.id === "string" &&
-      SAFE_TEXT.test(item.id) &&
-      typeof item.event === "string" &&
-      SAFE_TEXT.test(item.event) &&
-      (item.level === "info" || item.level === "warning" || item.level === "error") &&
-      Number.isFinite(at) &&
-      at <= now &&
-      now - at < MAX_AGE_MS &&
-      item.details &&
-      typeof item.details === "object" &&
-      !Array.isArray(item.details),
-  );
-}
-
 /**
  * 统一用词（用户定 2026-09-05，三端同一套）：日志里的参数值一律写规范化后的词——接口 v1…v6，
  * 链上的一级写 level 词（v5_list / v5_query / v6_query / v4_query / v2_query / jd_h5 / cn_h5 /
@@ -1361,10 +1337,11 @@ function legacyDiagnosticEntries(now: number): DiagnosticEntry[] | undefined {
     .map(entry => cleanStoredEntry(entry, false)) : [];
 }
 
-function retireLegacyDiagnostics(): void {
-  markDiagnosticLegacyImported();
-  try { Storage.remove(DIAGNOSTIC_KEY, { shared: true }); }
-  catch { /* Published immutable records remain authoritative if legacy cleanup fails. */ }
+export function startDiagnosticRetention() {
+  return startHourlyRetention((cutoff) => {
+    lastLoadedDiagnostics = lastLoadedDiagnostics.filter(entry => Date.parse(entry.at) >= cutoff);
+    migrateLegacyDiagnostics(Date.now());
+  });
 }
 
 function migrateLegacyDiagnostics(now: number): void {

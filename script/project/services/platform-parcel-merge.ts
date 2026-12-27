@@ -539,14 +539,15 @@ export function cloudPddParcelAppURL(shipment: Shipment, link: CloudParcelPddLin
   return pddParcelNativeAppURL(link.shippingId, link.waybill);
 }
 
-export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cloud?: CloudParcelMetadata): {
+export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cloud?: CloudParcelMetadata,
+  jdOrderTitle?: string): {
   title?: string; estimate?: string; productImageURL?: string;
 } {
   const saved = shipment.platformFields && sameFields(shipment, shipment.platformFields) ? shipment.platformFields : undefined;
   const matchingCloud = cloud && !unprojectedAccountOrder(shipment) &&
     cloud.waybill === normalizeWaybill(displayWaybill(shipment)) &&
     matchesParcelMetadataLifecycle(shipment, cloud.anchorAt, cloud.terminalAt ?? 0, now) ? cloud : undefined;
-  if (!saved && !matchingCloud) return {};
+  if (!saved && !matchingCloud && !jdOrderTitle) return {};
   const estimate = saved?.estimate;
   const inTransit = deliveryEstimateApplies(shipment);
   const localEstimate = estimate && inTransit ? displayDeliveryEstimate(estimate.text, estimate.capturedAtMs, now) : "";
@@ -563,9 +564,11 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
     saved?.manualTitleEditedAtMs &&
     effectiveCloudAt > saved.manualTitleEditedAtMs,
   );
+  // An undated waybill label is a fallback, even when it arrived after the verified order title.
+  const remoteTitle = effectiveCloudName && effectiveCloudAt ? effectiveCloudName : jdOrderTitle || effectiveCloudName;
   const title = cloudTitleNewerThanLocalEdit
     ? effectiveCloudName
-    : saved?.manualTitle || saved?.title?.text || effectiveCloudName;
+    : saved?.manualTitle || saved?.title?.text || remoteTitle;
   return {
     title: title || undefined,
     estimate: localEstimate || cloudEstimate,

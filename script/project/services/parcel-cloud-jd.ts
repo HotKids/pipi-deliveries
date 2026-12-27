@@ -4,7 +4,10 @@ import { isJingDongAccountOrder } from "./account-parser";
 import { internationalShipment } from "./international-records";
 import { writeDiagnostic } from "./logger";
 import { platformSession } from "./platform-accounts";
-import { capturedJdOrder, samePlatformTarget } from "./platform-parcel-merge";
+import type { ParcelCloudSnapshot } from "./parcel-cloud-sync";
+import { parcelDetailRecordId } from "./parcel-cloud-metadata";
+import { productTitle } from "./platform-parcel-data";
+import { capturedJdOrder, jdShoppingOrder, samePlatformTarget } from "./platform-parcel-merge";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { cloudRecordTime } from "./value-guards";
@@ -12,15 +15,19 @@ import { matchesParcelMetadataLifecycle } from "./waybill-reuse";
 
 type BoundShipments = Pick<AppState, "bindings" | "shipments">;
 
-function boundJdParcel(row: Shipment, state: BoundShipments, waybill: string): boolean {
+function boundJdOwner(row: Shipment, state: BoundShipments): boolean {
   const { identity, accountRecord } = row;
   return !identity.manuallyAdded && !row.pddImport && !internationalShipment(row) &&
     identity.bindingSource === SCRIPT_BINDING_SOURCE && identity.sourceProvider?.toLowerCase() === "jingdong" &&
     identity.sourceOwner === (identity.accountOrder ? SCRIPT_BINDING_SOURCE + ":order" : SCRIPT_BINDING_SOURCE) &&
     accountRecord?.provider.toLowerCase() === "jingdong" && accountRecord.waybill === identity.sourceId &&
     /^1[3-9][0-9]{9}$/.test(accountRecord.phone) && accountRecord.phone === identity.phone &&
-    state.bindings.some(binding => binding.source === SCRIPT_BINDING_SOURCE && binding.phone === identity.phone) &&
-    !unprojectedAccountOrder(row) && /^[A-Z0-9]{6,64}$/.test(waybill) &&
+    state.bindings.some(binding => binding.source === SCRIPT_BINDING_SOURCE && binding.phone === identity.phone);
+}
+
+function boundJdParcel(row: Shipment, state: BoundShipments, waybill: string): boolean {
+  const { identity, accountRecord } = row;
+  return !!accountRecord && boundJdOwner(row, state) && !unprojectedAccountOrder(row) && /^[A-Z0-9]{6,64}$/.test(waybill) &&
     (identity.accountOrder ? identity.orderId === identity.sourceId && identity.sourceId !== waybill
       : identity.sourceId === waybill && !identity.orderId &&
         !isJingDongAccountOrder(waybill, accountRecord.provider, "", accountRecord.companyCode, accountRecord.name));
@@ -79,4 +86,53 @@ export function cloudJdOrderForTap(expected: Shipment, state: BoundShipments,
       !matchesParcelMetadataLifecycle(current, anchor, terminal, now)) return "";
   const local = localJdOrders(state).get(waybill);
   return local === "" || local === order ? order : "";
+}
+
+// Order titles must not follow a split shipment or a replaced phone binding.
+export function jdTitleSubjects(state: BoundShipments, ownerId: string, orders = localJdOrders(state)): Map<string, string> {
+  const unique = new Map<string, Shipment | null>();
+  const subjects = new Map<string, string>();
+  if (!/^[0-9a-f]{64}$/.test(ownerId)) return subjects;
+  for (const row of state.shipments) {
+    if (row.identity.sourceProvider?.toLowerCase() !== "jingdong") continue;
+    const orderOnly = unprojectedAccountOrder(row);
+    const order = orderOnly ? jdShoppingOrder(row) : orders.get(displayWaybill(row));
+    const reference = order || jdOrderNumber(row.identity.orderId, "");
+    if (!reference) continue;
+    const valid = order && !row.identity.sender && boundJdOwner(row, state);
+    unique.set(reference, valid && !unique.has(reference) ? row : null);
+  }
+  for (const [order, row] of unique) {
+    if (row) subjects.set(row.identity.id, "jd:" + parcelDetailRecordId("jd-order:", ownerId + ":" + order));
+  }
+  return subjects;
+}
+
+export function cloudJdTitle(expected: Shipment, state: BoundShipments, cloud: ParcelCloudSnapshot, now: number): string {
+  if (!cloud.session?.jdOrderTitlesSupported || !cloud.jdOrderTitlesSnapshot) return "";
+  const row = state.shipments.find(value => value.identity.id === expected.identity.id);
+  if (!row || !samePlatformTarget(expected, row) || row.identity.phone !== expected.identity.phone) return "";
+  const orders = localJdOrders(state);
+  const subject = jdTitleSubjects(state, cloud.session.ownerId, orders).get(row.identity.id);
+  if (!subject) return "";
+  if (!unprojectedAccountOrder(row)) {
+    const bill = displayWaybill(row);
+    const byBill = cloud.remote[parcelDetailRecordId("parcel-metadata:", bill)];
+    const payload = !byBill?.deleted ? byBill?.payload : undefined;
+    if (payload && (payload.jdOrderConflict || payload.productNameObservedAt ||
+      (payload.jdOrderId && payload.jdOrderId !== orders.get(bill)))) return "";
+  }
+  const id = parcelDetailRecordId("parcel-metadata:", subject);
+  const envelope = cloud.remote[id];
+  const payload = envelope?.payload;
+  if (envelope?.recordId !== id || envelope.type !== "express_metadata" || envelope.lifecycle !== "active" ||
+      envelope.deleted || payload?.orderSubject !== subject ||
+      Object.keys(payload).some(key => !["anchorAt", "terminalAt", "orderSubject", "productName", "productNameObservedAt"].includes(key))) return "";
+  const anchor = cloudRecordTime(payload.anchorAt, now);
+  const terminal = cloudRecordTime(payload.terminalAt, now);
+  if (!anchor || !Number.isSafeInteger(payload.anchorAt) || terminal === null || (terminal && terminal < anchor) ||
+      (payload.terminalAt !== undefined && (!Number.isSafeInteger(payload.terminalAt) || Number(payload.terminalAt) < 0)) ||
+      (row.waybillReuseAtMs && anchor < row.waybillReuseAtMs) ||
+      !matchesParcelMetadataLifecycle(row, anchor, terminal, now)) return "";
+  return productTitle(payload.productName);
 }

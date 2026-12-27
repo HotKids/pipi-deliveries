@@ -52,6 +52,7 @@ import {
   drainAppDiagnostics,
   noteDiagnosticAppliedRevision,
   startAppDiagnosticWrites,
+  startDiagnosticRetention,
   writeDiagnostic,
   writeRuntimeCapabilities,
 } from "./services/logger";
@@ -667,6 +668,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
     const foregroundRefresh = startForegroundRefresh({ applyState });
     // A visible row whose status, headline and detail times are out of step is refreshed once, forced (user 2026-10-02).
     const statusAlignment = startStatusAlignment({ applyState });
+    const retention = startDiagnosticRetention();
     const observe = (phase: "active" | "inactive" | "background") => {
       // D162: a phase change writes no line of its own; a return to the foreground ends in app.foreground.completed.
       // Refresh flows open the union page only while the app is active (user 2026-09-25).
@@ -675,6 +677,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
       orderProjection.scenePhaseChanged(phase);
       foregroundRefresh.scenePhaseChanged(phase);
       statusAlignment.scenePhaseChanged(phase);
+      retention.scenePhaseChanged(phase);
       if (phase === "active") {
         reloadExpiredLogins();
         void reconcilePlatformLoginReminders();
@@ -731,6 +734,7 @@ function App({ initialStartup, initialPickupPreview }: { initialStartup: Startup
       orderProjection.stop();
       foregroundRefresh.stop();
       statusAlignment.stop();
+      retention.stop();
     };
   }, []);
 

@@ -81,7 +81,7 @@ import { onPlatformAccountsChanged, platformSession } from "../services/platform
 import { presentPddParcelH5 } from "../services/platform-web-parcels";
 import { cloudParcelMetadataForCache, readCachedCloudParcelMetadata, readCloudParcelMetadata, recordCloudParcelMetadata,
   type CloudParcelDetails } from "../services/cloud-parcel-metadata";
-import { readCachedParcelCloudJdOrder, readCachedParcelCloudPddLink, synchronizeParcelCloudRecords } from "../services/parcel-cloud-sync";
+import { readCachedParcelCloudJdOrder, readCachedParcelCloudJdTitle, readCachedParcelCloudPddLink, synchronizeParcelCloudRecords } from "../services/parcel-cloud-sync";
 import { needsParcelDetailFields, refreshParcelDetailFields } from "../services/parcel-detail-fields";
 import { gatewayCredentialForLocalCache, gatewayCredentialGeneration, onGatewayCredentialChanged } from "../services/credentials";
 import { GatewayError } from "../services/gateway";
@@ -612,8 +612,11 @@ export function DetailPage(props: {
     ? JSON.stringify([cloudLifecycle, waybill, shipment.timeline.semantic, shipment.forcedCompletedAtMs]) : "";
   const [jdDetail, setJdDetail] = useState<{ scope: string; signCode: string; productName?: string; photo: UIImage | null } | null>(null);
   const jdCurrent = jdDetail?.scope === jdScope ? jdDetail : null;
-  const rawPlatformFields = displayedPlatformFields(shipment, Date.now(), cloudDetails?.metadata);
-  // Receiving-list labels are display-only so the shopping order can still supply its own title.
+  const jdOrderTitle = useMemo(() =>
+    canReadSyncLocalCache && props.persistedShipment && source === "jingdong" && SCRIPT_BUILD_TRACK === "formal"
+      ? readCachedParcelCloudJdTitle(shipment, readOwnerState()) : "",
+    [canReadSyncLocalCache, props.persistedShipment, source, shipment, cloudGeneration, cloudDetails]);
+  const rawPlatformFields = displayedPlatformFields(shipment, Date.now(), cloudDetails?.metadata, jdOrderTitle);
   rawPlatformFields.title ||= jdCurrent?.productName;
   const platformFields = { ...rawPlatformFields, title: formatCjkSpacing(rawPlatformFields.title) };
   const cloudImageProp = useMemo(
@@ -689,7 +692,12 @@ export function DetailPage(props: {
       await refreshInFlightRef.current;
       if (!current()) return;
       const result = await refreshJdEnhancement(shipment, controller.signal, force, current);
-      if (result && current()) animateSmooth(0.25, () => render(result));
+      if (result && current()) {
+        animateSmooth(0.25, () => render(result));
+        if (result.productName && result.productName !== cached?.productName && props.persistedShipment) {
+          void synchronizeParcelCloudRecords().catch(() => undefined);
+        }
+      }
     };
     void load().catch(() => undefined);
     return () => controller.abort();

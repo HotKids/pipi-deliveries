@@ -310,12 +310,25 @@ function displayEntry(shipment: Shipment, key: string, entry: StoredEntry | unde
   };
 }
 
-export function readCachedJdEnhancement(shipment: Shipment): JdExpressEnhancement | null {
+function cachedJdEntry(shipment: Shipment) {
   if (!isJdExpressParcel(shipment)) return null;
   const session = platformSession("jingdong");
   if (!session || !normalizeWaybill(displayWaybill(shipment))) return null;
   const key = keyOf(session.generation, shipment);
-  return displayEntry(shipment, key, readStore()[key]);
+  return { key, entry: readStore()[key] };
+}
+
+export function readCachedJdEnhancement(shipment: Shipment): JdExpressEnhancement | null {
+  const cached = cachedJdEntry(shipment);
+  return cached ? displayEntry(shipment, cached.key, cached.entry) : null;
+}
+
+export function cachedJdReceivingTitle(shipment: Shipment): string {
+  try { return productTitle(cachedJdEntry(shipment)?.entry?.productName); }
+  catch {
+    writeDiagnostic("cloud.sync.skipped", { domain: "parcel_cloud", stage: "jd_sync_session", result: "unavailable" }, "warning");
+    return "";
+  }
 }
 
 export function loadCachedJdSignPhoto(shipment: Shipment, fullSize = false): UIImage | null {

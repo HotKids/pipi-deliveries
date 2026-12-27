@@ -1,6 +1,12 @@
 import type { Shipment } from "../models";
-import { shipmentPresentationStatus, timelineLatestEventAt } from "./status";
-import { cloudRecordTime } from "./value-guards";
+import { normalizeWaybill, shipmentPresentationStatus, timelineLatestEventAt } from "./status";
+import { cleanString, cloudRecordTime } from "./value-guards";
+import type { ParcelCloudMutation, ParcelCloudEnvelope, ParcelCloudRecordType, ParcelCloudEdit, ParcelCloudSession, ParcelCloudSnapshot } from "./parcel-cloud-sync";
+import { cachedJdReceivingTitle } from "./jd-express-enhancement";
+import { internationalShipment } from "./international-records";
+import { productTitle } from "./platform-parcel-data";
+import { deliveryEstimateApplies } from "./platform-parcel-merge";
+import { displayWaybill } from "./shipment-policy";
 import { matchesParcelMetadataLifecycle, shipmentReuseAnchorAtMs, WAYBILL_REUSE_MIN_GAP_MS } from "./waybill-reuse";
 
 export function integer(value: unknown, minimum = 0): value is number {
@@ -13,7 +19,7 @@ export function mergeParcelCloudMetadata(
   incoming: Record<string, unknown>,
 ): Record<string, unknown> {
   if (!previous) return { ...incoming };
-  if (previous.waybill !== incoming.waybill) {
+  if (previous.waybill !== incoming.waybill || previous.orderSubject !== incoming.orderSubject) {
     throw new Error("invalid_cloud_record_payload");
   }
   const prevTerminal = integer(previous.terminalAt, 1) ? previous.terminalAt : 0;
@@ -155,4 +161,317 @@ export function matchesCloudShipmentLifecycle(
   if (remoteTerminal > 0 && localAnchor - remoteTerminal >= WAYBILL_REUSE_MIN_GAP_MS) return false;
   if (localTerminal > 0 && remoteAnchor - localTerminal >= WAYBILL_REUSE_MIN_GAP_MS) return false;
   return true;
+}
+
+const PARCEL_DETAIL_NAMESPACE_BYTES = new Uint8Array([
+  0x4d, 0x95, 0x3a, 0x34, 0x73, 0x99, 0x5d, 0x91,
+  0xa3, 0x6b, 0xb2, 0x3c, 0xcc, 0xf4, 0x2c, 0x49,
+]);
+
+function utf8Bytes(input: string): Uint8Array {
+  const bytes: number[] = [];
+  for (let i = 0; i < input.length; i++) {
+    let code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < input.length) {
+      const next = input.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        code = ((code - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+        i++;
+      }
+    }
+    if (code < 0x80) {
+      bytes.push(code);
+    } else if (code < 0x800) {
+      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    } else if (code < 0x10000) {
+      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+    } else {
+      bytes.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      );
+    }
+  }
+  return new Uint8Array(bytes);
+}
+
+/** Pure RFC 3174 SHA-1 so deterministic UUIDv5 record IDs work identically in Scripting and Node tests. */
+function sha1Bytes(message: Uint8Array): Uint8Array {
+  const bitLenHi = Math.floor(message.length / 0x20000000);
+  const bitLenLo = (message.length << 3) >>> 0;
+  const totalWords = (((message.length + 9 + 63) >> 6) << 4);
+  const words = new Uint32Array(totalWords);
+  for (let i = 0; i < message.length; i++) {
+    words[i >> 2] |= message[i]! << (24 - ((i & 3) << 3));
+  }
+  words[message.length >> 2] |= 0x80 << (24 - ((message.length & 3) << 3));
+  words[totalWords - 2] = bitLenHi >>> 0;
+  words[totalWords - 1] = bitLenLo;
+
+  let h0 = 0x67452301;
+  let h1 = 0xefcdab89;
+  let h2 = 0x98badcfe;
+  let h3 = 0x10325476;
+  let h4 = 0xc3d2e1f0;
+  const w = new Uint32Array(80);
+  const rotl = (value: number, shift: number) => ((value << shift) | (value >>> (32 - shift))) >>> 0;
+
+  for (let offset = 0; offset < totalWords; offset += 16) {
+    for (let i = 0; i < 16; i++) w[i] = words[offset + i]!;
+    for (let i = 16; i < 80; i++) {
+      w[i] = rotl(w[i - 3]! ^ w[i - 8]! ^ w[i - 14]! ^ w[i - 16]!, 1);
+    }
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    for (let i = 0; i < 80; i++) {
+      const f = i < 20
+        ? ((b & c) | ((~b) & d)) >>> 0
+        : i < 40
+          ? (b ^ c ^ d) >>> 0
+          : i < 60
+            ? ((b & c) | (b & d) | (c & d)) >>> 0
+            : (b ^ c ^ d) >>> 0;
+      const k = i < 20 ? 0x5a827999 : i < 40 ? 0x6ed9eba1 : i < 60 ? 0x8f1bbcdc : 0xca62c1d6;
+      const temp = (rotl(a, 5) + f + e + k + w[i]!) >>> 0;
+      e = d;
+      d = c;
+      c = rotl(b, 30);
+      b = a;
+      a = temp;
+    }
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+  }
+
+  const out = new Uint8Array(20);
+  const writeWord = (pos: number, word: number) => {
+    out[pos] = (word >>> 24) & 0xff;
+    out[pos + 1] = (word >>> 16) & 0xff;
+    out[pos + 2] = (word >>> 8) & 0xff;
+    out[pos + 3] = word & 0xff;
+  };
+  writeWord(0, h0);
+  writeWord(4, h1);
+  writeWord(8, h2);
+  writeWord(12, h3);
+  writeWord(16, h4);
+  return out;
+}
+
+/** Matches Worker `parcelDetailRecordId(prefix, waybill)` (UUIDv5 over PARCEL_DETAIL_NAMESPACE). */
+export function parcelDetailRecordId(prefix: string, waybill: string): string {
+  const suffix = utf8Bytes(`${prefix}${waybill}`);
+  const combined = new Uint8Array(PARCEL_DETAIL_NAMESPACE_BYTES.length + suffix.length);
+  combined.set(PARCEL_DETAIL_NAMESPACE_BYTES, 0);
+  combined.set(suffix, PARCEL_DETAIL_NAMESPACE_BYTES.length);
+  const digest = sha1Bytes(combined).slice(0, 16);
+  digest[6] = (digest[6]! & 0x0f) | 0x50;
+  digest[8] = (digest[8]! & 0x3f) | 0x80;
+  const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+const ESTIMATE_MAX_CHARS = 120;
+const ESTIMATE_WIRE_PATTERN = /^预计[^\r\n。；;]+送达。?$/;
+
+export function normalizedEstimateForWire(text: string | undefined): string {
+  const cleaned = cleanString(text);
+  if (!cleaned) return "";
+  if (ESTIMATE_WIRE_PATTERN.test(cleaned)) {
+    return [...cleaned].length <= ESTIMATE_MAX_CHARS ? cleaned : "";
+  }
+  const candidate = cleaned.startsWith("预计") ? cleaned : `预计${cleaned}`;
+  const suffixed = candidate.endsWith("送达") || candidate.endsWith("送达。") ? candidate : `${candidate}送达`;
+  return ESTIMATE_WIRE_PATTERN.test(suffixed) && [...suffixed].length <= ESTIMATE_MAX_CHARS ? suffixed : "";
+}
+
+export function enqueueParcelMetadata(shipment: Shipment, waybill: string, anchorAt: number, terminalAt: number,
+  jdOrderId: string | null | undefined, cloudState: ParcelCloudSnapshot, session: ParcelCloudSession, now: number,
+  nextEdits: Record<string, ParcelCloudEdit>,
+  enqueueEdit: (id: string, type: "express_metadata", lifecycle: "active", historyAt: 0,
+    payload: Record<string, unknown>, editedAt: number) => void, orderSubject?: string): void {
+  const fields = shipment.platformFields;
+  const fieldsMatch = fields && fields.waybill === (orderSubject ? "" : displayWaybill(shipment)) && fields.waybillGeneration === (shipment.waybillReuseAtMs ?? 0);
+  const manualTitle = fieldsMatch ? productTitle(fields.manualTitle) : "";
+  const platformTitle = fieldsMatch && !internationalShipment(shipment) ? productTitle(fields.title?.text) : "";
+  // Unclocked receiving labels fill gaps without displacing shopping titles or user edits.
+  const chosenTitle = manualTitle || platformTitle || (!orderSubject && !internationalShipment(shipment)
+    ? cachedJdReceivingTitle(shipment) : "");
+  const chosenTitleObservedAt = manualTitle
+    ? Math.min(now, Math.max(1, fields!.manualTitleEditedAtMs || anchorAt))
+    : platformTitle
+      ? Math.min(now, Math.max(1, shipment.identity.createdAtMs || anchorAt))
+      : 0;
+  const rawEstimate = !orderSubject && fieldsMatch && !internationalShipment(shipment) && deliveryEstimateApplies(shipment)
+    ? normalizedEstimateForWire(fields.estimate?.text)
+    : "";
+  const estimateObservedAt = rawEstimate && fields?.estimate?.capturedAtMs
+    ? Math.min(now, Math.max(1, fields.estimate.capturedAtMs))
+    : 0;
+
+  const metaId = parcelDetailRecordId("parcel-metadata:", orderSubject || waybill);
+  if (jdOrderId || chosenTitle || (rawEstimate && estimateObservedAt > 0)) {
+    const existingMeta = cloudState.remote[metaId];
+    const remotePayload = !existingMeta?.deleted ? existingMeta?.payload : undefined;
+    const remoteAnchor = remotePayload ? cloudTime(remotePayload.anchorAt, now) : 0;
+    const remoteTerminal = remotePayload ? cloudTime(remotePayload.terminalAt, now) : 0;
+    if (remotePayload && terminalAt > 0 && remoteAnchor >= terminalAt + WAYBILL_REUSE_MIN_GAP_MS) {
+      delete nextEdits[metaId];
+    } else {
+      const remoteLifecycleMatches = remotePayload
+        ? matchesCloudShipmentLifecycle(shipment, remoteAnchor, remoteTerminal, now)
+        : false;
+      const remoteTitle = remoteLifecycleMatches ? productTitle(remotePayload?.productName) : "";
+      const remoteTitleAt = remoteLifecycleMatches ? cloudTime(remotePayload?.productNameObservedAt, now) : 0;
+      const remoteEstimate = !orderSubject && remoteLifecycleMatches ? normalizedEstimateForWire(cleanString(remotePayload?.deliveryEstimate)) : "";
+      const remoteEstimateAt = remoteLifecycleMatches ? cloudTime(remotePayload?.deliveryEstimateObservedAt, now) : 0;
+
+      const shouldPushTitle = Boolean(
+        chosenTitle &&
+        (!remoteTitle
+          ? true
+          : chosenTitle === remoteTitle
+            ? Boolean(session.expressTitleClockSupported && chosenTitleObservedAt > 0 && !remoteTitleAt)
+            : chosenTitleObservedAt > remoteTitleAt),
+      );
+      const shouldPushEstimate = Boolean(
+        rawEstimate &&
+        estimateObservedAt > 0 &&
+        (!remoteEstimate ? true : rawEstimate !== remoteEstimate && estimateObservedAt > remoteEstimateAt),
+      );
+      const shouldPushOrder = jdOrderId && (!remoteLifecycleMatches ||
+        (!remotePayload?.jdOrderConflict && jdOrderId !== remotePayload?.jdOrderId));
+      if (shouldPushTitle || shouldPushEstimate || shouldPushOrder) {
+        const localTitleWins = Boolean(
+          chosenTitle &&
+          (!remoteTitle || (chosenTitle === remoteTitle && chosenTitleObservedAt > 0) || chosenTitleObservedAt > remoteTitleAt),
+        );
+        const finalTitle = localTitleWins ? chosenTitle : remoteTitle;
+        const finalTitleAt = localTitleWins
+          ? (chosenTitle === remoteTitle && remoteTitleAt > 0
+              ? Math.min(remoteTitleAt, chosenTitleObservedAt)
+              : chosenTitleObservedAt)
+          : remoteTitleAt;
+        const localEstimateWins = Boolean(
+          rawEstimate &&
+          estimateObservedAt > 0 &&
+          (!remoteEstimate || rawEstimate === remoteEstimate || estimateObservedAt > remoteEstimateAt),
+        );
+        const finalEstimate = localEstimateWins ? rawEstimate : remoteEstimate;
+        const finalEstimateAt = localEstimateWins
+          ? (rawEstimate === remoteEstimate && remoteEstimateAt > 0
+              ? Math.min(remoteEstimateAt, estimateObservedAt)
+              : estimateObservedAt)
+          : remoteEstimateAt;
+        const mergedAnchorAt = remoteLifecycleMatches && remoteAnchor > 0 ? Math.min(remoteAnchor, anchorAt) : anchorAt;
+        const mergedTerminalAt = remoteLifecycleMatches ? Math.max(remoteTerminal, terminalAt) : terminalAt;
+        const metaPayload: Record<string, unknown> = {
+          ...(orderSubject ? { orderSubject } : { waybill }),
+          anchorAt: mergedAnchorAt,
+          ...(shouldPushOrder ? { jdOrderId } : {}),
+          ...(mergedTerminalAt > 0 ? { terminalAt: mergedTerminalAt } : {}),
+          ...(finalTitle
+            ? {
+                productName: finalTitle,
+                ...(session.expressTitleClockSupported && finalTitleAt > 0
+                  ? { productNameObservedAt: finalTitleAt }
+                  : {}),
+              }
+            : {}),
+          ...(finalEstimate && finalEstimateAt > 0
+            ? {
+                deliveryEstimate: finalEstimate,
+                deliveryEstimateObservedAt: finalEstimateAt,
+              }
+            : {}),
+        };
+        enqueueEdit(
+          metaId,
+          "express_metadata",
+          "active",
+          0,
+          metaPayload,
+          Math.max(finalTitleAt, finalEstimateAt, anchorAt),
+        );
+      } else {
+        delete nextEdits[metaId];
+      }
+    }
+  }
+}
+
+export function detailPayloadConverged(cloud: ParcelCloudEnvelope, type: ParcelCloudRecordType,
+  cp: Record<string, unknown>, payload: Record<string, unknown>, now: number): boolean {
+  if (cloud.lifecycle !== "active") return false;
+  if (cp.orderSubject !== payload.orderSubject || normalizeWaybill(cleanString(cp.waybill)) !== normalizeWaybill(cleanString(payload.waybill))) {
+    return false;
+  }
+  const remoteAnchor = cloudTime(cp.anchorAt, now);
+  const remoteTerminal = cloudTime(cp.terminalAt, now);
+  const localAnchor = cloudTime(payload.anchorAt, now);
+  const localTerminal = cloudTime(payload.terminalAt, now);
+  if (localTerminal > 0 && remoteAnchor >= localTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
+    // Remote belongs to a newer parcel lifecycle on a reused waybill; never overwrite it.
+    return true;
+  }
+  if (remoteTerminal > 0 && localAnchor >= remoteTerminal + WAYBILL_REUSE_MIN_GAP_MS) {
+    return false;
+  }
+  if (type === "express_note") return cleanString(cp.note) === cleanString(payload.note);
+  if (remoteAnchor <= 0) return false;
+
+  if (type === "express_pdd_link") {
+    const localShip = cleanString(payload.shippingId);
+    const remoteShip = cleanString(cp.shippingId);
+    const localObs = cloudTime(payload.observedAt, now);
+    const remoteObs = cloudTime(cp.observedAt, now);
+    const shippingConverged =
+      !localShip ||
+      remoteShip === localShip ||
+      (remoteObs >= localObs && (Boolean(remoteShip) || remoteObs > 1));
+    const terminalConverged = localTerminal === 0 || remoteTerminal >= localTerminal;
+    const extensionConverged = !payload.privacyExtension || localShip !== remoteShip ||
+      Boolean(cp.privacyExtension);
+    return shippingConverged && terminalConverged && extensionConverged;
+  }
+
+  const localName = productTitle(payload.productName);
+  const localNameAt = cloudTime(payload.productNameObservedAt, now);
+  const remoteName = productTitle(cp.productName);
+  const remoteNameAt = cloudTime(cp.productNameObservedAt, now);
+  const titleConverged =
+    !localName ||
+    (remoteName === localName && (!Object.hasOwn(payload, "productNameObservedAt") || remoteNameAt > 0)) ||
+    (Boolean(remoteName) && localNameAt > 0 && remoteNameAt >= localNameAt);
+
+  const localEst = normalizedEstimateForWire(cleanString(payload.deliveryEstimate));
+  const localEstAt = cloudTime(payload.deliveryEstimateObservedAt, now);
+  const remoteEst = normalizedEstimateForWire(cleanString(cp.deliveryEstimate));
+  const remoteEstAt = cloudTime(cp.deliveryEstimateObservedAt, now);
+  const estimateConverged =
+    !localEst ||
+    (remoteEst === localEst && remoteEstAt > 0) ||
+    (Boolean(remoteEst) && localEstAt > 0 && remoteEstAt >= localEstAt);
+
+  const orderConverged = !payload.jdOrderId || cp.jdOrderId === payload.jdOrderId || cp.jdOrderConflict === true;
+  return titleConverged && estimateConverged && orderConverged;
+}
+
+export function defaultLocalKeyForMutation(mutation: ParcelCloudMutation): string {
+  const payload = mutation.payload ?? {};
+  const waybill = typeof payload.waybill === "string" ? payload.waybill : "";
+  if (mutation.type === "express") return `express:${waybill}`;
+  if (mutation.type === "express_pdd_link") return `pdd_link:${waybill}`;
+  if (mutation.type === "express_metadata") return `metadata:${payload.orderSubject || waybill}`;
+  if (mutation.type === "express_note") return `note:${waybill}`;
+  if (mutation.type === "express_watch_feedback") return `watch_feedback:${waybill}`;
+  return mutation.recordId;
 }

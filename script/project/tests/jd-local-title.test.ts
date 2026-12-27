@@ -244,3 +244,87 @@ test("JD shopping detail cannot write a title after the caller exits", async t =
   await refreshParcelDetailFields(current(), () => true);
   assert.equal(current().platformFields?.title?.text, "Synthetic product 530g");
 });
+
+test("JD title synchronization upgrades one snapshot and binds order-only records without exposing the order", async t => {
+  const { current } = shoppingOrder(t);
+  const cloud = await import("../services/parcel-cloud-sync");
+  const { saveGatewayToken } = await import("../services/credentials");
+  const { mealCredentialScope } = await import("../services/meal/rules");
+  saveGatewayToken("AbCdEfGh_123-456");
+  const scope = mealCredentialScope()!;
+  const { createHash, createHmac } = await import("node:crypto");
+  Object.assign(Crypto, {
+    hmacSHA256: (value: string, key: string) => ({
+      toHexString: () => createHmac("sha256", key).update(value).digest("hex"),
+    }),
+    generateSymmetricKey: () => ({ toHexString: () => "0123456789abcdef0123456789abcdef" }),
+  });
+  const ownerId = createHash("sha256").update("cloud-record-owner-v1\n12345").digest("hex");
+  const subject = (id: string) => "jd:" + cloud.parcelDetailRecordId("jd-order:", ownerId + ":" + id);
+  assert.equal(subject("9100000000000001"), "jd:a45b08e7-2cae-5000-b11b-d70104482d4c");
+  const session = { ownerId, endpointId: "scripting-parcel:" + "b".repeat(64), generation: 1,
+    epoch: "11111111-2222-4333-8444-555555555555", nextSequence: 1, expressTitleClockSupported: true };
+  const seed = (snapshot: unknown) => memory.set("file:/group/pipi-deliveries/parcel-cloud-sync-v1.json",
+    JSON.stringify({ version: 1, scopes: { [scope]: snapshot } }));
+  seed({ schemaVersion: 1, parcelCodeLinksSnapshot: true, session, cursor: 9, remote: {}, synced: {}, edits: {} });
+  const read = () => cloud.readParcelCloudState(scope);
+  const requests: Record<string, unknown>[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    const response = { ok: true, schemaVersion: 1, enabled: true, ...session, jdOrderTitlesSupported: true };
+    if (url.endsWith("/session")) return Response.json(response);
+    if (!url.endsWith("/pull")) throw new Error("Unexpected write");
+    requests.push(body);
+    return Response.json({ ...response, mode: body.epoch ? "delta" : "snapshot",
+      reset: !body.epoch, cursor: 10, hasMore: false, records: [] });
+  });
+  const phone = "13900000001";
+  const row = current();
+  const bound = { ...row,
+    identity: { ...row.identity, phone, phoneTail: phone.slice(-4), id: "interface5:account:" + order },
+    accountRecord: { companyCode: "JDKD", waybill: order, provider: "JingDong", name: "JD",
+      stateNumber: 103, updateTime: "synthetic", channel: "", phone } };
+  const binding = { source: "interface5" as const, phone, boundAtMs: NOW - 100_000 };
+  saveState({ ...loadState(), bindings: [binding], shipments: [bound] }, NOW);
+  await refreshParcelDetailFields(current(), () => true);
+  assert.equal(current().platformFields?.title?.text, "Synthetic product 530g");
+  const reconcile = () => cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+  reconcile();
+  assert.deepEqual(read().edits, {}, "an older gateway must not receive order records");
+  const titled = current();
+  saveState({ ...loadState(), shipments: [] }, NOW + 1);
+  await cloud.synchronizeParcelCloudRecords();
+  assert.ok(requests.length, "must exercise the HTTP pull path");
+  assert.equal(requests.filter(r => !r.epoch && r.includeJdOrderTitles === true).length, 1);
+  assert.equal(read().cursor, 10);
+  saveState({ ...loadState(), shipments: [titled] }, NOW + 2);
+  reconcile();
+  const recordId = cloud.parcelDetailRecordId("parcel-metadata:", subject(order));
+  const queued = read();
+  const batch = cloud.prepareParcelBatch(queued, randomUUID()).batch!;
+  assert.equal(batch.includeJdOrderTitles, true);
+  const metadata = batch.mutations[0]!;
+  assert.equal(metadata.recordId, recordId);
+  assert.equal(metadata.payload?.orderSubject, subject(order));
+  assert.equal(metadata.payload?.productName, titled.platformFields?.title?.text);
+  assert.deepEqual(Object.keys(metadata.payload!).sort(), ["anchorAt", "orderSubject", "productName", "productNameObservedAt"]);
+  assert.ok(!JSON.stringify(batch).includes(order));
+  assert.equal(cloud.prepareParcelBatch({ ...queued, session }, randomUUID()).batch, undefined);
+  saveState({ ...loadState(), bindings: [] }, NOW + 3);
+  reconcile();
+  assert.equal(read().edits[recordId], undefined, "a queued edit cannot outlive a binding");
+  const remote = { [recordId]: { ...metadata, revision: 10, lifecycle: "active" } };
+  seed({ ...queued, edits: {}, remote });
+  const projected = (bill: string) => ({ ...bound, identity: { ...bound.identity,
+    id: bound.identity.id + bill, projectedWaybill: bill }, timeline: { ...bound.timeline, waybill: bill } });
+  const title = (target: Shipment, shipments = [target]) =>
+    cloud.readCachedParcelCloudJdTitle(target, { bindings: [binding], shipments });
+  assert.equal(title(bound), "Synthetic product 530g");
+  const parcel = projected("TESTJDSHIPMENTA");
+  assert.equal(title(parcel), "Synthetic product 530g");
+  assert.equal(title(parcel, [parcel, projected("TESTJDSHIPMENTB")]), "");
+  assert.equal(title({ ...bound, identity: { ...bound.identity, sender: true } }), "");
+  assert.equal(cloud.readCachedParcelCloudJdTitle(bound, { bindings: [], shipments: [bound] }), "");
+  seed({ ...queued, session: { ...queued.session, ownerId: "f".repeat(64) }, edits: {}, remote });
+  assert.equal(title(bound), "");
+});
