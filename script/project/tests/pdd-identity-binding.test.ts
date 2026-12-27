@@ -233,6 +233,12 @@ function localPage(options: {
     presentCainiaoVerification: (_generation: string, current?: () => boolean) => options.verify!(current),
     setRenewalFailed() {}, setLoading() {}, setFailure(value: string | null) { failure = value; }, setAccountChanged() {}, setNotice() {},
     setFull(value: unknown) { full = value != null; },
+    get failure() { return failure; },
+    onLogin(expected: string) {
+      assert.equal(expected, session.generation);
+      calls.push("login");
+    },
+    EXPRESS_TOAST_COPY: {},
     onClose() { calls.push("close"); },
     IDENTITY_APP_URL, PlatformWireError, AbortController, PICKUP_TOAST_COPY: {},
     fetchStationIdentity: options.verify ? async () => { calls.push("refresh"); return cached.code; } : fetchStationIdentity,
@@ -320,6 +326,46 @@ test("unverified ownership retires the displayed code and calls for login withou
   assert.deepEqual(view.calls, []);
   assert.equal(request.mock.callCount(), 0);
   assert.equal(platformSession("pinduoduo")?.generation, view.cached.generation);
+});
+
+test("an expired PDD identity can sign in directly or via the missing-app fallback", async t => {
+  const request = t.mock.method(globalThis, "fetch", async () => Response.json(code));
+  for (const [action, installed, expected] of [
+    ["login", true, ["login"]],
+    ["app", false, [IDENTITY_APP_URL.pinduoduo, "login"]],
+    ["app", true, [IDENTITY_APP_URL.pinduoduo]],
+  ] as const) {
+    const view = localPage({ ambiguous: true, installed });
+    await view.refresh("open");
+    assert.equal(view.failure(), "expired");
+    assert.deepEqual(view.calls, []);
+    await view.openRecovery(action);
+    assert.deepEqual(view.calls, expected);
+    assert.equal(view.disposed(), 0);
+    assert.equal(platformSession("pinduoduo")?.generation, view.cached.generation);
+  }
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test("ownership failure first detected on the web route offers login on the same page", async () => {
+  const view = localPage({ ambiguous: true, installed: false });
+  await view.openRecovery("app");
+  assert.equal(view.failure(), "expired");
+  await view.openRecovery("login");
+  assert.deepEqual(view.calls, [IDENTITY_APP_URL.pinduoduo, "login"]);
+  assert.equal(platformSession("pinduoduo")?.generation, view.cached.generation);
+});
+
+test("expired recovery ignores a departed page and a replacement account", async () => {
+  const left = localPage({ ambiguous: true, installed: false, leaveDuringOpen: true });
+  await left.refresh("open");
+  await left.openRecovery("app");
+  assert.deepEqual(left.calls, [IDENTITY_APP_URL.pinduoduo]);
+  const changed = localPage({ ambiguous: true });
+  await changed.refresh("open");
+  login();
+  await changed.openRecovery("login");
+  assert.deepEqual(changed.calls, []);
 });
 
 test("manual refresh supersedes a pending independent web fallback without losing the new code", async t => {

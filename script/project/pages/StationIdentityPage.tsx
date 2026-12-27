@@ -159,9 +159,10 @@ function FullScreenIdentity({ format, scan, renewalFailed, onClose }: {
   );
 }
 
-export function StationIdentityPage({ platform, onBindingUnavailable, onClose }: {
+export function StationIdentityPage({ platform, onBindingUnavailable, onLogin, onClose }: {
   platform: IdentityPlatform;
   onBindingUnavailable: () => void;
+  onLogin: (generation: string) => void;
   onClose: () => void;
 }) {
   // Keychain and storage reads here have no caller to catch them (G-MED-20): a failure reads as no binding or the
@@ -192,17 +193,18 @@ export function StationIdentityPage({ platform, onBindingUnavailable, onClose }:
   }, [platform]);
   return generation
     ? <StationIdentityContent key={`${generation}:${variant}`} platform={platform} variant={variant}
-        expectedGeneration={generation} onClose={onClose} onSwitchCainiao={() => {
+        expectedGeneration={generation} onClose={onClose} onLogin={onLogin} onSwitchCainiao={() => {
           safeRead(() => Storage.set(CAINIAO_OUTBOUND_PREFERENCE, !outbound), false);
           setOutbound(!outbound);
         }} />
     : <VStack />;
 }
 
-function StationIdentityContent({ platform, variant, expectedGeneration, onClose, onSwitchCainiao }: {
+function StationIdentityContent({ platform, variant, expectedGeneration, onClose, onLogin, onSwitchCainiao }: {
   platform: IdentityPlatform;
   variant: IdentityVariant;
   expectedGeneration: string;
+  onLogin: (generation: string) => void;
   onClose: () => void;
   onSwitchCainiao: () => void;
 }) {
@@ -228,16 +230,23 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
   const cainiaoOutbound = variant === "cainiao-outbound";
   const providerName = cainiaoOutbound ? "菜鸟" : platform === "cainiao" ? "淘宝" : "拼多多";
 
-  async function openRecovery(destination: "app" | "verification") {
+  async function openRecovery(destination: "app" | "verification" | "login") {
     const session = currentSession();
     const request = generation.current;
     if (!session || !isActiveRequest(request) || openingRecovery.current === request) return false;
+    // A fresh unbound result owns its app handoff even if the previous render showed an expired login.
+    const needsLogin = platform === "pinduoduo" && failure === "expired" && !requestInFlight.current;
+    if (destination === "login" && !needsLogin) return false;
     const canPresent = () => isActiveRequest(request) && Boolean(currentSession());
     openingRecovery.current = request;
     try {
       const app = cainiaoOutbound ? CAINIAO_OUTBOUND_APP_URL : IDENTITY_APP_URL[platform];
       if (destination === "app" && await Safari.openURL(app).catch(() => false)) return true;
       if (canPresent()) {
+        if (needsLogin) {
+          onLogin(session.generation);
+          return true;
+        }
         setNotice(PICKUP_TOAST_COPY.identityCodeOpening);
         if (destination === "verification" && platform === "cainiao") {
           const verified = await presentCainiaoVerification(session.generation, canPresent);
@@ -251,8 +260,11 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
         }
       }
     } catch (error) {
-      if (canPresent()) setNotice(platform === "pinduoduo" && error instanceof PlatformWireError && error.reason === "expired"
-        ? EXPRESS_TOAST_COPY.pddLoginExpired : PICKUP_TOAST_COPY.identityCodeWebUnavailable);
+      if (canPresent()) {
+        const expired = platform === "pinduoduo" && error instanceof PlatformWireError && error.reason === "expired";
+        if (expired) setFailure("expired");
+        setNotice(expired ? EXPRESS_TOAST_COPY.pddLoginExpired : PICKUP_TOAST_COPY.identityCodeWebUnavailable);
+      }
     } finally {
       if (openingRecovery.current === request) openingRecovery.current = undefined;
     }
@@ -520,11 +532,12 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
               在{providerName}内打开
             </Text>
           </Button>
-          {failure === "verification" ? (
-            <Button buttonStyle="plain" listRowInsets={DETAIL_ROW_INSETS} action={() => void openRecovery("verification")}>
+          {failure === "verification" || failure === "expired" ? (
+            <Button buttonStyle="plain" listRowInsets={DETAIL_ROW_INSETS}
+              action={() => void openRecovery(failure === "expired" ? "login" : "verification")}>
               <Text font={16} foregroundStyle="accentColor"
                 frame={{ maxWidth: "infinity", minHeight: DETAIL_ROW_HEIGHT }} contentShape="rect">
-                完成安全验证
+                {failure === "expired" ? "重新登录" : "完成安全验证"}
               </Text>
             </Button>
           ) : null}

@@ -130,6 +130,7 @@ export function StationIdentityDestination({ identity, setIdentity, openIdentity
           onFinished: (saved) => setIdentity(saved ? { platform: identity.platform, route: "local" } : null),
         }} />
     : <StationIdentityPage key={identity.platform} platform={identity.platform} onClose={() => setIdentity(null)}
+        onLogin={(generation) => setIdentity({ platform: identity.platform, route: "login", generation })}
         onBindingUnavailable={() => void openIdentity(identity.platform)} />;
 }
 
