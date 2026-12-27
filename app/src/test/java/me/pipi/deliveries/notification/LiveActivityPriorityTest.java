@@ -444,6 +444,66 @@ public final class LiveActivityPriorityTest {
         assertTrue(NOTIFY_ORDER.isEmpty());
     }
 
+    private void restartPublisher() {
+        PromotedNotificationPublisher.setClockForTest(null);
+        PromotedNotificationPublisher.setClocksForTest(() -> 123L, now::get);
+        NOTIFY_ORDER.clear();
+    }
+
+    @Test public void weatherAfterRestartReassertsLiveCardsWithTheirOriginalDeadlines() {
+        enableSamsungProbes();
+        var taxi = NotificationKey.singleton("taxi.live", 701);
+        var movie = NotificationKey.singleton("movie.live", 702);
+        var weather = NotificationKey.singleton("weather.alert", 703);
+        postLive(movie, LiveActivityPriority.MOVIE, 0L);
+        Notification original = buildLive(taxi, "Taxi", "3m", LiveActivityPriority.TAXI, 1_000L);
+        var candidate = SamsungNowBarCompat.nowBarCandidate(original, "3m", "Taxi", "3m");
+        PromotedNotificationPublisher.post(context, manager, taxi, original, original,
+                candidate, LiveActivityPriority.TAXI);
+        for (long remaining : new long[]{600L, 200L}) {
+            restartPublisher();
+            now.addAndGet(400L);
+            postLive(weather, LiveActivityPriority.WEATHER_RED, 0L);
+            assertEquals(List.of(weather.id, movie.id, taxi.id), NOTIFY_ORDER);
+            Notification restored = Shadows.shadowOf(manager).getNotification(taxi.id);
+            assertEquals(remaining, restored.getTimeoutAfter());
+            assertEquals("live_02", restored.getSortKey());
+            assertEquals(original.deleteIntent, restored.deleteIntent);
+            assertEquals(0L, Shadows.shadowOf(manager).getNotification(movie.id).getTimeoutAfter());
+            assertEquals(3, active().length);
+        }
+        restartPublisher();
+        now.addAndGet(200L);
+        postLive(weather, LiveActivityPriority.LOWEST, 0L);
+        assertEquals(List.of(weather.id, movie.id), NOTIFY_ORDER);
+    }
+
+    @Test public void restartSkipsSwipesReplacedGenerationsAndOrdinaryNotifications() {
+        var taxi = NotificationKey.singleton("taxi.live", 711);
+        var removed = NotificationKey.singleton("movie.live", 712);
+        var replaced = NotificationKey.singleton("trip.live", 713);
+        var ordinary = NotificationKey.singleton("trip.change", 714);
+        var pickup = NotificationKey.singleton("pickup.live", 715);
+        var weather = NotificationKey.singleton("weather.alert", 716);
+        postLive(taxi, LiveActivityPriority.TAXI, 30_000L);
+        postLive(removed, LiveActivityPriority.MOVIE, 30_000L);
+        postLive(replaced, LiveActivityPriority.TRIP, 30_000L);
+        postLive(pickup, LiveActivityPriority.PICKUP, 30_000L);
+        PromotedNotificationPublisher.postStandard(manager, ordinary,
+                buildLive(ordinary, "Non-live", "Change", LiveActivityPriority.TAXI, 30_000L));
+        NotificationDismissalStore.record(context, taxi, "Live:" + taxi.id);
+        manager.cancel(removed.id);
+        buildLive(replaced, "Changed", "Later", LiveActivityPriority.TRIP, 20_000L);
+        restartPublisher();
+        postLive(weather, LiveActivityPriority.LOWEST, 0L);
+        assertEquals(List.of(weather.id, pickup.id), NOTIFY_ORDER);
+        assertNull(Shadows.shadowOf(manager).getNotification(removed.id));
+        PromotedNotificationPublisher.cancel(manager, pickup);
+        restartPublisher();
+        postLive(weather, LiveActivityPriority.LOWEST, 0L);
+        assertEquals(List.of(weather.id), NOTIFY_ORDER);
+    }
+
     private void enableSamsungProbes() {
         ReflectionHelpers.setStaticField(Build.class, "MANUFACTURER", "samsung");
         SamsungNowBarCompat.resetCacheForTest();

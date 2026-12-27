@@ -1,3 +1,4 @@
+import { clusterPickupRows } from "./ocr-geometry.ts"
 import type {
   PickupCredential,
   PickupOcrBlock,
@@ -60,18 +61,29 @@ export function normalizePickupLine(source: string): string {
   return label ? "取餐" + label[1] : text.replace(/＞$/u, ">").replace(/飺厅$/u, "餐厅")
 }
 
-function orderedBlocks(input: PickupParseInput) {
-  return input.blocks
-    .map(block => ({ ...block, text: normalizePickupLine(block.text) }))
-    .sort((a, b) => a.top - b.top || a.left - b.left)
+function orderedBlocks(input: PickupParseInput, runtime: PickupRuntime) {
+  return input.blocks.flatMap(block => {
+    const text = normalizePickupLine(block.text)
+    const store = /^取 *[餐餈饗䬸] *门 *店 *[：:]? *(.+)$/u.exec(text)?.[1]
+    return store && runtime.local.merchant.storeSuffix.finds(cleanMerchant(store, runtime))
+      ? [{ ...block, text: "取餐门店" }, { ...block, text: store }] : [{ ...block, text }]
+  }).sort((a, b) => a.top - b.top || a.left - b.left)
 }
 
 export function parsePickupCredentials(
   input: PickupParseInput,
   runtime: PickupRuntime,
 ): PickupCredential[] {
+  return parsePickupPage(input, runtime).credentials
+}
+
+export function parsePickupPage(input: PickupParseInput, runtime: PickupRuntime) {
   validateInput(input)
-  let blocks = orderedBlocks(input)
+  const blocks = orderedBlocks(input, runtime)
+  return { blocks, credentials: parseOrderedPickup(input, runtime, blocks) }
+}
+
+function parseOrderedPickup(input: PickupParseInput, runtime: PickupRuntime, blocks: PickupOcrBlock[]): PickupCredential[] {
   if (blocks.length === 0) return []
 
   const rawText = blocks.map((block) => block.text).join("\n")
@@ -95,6 +107,7 @@ export function parsePickupCredentials(
 
   const phrase = brand?.id === "xingbake" ? normalizePassphraseHeader(blocks, runtime, text) : undefined
   if (phrase === "") return []
+  if (brand?.id === "xingbake") joinFeikuaiHeadings(blocks, runtime)
   const selected = redemption ? [] : selectCodes(rankCodes(blocks, input.screenWidth, runtime))
   if (!redemption && selected.length === 0) return []
   if (phrase && (selected.length !== 1 || selected[0].code !== phrase)) return []
@@ -205,7 +218,7 @@ export function extractLocalOrderFields(
   input: PickupParseInput,
   runtime: PickupRuntime,
 ): { merchantName: string; productName: string; status: string; waitTime: string } {
-  const blocks = orderedBlocks(input)
+  const blocks = orderedBlocks(input, runtime)
   if (blocks.length === 0) {
     return { merchantName: "", productName: "", status: "", waitTime: "" }
   }
@@ -332,8 +345,7 @@ export function parseLuckinDraft(
   onlineMerchant = "",
   onlineProduct = "",
 ): PickupCredential | undefined {
-  const blocks = input.blocks.map(row => ({ ...row, text: normalizePickupText(row.text) }))
-    .sort((a, b) => a.top - b.top || a.left - b.left)
+  const blocks = orderedBlocks(input, runtime)
   if (blocks.some(row => !isStepRow(runtime, row.text) && runtime.cancellationStatus.finds(row.text))) return undefined
   const text = blocks.map(row => row.text).join("\n")
   const brand = identifyBrand(runtime, input.host, text, []) ?? brandHint
@@ -442,29 +454,6 @@ export function normalizePickupText(value: string): string {
     normalized += character
   }
   return collapseHorizontalSpaces(normalizePickupDots(normalized))
-}
-
-function clusterPickupRows(blocks: readonly PickupOcrBlock[]): number[][] {
-  const order = blocks
-    .map((_, index) => index)
-    .sort((left, right) => blocks[left].top - blocks[right].top || blocks[left].left - blocks[right].left)
-  const rows: number[][] = []
-  let anchorTop = 0
-  let anchorBottom = -1
-  let current: number[] | undefined
-  for (const index of order) {
-    const block = blocks[index]
-    const center = Math.trunc((block.top + block.bottom) / 2)
-    if (current && center >= anchorTop && center < anchorBottom) {
-      current.push(index)
-    } else {
-      current = [index]
-      rows.push(current)
-      anchorTop = block.top
-      anchorBottom = block.bottom
-    }
-  }
-  return rows
 }
 
 function validateInput(input: PickupParseInput): void {
@@ -1729,7 +1718,20 @@ function pricedProducts(
 }
 
 export function isFeikuaiOrderHeading(text: string): boolean {
-  return /(?:^|的)啡快订单商品$/u.test(text.replace(/\s+/gu, ""))
+  return /(?:^|的)啡快订单商品(?:[：:]|[（(]\d+[）)])?$/u.test(text.replace(/\s+/gu, ""))
+}
+
+// Only adjacent fragments of the same heading can share a nickname.
+export function joinFeikuaiHeadings(blocks: PickupOcrBlock[], runtime: PickupRuntime) {
+  for (let i = 1; i < blocks.length; i++) {
+    const first = blocks[i - 1], second = blocks[i]
+    const tail = second.text.replace(/\s+/gu, "").replace(/(?:[：:]|[（(]\d+[）)])$/u, "")
+    if (!tail || !"的啡快订单商品".endsWith(tail) || !isFeikuaiOrderHeading(first.text + second.text)
+      || runtime.local.merchant.storeSuffix.finds(cleanMerchant(first.text, runtime))
+      || numberedPhrase(first.text, runtime)) continue
+    blocks.splice(i - 1, 2, { ...first, text: first.text + second.text,
+      right: Math.max(first.right, second.right), bottom: Math.max(first.bottom, second.bottom) })
+  }
 }
 
 function normalizedProduct(source: string, runtime: PickupRuntime): string {

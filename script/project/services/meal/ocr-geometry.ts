@@ -37,3 +37,26 @@ export function visionBoundingBoxToOcrBlock(
     bottom: (1 - boundingBox.y) * imageHeight,
   };
 }
+
+export function clusterPickupRows(blocks: readonly PickupOcrBlock[]): number[][] {
+  const order = blocks
+    .map((_, index) => index)
+    .sort((left, right) => blocks[left].top - blocks[right].top || blocks[left].left - blocks[right].left)
+  const rows: number[][] = []
+  let anchorTop = 0
+  let anchorBottom = -1
+  let current: number[] | undefined
+  for (const index of order) {
+    const block = blocks[index]
+    const center = Math.trunc((block.top + block.bottom) / 2)
+    if (current && center >= anchorTop && center < anchorBottom) {
+      current.push(index)
+    } else {
+      current = [index]
+      rows.push(current)
+      anchorTop = block.top
+      anchorBottom = block.bottom
+    }
+  }
+  return rows
+}

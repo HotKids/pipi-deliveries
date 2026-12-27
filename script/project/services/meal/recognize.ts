@@ -13,7 +13,8 @@ import {
   unlistedMealBrand,
   normalizePickupDots,
   normalizePickupText,
-  normalizePickupLine,
+  joinFeikuaiHeadings,
+  parsePickupPage,
   numberedPhrase,
   phraseLabel,
   onlineBrand,
@@ -324,11 +325,14 @@ async function verifyLocalMeal(image: UIImage, rows: readonly Candidate[], meal:
   }
   if (brandId !== "xingbake" || meal.merchantName || typeof image.croppedTo !== "function") return;
   const labels = rows.filter(row => phraseLabel.test(row.content.replace(/\s+/gu, "")));
-  const headings = rows.filter(row => isFeikuaiOrderHeading(row.content));
+  const ordered = rows.map(row => visionBoundingBoxToOcrBlock(row.content, row.boundingBox, image.width, image.height))
+    .sort((a, b) => a.top - b.top || a.left - b.left);
+  joinFeikuaiHeadings(ordered, rules.parsed);
+  const headings = ordered.filter(row => isFeikuaiOrderHeading(row.text));
   if (labels.length !== 1 || headings.length !== 1) return;
   const top = ({ boundingBox: b }: Candidate) => (1 - b.y - b.height) * image.height;
   const y = Math.max(0, Math.floor(top(labels[0])));
-  const height = Math.ceil(top(headings[0])) - y;
+  const height = Math.ceil(headings[0].top) - y;
   if (!(height > 0 && height < image.height)) return;
   let crop: UIImage | null;
   try {
@@ -439,10 +443,10 @@ export function recognizeMealText(
   const { modelRedemptionBrand, onlineBrandHint, onlineLuckin, explicitRedemptionCues, requiresQr } = evidence;
   const online = model && !requiresQr ? mealFromModel(model, capturedAt, rules, candidates, evidence) : null;
   if (online && !candidates.length) return { meals: [online] };
-  const blocks = candidates.map(({ content, boundingBox }) =>
-    visionBoundingBoxToOcrBlock(normalizePickupLine(content), boundingBox, width, height));
-  const input = { blocks, screenWidth: width, recognizedAtMs: capturedAt, rawBarcodes: qrPayloads };
-  const parsed = parsePickupCredentials(input, rules.parsed);
+  const source = candidates.map(({ content, boundingBox }) =>
+    visionBoundingBoxToOcrBlock(content, boundingBox, width, height));
+  const input = { blocks: source, screenWidth: width, recognizedAtMs: capturedAt, rawBarcodes: qrPayloads };
+  const { blocks, credentials: parsed } = parsePickupPage(input, rules.parsed);
   if (online && model) return { meals: [checkMealFields(online, parsed, blocks.map(b => b.text), model, rules)] };
   const evidenceText = blocks.map(block => block.text).join("\n");
   const beverageText = evidenceText.replace(/^[（(] *热[员卖销] *[）)]$/gmu, "");

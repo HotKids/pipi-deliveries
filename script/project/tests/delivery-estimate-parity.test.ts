@@ -56,6 +56,30 @@ test("displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 93 s
   }
 });
 
+test("an omitted month and an earlier option preserve the applicable end date until superseded", () => {
+  const day = 86_400_000;
+  for (const [date, raw] of [
+    ["2026-12-26", "预计 12 月 26 日，最晚 28 日送达"],
+    ["2026-12-26", "预计今天，最晚 27 日—28 日送达"],
+    ["2026-12-26", "预计 12 月 28 日，最快 12 月 26 日送达"],
+    ["2026-12-30", "预计 12 月 30 日，最迟 1 号送达"],
+    ["2026-12-30", "预计 1 月 1 日，最快 30 日送达"],
+    ["2028-02-27", "预计 2 月 27 日，最晚 29 日送达"],
+  ] as const) {
+    const start = chinaNoonMs(date);
+    const stored = normalizeParcelDeliveryEstimate(raw, start);
+    assert.ok(displayDeliveryEstimate(stored, start, start + 2 * day), raw);
+    assert.equal(displayDeliveryEstimate(stored, start, start + 3 * day), "");
+  }
+  const common = chinaNoonMs("2027-02-27");
+  for (const tail of ["29 日", "32 日", "28 日至 30 号", "0 日"]) {
+    assert.equal(normalizeParcelDeliveryEstimate("预计 2 月 27 日，最晚 " + tail + "送达", common), "");
+  }
+  const start = chinaNoonMs("2026-12-26");
+  assert.equal(displayDeliveryEstimate("预计今-明夜送达", start, start + day), "");
+  assert.equal(displayDeliveryEstimate("预计 12 月 28 日送达，改期后预计今天送达", start, start + day), "");
+});
+
 test("dotted dates exclude amounts and units, including when a clock follows", () => {
   const today = chinaNoonMs("2026-12-31");
   for (const text of ["1.1", "2027.01.01"]) {

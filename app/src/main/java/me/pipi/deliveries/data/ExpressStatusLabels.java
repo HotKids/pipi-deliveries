@@ -370,35 +370,6 @@ public final class ExpressStatusLabels {
         return value instanceof String ? ((String) value).trim() : "";
     }
 
-    /** True when description is listed in v3JD.preservedDescriptions. */
-    public boolean samsungJdPreservedDescription(String description) {
-        JSONObject policy = objectAt(statusRules, "v3JD");
-        if (policy == null) return false;
-        Object listed = policy.opt("preservedDescriptions");
-        if (!(listed instanceof JSONArray)) return false;
-        String wanted = description == null ? "" : description.trim();
-        if (wanted.isEmpty()) return false;
-        JSONArray array = (JSONArray) listed;
-        for (int index = 0; index < array.length(); index++) {
-            if (textEquals(array.opt(index), wanted)) return true;
-        }
-        return false;
-    }
-
-    /** True when semantic is listed in v3JD.orderStageSemantics. */
-    public boolean samsungJdOrderStageSemantic(StatusSemantic candidate) {
-        if (candidate == null) return false;
-        JSONObject policy = objectAt(statusRules, "v3JD");
-        if (policy == null) return false;
-        Object listed = policy.opt("orderStageSemantics");
-        if (!(listed instanceof JSONArray)) return false;
-        JSONArray array = (JSONArray) listed;
-        for (int index = 0; index < array.length(); index++) {
-            if (textEquals(array.opt(index), candidate.name())) return true;
-        }
-        return false;
-    }
-
     /** v3JD.orderDoubtCancelTuple.description, or "". */
     public String samsungJdOrderDoubtCancelDescription() {
         JSONObject policy = objectAt(statusRules, "v3JD");

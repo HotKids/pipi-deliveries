@@ -143,7 +143,8 @@ function estimateDateScan(text: string): string {
 const ESTIMATE_DAY_RE = new RegExp(
   `(?:(?<rel>今天|今日|明天|明日|次日|后天|今(?=\\s*[-~～至到—―–])|(?<=[-~～至到—―–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
     `|${ESTIMATE_DATE_PREFIX}(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*[日号])?)(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
-    `|${ESTIMATE_DATE_PREFIX}(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART}))` +
+    `|${ESTIMATE_DATE_PREFIX}(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})` +
+    `|(?<=最晚|最迟|最快)\\s*(?<shortDay>\\d{1,2})\\s*[日号](?!\\s*内)${ESTIMATE_WEEKDAY_PART})` +
     `(?:\\s*[-~～至到—―–]\\s*(?<endDay>\\d{1,2})(?:\\s*[日号](?!\\s*内)|(?=\\s*(?:[（(]|(?:周|星期)[一二三四五六日天]|送达|[，,]|$)))${ESTIMATE_WEEKDAY_PART})?`,
   "gi",
 );
@@ -188,10 +189,23 @@ function isDayCountRangeMatch(day: RegExpExecArray): boolean {
   return first >= 1 && first <= 7 && second >= 1 && second <= 7 && first < second;
 }
 
-function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDayToken | null {
+function resolveDayOfMonth(anchor: number, day: number, earlier: boolean): number | null {
+  const first = new Date(anchor);
+  let month = first.getUTCMonth();
+  if (earlier && day > first.getUTCDate()) month--;
+  if (!earlier && day < first.getUTCDate()) month++;
+  const value = Date.UTC(first.getUTCFullYear(), month, day);
+  return new Date(value).getUTCDate() === day ? value : null;
+}
+
+function resolveEstimateDay(day: RegExpExecArray, observed: number, anchor?: number, earlier = false): EstimateDayToken | null {
   const groups = day.groups ?? {};
   let start: number | null;
-  if (groups.rel) {
+  if (groups.shortDay) {
+    if (anchor == null) return null;
+    start = resolveDayOfMonth(anchor, Number(groups.shortDay), earlier);
+    if (start == null) return null;
+  } else if (groups.rel) {
     const offset = groups.rel === "明天" || groups.rel === "明日" || groups.rel === "次日" || groups.rel === "明"
       ? 1
       : groups.rel === "后天"
@@ -206,11 +220,8 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDay
   }
   const arrivals = [start];
   if (groups.endDay) {
-    const first = new Date(start);
-    const endDay = Number(groups.endDay);
-    const month = first.getUTCMonth() + (endDay < first.getUTCDate() ? 1 : 0);
-    const end = Date.UTC(first.getUTCFullYear(), month, endDay);
-    if (new Date(end).getUTCDate() !== endDay) return null;
+    const end = resolveDayOfMonth(start, Number(groups.endDay), false);
+    if (end == null) return null;
     arrivals.push(end);
   }
   return { match: day, arrivals, isRelative: Boolean(groups.rel) };
@@ -331,14 +342,19 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
     }
     return "";
   }
-  const validMatches = matches.flatMap((match) => {
-    const token = resolveEstimateDay(match, observed);
-    return token == null ? [] : [token];
-  });
-  const lastValid = validMatches[validMatches.length - 1];
-  if (!lastValid || validMatches.length !== matches.length) return "";
-  const totalDates = validMatches.reduce((sum, item) => sum + item.arrivals.length, 0);
-  const arrival = lastValid.arrivals[lastValid.arrivals.length - 1]!;
+  const validMatches: EstimateDayToken[] = [];
+  const post = compoundMatch?.groups?.post;
+  let anchor: number | undefined;
+  for (const match of matches) {
+    const token = resolveEstimateDay(match, observed, post ? anchor : undefined, post?.startsWith("最快"));
+    if (!token) return "";
+    validMatches.push(token);
+    anchor = token.arrivals[token.arrivals.length - 1];
+  }
+  const lastValid = validMatches[validMatches.length - 1]!;
+  const dates = validMatches.flatMap(item => item.arrivals);
+  const totalDates = dates.length;
+  const arrival = post ? Math.max(...dates) : dates[dates.length - 1]!;
   if (arrival < today || arrival > observed + 60 * DAY) return "";
   const { match: day } = lastValid;
   const afterDay = text.slice((day.index ?? 0) + day[0].length);
@@ -415,12 +431,13 @@ export function displayDeliveryEstimate(rawText: string, capturedAt: number, now
     return "";
   }
   if (MULTI_YUJI_SPLIT_RE.test(text)) {
-    let chosen = "";
-    for (const clause of text.split(MULTI_YUJI_SPLIT_RE)) {
-      const rendered = displaySingleOrCompoundEstimate(clause.trim(), capturedAt, now);
-      if (rendered) chosen = rendered;
+    // Expiry of the selected revision must not reinstate a previous forecast.
+    for (const raw of text.split(MULTI_YUJI_SPLIT_RE).reverse()) {
+      const clause = raw.trim();
+      const original = displaySingleOrCompoundEstimate(clause, capturedAt, capturedAt);
+      if (original) return now === capturedAt ? original : displaySingleOrCompoundEstimate(clause, capturedAt, now);
     }
-    return chosen;
+    return "";
   }
   return displaySingleOrCompoundEstimate(text, capturedAt, now);
 }

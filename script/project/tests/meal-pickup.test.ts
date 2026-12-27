@@ -107,6 +107,23 @@ function candidates(rows: readonly [string, number, number?, number?][]) {
     assert.deepEqual([local.brandId, local.code, local.merchantName], ["bluebottle", "S4631", "云桥示例店"]);
     assert.equal(checkedBrand("S4631", "冷萃咖啡", label, "Manner"), "bluebottle");
   }
+  for (const label of ["取餐门店：", "取餈门店", "取 饗 门 店 ", "取䬸门店: ", "取餈门店拿铁"]) {
+    const inline = label.endsWith("拿铁") ? label : label + "◎ 云桥示例店 ＞";
+    const lines = ["订单详情", "取餐码 S4631", "制作中", inline, "冷萃咖啡", "¥20"];
+    const page = candidates(lines.map((line, i) => [line, 40 + i * 50]));
+    const local = recognizeMealText(page, width, height, now, [], rules).meals[0].payload;
+    if (inline === label) {
+      assert.equal(local.brandId, "jpgcoffee");
+      continue;
+    }
+    assert.deepEqual([local.brandId, local.code, local.merchantName, local.productName],
+      ["bluebottle", "S4631", "云桥示例店", "冷萃咖啡"]);
+    for (const pickupCode of ["S4631", "S4632"]) {
+      const online = { brand: "Manner", pickupCode, productName: "冷萃咖啡", merchantName: "云桥示例店" };
+      assert.equal(recognizeMealText(page, width, height, now, [], rules, online).meals[0].payload.brandId,
+        pickupCode === local.code ? "bluebottle" : "manner");
+    }
+  }
   assert.equal(checkedBrand("S4631", "冷萃咖啡", "取饗门店"), "bluebottle");
   assert.equal(checkedBrand("S4631", "冷萃咖啡", "取餐门店", "M Stand"), "bluebottle");
   assert.equal(checkedBrand("S4631", "冷萃咖啡", "取饗门店", "Manner"), "bluebottle");
@@ -606,6 +623,18 @@ assert.deepEqual(readMeals(localArtworkScope).edits[artworkId].payload, { ...art
     if (spec) rows.push([spec, 590]);
     return recognizeMealText(candidates(rows), width, height, now, [], rules).meals[0];
   };
+  for (const heading of [["合成冰拿铁的啡快订单", "商品"], ["合成冰拿铁的啡快", "订单商品"],
+    ["合成冰拿铁的", "啡快订单商品"], ["合成冰拿铁", "的啡快订单商品"],
+    ["合成冰拿铁的啡快订单商品："], ["合成冰拿铁的啡快订单商品 (2)"]]) {
+    const rows = ["星巴克中国-啡快", "取单口令", "29.落日微风", "星巴克（合成广场店）", ...heading]; // cjk-spacing-raw
+    const read = (...items: string[]) => recognizeMealText(
+      candidates([...rows, ...items].map((text, i) => [text, 40 + i * 50])), width, height, now, [], rules).meals[0];
+    assert.equal(read("x2").payload.productName, "");
+    const neutral = read("青柠拿铁", "x2");
+    assert.equal(neutral.payload.productName, "青柠拿铁");
+    assert.ok(alternateMealArtwork(neutral.artwork));
+    assert.equal(read("青柠拿铁", "x2", "大杯热").payload.drinkTemperature, "hot");
+  }
   const contact = ["制-联系电话：0000-00000000"];
   const order = pickup(contact, "合成冰美式");
   assert.equal(order.payload.productName, "青柠拿铁");

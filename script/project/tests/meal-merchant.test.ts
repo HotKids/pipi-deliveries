@@ -210,6 +210,10 @@ test("the missing Starbucks branch requires the original phrase and a single sto
   assert.equal((await verify(code, branch, "星巴克（合成广场店）")).merchantName, "");
   assert.equal((await verify("30.云影听风", branch)).merchantName, ""); // cjk-spacing-raw
   assert.equal((await verify()).merchantName, "");
+  const split = [...page.slice(0, 3), row("合成冰拿铁的啡快", 310), row("订单商品", 355), ...page.slice(4)];
+  const wrapped = await recognizeMealImage(image, split.reverse(), capture, rules, undefined, [],
+    async () => [row(code, 0), row(branch, 40)]);
+  assert.equal(wrapped.meals[0].payload.merchantName, "云桥示例店");
   const brokenCrop = { width, height, scale: 1, croppedTo() { throw new Error("crop failed"); } } as unknown as UIImage;
   const original = await recognizeMealImage(brokenCrop, page, capture, rules, undefined, [], async () => assert.fail());
   assert.equal(original.meals[0].payload.code, code);

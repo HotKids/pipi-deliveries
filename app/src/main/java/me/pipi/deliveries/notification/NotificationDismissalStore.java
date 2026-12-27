@@ -201,6 +201,19 @@ public final class NotificationDismissalStore {
         return prefs(context).getString(persistenceKey + ":active", null);
     }
 
+    /** Reverse the current delete-intent generations once when SystemUI outlives this process. */
+    static Map<String, String> activeLabelsByToken(Context context) {
+        Map<String, String> labels = new HashMap<>();
+        String suffix = ":token";
+        for (var entry : prefs(context).getAll().entrySet()) {
+            String key = entry.getKey();
+            if (key.endsWith(suffix) && entry.getValue() instanceof String token && !token.isEmpty()) {
+                labels.put(token, key.substring(0, key.length() - suffix.length()));
+            }
+        }
+        return labels;
+    }
+
     static String activeToken(Context context, NotificationKey key) {
         if (key == null) return null;
         String persistenceKey = key.persistenceKey();
