@@ -278,6 +278,13 @@ test("Task 2: JD 派送中/等待收货 estimated delivery time capture, normali
 
   const originalController = globalThis.WebViewController;
   let detailVisits = 0;
+  const old = "预计后天送达";
+  const history = { crateTime: "2026-11-27 18:10:00", message: old, promiseTip: old };
+  const promise = "预计今天15:00-21:00送达";
+  const rejected: string[] = [];
+  const domReadings = new Set<string>();
+  let response = "";
+  let bubbles: { textContent: string; closest?: () => object }[] = [{ textContent: old, closest: () => ({}) }];
   Object.assign(globalThis, {
     WebViewController: class {
       injected = "";
@@ -301,29 +308,42 @@ test("Task 2: JD 派送中/等待收货 estimated delivery time capture, normali
             document: {
               title: "订单跟踪",
               body: {
-                innerText: `运单号：${jdWaybill}\n京东快递`,
-                querySelectorAll: () => [{ textContent: "预计今天15:00-21:00送达" }],
+                innerText: ["运单号：" + jdWaybill, "温馨提示：" + old, history.crateTime].join("\n"),
               },
-              querySelectorAll: () => [{ textContent: "预计今天15:00-21:00送达" }],
+              querySelectorAll: (s: string) => s.includes("bubble") ? bubbles : [],
+              querySelector: () => ({ querySelectorAll: (s: string) =>
+                s.includes("data-copy-cont") ? [{ getAttribute: () => jdWaybill }] : [] }),
             },
             XMLHttpRequest: class {
               open() {}
               send() {}
               addEventListener() {}
             },
-            fetch: async () => ({
-              clone: () => ({
-                text: async () => JSON.stringify({
-                  body: { promiseText: "预计今天15:00-21:00送达", waybillCode: jdWaybill },
-                }),
-              }),
-            }),
+            fetch: async () => ({ ok: true, clone: () => ({ text: async () => response }) }),
           };
           this.sandbox.window = this.sandbox;
           this.sandbox.top = this.sandbox;
           if (this.injected) {
             runInNewContext(this.injected, this.sandbox);
-            await (this.sandbox.fetch as (u: string) => Promise<unknown>)("https://api.m.jd.com/client.action?functionId=orderTrackBusiness");
+            const fetchPage = this.sandbox.fetch as (u: string) => Promise<unknown>;
+            const api = "https://api.m.jd.com/client.action?functionId=orderTrackBusiness";
+            for (const body of [
+              { data: { orderMessageList: [history], trackProgress: { message: old } } },
+              { traceList: [{ promiseText: old }], events: [history], trackNodeState: old },
+              { message: old, title: old, address: old, addressDetail: { tip: old } },
+              { orderMessageList: [{ arrival: old }] }, { trackProgressList: [{ promiseTip: old }] },
+              { tracks: [{ deliveryTip: old }] }, { recommendList: [{ promiseTip: old }] },
+              { body: { orderId: jdOrder + "1", promiseTip: old } }, { data: [history] },
+              old, '{"orderMessageList":[{"promiseTip":"' + old + '"}',
+            ]) {
+              response = typeof body === "string" ? body : JSON.stringify(body);
+              await fetchPage(api);
+              const found = this.sandbox.__pipiDeliveriesJdForecasts as string[];
+              if (found.length) rejected.push(response);
+              found.length = 0;
+            }
+            response = JSON.stringify({ body: { promiseText: promise, orderMessageList: [history] } });
+            await fetchPage(api);
           }
           return true;
         }
@@ -335,7 +355,17 @@ test("Task 2: JD 派送中/等待收货 estimated delivery time capture, normali
         if (this.url.includes("orderlist")) {
           return { state: "ok", orders: [{ orderId: jdOrder, title: "示例自营商品", state: "等待收货" }] };
         }
-        return runInNewContext(`(function(){${script}})()`, this.sandbox);
+        const read = () => runInNewContext("(function(){" + script + "})()", this.sandbox);
+        if (script.includes("__pipiDeliveriesJdForecasts") && !domReadings.size) {
+          const saved = this.sandbox.__pipiDeliveriesJdForecasts;
+          this.sandbox.__pipiDeliveriesJdForecasts = [];
+          domReadings.add(read().forecast);
+          bubbles = [{ textContent: promise }];
+          domReadings.add(read().forecast);
+          bubbles = [];
+          this.sandbox.__pipiDeliveriesJdForecasts = saved;
+        }
+        return read();
       }
       dispose() {}
     },
@@ -343,10 +373,13 @@ test("Task 2: JD 派送中/等待收货 estimated delivery time capture, normali
   registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
   try {
     const syncRes = await refreshPlatformParcels(() => {}, "observe", "jingdong");
+    assert.deepEqual(rejected, [], "Only dedicated fields outside of history may supply an estimate");
+    assert.deepEqual([...domReadings], ["", promise]);
     assert.equal(syncRes.failed, 0);
     assert.equal(detailVisits, 1, "JD detail page is visited even when title is already populated because ETA is missing");
     const updated = loadState().shipments[0];
     assert.equal(displayedPlatformFields(updated, clock).estimate, "预计今天 15:00-21:00 送达");
+    assert.equal(updated.timeline.semantic, rowWithTitleOnly.timeline.semantic);
   } finally {
     const session = platformSession("jingdong");
     if (session) clearPlatformLogin("jingdong", session.generation);

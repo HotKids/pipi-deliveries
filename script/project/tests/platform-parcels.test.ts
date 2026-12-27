@@ -1631,11 +1631,12 @@ test("JD keeps react order errors separate from logout and backfills a known ord
     orderList = { status: 0, listQurTime: { newUserAllOrderList: 1, wait4Delivery: 2 }, data: { orderList: {
       newUserAllOrderList: [], wait4Delivery: [{
         orderId: order, orderMsg: { wareInfoList: [{ wname: "示例待收货商品" }] },
-        trackProgress: { title: "预计明天送达" },
+        promiseTip: "预计明天送达", trackProgress: { title: "预计后天送达" },
       }],
     } } };
     assert.deepEqual((await refreshPlatformParcels(() => {}, "manual", "jingdong")).issues, []);
     assert.equal(loadState().shipments[0].platformFields?.title?.text, "示例待收货商品");
+    assert.equal(loadState().shipments[0].platformFields?.estimate?.text, "预计明天送达");
     assert.deepEqual(detailReads, [order, order, order]);
 
     orderList = { status: 3, isLogin: false };

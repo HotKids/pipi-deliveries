@@ -91,7 +91,39 @@ const JD_PRODUCT_READER = String.raw`
   };
 `;
 
-const READ_JD_ORDERS = JD_ACCOUNT_PAGE_CHECK + JD_PRODUCT_READER + String.raw`
+// Order progress and the document body can repeat historical scans. Read only JD's separate promises.
+const JD_FORECAST_FIELDS = String.raw`
+  const jdForecastValues = (record, orderId) => {
+    const values = new Set();
+    const visit = (row, depth) => {
+      if (!row || typeof row !== 'object' || depth > 6) return;
+      if (Array.isArray(row)) {
+        if (row.length === 1) visit(row[0], depth + 1);
+        return;
+      }
+      if (row.orderId != null && String(row.orderId) !== orderId) return;
+      if (['crateTime', 'trackTime', 'opeTime', 'processTime', 'statusTime', 'msgTime', 'trackNodeState']
+          .some(key => key in row)) return;
+      if (['title', 'name', 'header', 'floorName', 'subTitle', 'text', 'label', 'mId', 'bId', 'moduleId']
+          .some(key => typeof row[key] === 'string' && /可能您还想要|猜你喜欢|为你推荐|recommend|guessyoulike|diviner/i.test(row[key]))) return;
+      for (const key of ['promiseTip', 'promiseText', 'promise', 'deliveryTip', 'arrival', 'deliveryEstimate', 'arriveTime']) {
+        const value = row[key];
+        if (typeof value !== 'string') continue;
+        const text = value.split(/可能您还想要|猜你喜欢|为你推荐/, 1)[0].trim();
+        if (text.includes('预计')) values.add(text);
+      }
+      for (const key of ['body', 'data', 'result', 'snapshot', 'address', 'addressDetail']) visit(row[key], depth + 1);
+    };
+    visit(record, 0);
+    return [...values];
+  };
+`;
+
+const READ_JD_ORDERS = JD_ACCOUNT_PAGE_CHECK + JD_PRODUCT_READER + JD_FORECAST_FIELDS + String.raw`
+  const jdOrderForecast = (row, orderId) => {
+    const values = jdForecastValues(row, orderId);
+    return values.length === 1 ? values[0] : '';
+  };
   if (!['https://my.m.jd.com','https://trade.m.jd.com','https://home.m.jd.com','https://o.m.jd.com'].includes(location.origin)) {
     return { state: 'pending', stage: 'jd_sync_unexpected_page', scheme: location.protocol, hostname: location.hostname };
   }
@@ -175,16 +207,11 @@ const READ_JD_ORDERS = JD_ACCOUNT_PAGE_CHECK + JD_PRODUCT_READER + String.raw`
           const product = !item?.isVirtualOrder && (selectJdProduct(nested) || selectJdProduct(root));
           const title = product?.title || '';
           const sku = product?.sku || nested?.[0] || root?.[0] || {};
-          const tp = item?.trackProgress || (Array.isArray(item?.trackProgressList) ? item.trackProgressList[0] : null) || item?.stepFloor || {};
-          const forecast = [tp?.title, tp?.subTitle, tp?.message]
-            .map(v => typeof v === 'string' ? v.trim() : '')
-            .filter(Boolean)
-            .join(' ');
           const state = String(item?.orderStatusShow || item?.orderStatusInfo?.stateTip || '').trim();
           orders.push({
             orderId,
             title,
-            forecast,
+            forecast: jdOrderForecast(item, orderId),
             state,
             ...(deliveryIds.has(orderId) ? { awaitingDelivery: true } : {}),
             skuId: String(sku.wareId || sku.skuId || ''),
@@ -230,7 +257,7 @@ const READ_JD_ORDERS = JD_ACCOUNT_PAGE_CHECK + JD_PRODUCT_READER + String.raw`
     const product = selectJdProduct(data.orderSkus, nodes);
     const sku = product?.sku || data.orderSkus?.[0] || {};
     orders.push({ orderId: String(data.orderid), title: product?.title || '',
-      forecast: text(card.querySelector('[class*="order_wuliubar"]')), state: text(state),
+      forecast: jdOrderForecast(data, String(data.orderid)), state: text(state),
       skuId: String(sku.skuid || sku.skuId || data.skuid || ''), shopId: String(data.shopId || sku.shopid || data.shopid || '') });
   }
   return orders.length ? { orders }
@@ -243,59 +270,9 @@ const CAPTURE_JD_FORECASTS = `(() => {
   window.__pipiDeliveriesJdForecastHooked = true;
   window.__pipiDeliveriesJdForecastDealId = new URLSearchParams(location.search).get('dealId') || '';
   const output = window.__pipiDeliveriesJdForecasts = [];
-  const recHeadingRe = /可能您还想要|猜你喜欢|为你推荐/;
-  const recKeyRe = /^(?:recommend(?:ation|s|List|Floor|Info|Data|Ware\\w*)?|rec(?:List|Floor|Items?|Wares?)|guess(?:YouLike|List|Wares?)?|mayLike(?:List|Wares?)?|feeds?|feed(?:List|Floor|Stream|Items?)|ads?|ad(?:List|Floor|Info|Slot|Banner|s)|banners?|hot(?:List|Recommend|Wares?|Words?)|diviner\\w*)$/i;
+  ${JD_FORECAST_FIELDS}
   let bytes = 0;
-  function beforeRecommendations(raw) {
-    return typeof raw === 'string' ? raw.split(recHeadingRe, 1)[0] : '';
-  }
   ${jsForecastMatchesFunction("extractForecastMatches")}
-  function addEstimate(raw) {
-    const clipped = beforeRecommendations(raw);
-    for (const text of extractForecastMatches(clipped)) {
-      if (text && !output.includes(text) && output.length < 32) output.push(text);
-    }
-  }
-  function isTimelineTraceObject(node) {
-    return Boolean(
-      (node.opeTime || node.trackTime || node.processTime || node.statusTime || node.msgTime) &&
-      (node.opeRemark || node.opeTitle || node.statusDesc || node.content || node.message)
-    );
-  }
-  function isRecommendationFloor(node) {
-    if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
-    for (const k of ['title', 'name', 'header', 'floorName', 'subTitle', 'text', 'label', 'mId', 'bId', 'moduleId']) {
-      const val = node[k];
-      if (typeof val === 'string' && (recHeadingRe.test(val) || /recommend|guessyoulike|diviner/i.test(val))) {
-        return true;
-      }
-    }
-    return false;
-  }
-  function scanJson(value, depth) {
-    if (!value || depth > 24 || output.length >= 32) return;
-    if (typeof value === 'string') {
-      addEstimate(value);
-      return;
-    }
-    if (typeof value !== 'object') return;
-    if (Array.isArray(value)) {
-      for (const child of value.slice(0, 64)) {
-        if (child && typeof child === 'object' && !Array.isArray(child)) {
-          if (isRecommendationFloor(child)) break;
-          if (isTimelineTraceObject(child)) continue;
-        }
-        scanJson(child, depth + 1);
-      }
-      return;
-    }
-    if (isTimelineTraceObject(value) || isRecommendationFloor(value)) return;
-    for (const [key, child] of Object.entries(value)) {
-      if (/^(?:traceList|traces|waybillTrack|trackList|opeRemarkList|progressList)$/i.test(key)) continue;
-      if (recKeyRe.test(key)) continue;
-      scanJson(child, depth + 1);
-    }
-  }
   function bodyHintFrom(rawBody) {
     if (!rawBody) return '';
     if (typeof rawBody === 'string') return rawBody.slice(0, 4096);
@@ -364,16 +341,15 @@ const CAPTURE_JD_FORECASTS = `(() => {
     }
     if (!approved(address, bodyHint) || typeof text !== 'string' || !text || text.length > 1048576 || bytes + text.length > 2097152) return;
     bytes += text.length;
-    let trimmed = text.trim();
+    const trimmed = text.trim();
     const jsonp = /^[A-Za-z0-9_$]+\\(([\\s\\S]*)\\)\\s*;?$/.exec(trimmed);
-    if (jsonp) trimmed = jsonp[1];
-    try {
-      scanJson(JSON.parse(trimmed), 0);
-      return;
-    } catch (_) {}
-    const clipped = beforeRecommendations(trimmed);
-    const head = clipped.split(/(?<!预计)\\b\\d{4}(?:[-/]\\d{1,2}[-/]\\d{1,2}|年\\d{1,2}月\\d{1,2}日)/, 1)[0];
-    addEstimate(head);
+    let payload;
+    try { payload = JSON.parse(jsonp ? jsonp[1] : trimmed); } catch (_) { return; }
+    for (const value of jdForecastValues(payload, currentDealId)) {
+      for (const hit of extractForecastMatches(value)) {
+        if (hit && !output.includes(hit) && output.length < 32) output.push(hit);
+      }
+    }
   }
   if (typeof window.fetch === 'function') {
     const fetchPage = window.fetch;
@@ -444,7 +420,8 @@ function readJdParcel(order: string) {
     const estimates = new Set();
     ` + jsForecastMatchesFunction("extractForecastMatches") + String.raw`
     const collectEstimates = raw => {
-      for (const candidate of extractForecastMatches(raw)) {
+      if (typeof raw !== 'string') return;
+      for (const candidate of extractForecastMatches(raw.split(/可能您还想要|猜你喜欢|为你推荐/, 1)[0])) {
         estimates.add(candidate);
       }
     };
@@ -452,16 +429,15 @@ function readJdParcel(order: string) {
         (!window.__pipiDeliveriesJdForecastDealId || window.__pipiDeliveriesJdForecastDealId === ` + JSON.stringify(order) + String.raw`)) {
       for (const item of window.__pipiDeliveriesJdForecasts) collectEstimates(item);
     }
+    const excluded = '[class*="timeline" i], [class*="trace" i], [class*="trackList" i], [class*="trackItem" i], '
+      + '[class*="progress" i], [class*="message" i], [class*="order_wuliubar" i], [class*="recommend" i]';
     const callouts = document.querySelectorAll?.(
-      '[class*="map"],[class*="Map"],[class*="bubble"],[class*="Bubble"],[class*="promise"],[class*="Promise"],[class*="arrive"],[class*="Arrive"]'
+      '[class*="bubble" i], [class*="callout" i]'
     ) || [];
     for (const node of Array.from(callouts).slice(0, 40)) {
-      const nodeText = String(node?.innerText || node?.textContent || '').split(/可能您还想要|猜你喜欢|为你推荐/)[0];
-      const preTimeline = nodeText.split(/(?<!预计)\b\d{4}(?:[-/]\d{1,2}[-/]\d{1,2}|年\d{1,2}月\d{1,2}日)/, 1)[0];
-      collectEstimates(preTimeline);
+      if (node.closest?.(excluded) || node.querySelector?.(excluded)) continue;
+      collectEstimates(node.innerText || node.textContent || '');
     }
-    const header = text.split(/(?<!预计)\b\d{4}(?:[-/]\d{1,2}[-/]\d{1,2}|年\d{1,2}月\d{1,2}日)/, 1)[0];
-    collectEstimates(header);
     const forecast = estimates.size === 1 ? [...estimates][0] : '';
     return waybills.size === 1 && (structured || title || forecast || estimates.size > 0 || codes.size === 1) ?
       { waybill: [...waybills][0], title, forecast, forecasts: [...estimates], code: codes.size === 1 ? [...codes][0] : '' } : null;

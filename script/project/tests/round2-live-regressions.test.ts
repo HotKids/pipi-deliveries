@@ -981,7 +981,7 @@ test("JD o.m.jd.com/list reads the order store and distinguishes an empty list f
     const baseCookie = { name: "pt_key", value: "synthetic-jd-canary", domain: ".jd.com", path: "/", isSecure: true };
     const pinCookie = { name: "pt_pin", value: "jd_user_1", domain: ".jd.com", path: "/", isSecure: true };
 
-    // Case A: Populated orders on o.m.jd.com/list -> extracts title, forecast, and opens detail page for pickup code
+    // Progress prose is not an estimate. Keep the product and the pickup-code lookup.
     savePlatformLogin("jingdong", "", { kind: "web", cookies: [baseCookie, pinCookie] }, "jd_user_1", "京东测试昵称");
     const savedOrderFields: Array<Record<string, unknown>> = [];
     const resOrders = await fetchJdParcels(platformSession("jingdong")!, [storedJdShipment], (fields) => {
@@ -989,7 +989,7 @@ test("JD o.m.jd.com/list reads the order store and distinguishes an empty list f
     });
     assert.equal(savedOrderFields.length, 1, "saves associated JD order fields from o.m.jd.com Zustand store");
     assert.equal(savedOrderFields[0]?.title, "MacBook Pro 电源适配器");
-    assert.match(String(savedOrderFields[0]?.estimate || ""), /11月27日/);
+    assert.equal(savedOrderFields[0]?.estimate || "", "");
     assert.equal(resOrders.parcels.length, 1);
     assert.equal(resOrders.parcels[0]?.code, "6-3-2048");
 
