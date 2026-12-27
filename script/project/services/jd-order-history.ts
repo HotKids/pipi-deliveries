@@ -81,56 +81,94 @@ function text(value: unknown): string {
 }
 
 export function parseJdOrderMessages(payload: unknown, order: string, now: number): TrackNode[] {
-  return orderTimeline(payload, order, now) ?? [];
+  return orderTimeline(payload, order, now).tracks;
 }
 
-// Only an explicitly empty timeline is evidence against the order page. Invalid messages
-// and ambiguous replies cannot tell us whether the page works.
-function orderTimeline(payload: unknown, order: string, now: number, success = true): TrackNode[] | null {
+type Observation = { exitReason?: string; matchedOrderCount: number; candidateCount?: number };
+type Timeline = { tracks: TrackNode[]; missing: boolean; observation?: Observation };
+
+function orderTimeline(payload: unknown, order: string, now: number, success = true): Timeline {
   // JD moves the message list between page sections. Reject a split shipment or a competing list.
   const lists: unknown[][] = [];
-  function collect(value: unknown, depth: number): boolean {
-    if (depth > 20) return false;
-    if (value === null || typeof value !== "object") return true;
+  let matched = false, emptyPackages = false;
+  function collect(value: unknown, depth: number): string {
+    if (depth > 20) return "jd_depth_exceeded";
+    if (value === null || typeof value !== "object") return "";
     const data = value as Json;
-    if (("orderId" in data && String(data.orderId) !== order) ||
-        (Array.isArray(data.packages) && data.packages.length > 1)) return false;
-    if ("orderMessageList" in data && !Array.isArray(data.orderMessageList)) return false;
-    if (Array.isArray(data.orderMessageList)) lists.push(data.orderMessageList);
-    return lists.length <= 1 && Object.values(data).every(child => collect(child, depth + 1));
+    if ("orderId" in data) {
+      if (String(data.orderId) !== order) return "jd_order_conflict";
+      matched = true;
+    }
+    if (Array.isArray(data.packages)) {
+      if (data.packages.length > 1) return "jd_multiple_packages";
+      if (!data.packages.length) emptyPackages = true;
+    }
+    if ("orderMessageList" in data) {
+      if (!Array.isArray(data.orderMessageList)) return data.orderMessageList === null ? "jd_list_null" : "jd_list_invalid";
+      if (lists.length) return "jd_multiple_lists";
+      lists.push(data.orderMessageList);
+    }
+    for (const child of Object.values(data)) {
+      const issue = collect(child, depth + 1);
+      if (issue) return issue;
+    }
+    return "";
   }
-  if (!collect(payload, 0)) return [];
+  const issue = collect(payload, 0);
+  if (issue) return { tracks: [], missing: false, observation: { exitReason: issue, matchedOrderCount: 0 } };
   const messages = lists[0];
-  if (!messages?.length || !success) return explicitlyMissing(payload as Json, messages, success) ? null : [];
   const today = chinaText(now).slice(0, 10);
   const tracks = new Map<string, TrackNode>();
-  for (const message of messages) {
+  let hasEventText = false;
+  for (const message of success && messages ? messages : []) {
     if (!message || typeof message !== "object") continue;
     const item = message as Json;
     const detail = text(item.message) || text(item.trackNodeState);
     if (!detail || /^收货地址\s*[:：]/.test(detail) || isNonEventDetail(detail) || isAccountUpdateSummary(detail)) continue;
+    hasEventText = true;
     const ms = eventTime(item.crateTime, today);
     if (!ms || ms < 0) continue;
     const timeText = chinaText(ms);
     tracks.set(timeText + detail, { timeText, timeMs: Math.floor(ms / 1000) * 1000, detail, statusCode: "", raw: {} });
   }
-  if (!tracks.size && explicitlyMissing(payload as Json, messages, success)) return null;
-  return [...tracks.values()].sort((a, b) => b.timeMs! - a.timeMs!);
+  const body = payload as Json | null;
+  const notice = tracks.size ? "" : responseNotice(body);
+  const observation: Observation = { matchedOrderCount: matched ? 1 : 0, candidateCount: messages?.length };
+  if (!tracks.size) {
+    if (notice) observation.exitReason = notice;
+    else if (messages) observation.exitReason = !messages.length ? "jd_list_empty"
+      : hasEventText ? "jd_untimed_messages" : "jd_no_event_text";
+    else if (emptyPackages) observation.exitReason = "jd_packages_empty";
+    else observation.exitReason = body?.data === null ? "jd_data_null" : "jd_list_absent";
+  }
+  return { tracks: [...tracks.values()].sort((a, b) => b.timeMs! - a.timeMs!),
+    missing: !tracks.size && explicitlyMissing(notice, messages, success), observation };
 }
 
-function explicitlyMissing(payload: Json | null, messages: unknown[] | undefined, success: boolean): boolean {
+function responseNotice(payload: Json | null): string {
+  if (payload?.data != null && typeof payload.data !== "object") return "jd_invalid_data";
   let absent = false;
   for (const part of [payload, payload?.data as Json | undefined]) {
     if (!part || typeof part !== "object") continue;
     for (const field of ["msg", "message", "errorMsg"]) {
       const value = text(part[field]);
       if (/^(?:该?订单不存在|未查询到该订单|暂无物流信息|暂无物流动态)$/.test(value)) absent = true;
-      else if (value && !/^(?:success|ok|成功|操作成功|查询成功)$/i.test(value)) return false;
+      else if (value && !/^(?:success|ok|成功|操作成功|查询成功)$/i.test(value)) {
+        return value.includes("登录") ? "jd_login_required" : "jd_reply_notice";
+      }
     }
-    if ("success" in part && String(part.success).toLowerCase() !== "true" && !absent) return false;
+    if ("success" in part && String(part.success).toLowerCase() !== "true" && !absent) return "jd_negative_result";
   }
-  if (!messages?.length) return absent || (success && !!messages);
-  return success && messages.every(item => /^(?:暂无物流信息|暂无物流动态)$/.test(text((item as Json)?.message)));
+  return absent ? "jd_declared_absent" : "";
+}
+
+function explicitlyMissing(notice: string, messages: unknown[] | undefined, success: boolean): boolean {
+  const absent = notice === "jd_declared_absent";
+  if (notice && !absent) return false;
+  // A verified single-order request can succeed without a list or an order echo.
+  if (!messages?.length) return absent || success;
+  return success && messages.every(item =>
+    /^(?:收货地址\s*[:：]|(?:暂无物流信息|暂无物流动态)$)/.test(text((item as Json)?.message)));
 }
 
 function form(orderId: string, t: number): string {
@@ -155,7 +193,7 @@ function orderSession() {
   return { generation: account.generation, cookies };
 }
 
-type OrderReply = { tracks: TrackNode[]; missing: boolean; reason: string; httpStatus?: number; code: string };
+type OrderReply = Timeline & { reason: string; httpStatus?: number; code: string };
 
 async function queryOrder(session: NonNullable<ReturnType<typeof orderSession>>, order: string,
   signal: AbortSignal, active: () => boolean, timeout: number): Promise<OrderReply> {
@@ -194,8 +232,7 @@ async function queryOrder(session: NonNullable<ReturnType<typeof orderSession>>,
     return failed(payload ? "jd_refused" : "jd_invalid_response");
   }
   if (!response.ok || !/^\d{1,8}$/.test(code)) return failed("jd_request_failed");
-  const tracks = orderTimeline(payload, order, at, code === "0");
-  return { tracks: tracks ?? [], missing: tracks === null, reason: code === "0" ? "" : "jd_request_failed",
+  return { ...orderTimeline(payload, order, at, code === "0"), reason: code === "0" ? "" : "jd_request_failed",
     httpStatus, code };
 }
 
@@ -228,7 +265,7 @@ export async function checkJdOrderRoute(row: Shipment, order: string, signal: Ab
   return { result: reply.missing ? "jd_order_missing" : reply.reason ||
       (reply.tracks.length ? "jd_order_page" : "jd_no_usable_messages"),
     selected: !reply.missing, attempted: reply.reason === "jd_cooldown" ? 0 : 1,
-    returnedTrackCount: reply.tracks.length, httpStatus: reply.httpStatus,
+    ...reply.observation, returnedTrackCount: reply.tracks.length, httpStatus: reply.httpStatus,
     upstreamCode: /^\d{1,8}$/.test(reply.code) ? Number(reply.code) : undefined };
 }
 
@@ -237,13 +274,13 @@ export async function refreshJdOrderHistory(row: Shipment, base: readonly TrackN
   const scope = jdOrderScope(row, base);
   if (!scope || signal.aborted || !current()) return;
   const usable = events(base);
-  let httpStatus: number | undefined;
-  let code = "";
+  let reply: OrderReply | undefined;
   function report(result: string, attempted: boolean, displayed = usable.length, returned = 0) {
     const failure = result.startsWith("jd_") && result !== "jd_cooldown";
     writeDiagnostic(failure ? "platform.parcel_detail.unavailable" : "platform.parcel_detail.completed", {
       sourceProvider: "jingdong", stage: "jd_order_history", result, attempted: attempted ? 1 : 0,
-      httpStatus, upstreamCode: /^\d{1,8}$/.test(code) ? Number(code) : undefined,
+      ...reply?.observation, httpStatus: reply?.httpStatus,
+      upstreamCode: reply && /^\d{1,8}$/.test(reply.code) ? Number(reply.code) : undefined,
       effectiveTrackCount: usable.length, returnedTrackCount: returned, displayedTrackCount: displayed,
       selected: result === "succeeded", trigger: forced ? "detail_pull" : "detail_open",
     }, failure ? "warning" : "info");
@@ -268,10 +305,8 @@ export async function refreshJdOrderHistory(row: Shipment, base: readonly TrackN
     report("cached", false, best?.length);
     return best;
   }
-  const reply = await queryOrder(session, row.identity.sourceId, signal, active, 8);
+  reply = await queryOrder(session, row.identity.sourceId, signal, active, 8);
   if (!active()) return;
-  httpStatus = reply.httpStatus;
-  code = reply.code;
   if (reply.reason === "jd_cooldown") {
     report(reply.reason, false, best?.length);
     return best;

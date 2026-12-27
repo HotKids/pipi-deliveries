@@ -152,7 +152,7 @@ try {
       response = reply;
       assert.deepEqual(await openJd(), [source], "an explicit absence can select the original");
     }
-    for (const reply of [null, { code: 0 }, { ...empty, orderMessageList: [{}] },
+    for (const reply of [null, { code: 0, msg: "请先登录" }, { ...empty, orderMessageList: [{}] },
       { ...empty, success: false }, { ...empty, msg: "请先登录" }, { ...empty, code: "500" },
       { ...empty, code: "1", msg: "订单不存在", orderId: jdRow.mailNo + "1" },
       { ...empty, orderMessageList: [{ message: "暂无物流信息" }, {}] },
@@ -161,6 +161,44 @@ try {
       time += 121_000;
       response = reply;
       assert.deepEqual(await openJd(), [tracking, source]);
+    }
+    time += 121_000;
+    const acknowledged = { code: 0, data: { orderId: jdRow.mailNo } };
+    response = acknowledged;
+    setDiagnosticsEnabled(false);
+    assert.deepEqual(await openJd(), [source], "an acknowledged order with no messages uses the issued link");
+    assert.ok(!readDiagnostics().some(event => event.details.exitReason === "jd_list_absent"));
+    setDiagnosticsEnabled(true);
+    time += 121_000;
+    assert.deepEqual(await openJd(), [source]);
+    assert.equal(log()?.exitReason, "jd_list_absent");
+    assert.equal(log()?.matchedOrderCount, 1);
+    for (const reply of [{ code: 0 }, { code: "0", data: null },
+      { code: 0, orderMessageList: [{ message: "收货地址：Synthetic home" }] }]) {
+      time += 121_000;
+      response = reply;
+      assert.deepEqual(await openJd(), [source], "a successful reply need not echo the requested order");
+      assert.equal(log()?.matchedOrderCount, 0);
+    }
+    for (const message of ["您提交了订单，请等待系统确认", "温馨提示：您的订单预计明天送达，请您做好收货安排"]) {
+      response = { ...empty, orderMessageList: [{ crateTime: "今天 18:31:02", message }] };
+      time += 121_000;
+      assert.deepEqual(await openJd(), [tracking, source], "one JD event is enough");
+      assert.equal(log()?.returnedTrackCount, 1);
+    }
+    for (const [reply, reason] of [
+      [{ ...acknowledged, data: { orderId: jdRow.mailNo + "1" } }, "jd_order_conflict"],
+      [{ ...empty, packages: [{}, {}] }, "jd_multiple_packages"],
+      [{ ...empty, orderMessageList: [{ message: "Private synthetic text" }] }, "jd_untimed_messages"],
+      [{ code: 0, data: "unreadable" }, "jd_invalid_data"],
+      [{ ...acknowledged, msg: "请先登录" }, "jd_login_required"],
+      [{ ...acknowledged, success: false }, "jd_negative_result"],
+    ] as const) {
+      time += 121_000;
+      response = reply;
+      assert.deepEqual(await openJd(), [tracking, source]);
+      assert.equal(log()?.exitReason, reason);
+      if (reason === "jd_untimed_messages") assert.equal(log()?.candidateCount, 1);
     }
     time += 121_000;
     const parcelRow = { ...jdRow, mailNo: "JDTESTPARCEL", jumpList: [{ type: "app", link: renewed }] };
