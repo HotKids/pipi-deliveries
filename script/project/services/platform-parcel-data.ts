@@ -128,11 +128,23 @@ const ESTIMATE_NON_DATE_UNIT_NO_RI =
   "(?:(?:个\\s*)?(?:天|小时|时|点|分钟|分|秒|周|工作日|自然日)|元|块|折|%|(?:kg|g|ml|l|cm|mm|m)(?![a-z]))";
 const ESTIMATE_NON_DATE_UNIT_PART = `(?:日|号|${ESTIMATE_NON_DATE_UNIT_NO_RI})`;
 const ESTIMATE_DATE_PREFIX = "(?<![:\\d/.])(?<![¥￥]\\s*)";
+// Disambiguate only the join between complete dates. Keep source offsets for display.
+const ESTIMATE_DATE_ENDPOINT = "(?:(?:\\d{4}[-/.])?(?:0?[1-9]|1[0-2])[-/.月](?:0?[1-9]|[12]\\d|3[01])[日号]?|今天|今日|明天|明日|次日|后天)";
+const ESTIMATE_DATE_JOIN = new RegExp(
+  `(?<![¥￥:\\d/.-])(${ESTIMATE_DATE_ENDPOINT})-(?=${ESTIMATE_DATE_ENDPOINT}(?![:\\d/.-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI}))`,
+  "gi",
+);
+function estimateDateScan(text: string): string {
+  if (!text.includes("-")) return text;
+  const scan = text.replace(ESTIMATE_DATE_JOIN, "$1至"); // cjk-spacing-raw
+  return /(?<![\d\/.-])\d{1,2}-\d{1,2}-\d{1,2}(?![\d\/.:月])/u.test(scan) ? "" : scan;
+}
+
 const ESTIMATE_DAY_RE = new RegExp(
-  `(?<rel>今天|今日|明天|明日|次日|后天|今(?=\\s*[-~～至到—―–])|(?<=[-~～至到—―–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
-    `|(?<![:\\d])(?:(?<ryr>\\d{4})\\s*[年/-]\\s*)?(?<rmo>\\d{1,2})\\s*月\\s*(?<rd1>\\d{1,2})\\s*[日号]?${ESTIMATE_WEEKDAY_PART}\\s*[-~～至到—―–]\\s*(?<rd2>\\d{1,2})\\s*[日号]${ESTIMATE_WEEKDAY_PART}` +
+  `(?:(?<rel>今天|今日|明天|明日|次日|后天|今(?=\\s*[-~～至到—―–])|(?<=[-~～至到—―–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
     `|${ESTIMATE_DATE_PREFIX}(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*[日号])?)(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
-    `|${ESTIMATE_DATE_PREFIX}(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})`,
+    `|${ESTIMATE_DATE_PREFIX}(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART}))` +
+    `(?:\\s*[-~～至到—―–]\\s*(?<endDay>\\d{1,2})(?:\\s*[日号](?!\\s*内)|(?=\\s*(?:[（(]|(?:周|星期)[一二三四五六日天]|送达|[，,]|$)))${ESTIMATE_WEEKDAY_PART})?`,
   "gi",
 );
 const ESTIMATE_CLOCK = "(?:(?:凌晨|早上|上午|中午|下午|傍晚|晚上|夜间|今晚|今夜)\\s*)?(?:(?:[01]?\\d|2[0-3])(?::[0-5]\\d|\\s*[点时](?:\\s*[0-5]?\\d\\s*分?|\\s*半)?)|24(?::00|\\s*[点时]))";
@@ -178,35 +190,30 @@ function isDayCountRangeMatch(day: RegExpExecArray): boolean {
 
 function resolveEstimateDay(day: RegExpExecArray, observed: number): EstimateDayToken | null {
   const groups = day.groups ?? {};
+  let start: number | null;
   if (groups.rel) {
     const offset = groups.rel === "明天" || groups.rel === "明日" || groups.rel === "次日" || groups.rel === "明"
       ? 1
       : groups.rel === "后天"
         ? 2
         : 0;
-    return { match: day, arrivals: [observed + offset * DAY], isRelative: true };
-  }
-  if (groups.rmo) {
-    const month = Number(groups.rmo);
-    const startDay = Number(groups.rd1);
-    const endDay = Number(groups.rd2);
-    const start = resolveMonthDay(groups.ryr, month, startDay, observed);
+    start = observed + offset * DAY;
+  } else {
+    const month = Number(groups.ymo || groups.mo);
+    const date = Number(groups.yd1 || groups.yd2 || groups.md || groups.sd || groups.dd || groups.pd);
+    start = resolveMonthDay(groups.yyr, month, date, observed);
     if (start == null) return null;
-    // A smaller trailing day belongs to the next month, including January after December.
-    const endMonth = month - 1 + (endDay < startDay ? 1 : 0);
-    const end = Date.UTC(new Date(start).getUTCFullYear(), endMonth, endDay);
+  }
+  const arrivals = [start];
+  if (groups.endDay) {
+    const first = new Date(start);
+    const endDay = Number(groups.endDay);
+    const month = first.getUTCMonth() + (endDay < first.getUTCDate() ? 1 : 0);
+    const end = Date.UTC(first.getUTCFullYear(), month, endDay);
     if (new Date(end).getUTCDate() !== endDay) return null;
-    return { match: day, arrivals: [start, end], isRelative: false };
+    arrivals.push(end);
   }
-  if (groups.yyr) {
-    const arrival = resolveMonthDay(groups.yyr, Number(groups.ymo), Number(groups.yd1 || groups.yd2), observed);
-    return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
-  }
-  if (isDayCountRangeMatch(day)) return null;
-  const month = Number(groups.mo);
-  const date = Number(groups.md || groups.sd || groups.dd || groups.pd);
-  const arrival = resolveMonthDay(undefined, month, date, observed);
-  return arrival == null ? null : { match: day, arrivals: [arrival], isRelative: false };
+  return { match: day, arrivals, isRelative: Boolean(groups.rel) };
 }
 
 export const MAX_ESTIMATE_LENGTH = 120;
@@ -275,7 +282,7 @@ export function jsForecastMatchesFunction(fnName = "pipiForecastMatches"): strin
 }
 
 function isPureForecastPreComma(preComma: string): boolean {
-  const trimmed = preComma.replace(/送达\s*$/u, "").trim();
+  const trimmed = estimateDateScan(preComma.replace(/送达\s*$/u, "").trim());
   if (
     !trimmed ||
     ESTIMATE_NON_DELIVERY_ACTION_RE.test(trimmed) ||
@@ -316,7 +323,7 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
   }
   const observed = chinaDay(capturedAt);
   const today = chinaDay(now);
-  const allMatches = Array.from(text.matchAll(ESTIMATE_DAY_RE));
+  const allMatches = Array.from(estimateDateScan(text).matchAll(ESTIMATE_DAY_RE));
   const matches = allMatches.filter((match) => !isDayCountRangeMatch(match));
   if (!matches.length) {
     if (observed === today && ESTIMATE_UNDATED_CLOCK_RE.test(text)) {

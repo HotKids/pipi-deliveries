@@ -91,6 +91,12 @@ export function parsePickupCredentials(
   const merchantChoice = bestMerchant(blocks, runtime)
   const merchantName = merchantChoice?.value ?? ""
   const claimed = claimedRows(selected, merchantChoice?.index ?? -1)
+  if (brand?.id === "xingbake") {
+    // A temperature word in the nickname would otherwise anchor a product on the preceding row.
+    blocks.forEach((block, index) => {
+      if (isFeikuaiOrderHeading(block.text)) claimed.add(index)
+    })
+  }
   const baselineProduct = baselineProductName(blocks, runtime)
   const productName = chooseProduct(
     baselineProduct,
@@ -240,19 +246,28 @@ function normalizePassphraseHeader(
   for (let index = 0; index < blocks.length; index++) {
     const label = blocks[index]
     const title = label.text.replace(/\s+/gu, "")
-    if (title.match(phraseLabel)?.[0] !== title) continue
+    const prefix = title.match(phraseLabel)?.[0]
+    if (!prefix) continue
+    let value = title.slice(prefix.length)
+    const inline = value.length > 0
+    if (inline && !/[0-9]/u.test(value)) continue
     if (phrase === undefined && /登录验证|输入口令领取|(?:活动|登录|支付)口令/u.test(text.replace(/\s+/gu, ""))) return ""
-    let next = blocks[index + 1]
-    // Vision sometimes detaches the app mark to the right of the label.
-    if (next && next.left >= label.right && overlapsVerticallyMoreThanHalf(label, next) && /^[一-龥]?快$/u.test(next.text)) {
-      blocks.splice(index + 1, 1)
-      next = blocks[index + 1]
+    if (!inline) {
+      let next = blocks[index + 1]
+      // Vision sometimes detaches the app mark to the right of the label.
+      if (next && next.left >= label.right && overlapsVerticallyMoreThanHalf(label, next) && /^[一-龥]?快$/u.test(next.text)) {
+        blocks.splice(index + 1, 1)
+        next = blocks[index + 1]
+      }
+      if (next && runtime.postV2.codeLabelSkipNext.finds(next.text)) next = blocks[index + 2]
+      if (!next || next.top < label.bottom || next.left >= label.right || next.right <= label.left) return ""
+      value = next.text
     }
-    if (next && runtime.postV2.codeLabelSkipNext.finds(next.text)) next = blocks[index + 2]
-    if (!next || next.top < label.bottom || next.left >= label.right || next.right <= label.left) return ""
-    const code = numberedPhrase(next.text, runtime)
+    const code = numberedPhrase(value, runtime)
     if (!code || (phrase && phrase !== code)) return ""
     phrase = code
+    // Keep the OCR bounds but expose separate label and value slots before numeric matching.
+    if (inline) blocks.splice(index + 1, 0, { ...label, text: code })
     blocks[index] = { ...label, text: "口令" }
   }
   if (phrase && blocks.some(block => {
@@ -1605,10 +1620,12 @@ function storeScanProducts(
       continue
     }
     if (quantityOnly) {
-      if (pending) {
+      if (rowCandidate && !subItem) {
+        found.push({ order: rowIndex, left: candidateLeft, name: rowCandidate, strong: true })
+      } else if (pending) {
         found.push({ order: pendingRow, left: pendingLeft, name: pending, strong: true })
-        pending = undefined
       }
+      pending = undefined
       continue
     }
     if (specHit) {
@@ -1684,12 +1701,19 @@ function pricedProducts(
   return output
 }
 
+export function isFeikuaiOrderHeading(text: string): boolean {
+  return /(?:^|的)啡快订单商品$/u.test(text.replace(/\s+/gu, ""))
+}
+
 function normalizedProduct(source: string, runtime: PickupRuntime): string {
+  if (isFeikuaiOrderHeading(source)
+      || /电话|热线|联系方式|联系门店|(?:联系|联络)[：:]?$/u.test(source.replace(/\s+/gu, ""))) return ""
   let product = cleanProduct(source, runtime)
   product = runtime.postV2.productTail.replaceFirst(product, "").trim()
   const length = [...product].length
   return length >= runtime.local.product.minLength
     && length <= runtime.local.product.maxLength
+    && /\p{L}/u.test(product)
     && !looksLikePrice(product, runtime)
     && !runtime.local.product.noise.finds(product)
     && !runtime.local.merchant.storeSuffix.finds(cleanMerchant(product, runtime))

@@ -8,6 +8,7 @@ import {
   extractLocalOrderFields,
   hasCancellationStatus,
   inferBrandFromCode,
+  isFeikuaiOrderHeading,
   isValidUnlistedBrandName,
   unlistedMealBrand,
   normalizePickupDots,
@@ -416,7 +417,11 @@ export function recognizeMealText(
         : result.waitTime ? { waitTime: result.waitTime } : {}),
       ...(verifiedOnlineQR ? onlineMetadata(verifiedOnlineQR) : {}),
     };
-    return mealObservation(payload, rules.raw, payload.productName ?? "", evidenceText);
+    // The Starbucks order heading can contain a customer nickname with temperature words.
+    const artworkEvidence = result.brandId === "xingbake"
+      ? evidenceText.split("\n").filter(line => !isFeikuaiOrderHeading(line)).join("\n")
+      : evidenceText;
+    return mealObservation(payload, rules.raw, payload.productName ?? "", artworkEvidence);
   }
   const usableParsed = parsed.filter(value => {
     if (onlineLuckin) return value.brandId === "ruixing" && Boolean(value.qrPayload);

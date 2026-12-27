@@ -415,6 +415,20 @@ assert.equal(chayanRedemptionWithOnlineInventedCode?.payload.qrPayload, " SYNTHE
     ...["登录验证", "输入口令领取", "登录口令", "支付口令", "活动口令"].map(word => [header, label, code, "制作中", word]),
   ]) assert.deepEqual(readOrder(lines), [], lines.join(" / "));
   assert.deepEqual(readOrder([header, label, code, ...order], true), [], "the passphrase belongs below its own label");
+  const inlineCode = "29.落日微风", alternative = "30.云影听风"; // cjk-spacing-raw
+  for (const title of ["取单口令", "取餐口令", "口令", "啡快口令", "啡快™ 口令"]) {
+    for (const suffix of ["：" + inlineCode, " " + inlineCode, ":“" + inlineCode.replace(".", "·") + "”"]) {
+      assert.deepEqual(readOrder([header, title + suffix, "青柠咖啡", "x1"]), [["xingbake", inlineCode]], title + suffix);
+    }
+  }
+  const inline = "取餐口令 " + inlineCode;
+  assert.deepEqual(readOrder([header, inline, "口令", inlineCode]), [["xingbake", inlineCode]]);
+  for (const conflict of ["登录验证", "输入口令领取", "活动口令", "已取消", "已退款",
+    "取餐码 7056", "取单口令：" + alternative, alternative]) {
+    assert.deepEqual(readOrder([header, inline, conflict]), [], conflict);
+  }
+  assert.deepEqual(readOrder([header, "取餐口令 29"]), []);
+  assert.deepEqual(readOrder([header, "取单口令 " + inlineCode, "口令", alternative]), []);
 }
 
 // The Android scenario union uses this order summary and its distinct product row.
@@ -559,6 +573,46 @@ const selectedCup = cards.mealCard(localArtworkScope, artworkId, readMeals(local
 assert.equal(cards.toggleMealCup(selectedCup, now), true);
 assert.equal(readMeals(localArtworkScope).style[artworkId].artworkAsset, defaultCoffee.artworkAsset);
 assert.deepEqual(readMeals(localArtworkScope).edits[artworkId].payload, { ...artworkObservation.payload, drinkTemperature: "cold" });
+{
+  const pickup = (contacts: string[], nickname: string, spec = "", withProduct = true) => {
+    const rows: [string, number, number?, number?][] = [
+      ["星巴克中国-啡快", 40], ["取单口令", 100], ["29.落日微风", 150], // cjk-spacing-raw
+      ["星巴克（合成广场店）提供会议/茶歇咖啡套餐定", 220],
+      ...contacts.map((line, i): [string, number] => [line, 270 + 45 * i]),
+      ["合成省合成市合成区合成街道", 410], [nickname + (withProduct ? "的啡快订单商品" : " 的 啡 快 订 单 商 品"), 470],
+    ];
+    if (withProduct) rows.push(["青柠拿铁", 530, 170, 320]);
+    rows.push(["x2", 530, 485, 540]);
+    if (spec) rows.push([spec, 590]);
+    return recognizeMealText(candidates(rows), width, height, now, [], rules).meals[0];
+  };
+  const contact = ["制-联系电话：0000-00000000"];
+  const order = pickup(contact, "合成冰美式");
+  assert.equal(order.payload.productName, "青柠拿铁");
+  assert.equal(order.payload.merchantName, "合成广场店");
+  assert.equal(order.payload.drinkTemperature, undefined);
+  const [id] = putMealObservations(localArtworkScope, [order], true);
+  const card = () => cards.mealCard(localArtworkScope, id, readMeals(localArtworkScope), now)!;
+  assert.equal(card().title, "青柠拿铁");
+  assert.equal(card().artworkSwitchable, true);
+  for (const temp of ["hot", "cold"]) {
+    assert.equal(cards.toggleMealCup(card(), now), true);
+    assert.equal(readMeals(localArtworkScope).edits[id].payload.drinkTemperature, temp);
+  }
+  for (const parts of [contact, ["制-联系", "电话：0000-00000000"], ["联系电话：", "0000-00000000"]]) {
+    const missing = pickup(parts, "合成热巧", "", false);
+    assert.equal(missing.payload.productName, "");
+    assert.equal(missing.payload.drinkTemperature, undefined);
+  }
+  assert.equal(pickup(["店内公告"], "合成昵称").payload.productName, "青柠拿铁");
+  const noItem = ["星巴克中国-啡快", "取单口令", "29.落日微风", "星巴克（合成广场店）", "合成热饮 的 啡 快 订 单 商 品", "x2"]; // cjk-spacing-raw
+  const empty = recognizeMealText(candidates(noItem.map((line, i) => [line, 40 + i * 50])),
+    width, height, now, [], rules).meals[0];
+  assert.equal(empty.payload.productName, "");
+  assert.equal(empty.payload.drinkTemperature, undefined);
+  assert.equal(pickup(contact, "合成冰美式", "热").payload.drinkTemperature, "hot");
+  assert.equal(pickup(contact, "合成热巧", "去冰").payload.drinkTemperature, "cold");
+}
 // The compact Dynamic Island mirrors Pipi's status-bar capsule; the card keeps the full code.
 const starbucksScope = "d".repeat(64);
 const [starbucksId] = putMealObservations(starbucksScope, [{
