@@ -26,7 +26,7 @@ const action = new Function(
 );
 
 function scenario(openResult: boolean | Error | (boolean | Error)[] = true, requestFailure = false, appName = "菜鸟",
-  options: { shipment?: Shipment; persisted?: boolean; current?: Shipment[]; loadFailure?: boolean;
+  options: { jdCurrent?: () => boolean; shipment?: Shipment; persisted?: boolean; current?: Shipment[]; loadFailure?: boolean;
     states?: { shipments: Shipment[]; bindings: AccountBinding[] }[]; currentAppName?: string;
     cancelAfterOpen?: boolean; binding?: AccountBinding; pddURL?: string; pddLink?: CloudParcelPddLink;
     credentialChanged?: boolean; ownsCloudWaybill?: boolean; pddLogin?: "active" | "expired" | "unavailable" } = {}) {
@@ -51,6 +51,7 @@ function scenario(openResult: boolean | Error | (boolean | Error)[] = true, requ
   let ownerReader: unknown;
   const run = action(ref, appName, (value: boolean) => busy.push(value), async (...args: unknown[]) => {
     ownerReader = args[3];
+    if (options.jdCurrent && typeof args[5] === "function") args[5](options.jdCurrent);
     requests++;
     if (requestFailure) throw new Error("synthetic request failure");
     if (options.shipment?.identity.manuallyAdded) return [];
@@ -99,6 +100,16 @@ assert.deepEqual(repeated.diagnostics, [{ event: "detail.external.open", details
   stage: "cainiao", attempted: 1, result: "opened", waybillTail: "0162",
   carrierCode: "HTKY", sourceProvider: "CaiNiao",
 } }]);
+
+for (const stillCurrent of [true, false]) {
+  const routes = [{ kind: "jd", url: "openapp.jdmobile://virtual?params=order" },
+    { kind: "jd", url: "openapp.jdmobile://virtual?params=original" }];
+  const check = scenario([false, true], false, "京东", { jdCurrent: () => stillCurrent });
+  check.resolveTargets(routes);
+  await check.run();
+  assert.deepEqual(check.opened, routes.slice(0, stillCurrent ? 2 : 1).map(route => route.url),
+    "a failed handoff can use the original only for the same JD owner");
+}
 
 const cancelled = scenario();
 const pending = cancelled.run();

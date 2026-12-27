@@ -292,7 +292,8 @@ test("Home refresh replaces a JD link even when the order and its timeline are u
     const { summary } = await round([packet], { forceManualRefresh: true, accountOrderProjection: false });
     assert.equal(summary.succeeded, 1);
     globalThis.fetch = async () => assert.fail("cached navigation must not contact the gateway");
-    assert.deepEqual(await open(), [{ kind: "jd", url: expected }]);
+    assert.deepEqual(await open(), [local[0], { kind: "jd", url: expected }],
+      "keep the order page first and the latest source link available without a JD login");
     assert.ok(!JSON.stringify(loadState(clock)).includes("openapp.jdmobile"));
   }
 });

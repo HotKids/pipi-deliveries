@@ -1,5 +1,9 @@
 import type { AbortSignal } from "scripting";
 import { statusProjectionFields } from "./worker-status";
+import { checkJdOrderRoute } from "./jd-order-history";
+import { localJdOrders } from "./parcel-cloud-jd";
+import { platformSession } from "./platform-accounts";
+import { samePlatformTarget } from "./platform-parcel-merge";
 import { jdOrderNumber, jdOrderTrackingTarget, type AccountAppTarget } from "./account-app-links";
 import { loadAccountAppRoutes, saveAccountAppRoutes } from "./routes";
 import { diagnosticErrorDetails, writeDiagnostic, type DiagnosticDetails } from "./logger";
@@ -679,6 +683,7 @@ export async function fetchAccountExternalAppRoutes(
   binding: AccountBinding | undefined,
   readState: () => Pick<AppState, "bindings" | "shipments">,
   readCloudOrder?: () => string,
+  guardJdFallback?: (current: () => boolean) => void,
 ): Promise<AccountAppTarget[]> {
   if (signal.aborted || !accountExternalAppName(shipment) || !shipment.accountRecord) return [];
   const startedAt = Date.now();
@@ -694,7 +699,7 @@ export async function fetchAccountExternalAppRoutes(
     if (!binding || binding.source !== SCRIPT_BINDING_SOURCE || binding.phone !== record.phone ||
         !bindings.some(b => b.source === binding.source && b.phone === binding.phone && b.boundAtMs === binding.boundAtMs)) return [];
     const current = shipments.find(item => item.identity.id === shipment.identity.id);
-    if (!current || current.identity.manuallyAdded || current.identity.bindingSource !== SCRIPT_BINDING_SOURCE ||
+    if (!current || !samePlatformTarget(shipment, current) || current.identity.manuallyAdded || current.identity.bindingSource !== SCRIPT_BINDING_SOURCE ||
         current.identity.sourceOwner !== shipment.identity.sourceOwner ||
         current.identity.sourceId !== shipment.identity.sourceId ||
         current.identity.accountOrder !== shipment.identity.accountOrder ||
@@ -713,22 +718,45 @@ export async function fetchAccountExternalAppRoutes(
     return [];
   }
   const cached = loadAccountAppRoutes(record);
+  // Only a source-issued link belongs in the route cache. A preflight never replaces it.
+  const waybill = displayWaybill(shipment);
+  function localOrder() {
+    if (context.sourceProvider !== "jingdong" || shipment.identity.phone !== record.phone ||
+        !/^1[3-9]\d{9}$/.test(record.phone) || shipment.identity.sourceId !== record.waybill) return "";
+    if (!shipment.identity.accountOrder) return localJdOrders(readState()).get(waybill) || "";
+    return shipment.identity.orderId === record.waybill &&
+      isJingDongAccountOrder(record.waybill, record.provider, "", record.companyCode, record.name) ? record.waybill : "";
+  }
+  const local = localOrder();
+  const cloudOrder = () => context.sourceProvider === "jingdong" && !shipment.identity.accountOrder && readCloudOrder
+    ? jdOrderNumber(readCloudOrder(), waybill) : "";
+  const order = local || cloudOrder();
+  if (order) {
+    const tracking = jdOrderTrackingTarget(order);
+    const originals = cached.filter(link => link.kind === "jd" && link.url !== tracking.url);
+    if (!originals.length) {
+      writeDiagnostic("detail.external.routes", { ...context, result: "jd_order_page", records: 1, durationMs: Date.now() - startedAt });
+      return [tracking];
+    }
+    const generation = platformSession("jingdong")?.generation;
+    const current = () => !signal.aborted && currentPhones().length > 0 &&
+      generation === platformSession("jingdong")?.generation && (local ? localOrder() : cloudOrder()) === order &&
+      JSON.stringify(loadAccountAppRoutes(record)) === JSON.stringify(cached);
+    // Remote order hints authorize a tap only. Never use them in platform requests.
+    const check = local ? await checkJdOrderRoute(shipment, order, signal, current)
+      : { result: "jd_order_page", attempted: 0, selected: true };
+    if (!check || !current()) return [];
+    guardJdFallback?.(current);
+    const targets = check.selected ? [tracking, ...originals] : originals;
+    writeDiagnostic("detail.external.routes", { ...context, ...check, stage: "jd_order_history",
+      records: targets.length, durationMs: Date.now() - startedAt });
+    return targets;
+  }
   if (cached.length) {
     writeDiagnostic("detail.external.routes", { ...context, result: "cached", records: cached.length, durationMs: Date.now() - startedAt });
     return cached;
   }
   if (!/^1[3-9]\d{9}$/.test(record.phone)) return [];
-  // Completed orders can outlive getList. Only a source-issued link belongs in the route cache.
-  if (shipment.identity.accountOrder && shipment.identity.orderId === record.waybill &&
-      shipment.identity.phone === record.phone &&
-      isJingDongAccountOrder(record.waybill, record.provider, "", record.companyCode, record.name)) {
-    writeDiagnostic("detail.external.routes", { ...context, result: "jd_order_page", records: 1, durationMs: Date.now() - startedAt });
-    return [jdOrderTrackingTarget(record.waybill)];
-  }
-  if (context.sourceProvider === "jingdong" && !shipment.identity.accountOrder && readCloudOrder) {
-    const order = jdOrderNumber(readCloudOrder(), displayWaybill(shipment));
-    if (order) return [jdOrderTrackingTarget(order)];
-  }
   const request = { ...context, stage: "account_list", v5Bindings: boundPhones.length };
   try {
     // The provider can return an empty single-phone list while the home list includes the same parcel.

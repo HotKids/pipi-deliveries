@@ -1159,13 +1159,14 @@ export function DetailPage(props: {
           return;
         }
       }
+      let canRetryJd = () => true;
       const targets = [...(directURL
         ? [{ kind: directKind, url: directURL }]
         : await fetchAccountExternalAppRoutes(shipment, controller.signal, accountBindingRef.current, readOwnerState, () => {
           if (!props.persistedShipment || !cloudCredential || gatewayCredentialGeneration() !== cloudGeneration) return "";
           const current = readOwnerState();
           return ownsCloudWaybill(visibleShipments(current)) ? readCachedParcelCloudJdOrder(cloudCredential.scope, shipment, current) : "";
-        }))];
+        }, current => { canRetryJd = current; }))];
       if (controller.signal.aborted) return;
       if (!targets.length) {
         setNotice(`来源暂未提供可用的${externalAppName}应用链接`);
@@ -1173,6 +1174,10 @@ export function DetailPage(props: {
       }
       for (const [index, target] of targets.entries()) {
         if (controller.signal.aborted) return;
+        if (index > 0 && target.kind === "jd" && !canRetryJd()) {
+          setNotice("快递信息已更新，请重新打开详情");
+          return;
+        }
         let opened = false;
         let result = "no_handler";
         try {

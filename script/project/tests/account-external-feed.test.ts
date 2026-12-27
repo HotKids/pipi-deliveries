@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { jdOrderTrackingTarget } from "../services/account-app-links";
 import { AccountApi } from "../services/account-api";
 import { parseAccountSyncResponse } from "../services/account-parser";
 import { accountExternalAppName, fetchAccountExternalAppRoutes, parcelToShipment } from "../services/account-sync";
@@ -54,7 +55,10 @@ try {
   AccountApi.prototype.sync = async () => { throw new Error("network unavailable"); };
   assert.deepEqual(await fetchAccountExternalAppRoutes(shipment, new AbortController().signal, origin,
     () => ({ bindings: [origin], shipments: [shipment] })),
-    [{ kind: "jd", url: jd }], "cached source links must open without a network request");
+    [jdOrderTrackingTarget(order), { kind: "jd", url: jd }],
+    "a projected JD order without a login keeps both routes and prefers the order page");
+  assert.equal(syncs, 1);
+  assert.equal(queries, 0);
   assert.equal(JSON.stringify(shipment), before, "navigation cannot alter shipment business state");
   assert.ok(!before.includes(jd), "source capabilities cannot enter business snapshots");
   for (const replacement of [

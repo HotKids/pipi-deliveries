@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { memory } from "./state-storage-mock";
 import { AccountApi } from "../services/account-api";
 import { parseAccountSyncResponse } from "../services/account-parser";
@@ -7,6 +8,7 @@ import { loadAccountAppRoutes, pruneAccountAppRoutes, saveAccountAppRoutes } fro
 import { emptyState } from "../services/storage";
 import { readDiagnostics, setDiagnosticsEnabled, writeDiagnostic } from "../services/logger";
 import type { AccountBinding } from "../models";
+import { clearPlatformLogin, platformSession, savePlatformLogin } from "../services/platform-accounts";
 
 const owner: AccountBinding = { source: "interface5", phone: "13800000000", boundAtMs: 1 };
 const other: AccountBinding = { ...owner, phone: "13900000001" };
@@ -91,17 +93,125 @@ try {
   const cacheFeed = (entry: object) => saveAccountAppRoutes(accountListAppRoutes(
     parseAccountSyncResponse("interface5", feed([entry])), { ...emptyState(), ...current }));
   assert.equal(cacheFeed(jdRow), 1);
-  assert.deepEqual(await openJd(), [{ kind: "jd", url: jdLink }],
-    "match the original JD record instead of its projected carrier");
+  assert.deepEqual(await openJd(), [tracking, { kind: "jd", url: jdLink }],
+    "a missing JD login leaves the order page first and the source link available");
   const renewed = jdLink + "-renewed";
   assert.equal(cacheFeed({ ...jdRow, jumpList: [{ type: "app", link: renewed }] }), 1);
   assert.deepEqual(loadAccountAppRoutes(jd.accountRecord!), [{ kind: "jd", url: renewed }]);
   for (const conflict of [{ phone: other.phone }, { cpCode: "ZTO" }, { provider: "CaiNiao" },
     { mailNo: "9876543210987655" }, { jumpList: [] }, { jumpList: [{ type: "app", link: "https://example.invalid/" }] }]) {
     assert.equal(cacheFeed({ ...jdRow, ...conflict }), 0);
-    assert.deepEqual(await openJd(), [{ kind: "jd", url: renewed }], "retain the latest valid original link");
+    assert.deepEqual(await openJd(), [tracking, { kind: "jd", url: renewed }], "retain the latest valid original link");
   }
-  assert.equal(log()?.result, "cached");
+  assert.equal(log()?.result, "jd_login_missing");
+  Object.assign(globalThis, { UUID: { string: randomUUID } });
+  const credentials = { kind: "web" as const, cookies: ["pt_key", "pt_pin"].map((name, i) => ({
+    name, value: "synthetic-" + i, domain: ".jd.com", path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: false,
+  })) };
+  const login = () => savePlatformLogin("jingdong", platformSession("jingdong")?.generation ?? "", credentials, "synthetic-1");
+  const originalFetch = globalThis.fetch;
+  const clock = Date.now;
+  let time = clock();
+  let requests = 0;
+  const empty = { code: "0", orderId: jdRow.mailNo, orderMessageList: [] };
+  let response: unknown = empty;
+  let beforeResponse = () => {};
+  const source = { kind: "jd", url: renewed };
+  try {
+    Date.now = () => time;
+    login();
+    globalThis.fetch = async (url, options) => {
+      requests++;
+      assert.ok(String(url).endsWith("functionId=orderTrackBusiness"));
+      assert.equal(JSON.parse(new URLSearchParams(String(options?.body)).get("body")!).orderId, jdRow.mailNo);
+      beforeResponse();
+      if (response === null) throw new Error("Synthetic timeout");
+      return new Response(JSON.stringify(response));
+    };
+    setDiagnosticsEnabled(false);
+    assert.deepEqual(await openJd(), [source]);
+    assert.ok(!readDiagnostics().some(event => event.details.result === "jd_order_missing"));
+    setDiagnosticsEnabled(true);
+    assert.deepEqual(await openJd(), [source]);
+    assert.equal(requests, 1);
+    time += 121_000;
+    assert.deepEqual(await openJd(), [source]);
+    assert.equal(log()?.result, "jd_order_missing");
+    assert.equal(log()?.selected, false);
+    response = { ...empty, orderMessageList: [{ crateTime: "今天 10:08", message: "Private synthetic text" }] };
+    time += 121_000;
+    assert.deepEqual(await openJd(), [tracking, source]);
+    assert.equal(log()?.selected, true);
+    assert.equal(log()?.returnedTrackCount, 1);
+    assert.equal(requests, 3);
+    for (const reply of [
+      { code: "1", msg: "订单不存在", orderId: jdRow.mailNo },
+      { ...empty, orderMessageList: [{ message: "暂无物流信息" }] },
+    ]) {
+      time += 121_000;
+      response = reply;
+      assert.deepEqual(await openJd(), [source], "an explicit absence can select the original");
+    }
+    for (const reply of [null, { code: 0 }, { ...empty, orderMessageList: [{}] },
+      { ...empty, success: false }, { ...empty, msg: "请先登录" }, { ...empty, code: "500" },
+      { ...empty, code: "1", msg: "订单不存在", orderId: jdRow.mailNo + "1" },
+      { ...empty, orderMessageList: [{ message: "暂无物流信息" }, {}] },
+      { ...empty, orderId: jdRow.mailNo + "1" }, { ...empty, packages: [{}, {}] },
+      { ...empty, other: { orderMessageList: [] } }]) {
+      time += 121_000;
+      response = reply;
+      assert.deepEqual(await openJd(), [tracking, source]);
+    }
+    time += 121_000;
+    const parcelRow = { ...jdRow, mailNo: "JDTESTPARCEL", jumpList: [{ type: "app", link: renewed }] };
+    const parcel = parcelToShipment(parseAccountSyncResponse("interface5", feed([parcelRow]))[0], [owner.phone])!;
+    const realParcel = { ...parcel, platformFields: { waybill: parcelRow.mailNo, waybillGeneration: 0,
+      jdOrder: { id: jdRow.mailNo, generation: platformSession("jingdong")!.generation } } };
+    current = { bindings, shipments: [parcel] };
+    assert.equal(cacheFeed(parcelRow), 1);
+    const previous = requests;
+    assert.deepEqual(await fetchAccountExternalAppRoutes(parcel, controller.signal, owner, () => current),
+      [source], "an issued link alone needs no preflight");
+    assert.equal(requests, previous);
+    assert.deepEqual(await fetchAccountExternalAppRoutes(parcel, controller.signal, owner, () => current, () => jdRow.mailNo),
+      [tracking, source], "a cloud-only hint may open the order but cannot query JD");
+    assert.equal(requests, previous);
+    current = { bindings, shipments: [realParcel] };
+    response = empty;
+    const openParcel = () => fetchAccountExternalAppRoutes(realParcel, controller.signal, owner, () => current);
+    assert.deepEqual(await openParcel(), [source]);
+    assert.equal(requests, previous + 1, "a JD order associated locally with a real waybill is eligible");
+    time += 121_000;
+    beforeResponse = () => { current = { bindings, shipments: [parcel] }; };
+    assert.deepEqual(await openParcel(), [], "a removed local association invalidates the result");
+    current = { bindings, shipments: [shipment, jd] };
+    beforeResponse = () => {};
+    const diagnostics = JSON.stringify(readDiagnostics().filter(entry => entry.event === "detail.external.routes"));
+    for (const secret of [jdRow.mailNo, owner.phone, "synthetic-1", renewed, "Private synthetic text"]) {
+      assert.ok(!diagnostics.includes(secret));
+    }
+    time += 121_000;
+    response = empty;
+    const abort = new AbortController();
+    beforeResponse = () => abort.abort();
+    assert.deepEqual(await fetchAccountExternalAppRoutes(jd, abort.signal, owner, () => current), []);
+    beforeResponse = () => { current = { bindings: [other], shipments: [jd] }; };
+    assert.deepEqual(await openJd(), [], "the binding changed while the reply was pending");
+    current = { bindings, shipments: [shipment, jd] };
+    beforeResponse = () => { login(); };
+    assert.deepEqual(await openJd(), [], "an old JD session cannot redirect the new login");
+    beforeResponse = () => {};
+    response = { code: "601" };
+    assert.deepEqual(await openJd(), [tracking, source]);
+    const refused = requests;
+    assert.deepEqual(await openJd(), [tracking, source]);
+    assert.equal(requests, refused, "the endpoint refusal is shared");
+    assert.equal(log()?.result, "jd_cooldown");
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = clock;
+    clearPlatformLogin("jingdong", platformSession("jingdong")?.generation ?? "");
+  }
   for (const after of [
     { bindings: [other], shipments: [jd] },
     { bindings: [{ ...owner, boundAtMs: 2 }], shipments: [jd] },
