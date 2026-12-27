@@ -12,6 +12,7 @@ import {
   displayedPlatformFields,
   enrichPlatformParcel,
   hasLocalParcelTitle,
+  jdShoppingOrder,
   matchPlatformParcel,
   samePlatformTarget,
   type CloudParcelPddLink,
@@ -266,7 +267,9 @@ export function savePlatformParcelData(input: {
           const missingTitle = parcel.source === "jingdong"
             ? !hasLocalParcelTitle(latest) : !displayedPlatformFields(latest, now).title;
           const refreshTitle = input.userPull && !latest.platformFields?.manualTitle &&
-            latest.platformFields?.title?.source === parcel.source && parcel.waybill === displayWaybill(latest);
+            latest.platformFields?.title?.source === parcel.source &&
+            (parcel.waybill === displayWaybill(latest) ||
+              parcel.source === "jingdong" && !parcel.waybill && !!jdShoppingOrder(latest));
           next = enrichPlatformParcel(latest, {
             source: parcel.source, waybill: parcel.waybill,
             title: missingTitle || refreshTitle ? parcel.title : undefined,

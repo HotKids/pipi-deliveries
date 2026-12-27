@@ -4,10 +4,10 @@ import { writeDiagnostic } from "./logger";
 import { JD_MOBILE_UA } from "./jd-express-enhancement";
 import { cookieHeader, cookiesForURL, currentPlatformSession, platformSession } from "./platform-accounts";
 import { jdLoginProof } from "./platform-wire";
-import { SCRIPT_BINDING_SOURCE } from "./script-source";
+import { jdShoppingOrder } from "./platform-parcel-merge";
 import { sha256Hex } from "./scripting-data";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
-import { shipmentDetailComplete, unprojectedAccountOrder } from "./shipment-policy";
+import { shipmentDetailComplete } from "./shipment-policy";
 import { isAccountUpdateSummary, isNonEventDetail, parseListEventTime, parseProviderTime, shipmentPresentationStatus } from "./status";
 
 const ENDPOINT = "https://api.m.jd.com/api?appid=order&functionId=orderTrackBusiness";
@@ -23,12 +23,7 @@ function events(tracks: readonly TrackNode[]) {
 }
 
 export function jdOrderScope(row: Shipment, tracks: readonly TrackNode[]): string {
-  const id = row.identity;
-  if (id.bindingSource !== SCRIPT_BINDING_SOURCE || id.manuallyAdded || id.sender ||
-      id.sourceProvider?.toLowerCase() !== "jingdong" || !unprojectedAccountOrder(row) ||
-      !/^\d{8,32}$/.test(id.sourceId) || (id.orderId && id.sourceId !== id.orderId) ||
-      shipmentPresentationStatus(row).semantic === "CANCELLED" ||
-      (events(tracks).length >= 2 && shipmentDetailComplete(row))) return "";
+  if (!jdShoppingOrder(row) || (events(tracks).length >= 2 && shipmentDetailComplete(row))) return "";
   return orderScope(row);
 }
 
@@ -56,7 +51,7 @@ function chinaText(ms: number): string {
 }
 
 function eventTime(value: unknown, today: string): number | null {
-  const raw = String(value ?? "").trim();
+  const raw = text(value);
   if (/^[1-9]\d{9}(\d{3})?$/.test(raw)) return Number(raw.padEnd(13, "0"));
   const parsed = parseListEventTime(raw);
   if (parsed !== null) return parsed;
@@ -87,19 +82,39 @@ export function parseJdOrderMessages(payload: unknown, order: string, now: numbe
 type Observation = { exitReason?: string; matchedOrderCount: number; candidateCount?: number };
 type Timeline = { tracks: TrackNode[]; missing: boolean; observation?: Observation };
 
+function eventText(item: Json): string {
+  return text(item.message) || text(item.trackNodeState);
+}
+
+const PLACEHOLDER = /^(?:收货地址\s*[:：]|暂无物流(?:信息|动态)$)/;
+
 function orderTimeline(payload: unknown, order: string, now: number, success = true): Timeline {
   // JD moves the message list between page sections. Reject a split shipment or a competing list.
   const lists: unknown[][] = [];
-  let matched = false, emptyPackages = false;
-  function collect(value: unknown, depth: number): string {
+  let matched = false, emptyPackages = false, absent = false;
+  function collect(value: unknown, depth: number, envelope: boolean): string {
     if (depth > 20) return "jd_depth_exceeded";
-    if (value === null || typeof value !== "object") return "";
+    if (value === null || typeof value !== "object") return envelope ? "jd_invalid_data" : "";
+    if (Array.isArray(value)) {
+      for (const entry of value) {
+        if (envelope && Array.isArray(entry)) return "jd_invalid_data";
+        const issue = collect(entry, depth + 1, envelope);
+        if (issue) return issue;
+      }
+      return "";
+    }
     const data = value as Json;
     if ("orderId" in data) {
-      if (String(data.orderId) !== order) return "jd_order_conflict";
+      if (text(data.orderId) !== order) return "jd_order_conflict";
       matched = true;
     }
-    if (Array.isArray(data.packages)) {
+    if (envelope || "orderMessageList" in data) {
+      const notice = responseNotice(data, depth === 0);
+      if (notice === "jd_declared_absent") absent = true;
+      else if (notice) return notice;
+    }
+    if ("packages" in data) {
+      if (!Array.isArray(data.packages)) return "jd_invalid_data";
       if (data.packages.length > 1) return "jd_multiple_packages";
       if (!data.packages.length) emptyPackages = true;
     }
@@ -108,13 +123,14 @@ function orderTimeline(payload: unknown, order: string, now: number, success = t
       if (lists.length) return "jd_multiple_lists";
       lists.push(data.orderMessageList);
     }
-    for (const child of Object.values(data)) {
-      const issue = collect(child, depth + 1);
+    for (const [key, child] of Object.entries(data)) {
+      const wrapper = key === "packages" || envelope && key === "data" && child != null;
+      const issue = collect(child, depth + 1, wrapper);
       if (issue) return issue;
     }
     return "";
   }
-  const issue = collect(payload, 0);
+  const issue = collect(payload, 0, true);
   if (issue) return { tracks: [], missing: false, observation: { exitReason: issue, matchedOrderCount: 0 } };
   const messages = lists[0];
   const today = chinaText(now).slice(0, 10);
@@ -123,8 +139,8 @@ function orderTimeline(payload: unknown, order: string, now: number, success = t
   for (const message of success && messages ? messages : []) {
     if (!message || typeof message !== "object") continue;
     const item = message as Json;
-    const detail = text(item.message) || text(item.trackNodeState);
-    if (!detail || /^收货地址\s*[:：]/.test(detail) || isNonEventDetail(detail) || isAccountUpdateSummary(detail)) continue;
+    const detail = eventText(item);
+    if (!detail || PLACEHOLDER.test(detail) || isNonEventDetail(detail) || isAccountUpdateSummary(detail)) continue;
     hasEventText = true;
     const ms = eventTime(item.crateTime, today);
     if (!ms || ms < 0) continue;
@@ -132,43 +148,47 @@ function orderTimeline(payload: unknown, order: string, now: number, success = t
     tracks.set(timeText + detail, { timeText, timeMs: Math.floor(ms / 1000) * 1000, detail, statusCode: "", raw: {} });
   }
   const body = payload as Json | null;
-  const notice = tracks.size ? "" : responseNotice(body);
   const observation: Observation = { matchedOrderCount: matched ? 1 : 0, candidateCount: messages?.length };
   if (!tracks.size) {
-    if (notice) observation.exitReason = notice;
+    if (absent) observation.exitReason = "jd_declared_absent";
     else if (messages) observation.exitReason = !messages.length ? "jd_list_empty"
       : hasEventText ? "jd_untimed_messages" : "jd_no_event_text";
     else if (emptyPackages) observation.exitReason = "jd_packages_empty";
     else observation.exitReason = body?.data === null ? "jd_data_null" : "jd_list_absent";
   }
   return { tracks: [...tracks.values()].sort((a, b) => b.timeMs! - a.timeMs!),
-    missing: !tracks.size && explicitlyMissing(notice, messages, success), observation };
+    missing: !tracks.size && explicitlyMissing(absent, messages, success), observation };
 }
 
-function responseNotice(payload: Json | null): string {
-  if (payload?.data != null && typeof payload.data !== "object") return "jd_invalid_data";
+// Only response wrappers carry business errors. A message inside a track is event text.
+function responseNotice(part: Json, root: boolean): string {
+  if (!root && "code" in part && text(part.code) !== "0") return "jd_negative_result";
+  for (const key of ["errorCode", "errCode", "error"]) {
+    const value = part[key];
+    if (value == null || value === false || value === "" || text(value) === "0") continue;
+    return text(value).includes("登录") ? "jd_login_required" : "jd_negative_result";
+  }
   let absent = false;
-  for (const part of [payload, payload?.data as Json | undefined]) {
-    if (!part || typeof part !== "object") continue;
-    for (const field of ["msg", "message", "errorMsg"]) {
-      const value = text(part[field]);
-      if (/^(?:该?订单不存在|未查询到该订单|暂无物流信息|暂无物流动态)$/.test(value)) absent = true;
-      else if (value && !/^(?:success|ok|成功|操作成功|查询成功)$/i.test(value)) {
-        return value.includes("登录") ? "jd_login_required" : "jd_reply_notice";
-      }
+  for (const field of ["msg", "message", "errorMsg", "errorMessage", "errMsg"]) {
+    if (part[field] == null) continue;
+    const value = text(part[field]);
+    if (!value && typeof part[field] !== "string") return "jd_invalid_data";
+    if (/^(?:该?订单不存在|未查询到该订单|暂无物流信息|暂无物流动态)$/.test(value)) absent = true;
+    else if (value && !/^(?:success|ok|成功|操作成功|查询成功)$/i.test(value)) {
+      return value.includes("登录") ? "jd_login_required" : "jd_reply_notice";
     }
-    if ("success" in part && String(part.success).toLowerCase() !== "true" && !absent) return "jd_negative_result";
+  }
+  if ("success" in part && part.success !== true && text(part.success).toLowerCase() !== "true" && !absent) {
+    return "jd_negative_result";
   }
   return absent ? "jd_declared_absent" : "";
 }
 
-function explicitlyMissing(notice: string, messages: unknown[] | undefined, success: boolean): boolean {
-  const absent = notice === "jd_declared_absent";
-  if (notice && !absent) return false;
+function explicitlyMissing(absent: boolean, messages: unknown[] | undefined, success: boolean): boolean {
   // A verified single-order request can succeed without a list or an order echo.
   if (!messages?.length) return absent || success;
   return success && messages.every(item =>
-    /^(?:收货地址\s*[:：]|(?:暂无物流信息|暂无物流动态)$)/.test(text((item as Json)?.message)));
+    item && typeof item === "object" && PLACEHOLDER.test(eventText(item as Json)));
 }
 
 function form(orderId: string, t: number): string {
@@ -223,7 +243,7 @@ async function queryOrder(session: NonNullable<ReturnType<typeof orderSession>>,
   if (raw.length > 1024 * 1024) return failed("jd_invalid_response");
   let payload: Json | null;
   try { payload = JSON.parse(raw); } catch { payload = null; }
-  code = String(payload?.code ?? "").trim();
+  code = text(payload?.code);
   const at = Date.now();
   // A gateway can replace the JD reply with an empty or HTML error page.
   if ((response.status >= 300 && response.status < 400) || [401, 403, 429].includes(response.status) ||
@@ -238,12 +258,32 @@ async function queryOrder(session: NonNullable<ReturnType<typeof orderSession>>,
 
 // A route choice expires independently of the richer history used for display. Never let a
 // preflight suppress a detail refresh, or retain message text for a navigation-only read.
-const routes = new Map<string, { at: number; count: number }>();
-function rememberRoute(key: string, reply: OrderReply) {
-  if (!reply.missing && !reply.tracks.length) return;
+type Verdict = { at: number; count: number };
+type RouteRead = { key: string; cached?: Verdict };
+const routes = new Map<string, RouteRead>();
+
+function fresh(read?: RouteRead): Verdict | undefined {
+  const verdict = read?.cached;
+  if (!verdict) return;
+  const age = Date.now() - verdict.at;
+  return age >= 0 && age < 2 * MINUTE ? verdict : undefined;
+}
+
+function beginRoute(key: string): RouteRead {
+  const read = { key, cached: fresh(routes.get(key)) };
   routes.delete(key);
-  routes.set(key, { at: Date.now(), count: reply.tracks.length });
+  routes.set(key, read);
   if (routes.size > 64) routes.delete(routes.keys().next().value!);
+  return read;
+}
+
+function finishRoute(read: RouteRead, reply: OrderReply): Verdict | undefined {
+  // Compare request identity, including when two requests start in the same millisecond.
+  const current = routes.get(read.key);
+  if (current !== read) return fresh(current);
+  if (!reply.missing && !reply.tracks.length) return;
+  read.cached = { at: Date.now(), count: reply.tracks.length };
+  return read.cached;
 }
 
 export async function checkJdOrderRoute(row: Shipment, order: string, signal: AbortSignal,
@@ -254,17 +294,18 @@ export async function checkJdOrderRoute(row: Shipment, order: string, signal: Ab
   const { generation } = session;
   const key = JSON.stringify([generation, orderScope(row, order)]);
   const active = () => !signal.aborted && !!currentPlatformSession("jingdong", generation) && current();
-  const hit = routes.get(key);
-  const age = hit && Date.now() - hit.at;
-  if (hit && age !== undefined && age >= 0 && age < 2 * MINUTE) {
+  const hit = fresh(routes.get(key));
+  if (hit) {
     return { result: "cached", attempted: 0, selected: hit.count > 0, returnedTrackCount: hit.count };
   }
+  const read = beginRoute(key);
   const reply = await queryOrder(session, order, signal, active, 3);
   if (!active()) return;
-  rememberRoute(key, reply);
-  return { result: reply.missing ? "jd_order_missing" : reply.reason ||
-      (reply.tracks.length ? "jd_order_page" : "jd_no_usable_messages"),
-    selected: !reply.missing, attempted: reply.reason === "jd_cooldown" ? 0 : 1,
+  const verdict = finishRoute(read, reply);
+  const missing = verdict?.count === 0;
+  return { result: missing ? "jd_order_missing" : reply.reason ||
+      (verdict ? "jd_order_page" : "jd_no_usable_messages"),
+    selected: !missing, attempted: reply.reason === "jd_cooldown" ? 0 : 1,
     ...reply.observation, returnedTrackCount: reply.tracks.length, httpStatus: reply.httpStatus,
     upstreamCode: /^\d{1,8}$/.test(reply.code) ? Number(reply.code) : undefined };
 }
@@ -305,13 +346,14 @@ export async function refreshJdOrderHistory(row: Shipment, base: readonly TrackN
     report("cached", false, best?.length);
     return best;
   }
+  const read = beginRoute(key);
   reply = await queryOrder(session, row.identity.sourceId, signal, active, 8);
   if (!active()) return;
   if (reply.reason === "jd_cooldown") {
     report(reply.reason, false, best?.length);
     return best;
   }
-  rememberRoute(key, reply);
+  finishRoute(read, reply);
   const finish = (result: string, returned: TrackNode[] = []) => {
     const selected = result === "succeeded" ? returned : undefined;
     const tracks = selected ?? best;

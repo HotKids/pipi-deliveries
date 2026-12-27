@@ -4,7 +4,7 @@ import { currentPlatformSession, platformFieldGeneration, platformSession, type 
 import { diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { goodsDue, isCainiaoParcel, readCainiaoDetail } from "./cainiao-goods";
 import type { PlatformParcel } from "./platform-parcel-data";
-import { deliveryEstimateApplies, displayedPlatformFields, hasLocalParcelTitle, jdOrderFor, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
+import { deliveryEstimateApplies, displayedPlatformFields, hasLocalParcelTitle, jdOrderFor, jdShoppingOrder, matchPlatformParcel, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
 import { resolveParcelCodeCarrier } from "./carrier-query";
 import { parcelPrivacyExtension } from "./parcel-cloud-sync";
 import { fetchJdParcelDetails, fetchPddParcelDetails, fetchPddPrivacyExtension } from "./platform-web-parcels";
@@ -19,6 +19,7 @@ import { attachedProjectedOrders } from "./waybill-ownership";
 const DETAIL_FIELDS_INTERVAL_MS = 3_600_000;
 
 export function needsParcelDetailFields(shipment: Shipment, detailRead = false): boolean {
+  if (jdShoppingOrder(shipment)) return !hasLocalParcelTitle(shipment);
   const fields = displayedPlatformFields(shipment);
   if (!hasLocalParcelTitle(shipment) || ((detailRead || !fields.estimate) && deliveryEstimateApplies(shipment))) return true;
   if (shipment.pddImport?.orderId && shipment.pddImport.shippingId) {
@@ -36,26 +37,34 @@ export function needsParcelDetailFields(shipment: Shipment, detailRead = false):
 
 export async function refreshParcelDetailFields(expected: Shipment, active: () => boolean,
   readState = loadState, signal?: AbortSignal, userPull = false) {
+  const shoppingOrder = jdShoppingOrder(expected);
   const waybill = unprojectedAccountOrder(expected) ? "" : normalizeWaybill(displayWaybill(expected));
-  if (!projectionSceneActive() || !active() || !/^[A-Z0-9]{6,64}$/.test(waybill) ||
+  if (!projectionSceneActive() || !active() || (!shoppingOrder && !/^[A-Z0-9]{6,64}$/.test(waybill)) ||
     (!userPull && !needsParcelDetailFields(expected, true))) return undefined;
   let observed = readState();
   function ownerIn(state: typeof observed) {
-    const matches = visibleShipments(state).filter((row) => !unprojectedAccountOrder(row) &&
-      normalizeWaybill(displayWaybill(row)) === waybill);
-    const row = matches[0];
-    return matches.length === 1 && samePlatformTarget(expected, row) &&
+    const visible = visibleShipments(state);
+    let row: Shipment | undefined;
+    if (shoppingOrder) {
+      row = matchPlatformParcel(visible, { source: "jingdong", orderIds: [shoppingOrder], waybill: "" }, "");
+      if (!row || jdShoppingOrder(row) !== shoppingOrder) return;
+    } else {
+      const matches = visible.filter(item => !unprojectedAccountOrder(item) && normalizeWaybill(displayWaybill(item)) === waybill);
+      if (matches.length !== 1) return;
+      row = matches[0];
+    }
+    return samePlatformTarget(expected, row) &&
       expected.forcedCompletedAtMs === row.forcedCompletedAtMs ? row : undefined;
   }
   const owner = ownerIn(observed);
   if (!owner || !userPull && !needsParcelDetailFields(owner, true)) return undefined;
   const nativeSource = owner.identity.sourceProvider?.trim().toLowerCase();
-  const pdd = owner.pddImport;
-  const cainiao = isCainiaoParcel(owner) ? platformSession("cainiao") : null;
+  const pdd = shoppingOrder ? undefined : owner.pddImport;
+  const cainiao = !shoppingOrder && isCainiaoParcel(owner) ? platformSession("cainiao") : null;
   const pddSession = pdd?.orderId && /^[1-9][0-9]{0,19}$/.test(pdd.shippingId || "") ? platformSession("pinduoduo") : null;
   const jdAccount = platformSession("jingdong");
   const jdOrder = jdOrderFor(owner, attachedProjectedOrders(observed.shipments, owner), jdAccount?.generation);
-  const jd = jdOrder ? jdAccount : null;
+  const jd = jdOrder && (!shoppingOrder || shoppingOrder === jdOrder) ? jdAccount : null;
   if (!cainiao && !(pddSession && pddSession.ownerKey === pdd?.ownerKey) && !jd) return undefined;
   const key = "parcel-detail-fields:" + privateHash(JSON.stringify([
     shipmentLifecycleKey(owner), waybill, cainiao?.generation,

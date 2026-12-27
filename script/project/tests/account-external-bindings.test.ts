@@ -145,6 +145,43 @@ try {
     assert.equal(log()?.returnedTrackCount, 1);
     assert.equal(requests, 3);
     for (const reply of [
+      { code: 0, data: { code: 601, orderMessageList: [] } }, { code: 0, data: [{ msg: "登录失效" }] },
+      { code: 0, data: { packages: [{ msg: "请先登录" }] } }, { code: 0, error: "登录失效" },
+      { code: 0, data: { errorCode: "601" } }, { code: 0, data: { errorMessage: "请先登录" } },
+      { code: 0, data: { packages: "unavailable" } }, { code: 0, packages: [null] },
+      { code: 0, data: ["unreadable"] }, { code: [0] }, { code: 0, orderId: [jdRow.mailNo] },
+    ]) {
+      time += 121_000;
+      response = reply;
+      assert.deepEqual(await openJd(), [tracking, source], JSON.stringify(reply));
+      response = empty;
+      assert.deepEqual(await openJd(), [source], "an uncertain result must not be cached");
+    }
+    for (const trackNodeState of ["收货地址　：Synthetic", "收货地址\u00a0：Synthetic", "暂无物流信息", "暂无物流动态", "\u00a0收货地址：Synthetic", "\uFEFF暂无物流动态　", "已收件"]) {
+      time += 121_000;
+      response = { ...empty, orderMessageList: [{ message: "", trackNodeState, crateTime: "今天 11:10" }] };
+      assert.deepEqual(await openJd(), trackNodeState === "已收件" ? [tracking, source] : [source]);
+    }
+    const normalFetch = globalThis.fetch;
+    for (const latestEmpty of [false, true]) {
+      time += 121_000;
+      const before = requests;
+      const valid = { ...empty, orderMessageList: [{ message: "已收件", crateTime: "今天 11:09" }] };
+      const expected = latestEmpty ? [source] : [tracking, source];
+      let release!: (response: Response) => void;
+      const firstReply = new Promise<Response>(resolve => { release = resolve; });
+      globalThis.fetch = async () => { requests++; return firstReply; };
+      const earlier = openJd();
+      globalThis.fetch = normalFetch;
+      response = latestEmpty ? empty : valid;
+      assert.deepEqual(await openJd(), expected);
+      release(new Response(JSON.stringify(latestEmpty ? valid : empty)));
+      const late = await earlier;
+      assert.deepEqual(await openJd(), expected, "a late preflight must not supersede the newer decision");
+      assert.deepEqual(late, expected);
+      assert.equal(requests, before + 2);
+    }
+    for (const reply of [
       { code: "1", msg: "订单不存在", orderId: jdRow.mailNo },
       { ...empty, orderMessageList: [{ message: "暂无物流信息" }] },
     ]) {

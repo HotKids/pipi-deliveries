@@ -74,6 +74,15 @@ export function hasLocalParcelTitle(shipment: Shipment): boolean {
   return Boolean(fields && sameFields(shipment, fields) && (fields.manualTitle || fields.title?.text));
 }
 
+/** JD shopping orders can expose a verified product before a carrier issues a waybill. */
+export function jdShoppingOrder(row: Shipment): string {
+  const id = row.identity;
+  if (id.bindingSource !== SCRIPT_BINDING_SOURCE || id.manuallyAdded || id.sender ||
+      id.sourceProvider?.toLowerCase() !== "jingdong" || !unprojectedAccountOrder(row) ||
+      (id.orderId && id.sourceId !== id.orderId) || shipmentPresentationStatus(row).semantic === "CANCELLED") return "";
+  return jdOrderNumber(id.sourceId, "");
+}
+
 export function jdOrderFor(owner: Shipment, attached: readonly Shipment[], generation: string | undefined): string {
   const waybill = unprojectedAccountOrder(owner) ? "" : displayWaybill(owner);
   const orders = new Set<string>();

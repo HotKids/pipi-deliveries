@@ -9,7 +9,7 @@ import type { Shipment, TrackNode } from "../models";
 import { savePlatformLogin, platformSession } from "../services/platform-accounts";
 import { isProviderErrorDetail, parseProviderTime } from "../services/status";
 import { selectShipmentDetailPresentation, shipmentDetailIncompleteReason } from "../services/shipment-policy";
-import { jdOrderScope, refreshJdOrderHistory, parseJdOrderMessages, richerOrderTracks } from "../services/jd-order-history";
+import { checkJdOrderRoute, jdOrderScope, refreshJdOrderHistory, parseJdOrderMessages, richerOrderTracks } from "../services/jd-order-history";
 
 const order = "3300000000009989";
 const now = Date.UTC(2026, 0, 1, 8, 32, 39);
@@ -175,6 +175,23 @@ try {
   assert.equal(partial.timeline.tracks, local);
   assert.equal(partial.timeline.semantic, "COMPLETED");
   assert.equal(partial.timeline.statusEventAtMs, now);
+
+  const route = () => checkJdOrderRoute(shipment, order, new AbortController().signal, () => true);
+  for (const slowDetail of [true, false]) {
+    login();
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { release = resolve; });
+    globalThis.fetch = async () => pending;
+    const earlier = slowDetail ? load() : route();
+    globalThis.fetch = async () => new Response(JSON.stringify(payload));
+    if (slowDetail) assert.equal((await route())?.selected, true);
+    else assert.deepEqual(await load(), tracks);
+    release(new Response(JSON.stringify({ code: 0 })));
+    await earlier;
+    const verdict = await route();
+    assert.equal(verdict?.selected, true);
+    assert.equal(verdict?.attempted, 0, "the newer history and route verdict share a cache");
+  }
 
   const other = "3300000000009990";
   const nextOrder: Shipment = { ...shipment,
