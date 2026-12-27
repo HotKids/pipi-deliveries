@@ -52,12 +52,13 @@ async function openWebIdentity(
   platform: IdentityPlatform,
   session: PlatformSession,
   variant: IdentityVariant,
+  canPresent: () => boolean,
 ) {
   const cookies = identityWebCookies(platform, session);
-  const controller = await openProviderController(platform, cookies);
+  const controller = await openProviderController(platform, cookies, "default", Date.now() + 15_000);
   const stopObserving = observeOfficialPage(controller, platform);
   try {
-    if (!currentPlatformSession(platform, session.generation)) throw new PlatformWireError("changed");
+    if (!canPresent()) throw new PlatformWireError("changed");
     const stopListening = onPlatformAccountsChanged(() => {
       if (!currentPlatformSession(platform, session.generation)) controller.dismiss();
     });
@@ -230,11 +231,13 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
   async function openRecovery(destination: "app" | "verification") {
     const session = currentSession();
     if (!session || openingRecovery.current) return false;
+    const request = generation.current;
+    const canPresent = () => isActiveRequest(request) && Boolean(currentSession());
     openingRecovery.current = true;
     try {
       const app = cainiaoOutbound ? CAINIAO_OUTBOUND_APP_URL : IDENTITY_APP_URL[platform];
       if (destination === "app" && await Safari.openURL(app).catch(() => false)) return true;
-      if (mounted.current && active.current && currentSession()) {
+      if (canPresent()) {
         setNotice(PICKUP_TOAST_COPY.identityCodeOpening);
         if (destination === "verification" && platform === "cainiao") {
           const verified = await presentCainiaoVerification(session.generation);
@@ -243,12 +246,12 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
             if (verified) await refresh("manual");
           }
         } else {
-          await openWebIdentity(platform, session, variant);
+          await openWebIdentity(platform, session, variant, canPresent);
           return true;
         }
       }
     } catch {
-      if (mounted.current && currentSession()) setNotice(PICKUP_TOAST_COPY.identityCodeWebUnavailable);
+      if (canPresent()) setNotice(PICKUP_TOAST_COPY.identityCodeWebUnavailable);
     } finally {
       openingRecovery.current = false;
     }
@@ -266,6 +269,10 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
   function cancelCountdown() {
     if (countdownTimer.current !== undefined) clearTimeout(countdownTimer.current);
     countdownTimer.current = undefined;
+  }
+
+  function isActiveRequest(request: number) {
+    return mounted.current && active.current && request === generation.current;
   }
 
   function clear(invalidateRequest = true) {
@@ -294,7 +301,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
   }
 
   function showCode(code: StationIdentityCode, request: number) {
-    if (!mounted.current || !active.current || request !== generation.current) return;
+    if (!isActiveRequest(request)) return;
     const remaining = Math.ceil((code.expiresAtMs - Date.now()) / 1_000);
     if (remaining <= 0) return;
     setRenewalFailed(false);
@@ -313,6 +320,7 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
       return;
     }
     const request = generation.current;
+    const cached = identityCache.get(variant);
     const controller = new AbortController();
     requestInFlight.current = controller;
     setLoading(manual ? "manual" : "automatic");
@@ -326,17 +334,21 @@ function StationIdentityContent({ platform, variant, expectedGeneration, onClose
       identityCache.set(variant, { generation: session.generation, code });
       showCode(code, request);
     } catch (error) {
-      if (mounted.current && active.current && request === generation.current) {
+      const unbound = error instanceof PlatformWireError && error.reason === "mobile_unbound";
+      // A scene change invalidates the presentation, but the binding result still applies to the old code.
+      if (unbound && cached?.generation === session.generation && identityCache.get(variant) === cached) {
+        identityCache.delete(variant);
+      }
+      if (isActiveRequest(request)) {
         if (!currentSession()) {
           clear();
           setAccountChanged(true);
-        } else if (error instanceof PlatformWireError && error.reason === "mobile_unbound") {
-          identityCache.delete(variant);
+        } else if (unbound) {
           clear(false);
           setFull(null);
           // A timer or scene resume can retire a code but must not launch another app.
           closeAfterRequest = refreshSource === "automatic" || await openRecovery("app");
-          if (!closeAfterRequest && mounted.current && currentSession()) setFailure("unavailable");
+          if (!closeAfterRequest && isActiveRequest(request) && currentSession()) setFailure("unavailable");
         } else {
           const reason = error instanceof PlatformWireError ? error.reason : "unavailable";
           setFailure(reason === "verification" ? reason : "unavailable");

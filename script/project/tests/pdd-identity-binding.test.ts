@@ -6,8 +6,8 @@ import { runInNewContext } from "node:vm";
 import { test } from "node:test";
 import { memory } from "./state-storage-mock";
 import { clearDiagnostics, readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
-import { clearPlatformLogin, platformSession, savePlatformLogin } from "../services/platform-accounts";
-import { fetchStationIdentity, IDENTITY_APP_URL, PlatformWireError } from "../services/platform-wire";
+import { clearPlatformLogin, currentPlatformSession, onPlatformAccountsChanged, platformSession, savePlatformLogin } from "../services/platform-accounts";
+import { fetchStationIdentity, IDENTITY_APP_URL, IDENTITY_WEB_URL, identityWebCookies, PlatformWireError } from "../services/platform-wire";
 
 const check = "https://mobile.yangkeduo.com/proxy/api/api/apoc/binding/mobile/dsd/fast/bind/c/mobile/pre/check?pdduid=4242";
 const generate = "https://api.pinduoduo.com/api/express_trackbox/generate_identification_code";
@@ -139,16 +139,19 @@ function pageAction(start: string, end: string) {
   return stripTypeScriptTypes(page.slice(from, to));
 }
 
-function localPage(options: { installed?: boolean; leaveDuringOpen?: boolean } = {}) {
+function localPage(options: { installed?: boolean; leaveDuringOpen?: boolean; prepareWeb?: () => void } = {}) {
   const session = login();
   const calls: string[] = [];
   const mounted = { current: true };
   const active = { current: true };
   const generation = { current: 0 };
   const scan = { value: ["001234", Date.now() + 60_000], setValue(next: unknown[]) { this.value = next; } };
-  const identityCache = new Map([["pinduoduo", session]]);
+  const cached = { generation: session.generation, code: { value: "001234" } };
+  const identityCache = new Map([["pinduoduo", cached]]);
   let full = true;
+  let disposed = 0;
   const refresh = runInNewContext(`
+    ${pageAction("async function openWebIdentity(", "function Barcode(")}
     ${pageAction("async function openRecovery(", "async function copyIdentity(")}
     ${pageAction("function cancelCountdown(", "function tick(")}
     ${pageAction("async function refresh(", "useEffect(() =>")}
@@ -167,13 +170,20 @@ function localPage(options: { installed?: boolean; leaveDuringOpen?: boolean } =
       if (options.leaveDuringOpen) { active.current = false; generation.current++; }
       return options.installed !== false;
     } },
-    async openWebIdentity(provider: string, current: typeof session) {
+    currentPlatformSession, onPlatformAccountsChanged, identityWebCookies, IDENTITY_WEB_URL, IDENTITY_CODE_TITLES: {},
+    observeOfficialPage: () => () => {},
+    async openProviderController(provider: string) {
       assert.equal(provider, "pinduoduo");
-      assert.equal(current.generation, session.generation);
-      calls.push("web");
+      options.prepareWeb?.();
+      return {
+        async present() { calls.push("web"); },
+        async loadURL(url: string) { assert.equal(url, IDENTITY_WEB_URL.pinduoduo); },
+        dispose() { disposed++; },
+      };
     },
   });
-  return { refresh, calls, cleared: () => !identityCache.size && !scan.value[0] && !full };
+  return { refresh, calls, active, mounted, generation, identityCache, cached, disposed: () => disposed,
+    cleared: () => !identityCache.size && !scan.value[0] && !full };
 }
 
 test("unbound entry hands off once, removes the stale scan and leaves no page on return", async t => {
@@ -196,4 +206,34 @@ test("only user actions can leave for PDD, even if opening the app pauses the lo
   const manual = localPage({ leaveDuringOpen: true });
   await manual.refresh("manual");
   assert.deepEqual(manual.calls, [IDENTITY_APP_URL.pinduoduo, "close"]);
+});
+
+test("an unbound result retires only the code observed at request start even after a scene change", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ has_binding_express_mobile: false }));
+  for (const replaced of [false, true]) {
+    const view = localPage();
+    const pending = view.refresh("open");
+    view.active.current = false;
+    view.generation.current++;
+    const newer = { ...view.cached, code: { value: "007654" } };
+    if (replaced) view.identityCache.set("pinduoduo", newer);
+    await pending;
+    assert.equal(view.identityCache.get("pinduoduo"), replaced ? newer : undefined);
+    assert.deepEqual(view.calls, []);
+  }
+});
+
+test("preparing the official web page cannot outlive the originating identity view", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ has_binding_express_mobile: false }));
+  for (const interruption of ["exit", "background", "resume", "logout"]) {
+    const view = localPage({ installed: false, prepareWeb() {
+      if (interruption === "exit") view.mounted.current = false;
+      if (interruption === "background") view.active.current = false;
+      if (interruption === "resume") view.generation.current++;
+      if (interruption === "logout") clearPlatformLogin("pinduoduo", view.cached.generation);
+    } });
+    await view.refresh("open");
+    assert.equal(view.disposed(), 1, interruption);
+    assert.deepEqual(view.calls, [IDENTITY_APP_URL.pinduoduo], interruption);
+  }
 });

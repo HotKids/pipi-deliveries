@@ -1468,9 +1468,9 @@ export function DetailPage(props: {
                     alignment="trailing"
                     spacing={2}
                     layoutPriority={1}
-                    frame={time.time.length > 5 ? { width: 52, alignment: "trailing" } : undefined}
                   >
-                    <Text font={14} fontWeight="medium" monospacedDigit lineLimit={1}>
+                    <Text font={14} fontWeight="medium" monospacedDigit lineLimit={1}
+                      frame={{ width: 40, alignment: "leading" }}>
                       {time.time || "--:--"}
                     </Text>
                     {time.date ? (

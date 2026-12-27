@@ -224,7 +224,7 @@ for (let n = 1; n <= 5; n++) assert.equal(useStackedLayout({ dynamicTypeSize: "a
 const stackedHeader = headerSection.match(/\{stacked \? \(\s*(<VStack[\s\S]*?<\/VStack>)/)?.[1] ?? "";
 assert.match(stackedHeader, /carrierDisplayName[\s\S]+onTapGesture=\{copyWaybill\}[\s\S]+\{waybill\}/);
 assert.doesNotMatch(stackedHeader, /lineLimit|minScaleFactor/);
-assert.match(timelineRows, /!stacked[\s\S]*?width: 52/);
+assert.match(timelineRows, /!stacked[\s\S]*?width: 40[\s\S]*?time\.time[\s\S]*?time\.date[\s\S]*?systemName=/);
 assert.match(timelineRows, /\{stacked \?[\s\S]*?font="footnote"[\s\S]*?time.date[\s\S]*?time.time[\s\S]*?trackPhoneText/);
 assert.match(
   detailPage,
