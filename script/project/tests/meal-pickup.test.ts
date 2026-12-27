@@ -385,6 +385,38 @@ assert.equal(chayanRedemptionWithOnlineInventedCode?.payload.code, "");
 assert.equal(chayanRedemptionWithOnlineInventedCode?.payload.status, "待核销");
 assert.equal(chayanRedemptionWithOnlineInventedCode?.payload.qrPayload, " SYNTHETIC QR ");
 
+{
+  const header = "星巴克中国-啡快", label = "取单口令";
+  const code = "62.春风入杯", other = "63.星光入梦"; // cjk-spacing-raw
+  const order = ["啡快订单商品", "青柠拿铁", "确认取单", "我也点一杯"];
+  const readOrder = (lines: string[], offset = false) => recognizeMealText(
+    candidates(lines.map((line, i) => [line, 40 + 50 * i, offset && i === 2 ? 600 : 30, offset && i === 2 ? 840 : 540])),
+    width, height, now, [], rules,
+  ).meals.map(({ payload }) => [payload.brandId, payload.code]);
+  for (const lines of [
+    [header, label, code, ...order],
+    ...["口令", "取单口令", "取餐口令", "啡快口令"].map(title => [header, title, code]),
+    [header, label, "晒口令 →", code],
+    [header, "取 单　口 令：", code, "制作中", label, code],
+    [header, label, code, ...order, label, code],
+    [header, label, code, ...order, "晒口令"],
+  ]) assert.deepEqual(readOrder(lines), [["xingbake", code]], lines.join(" / "));
+  for (const lines of [
+    [label, code, ...order], [label, code, "制作中"],
+    [header, label, "8866", "制作中"], [header, label, "62", ...order], [header, label, ...order],
+    [header, label, "青柠拿铁", code, "制作中"],
+    [header, label, code, other, ...order], [header, label, code, ...order, other],
+    [header, label, code, ...order, "啡快口令", other],
+    [header, label, code, ...order, label, other], [header, label, code, "制作中", "取餐码 7041"],
+    [header, label, code, ...order, label + ":" + other], [header, label, code, ...order, "口令：" + other],
+    [header, label, code, ...order, "已取消"],
+    [header, "口令", code, "啡快口令", other],
+    [header, "啡快口令", code, "制作中", "输入口令领取"],
+    ...["登录验证", "输入口令领取", "登录口令", "支付口令", "活动口令"].map(word => [header, label, code, "制作中", word]),
+  ]) assert.deepEqual(readOrder(lines), [], lines.join(" / "));
+  assert.deepEqual(readOrder([header, label, code, ...order], true), [], "the passphrase belongs below its own label");
+}
+
 // The Android scenario union uses this order summary and its distinct product row.
 for (const label of ["口令", "创快口令", "啡快™ 口令"]) {
   const meals = recognizeMealText(candidates([

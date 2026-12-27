@@ -82,9 +82,11 @@ export function parsePickupCredentials(
   if (!brand && mayUseBrandHint(hostBrand, barcodes)) brand = hostBrand
   if (!brand && identity) brand = identity
 
-  if (brand?.id === "xingbake") normalizePassphraseHeader(blocks, runtime, text)
+  const phrase = brand?.id === "xingbake" ? normalizePassphraseHeader(blocks, runtime, text) : undefined
+  if (phrase === "") return []
   const selected = redemption ? [] : selectCodes(rankCodes(blocks, input.screenWidth, runtime))
   if (!redemption && selected.length === 0) return []
+  if (phrase && (selected.length !== 1 || selected[0].code !== phrase)) return []
 
   const merchantChoice = bestMerchant(blocks, runtime)
   const merchantName = merchantChoice?.value ?? ""
@@ -222,36 +224,42 @@ function overlapsVerticallyMoreThanHalf(left: PickupOcrBlock, right: PickupOcrBl
   return overlap * 2 > minHeight
 }
 
-const numberedPhrase = /^\d{1,2}[.·][一-龥]+$/u
+const phraseLabel = /^(?:取[单餐]|[一-龥]?快(?:™|TM)?)?口令[：:]?/iu
 
-// Vision can read the adjacent app mark as a code. Repair an OCR-damaged
-// label only above a numbered passphrase in the same column.
-function normalizePassphraseHeader(blocks: PickupOcrBlock[], runtime: PickupRuntime, text: string): void {
-  const active = runtime.progressStatusWords.some(word => text.includes(word))
-  for (let index = 0; index + 1 < blocks.length; index++) {
+function numberedPhrase(text: string, runtime: PickupRuntime): string {
+  const code = cleanCode(text, runtime)
+  return /^\d{1,2}[.·][一-龥]+$/u.test(code) && isValidCodeShape(code, runtime) ? code : ""
+}
+
+// A missing label leaves other credentials alone. An invalid label must not
+// fall through to a number elsewhere on the same Starbucks page.
+function normalizePassphraseHeader(
+  blocks: PickupOcrBlock[], runtime: PickupRuntime, text: string,
+): string | undefined {
+  let phrase: string | undefined
+  for (let index = 0; index < blocks.length; index++) {
     const label = blocks[index]
-    if (!/^(?:[一-龥]?快(?:™|TM)?)?口令[：:]?$/iu.test(label.text.replace(/\s+/gu, ""))) continue
-    if (!active) {
-      if (text.includes("登录验证") || text.includes("输入口令领取")) blocks.splice(index--, 1)
-      continue
-    }
+    const title = label.text.replace(/\s+/gu, "")
+    if (title.match(phraseLabel)?.[0] !== title) continue
+    if (phrase === undefined && /登录验证|输入口令领取|(?:活动|登录|支付)口令/u.test(text.replace(/\s+/gu, ""))) return ""
     let next = blocks[index + 1]
-    if (next.left >= label.right && overlapsVerticallyMoreThanHalf(label, next) && /^[一-龥]?快$/u.test(next.text)) {
+    // Vision sometimes detaches the app mark to the right of the label.
+    if (next && next.left >= label.right && overlapsVerticallyMoreThanHalf(label, next) && /^[一-龥]?快$/u.test(next.text)) {
       blocks.splice(index + 1, 1)
-      if (index + 1 === blocks.length) break
       next = blocks[index + 1]
     }
-    const code = cleanCode(next.text, runtime)
-    if (next.top >= label.bottom && next.left < label.right && next.right > label.left
-        && numberedPhrase.test(code) && isValidCodeShape(code, runtime)) {
-      const other = cleanCode(blocks[index + 2]?.text ?? "", runtime)
-      if (other !== code && numberedPhrase.test(other) && isValidCodeShape(other, runtime)) {
-        blocks.splice(index--, 1)
-        continue
-      }
-      blocks[index] = { ...label, text: "口令" }
-    }
+    if (next && runtime.postV2.codeLabelSkipNext.finds(next.text)) next = blocks[index + 2]
+    if (!next || next.top < label.bottom || next.left >= label.right || next.right <= label.left) return ""
+    const code = numberedPhrase(next.text, runtime)
+    if (!code || (phrase && phrase !== code)) return ""
+    phrase = code
+    blocks[index] = { ...label, text: "口令" }
   }
+  if (phrase && blocks.some(block => {
+    const other = numberedPhrase(block.text.replace(/\s+/gu, "").replace(phraseLabel, ""), runtime)
+    return other && other !== phrase
+  })) return ""
+  return phrase
 }
 
 function mergeStatusRows(blocks: readonly PickupOcrBlock[]): string[] {
