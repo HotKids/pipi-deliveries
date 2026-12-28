@@ -25,7 +25,8 @@ test("6.2 #1: Live Activity badgeSize * 3 <= 156 and every brand-*.png & island-
 
   const groups = [
     { dirUrl: new URL("../assets/meal-pickup/", import.meta.url), prefix: "brand-", minFiles: 39 },
-    { dirUrl: new URL("../assets/parcel-activity/", import.meta.url), prefix: "island-", minFiles: 22 },
+    // JD Shopping and the JD platform use the same PNG under distinct display names.
+    { dirUrl: new URL("../assets/parcel-activity/", import.meta.url), prefix: "island-", minFiles: 21 },
   ] as const;
 
   for (const { dirUrl, prefix, minFiles } of groups) {
