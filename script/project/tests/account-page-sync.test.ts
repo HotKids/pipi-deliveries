@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { platformShipment } from "./platform-refresh-fixture";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
@@ -146,6 +147,7 @@ test("two manual refreshes during a Cainiao observation share the full recipient
     if (api.endsWith("pickup.user.get")) return wrap({ mobile: "" });
     return wrap({ orderBriefList: [] });
   }, async () => {
+    saveState({ ...emptyState(), shipments: [platformShipment(Date.now(), "cainiao")] });
     const observing = refreshPlatformParcels(() => {}, "observe", "cainiao");
     await reached.promise;
     const manual = refreshPlatformParcels(() => {}, "manual");

@@ -49,7 +49,7 @@ export type ShipmentSelectionEvidence = {
   selectionReason: string;
 };
 
-function stationDelivery(timeline: TimelinePackage): boolean {
+export function stationDelivery(timeline: TimelinePackage): boolean {
   const status = timelineNormalizedStatus(timeline);
   return status?.scope === "SHIPMENT" && status.structured && status.semantic === "DELIVERY" &&
     status.code === "STA_DELIVERING";

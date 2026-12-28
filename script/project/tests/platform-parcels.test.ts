@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { platformShipment } from "./platform-refresh-fixture";
 import { readFileSync as readFixture } from "node:fs";
 import { createHash, generateKeyPairSync, privateDecrypt, randomBytes, randomUUID, constants } from "node:crypto";
 import { test } from "node:test";
@@ -25,8 +26,7 @@ import { activePickupCards, nextPickupArtwork, parcelActivityContent, shipmentFo
 import { registerProjectionViewportHost } from "../services/projection-viewport";
 import { clearDiagnostics, readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
 import {
-  fetchJdParcels,
-  fetchPddOrders,
+  fetchJdParcels, fetchPddOrders,
   isJdOrderEstimateCoolingDown,
   isJdWaybillDiscoveryCoolingDown,
   resetJdEstimateCooldownsForTests,
@@ -1692,10 +1692,10 @@ test("PDD looks up a missing cabinet address only for its own waiting parcel", a
   savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [sessionCookie] }, "synthetic-cabinet-owner");
   const session = platformSession("pinduoduo")!;
   notePlatformSync("pinduoduo", session.generation, Date.now(), { discovery: true });
-  const noMatch = "YT000000008125";
-  const second = shipment();
+  const noMatch = "YT000000008125", second = shipment();
   saveState({ ...emptyState(), shipments: [
-    shipment({ pddImport: { ownerKey: session.ownerKey, orderId: order } }),
+    shipment({ pddImport: { ownerKey: session.ownerKey, orderId: order }, platformFields: { waybill, waybillGeneration: 0,
+      cloudProductName: "Sample" }, identity: { ...second.identity, productImageURL: "https://img.alicdn.com/item.jpg" } }),
     { ...second, identity: { ...second.identity, id: "other-fixture", sourceId: noMatch },
       timeline: { ...second.timeline, waybill: noMatch } },
   ] }, NOW);
@@ -2846,7 +2846,7 @@ test("background platform refresh uses all four accounts without mounting a view
   t.mock.method(Date, "now", () => clock);
   t.mock.method(UUID, "string", randomUUID);
   memory.clear();
-  saveState({ ...emptyState(), shipments: [shipment()] }, NOW);
+  saveState({ ...emptyState(), shipments: [shipment(), platformShipment(afternoon), platformShipment(afternoon, "cainiao", "YT000000008147")] }, NOW);
   const cabinet = { kind: "cabinet", token: "fixture", flag: "", userAuth: "", mobile: "13000000000", clientIp: "" } as const;
   savePlatformLogin("fengchao", "", cabinet, cabinet.mobile);
   savePlatformLogin("cainiao", "", { kind: "web", cookies: [
@@ -2877,7 +2877,7 @@ test("background platform refresh uses all four accounts without mounting a view
         requests.push(new URL(address).hostname);
         return true;
       }
-      async evaluateJavaScript() { return { orders: [], orderListRead: true }; }
+      async evaluateJavaScript() { return { orders: [], orderListRead: true, state: "ok", waybill: "YT000000000813" }; }
       dispose() { disposed++; }
     },
     fetch: async (url: string) => {
@@ -2943,7 +2943,7 @@ test("background platform failures back off across refreshes and leave the foreg
   t.mock.method(Date, "now", () => clock);
   t.mock.method(UUID, "string", randomUUID);
   memory.clear();
-  saveState(emptyState(), clock);
+  saveState({ ...emptyState(), shipments: [platformShipment(clock)] }, clock);
   savePlatformLogin("jingdong", "", { kind: "web", cookies: [
     { ...sessionCookie, name: "pt_key", domain: ".jd.com" },
   ] }, "fixture-jd", "Fixture");
@@ -3173,7 +3173,7 @@ test("a stalled JD order page releases the shared browser for PDD and backs off 
   t.mock.method(Date, "now", () => now);
   t.mock.method(UUID, "string", randomUUID);
   memory.clear();
-  saveState(emptyState(), now);
+  saveState({ ...emptyState(), shipments: [platformShipment(now)] }, now);
   savePlatformLogin("jingdong", "", { kind: "web", cookies: [
     { ...sessionCookie, name: "pt_key", domain: ".jd.com" },
   ] }, "fixture-jd", "Fixture");

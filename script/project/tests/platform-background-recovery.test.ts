@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { platformShipment } from "./platform-refresh-fixture";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
@@ -14,7 +15,7 @@ function fixture(t: test.TestContext) {
   t.mock.method(UUID, "string", randomUUID);
   let now = new Date(2026, 11, 26, 8).getTime();
   t.mock.method(Date, "now", () => now);
-  saveState(emptyState(), now);
+  saveState({ ...emptyState(), shipments: [platformShipment(now)] }, now);
   const login = (generation = "") => savePlatformLogin("jingdong", generation, { kind: "web", cookies: [
     { name: "pt_key", value: "synthetic", domain: ".jd.com", path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: false },
   ] }, "fixture", "Fixture");
@@ -31,7 +32,7 @@ function fixture(t: test.TestContext) {
     async setCookie(cookie: Cookie) { this.cookies.push(cookie); }
     async getAllCookies() { return this.cookies; }
     async loadURL() { return true; }
-    async evaluateJavaScript() { return { orders: [] }; }
+    async evaluateJavaScript() { return { orders: [{ orderId: "98800000000813", title: "Example", forecast: "预计明天送达" }] }; }
     dispose() {}
   } });
   t.after(() => { globalThis.WebViewController = before; memory.clear(); });

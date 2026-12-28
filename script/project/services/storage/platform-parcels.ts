@@ -245,8 +245,11 @@ export function savePlatformParcelData(input: {
     }
     const stationDispatches = new Set(input.cainiaoStations?.parcels.filter((item) => item.stationDispatch)
       .map(cainiaoStationParcelKey));
-    for (const [parcel, cabinet] of candidates) {
-      if (parcel.taken) continue;
+    for (const [observed, cabinet] of candidates) {
+      // Signed packages may fill the product name, never a pickup code or an obsolete delivery time.
+      if (observed.taken && (!observed.waybill || !observed.title)) continue;
+      const parcel: PlatformParcel = observed.taken
+        ? { source: observed.source, waybill: observed.waybill, title: observed.title } : observed;
       const station = "viaPhone" in parcel ? parcel as CainiaoStationArrival : undefined;
       if (station && stationDispatches.has(cainiaoStationParcelKey(station))) continue;
       const target = matchPlatformParcel(visible, parcel, input.owner);

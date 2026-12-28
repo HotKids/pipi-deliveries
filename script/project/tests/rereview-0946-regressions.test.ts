@@ -699,7 +699,7 @@ test("I10-5: JD observed rows key by order ID across waybill projection/reuse, a
     assert.equal(failList.failed, 1);
     assert.equal(detailVisits, 0);
 
-    // 2) Detail-page failure records 10-minute cooldown before read while NOT marking the JD order observed
+    // 2) Detail failure cannot mark the order observed or spend an empty response.
     orderListFail = false;
     orderListVisits = 0;
     clock += 30_000;
@@ -707,7 +707,7 @@ test("I10-5: JD observed rows key by order ID across waybill projection/reuse, a
     assert.equal(orderListVisits, 1);
     assert.equal(detailVisits, 1, "detail page attempted once and failed");
 
-    // 3) I11-2: 10-minute cooldown blocks immediate 30s observe AND pull re-opens (no order-list or detail-page spam)
+    // 3) Failed detail retries on the next observation. Only two verified misses start the cooldown.
     detailFail = false;
     orderListVisits = 0;
     detailVisits = 0;
@@ -719,14 +719,14 @@ test("I10-5: JD observed rows key by order ID across waybill projection/reuse, a
       clock += 30_000;
       await refreshPlatformParcels(() => {}, "pull", "jingdong");
     }
-    assert.equal(orderListVisits, 0, "I11-2: 10-minute cooldown prevents re-reading JD order list every 30s");
-    assert.equal(detailVisits, 0, "I11-2: 10-minute cooldown prevents re-opening failed JD detail page within 10 minutes");
+    assert.equal(orderListVisits, 2);
+    assert.equal(detailVisits, 2);
 
-    // 4) After 10+ minutes, cooldown expires and the unmarked failed row IS retried on observe, succeeds, and marks observed
+    // 4) The same row remains quiet for the rest of the first hour.
     clock += 10 * 60_000;
     await refreshPlatformParcels(() => {}, "observe", "jingdong");
-    assert.equal(orderListVisits, 1);
-    assert.equal(detailVisits, 1, "unmarked failed row retries after 10-minute cooldown expires and succeeds");
+    assert.equal(orderListVisits, 2);
+    assert.equal(detailVisits, 2);
 
     // 5) Waybill projection change AND waybill reuse on the same JD order do NOT trigger routine detail scrapes
     currentWaybill = "SF1234567890901";

@@ -367,7 +367,7 @@ export function readCachedParcelCloudPddLink(credential: string, waybill: string
   return readParcelCloudState(scope).pddLinks?.[canonical];
 }
 
-function currentJdSnapshot(expected?: string): ParcelCloudSnapshot | undefined {
+export function currentJdSnapshot(expected?: string): ParcelCloudSnapshot | undefined {
   const scope = mealCredentialScope();
   const credential = gatewayCredentialForLocalCache();
   if (!scope || !credential || credential.rejected || (expected !== undefined && expected !== credential.scope) ||

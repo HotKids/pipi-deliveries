@@ -1,5 +1,6 @@
 import type { AbortSignal } from "scripting";
 import type { AppState, Shipment } from "../models";
+import { cachedPlatformFields } from "./platform-refresh-needs";
 import { currentPlatformSession, platformFieldGeneration, type PlatformSession } from "./platform-accounts";
 import { cainiaoAllTraceDetails, cainiaoCarrierCode, cainiaoImageConfirmedMissing, cainiaoParcelDetails,
   type PlatformParcel } from "./platform-parcel-data";
@@ -95,12 +96,12 @@ export async function readCainiaoDetail(row: Shipment, session: PlatformSession,
   }
 }
 
-export function goodsQueue(rows: readonly Shipment[], session: PlatformSession) {
+export function goodsQueue(rows: readonly Shipment[], session: PlatformSession, fieldsFor?: ReturnType<typeof cachedPlatformFields>) {
   const rank = (row: Shipment) => eligiblePickup(row) ? 0 :
     row.forcedCompletedAtMs || row.timeline.semantic === "COMPLETED" ? 2 : 1;
   const candidates = rows.filter(row => isCainiaoParcel(row) && !row.identity.sender &&
     row.timeline.semantic !== "CANCELLED" && !unprojectedAccountOrder(row) &&
-    /^[A-Z0-9]{6,64}$/.test(displayWaybill(row)) && goodsDue(row, session));
+    /^[A-Z0-9]{6,64}$/.test(displayWaybill(row)) && !fieldsFor?.(row).productImageURL && goodsDue(row, session));
   const seen = new Set<string>();
   return candidates.sort((a, b) => rank(a) - rank(b)).filter(row => {
     const waybill = displayWaybill(row);
@@ -115,7 +116,9 @@ export async function fillCainiaoGoods(session: PlatformSession, publish: (state
   const current = () => !signal?.aborted && active() && !cainiaoReadPaused(session.generation) &&
     !!currentPlatformSession("cainiao", session.generation);
   if (!current()) return;
-  const queue = goodsQueue(visibleShipments(loadState()), session);
+  const snapshot = loadState();
+  const visible = visibleShipments(snapshot);
+  const queue = goodsQueue(visible, session, cachedPlatformFields(snapshot, visible, Date.now()));
   if (!queue.length) return;
   const batch = acquireDurableRefreshLease("cainiao-goods-batch:" + privateHash(session.generation), 180_000);
   if (!batch) return;
@@ -126,8 +129,10 @@ export async function fillCainiaoGoods(session: PlatformSession, publish: (state
       if (!current() || !batch.isCurrent()) return;
       const observed = loadState();
       const match = { source: "cainiao" as const, waybill: displayWaybill(candidate) };
-      const row = matchPlatformParcel(visibleShipments(observed), match, session.ownerKey);
-      if (!row || !isCainiaoParcel(row) || !samePlatformTarget(candidate, row) || !goodsDue(row, session)) continue;
+      const candidates = visibleShipments(observed);
+      const row = matchPlatformParcel(candidates, match, session.ownerKey);
+      if (!row || !isCainiaoParcel(row) || !samePlatformTarget(candidate, row) || !goodsDue(row, session) ||
+          cachedPlatformFields(observed, candidates, Date.now())(row).productImageURL) continue;
       const eligible = () => {
         if (!current() || !batch.isCurrent() || Date.now() >= deadline) return false;
         const latest = matchPlatformParcel(visibleShipments(loadState()), match, session.ownerKey);

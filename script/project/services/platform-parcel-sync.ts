@@ -4,6 +4,8 @@ import { linkedTimeoutSignal, OperationTimeoutError, waitForRefresh } from "./de
 import type { PlatformBackgroundRun } from "./platform-web-parcels";
 import type { AppState, ParcelHandoffRecord, Shipment } from "../models";
 import { detectManualCarrier } from "./manual-query";
+import { pendingManualPreviewShipment } from "./manual-preview";
+import { pendingGenerationVersion } from "./sync/route-publications";
 import {
   currentPlatformSession, notePlatformSync, onPlatformAccountsChanged, platformSession, saveCainiaoNickname, savePddPhoneTails, pddQueryPhoneTails, PLATFORM_NAMES, PLATFORM_SOURCES,
   type ExpressPlatform, type PlatformSession,
@@ -19,15 +21,16 @@ import {
 } from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening } from "./fengchao-account";
 import {
-  fetchJdParcels, fetchPddOrderList, fetchPddParcelDetails, fetchPddPrivacyExtension, isJdOrderEstimateCoolingDown, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
+  fetchJdParcels, fetchPddOrderList, fetchPddParcelDetails, fetchPddPrivacyExtension, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
 } from "./platform-web-parcels";
 import {
   eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder,
 } from "./platform-parcel-merge";
 import { projectionSceneActive } from "./projection-viewport";
-import { fillCainiaoGoods } from "./cainiao-goods";
+import { cachedPlatformFields, needsPlatformPickup, needsStationVisit, PlatformEstimateRound } from "./platform-refresh-needs";
+import { fillCainiaoGoods, goodsQueue, isCainiaoParcel } from "./cainiao-goods";
 import { needsParcelDetailFields } from "./parcel-detail-fields";
-import { displayWaybill, selectShipmentTimeline, shouldRefreshShipmentRow } from "./shipment-policy";
+import { displayWaybill, selectShipmentTimeline } from "./shipment-policy";
 import { mergeTimelineAuthorities, normalizeWaybill } from "./status";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
 import { ShipmentLifecycleChangedError, shipmentLifecycleKey } from "./shipment-lifecycle";
@@ -171,7 +174,10 @@ type ReadScope = {
   recipients: boolean;
   regular: boolean;
   periodic: boolean;
-  jdEstimateShipments: readonly Shipment[];
+  stations: boolean;
+  goods: boolean;
+  estimateRound: PlatformEstimateRound;
+  jdFields: ReadonlyMap<Shipment, { title: boolean; estimate: boolean; pickup: boolean }>;
   baseObservedKeys: ReadonlySet<string>;
   pickupKeys: readonly string[];
   sourceKeysByShipment: ReadonlyMap<Shipment, readonly string[]>;
@@ -328,7 +334,7 @@ export function platformObservationSignature(
 ): string {
   const parts: string[] = [];
   for (const shipment of visible) {
-    if (eligiblePickup(shipment)) {
+    if (needsStationVisit(shipment)) {
       parts.push("pickup:" + shipmentLifecycleKey(shipment));
     } else {
       const provider = shipment.identity.sourceProvider?.toLowerCase() || "";
@@ -336,7 +342,7 @@ export function platformObservationSignature(
         for (const key of sourceObservedKeysFor("jingdong", shipment, allShipments)) {
           parts.push(`source:jingdong::${key}`);
         }
-      } else if (provider === "cainiao" || provider === "pinduoduo" || provider === "fengchao" ||
+      } else if (provider === "cainiao" || provider === "taobao" || provider === "pinduoduo" || provider === "fengchao" ||
           shipment.pddImport?.ownerKey) {
         parts.push(`source:${provider}:${shipment.pddImport?.ownerKey || ""}:${shipmentLifecycleKey(shipment)}`);
       }
@@ -354,7 +360,8 @@ function scopeFor(
   visible: readonly Shipment[],
   mode: RefreshMode,
   records: AppState["pickupCodeRecords"],
-  allShipments: readonly Shipment[] = visible,
+  allShipments: readonly Shipment[],
+  fieldsFor: ReturnType<typeof cachedPlatformFields>,
   retries?: PeriodicRetries,
 ): ReadScope {
   const background = retries !== undefined;
@@ -371,7 +378,7 @@ function scopeFor(
     const seeded = new Set<string>();
     for (const shipment of visible) {
       if (shipment.identity.createdAtMs <= session.syncedAtMs) {
-        if (eligiblePickup(shipment)) {
+        if (needsStationVisit(shipment)) {
           seeded.add("pickup:" + shipmentLifecycleKey(shipment));
         } else if (shipment.identity.sourceProvider?.toLowerCase() === platform ||
           platform === "pinduoduo" && shipment.pddImport?.ownerKey === session.ownerKey ||
@@ -389,41 +396,44 @@ function scopeFor(
   const keys = new Set<string>();
   const pickupKeys: string[] = [];
   const sourceKeysByShipment = new Map<Shipment, readonly string[]>();
-  const coolingDownJdShipments = new Set<Shipment>();
-  let waiting = false;
-  let jdNeedsFields = false;
+  const estimateRound = new PlatformEstimateRound(platform, session);
+  const jdFields = new Map<Shipment, { title: boolean; estimate: boolean; pickup: boolean }>();
+  const requested = new Set<Shipment>();
+  const manual = mode === "manual";
   for (const shipment of visible) {
-    if (eligiblePickup(shipment)) {
-      waiting = true;
+    const pickup = needsPlatformPickup(shipment, platform);
+    if (pickup) {
       const pickupKey = "pickup:" + shipmentLifecycleKey(shipment);
       keys.add(pickupKey);
       pickupKeys.push(pickupKey);
-    } else if (shipment.identity.sourceProvider?.toLowerCase() === platform ||
-      platform === "pinduoduo" && shipment.pddImport?.ownerKey === session.ownerKey ||
-      platform === "jingdong" && attachedProjectedOrders(allShipments, shipment).some((row) =>
-        row.identity.accountOrder && row.identity.sourceProvider?.toLowerCase() === "jingdong")) {
-      const shipmentKeys = sourceObservedKeysFor(platform, shipment, allShipments);
-      for (const key of shipmentKeys) keys.add(key);
-      sourceKeysByShipment.set(shipment, shipmentKeys);
-      if (platform === "jingdong") {
-        const order = jdOrderFor(shipment, attachedProjectedOrders(allShipments, shipment), session.generation);
-        const waybill = normalizeWaybill(displayWaybill(shipment));
-        const orderCoolingDown =
-          mode !== "manual" &&
-          Boolean(order) &&
-          isJdOrderEstimateCoolingDown(order, session.generation, now);
-        const discoveryCoolingDown =
-          mode !== "manual" &&
-          !order &&
-          Boolean(waybill) &&
-          isJdWaybillDiscoveryCoolingDown(waybill, session.generation, now);
-        const coolingDown = orderCoolingDown || discoveryCoolingDown;
-        if (coolingDown) coolingDownJdShipments.add(shipment);
-        if (!coolingDown && (missingJdDeliveryEstimate(shipment, now) ||
-          (order ? waybill && !hasLocalParcelTitle(shipment) : mayDiscoverJdOrder(shipment, now)))) {
-          jdNeedsFields = true;
-        }
+    }
+    const provider = shipment.identity.sourceProvider?.trim().toLowerCase();
+    const source = platform === "cainiao" ? isCainiaoParcel(shipment) :
+      platform === "pinduoduo" ? (shipment.pddImport ? shipment.pddImport.ownerKey === session.ownerKey : provider === platform) :
+      provider === platform || platform === "jingdong" && attachedProjectedOrders(allShipments, shipment).some(row =>
+        row.identity.accountOrder && row.identity.sourceProvider?.toLowerCase() === "jingdong");
+    if (!source || platform === "fengchao") continue;
+    const shipmentKeys = sourceObservedKeysFor(platform, shipment, allShipments);
+    for (const key of shipmentKeys) keys.add(key);
+    sourceKeysByShipment.set(shipment, shipmentKeys);
+    const fields = fieldsFor(shipment);
+    const order = platform === "jingdong"
+      ? jdOrderFor(shipment, attachedProjectedOrders(allShipments, shipment), session.generation)
+      : shipment.pddImport?.orderId || shipment.identity.orderId || "";
+    const title = manual ? !hasLocalParcelTitle(shipment) : !fields.title;
+    const estimate = estimateRound.due(shipment, now, order, Boolean(fields.estimate)) ||
+      (manual && missingJdDeliveryEstimate(shipment, now));
+    if (platform === "jingdong") {
+      const waybill = normalizeWaybill(displayWaybill(shipment));
+      const detail = mode !== "observe" || shipmentKeys.some(key => !baseObservedKeys.has(key));
+      const discover = !order && mayDiscoverJdOrder(shipment, now) &&
+        (manual || !isJdWaybillDiscoveryCoolingDown(waybill, session.generation, now));
+      if (order || discover) {
+        if (title || estimate || pickup) requested.add(shipment);
+        jdFields.set(shipment, { title, estimate: estimate && detail, pickup });
       }
+    } else if (title || estimate || platform === "pinduoduo" && !fields.productImageURL) {
+      requested.add(shipment);
     }
   }
   const newKeySet = new Set([...keys].filter((key) => !baseObservedKeys.has(key)));
@@ -440,39 +450,25 @@ function scopeFor(
   const pending = retry?.generation === session.generation ? retry.pending : undefined;
   const due = (!background || daytime) && (pending ? now >= pending.dueAt :
     !backedOff && now - (lastAt || 0) >= DISCOVERY_INTERVAL && now - lastTry >= DISCOVERY_INTERVAL);
-  const newActiveSource = background && (platform === "cainiao" || platform === "pinduoduo") && [...sourceKeysByShipment].some(([row, rowKeys]) =>
-    rowKeys.some(key => newKeySet.has(key)) && shouldRefreshShipmentRow(row, now));
+  const newSource = [...sourceKeysByShipment].some(([row, rowKeys]) =>
+    requested.has(row) && rowKeys.some(key => newKeySet.has(key)) &&
+    (!background || row.identity.createdAtMs > Math.max(retry?.generation === session.generation ? retry.failedAt : 0, pending?.startedAt ?? 0)));
   const standalone = platform === "cainiao" && records?.some((row) => row.kind === "pickup" && row.platform === "cainiao" &&
     (row.id.startsWith("cn-station:") || row.cainiaoStation?.owner === session.ownerKey) && !row.completedAtMs);
-  const recipients = mode === "manual" || waiting && (mode === "pull" || newKeys.some((key) => key.startsWith("pickup:"))) ||
-    platform === "cainiao" && (due || newActiveSource) || Boolean(standalone && mode === "pull");
-  const hasReadyNewJdSource =
-    platform === "jingdong" &&
-    [...sourceKeysByShipment.entries()].some(
-      ([shipment, shipmentKeys]) =>
-        (!background || shouldRefreshShipmentRow(shipment, now)) &&
-        !coolingDownJdShipments.has(shipment) && shipmentKeys.some((key) => newKeySet.has(key)),
-    );
-  const regular =
-    mode === "manual" ||
-    (due && (platform !== "pinduoduo" || daytime)) || newActiveSource ||
-    (platform === "jingdong" && (hasReadyNewJdSource || (mode === "pull" && jdNeedsFields)));
-  const jdEstimateShipments = platform !== "jingdong"
-    ? []
-    : mode === "pull" || mode === "manual"
-      ? visible.filter((shipment) => !eligiblePickup(shipment) && missingJdDeliveryEstimate(shipment, now))
-      : visible.filter((shipment) => {
-          const shipmentKeys = sourceKeysByShipment.get(shipment);
-          return Boolean(
-            shipmentKeys?.some((key) => newKeySet.has(key)) &&
-            missingJdDeliveryEstimate(shipment, now),
-          );
-        });
+  const waiting = pickupKeys.length > 0 && (mode === "pull" || due || pickupKeys.some(key => newKeySet.has(key)));
+  const fill = requested.size > 0 && (mode === "pull" || due || newSource);
+  const recipients = manual || waiting && platform !== "jingdong" || platform === "cainiao" && fill;
+  const stations = platform === "cainiao" && (manual || due || waiting || Boolean(standalone && mode === "pull"));
+  const goods = platform === "cainiao" && (manual || mode === "pull" || due || newKeys.length > 0) &&
+    goodsQueue(visible, session, fieldsFor).length > 0;
+  const regular = manual || (platform === "jingdong" ? fill || waiting && [...jdFields.values()].some(row => row.pickup) :
+    platform === "pinduoduo" ? due && daytime || fill : due);
   if (regular && !background) regularAttempts.set(platform, { generation: session.generation, atMs: now });
-  return { recipients, regular, periodic: background && due, jdEstimateShipments, baseObservedKeys, pickupKeys, sourceKeysByShipment };
+  return { recipients, regular, stations, goods, estimateRound, jdFields, periodic: background && due && (regular || recipients),
+    baseObservedKeys, pickupKeys, sourceKeysByShipment };
 }
 
-async function importPddParcels(session: PlatformSession, observations: readonly PlatformParcel[],
+async function importPddParcels(session: PlatformSession, observations: readonly PlatformParcel[], before: AppState,
   publish: (state: AppState) => void, background?: PlatformBackgroundRun): Promise<{ added: number; deferred: boolean; lifecycles: Set<string> }> {
   const current = () => (background ? background.isCurrent() : projectionSceneActive()) &&
     currentPlatformSession("pinduoduo", session.generation) != null;
@@ -483,25 +479,29 @@ async function importPddParcels(session: PlatformSession, observations: readonly
   let added = 0;
   let deferred = false;
   const imported = new Set<string>();
-  let known: { state: AppState; waybills: Set<string> } | undefined;
+  const existing = new Set(before.shipments.map(displayWaybill));
+  const waiting = new Map(before.pendingQueries.map(row => [normalizeWaybill(row.waybill), row]));
   let resolvedPhoneTails: string[] | undefined;
   let pddTails = new Set<string>();
   try {
     for (const item of observations) {
-      if (!known) {
-        if (!current()) throw new PlatformWireError("changed");
-        const { state } = readAppStateSnapshot();
-        known = { state, waybills: new Set([...state.shipments.map(displayWaybill), ...state.pendingQueries.map(pending => pending.waybill)]) };
-      }
-      if (known.waybills.has(item.waybill)) continue;
+      if (!current()) throw new PlatformWireError("changed");
+      if (existing.has(item.waybill)) continue;
+      // A pending lookup is not an imported shipment. Its generation must still match
+      // the one that existed before the order page was requested.
+      const queued = waiting.get(item.waybill);
+      const unchanged = (state: AppState) => {
+        if (state.shipments.some(row => displayWaybill(row) === item.waybill)) return false;
+        const live = state.pendingQueries.find(row => normalizeWaybill(row.waybill) === item.waybill);
+        return queued ? !!live && pendingGenerationVersion(live) === pendingGenerationVersion(queued) : !live;
+      };
       const canImport = (state: AppState, now: number) => {
         if (!state.cloudPddTombstones?.length) return true;
         const anchor = oldPddDiscoveryAnchor(item, now);
         return !anchor || matchingCloudPddTombstone(state.cloudPddTombstones, item.waybill, anchor)?.action !== "deleted";
       };
-      if (!canImport(known.state, Date.now())) continue;
-      // A network wait can let another host add, remove or replace a waybill.
-      known = undefined;
+      const { state } = readAppStateSnapshot();
+      if (!unchanged(state) || !canImport(state, Date.now())) continue;
       const presentation = await detectManualCarrier(item.waybill, { signal: abort.signal,
         ...(background ? { deadlineAtMs: background.deadlineAtMs, allowPaidClassify: false } : {}),
       }).catch(() => null);
@@ -549,7 +549,8 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         item.waybill, presentation.courierCode, presentation.companyName, detailParcel?.traces, now,
       );
       let preview: Awaited<ReturnType<typeof queryManualShipmentPreview>> | null = null;
-      const tailsToTry = phoneTails.length ? phoneTails : [""];
+      if (queued && !pddTimeline) continue;
+      const tailsToTry = queued ? [] : phoneTails.length ? phoneTails : [""];
       for (const candidateTail of tailsToTry) {
         preview = await queryManualShipmentPreview({
           waybill: item.waybill,
@@ -574,26 +575,8 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         ...(privacyExtension ? { privacyExtension } : {}),
         ...(item.shippingId && item.orderIds?.length === 1 ? { shippingId: item.shippingId } : {}),
       };
-      const basePreview: ManualShipmentPreview = preview ?? {
-        shipment: {
-          identity: {
-            id: `${SCRIPT_BINDING_SOURCE}:manual:${item.waybill}`,
-            bindingSource: SCRIPT_BINDING_SOURCE,
-            sourceOwner: "manual",
-            sourceId: item.waybill,
-            phoneTail: phoneTails[0] || "",
-            courierCode: presentation.courierCode,
-            companyName: presentation.companyName,
-            manuallyAdded: true,
-            createdAtMs: now,
-          },
-          timeline: pddTimeline!,
-          sourceTimeline: null,
-          manualTimelines: [pddTimeline!],
-          route: null,
-          updatedAtMs: now,
-        },
-        pending: {
+      if (!preview && pddTimeline) {
+        const pending = queued ?? {
           id: `${SCRIPT_BINDING_SOURCE}:${item.waybill}`,
           source: SCRIPT_BINDING_SOURCE,
           waybill: item.waybill,
@@ -604,21 +587,27 @@ async function importPddParcels(session: PlatformSession, observations: readonly
           lastAttemptAtMs: now,
           attempts: 1,
           route: null,
-        },
-        routeUrl: "",
-        commitBase: { shipment: null, pending: null },
-        hasTimedResult: true,
-        roundComplete: false,
-      };
-      let mergedShipment: Shipment | null = basePreview.shipment ? { ...basePreview.shipment, pddImport } : null;
-      if (mergedShipment && preview && pddTimeline) {
+        };
+        preview = {
+          shipment: { ...pendingManualPreviewShipment(pending), timeline: pddTimeline, updatedAtMs: now },
+          pending: queued ? null : pending,
+          routeUrl: "",
+          commitBase: { shipment: null, pending: queued ?? null },
+          hasTimedResult: true,
+          roundComplete: !!queued,
+        };
+      }
+      if (!preview) continue;
+      let mergedShipment: Shipment | null = preview.shipment ? { ...preview.shipment, pddImport } : null;
+      if (mergedShipment && pddTimeline) {
         const manualTimelines = mergeTimelineAuthorities(mergedShipment.manualTimelines || [], pddTimeline);
         const withPdd: Shipment = { ...mergedShipment, manualTimelines };
         mergedShipment = { ...withPdd, timeline: selectShipmentTimeline(withPdd) };
       }
-      if (mergedShipment && item.productImageURL) {
+      if (mergedShipment && (item.productImageURL || item.title || item.estimate)) {
         mergedShipment = enrichPlatformParcel(mergedShipment, { source: item.source, waybill: item.waybill,
-          productImageURL: item.productImageURL, shippingId: item.shippingId, orderIds: item.orderIds }, now, undefined, session.ownerKey);
+          title: item.title, estimate: item.estimate, productImageURL: item.productImageURL,
+          shippingId: item.shippingId, orderIds: item.orderIds }, now, undefined, session.ownerKey);
       }
       if (mergedShipment && detailParcel) {
         // Without a list scan the detail packet already seeded this manual row.
@@ -626,11 +615,14 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         mergedShipment = enrichPlatformParcel(mergedShipment, fields, now, undefined, session.ownerKey);
       }
       // PDD contributes history. Only the ordinary manual preview can finish the foreground round.
-      const continueRound = !background && basePreview.roundComplete === false && !!basePreview.pending;
+      const continueRound = !background && preview.roundComplete === false && !!preview.pending;
       const tagged: ManualShipmentPreview = {
-        ...basePreview,
-        canCommit: canImport,
-        hasTimedResult: basePreview.hasTimedResult || Boolean(pddTimeline),
+        ...preview,
+        canCommit: (state, now) => {
+          if (!unchanged(state)) throw new ShipmentLifecycleChangedError();
+          return canImport(state, now);
+        },
+        hasTimedResult: preview.hasTimedResult || Boolean(pddTimeline),
         roundComplete: !continueRound,
         shipment: mergedShipment,
       };
@@ -652,8 +644,9 @@ async function importPddParcels(session: PlatformSession, observations: readonly
             imported.add(shipmentLifecycleKey(saved));
           }
         }
-      } catch {
+      } catch (error) {
         if (!current()) throw new PlatformWireError("changed");
+        if (error instanceof ShipmentLifecycleChangedError) continue;
         if (background) deferred = true;
         writeDiagnostic("platform.pdd.import.unavailable", {}, "warning");
       }
@@ -763,7 +756,7 @@ async function syncPlatform(
       try {
         if (recipient) {
           const recipients: PlatformParcel[] = [];
-          let nextPage = progress.nextPage;
+          let nextPage = scope.recipients || progress.limit === CAINIAO_MANUAL_PAGES ? progress.nextPage : 0;
           while (nextPage && nextPage <= progress.limit) {
             if (!current()) throw new PlatformWireError("changed");
             const page = nextPage;
@@ -783,9 +776,13 @@ async function syncPlatform(
           }
           commitStarted = Date.now();
           progress.reading = false;
-          persist({ parcels: recipients });
+          if (recipients.length) persist({ parcels: recipients });
+          if (!pageFailure) {
+            scope.estimateRound.observeBatch(visible, recipients);
+            scope.estimateRound.commit();
+          }
           progress.nextPage = nextPage;
-          if (!progress.stationsRead) {
+          if (!progress.stationsRead && (scope.stations || progress.limit === CAINIAO_MANUAL_PAGES)) {
             const stationDispatches = new Set(recipients.filter((parcel) => parcel.stationDispatch).map((parcel) => parcel.waybill));
             const observed = readAppStateSnapshot().state;
             if (!current()) throw new PlatformWireError("changed");
@@ -815,15 +812,9 @@ async function syncPlatform(
           progress.senderRead = true;
         }
         if (!current() || !notePlatformSync(platform, session.generation, Date.now())) throw new PlatformWireError("changed");
-        if (recipient) {
-          commitObservedKeys(platform, session.generation, scope.baseObservedKeys, scope.pickupKeys);
-        } else {
-          commitObservedKeys(
-            platform,
-            session.generation,
-            scope.baseObservedKeys,
-            [...scope.sourceKeysByShipment.values()].flat(),
-          );
+        if (recipient && !pageFailure) {
+          const sourceKeys = scope.recipients ? [...scope.sourceKeysByShipment.values()].flat() : [];
+          commitObservedKeys(platform, session.generation, scope.baseObservedKeys, [...scope.pickupKeys, ...sourceKeys]);
         }
         writeDiagnostic("platform.cainiao.sync.completed", { stage, durationMs: Date.now() - started,
           result: pageFailure ? "partial" : "succeeded", ...(pageFailure ? diagnosticErrorDetails(pageFailure) : {}) },
@@ -839,17 +830,18 @@ async function syncPlatform(
         throw error;
       }
     });
-    if (scope.recipients && (progress.nextPage || !progress.stationsRead)) await readStage(true);
+    if ((scope.recipients || scope.stations) && (progress.nextPage || !progress.stationsRead)) await readStage(true);
     if ((scope.regular || progress.limit === CAINIAO_MANUAL_PAGES) && !progress.senderRead) {
       // The recipient sync time is already published; the same round continues with sender appointments.
       if (scope.recipients && succeeded) onSenderStage();
       await readStage(false);
     }
-    if (scope.recipients && succeeded && !failed && current()) {
+    if ((scope.goods || scope.recipients) && current()) {
       const goods = fillCainiaoGoods(session, publish, current, signal, background?.deadlineAtMs).catch(() => {
         writeDiagnostic("platform.parcel_detail.unavailable", { sourceProvider: platform }, "warning");
       });
       if (background) await goods;
+      if (!scope.regular && !scope.recipients && !scope.stations) succeeded = true;
     }
   } else if (platform === "fengchao") {
     note.stage = "fengchao_cabinets";
@@ -866,13 +858,16 @@ async function syncPlatform(
     note.stage = "jd_sync_orders";
     const data = await fetchJdParcels(session, visible, (parcels) => persist({ parcels }), {
       allShipments: before.shipments,
-      estimateShipments: scope.jdEstimateShipments,
+      estimateShipments: [...scope.jdFields].filter(([, fields]) => fields.estimate).map(([row]) => row),
+      requested: mode === "manual" ? undefined : scope.jdFields,
+      estimateRound: scope.estimateRound,
       bypassEstimateCooldown: mode === "manual",
       background,
     });
     try {
       if (!current()) throw new PlatformWireError("changed");
       if (data.parcels.length) persist({ parcels: data.parcels });
+      scope.estimateRound.commit();
       if (!notePlatformSync(platform, session.generation, Date.now())) {
         throw new PlatformWireError("changed");
       }
@@ -899,9 +894,13 @@ async function syncPlatform(
       const observedAt = Date.now();
       const orders = captured.orders.filter((parcel) => recentPddDiscovery(parcel, observedAt));
       const discover = !background || scope.periodic;
-      const imported = discover ? await importPddParcels(session, orders, publish, background) : undefined;
+      const imported = discover ? await importPddParcels(session, orders, before, publish, background) : undefined;
       added = imported?.added ?? 0;
       const saved = persist({ parcels: orders }, readAppStateSnapshot().state).state;
+      if (!captured.partial) {
+        scope.estimateRound.observeBatch(visible, orders);
+        scope.estimateRound.commit();
+      }
       if (captured.partial) {
         failed = true;
         note.failedStage ??= "pdd_orders";
@@ -924,10 +923,11 @@ async function syncPlatform(
       commitObservedKeys(platform, session.generation, scope.baseObservedKeys, completedKeys);
     });
     // A slow order page must not consume the extension's entire budget ahead of a waiting parcel.
-    const pickupFirst = background && scope.regular && visible.some(eligiblePickup);
+    const needsPickup = (row: Shipment) => mode === "manual" ? eligiblePickup(row) : needsPlatformPickup(row, "pinduoduo");
+    const pickupFirst = background && scope.regular && visible.some(needsPickup);
     if (scope.regular && !pickupFirst) await readOrders();
     const observed = scope.regular ? readAppStateSnapshot().state : before;
-    const waiting = visibleShipments(observed).filter(eligiblePickup);
+    const waiting = visibleShipments(observed).filter(needsPickup);
     if (waiting.length) await read("pdd_pickup", async () => {
       const data = await readPdd(session, "/api/express_trackbox/station/package", {
         entry_source: "8", dynamic_qrcode: false, install_token: "", dp_source: "", redirect_app: false,
@@ -935,7 +935,7 @@ async function syncPlatform(
       const parcels = pddPickupParcels(data);
       const saved = persist({ parcels }, observed).state;
       const complete = new Set(parcels.filter((parcel) => parcel.code && parcel.address).map((parcel) => parcel.waybill));
-      const cabinetWaybills = new Set(visibleShipments(saved).filter((row) => eligiblePickup(row) &&
+      const cabinetWaybills = new Set(visibleShipments(saved).filter((row) => needsPickup(row) &&
         (hasPddParcelSource(row) || (row.pickup?.platform === "pinduoduo" && !row.pickup.completedAtMs)) &&
         !(row.pickup?.code && row.pickup.address)).map(displayWaybill).filter((id) => id && !complete.has(id)));
       for (const waybill of [...cabinetWaybills].slice(0, PDD_CABINET_LOOKUP_LIMIT)) {
@@ -1029,10 +1029,11 @@ export async function refreshPlatformParcels(
   if (!sessions.length) return summary;
   const retries = background ? readPeriodicRetries() : undefined;
   const failures = new Map<ExpressPlatform, PeriodicRetry>();
-  let snapshot: { state: AppState; visible: Shipment[] } | undefined;
+  let snapshot: ReturnType<typeof readSnapshot> | undefined;
   const readSnapshot = () => {
     const { state } = readAppStateSnapshot();
-    return { state, visible: visibleShipments(state) };
+    const visible = visibleShipments(state);
+    return { state, visible, fieldsFor: cachedPlatformFields(state, visible, Date.now()) };
   };
   let pddPageDue = false;
   const tasks = sessions.flatMap(({ platform, session }) => {
@@ -1061,7 +1062,7 @@ export async function refreshPlatformParcels(
     }
     const initial = snapshot ??= readSnapshot();
     const plan = (active: PlatformSession, input: typeof initial) =>
-      scopeFor(platform, active, input.visible, mode, input.state.pickupCodeRecords, input.state.shipments, retries);
+      scopeFor(platform, active, input.visible, mode, input.state.pickupCodeRecords, input.state.shipments, input.fieldsFor, retries);
     const initialScope = running ? undefined : plan(session, initial);
     const attempt = initialScope?.periodic ? reservePeriodic(platform, session.generation, Date.now()) : undefined;
     if (initialScope?.periodic && !attempt) return [];
@@ -1084,7 +1085,7 @@ export async function refreshPlatformParcels(
       failures.set(platform, result);
     };
     if (platform === "pinduoduo" && initialScope?.regular) pddPageDue = true;
-    if (initialScope && !initialScope.recipients && !initialScope.regular) return [];
+    if (initialScope && !initialScope.recipients && !initialScope.regular && !initialScope.goods && !initialScope.stations) return [];
     const userInitiated = mode !== "observe";
     const finish = beginDiagnosticOperation("platform.parcel_sync", {
       sourceProvider: platform, trigger: background ? "background" : mode, stage: "platform_parcel_sync",

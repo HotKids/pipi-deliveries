@@ -274,6 +274,62 @@ for (const [name, listed, background, requests] of [
   });
 }
 
+test("the first PDD import retains the matched carrier without waiting for another sync", async t => {
+  const { row } = await importWithHistory(t, history, history);
+  assert.equal(row.timeline.rawCourierCode, "YTO");
+});
+
+for (const mode of ["manual", "background", "changed"] as const) {
+  test("PDD retries pending imports without duplicating or resurrecting parcels: " + mode, async t => {
+    const { seedRecognizedCarriers } = await import("./carrier-recognition-seed");
+    const { refreshPlatformParcels } = await import("../services/platform-parcel-sync");
+    const { emptyState, loadState, saveState, visibleShipments, removePendingQuery, upsertPendingQuery } = await import("../services/storage");
+    let now = new Date(2026, 8, 8, 12).getTime();
+    t.mock.method(Date, "now", () => now);
+    login();
+    saveState(emptyState(), now);
+    const items = [1, 2, 3].map(i => ({ ...order(i), shippingId: String(1024 + i) }));
+    seedRecognizedCarriers(Object.fromEntries(items.map(item => [item.trackingNumber, "YTO"])), now);
+    let round = 0;
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      if (new URL(url).pathname !== "/orders.html") return Response.json({}, { status: 503 });
+      round++;
+      if (mode === "changed" && round === 2) {
+        const [deleted, replaced] = loadState().pendingQueries;
+        removePendingQuery(deleted.id, now);
+        upsertPendingQuery({ ...replaced, createdAtMs: now, lastAttemptAtMs: now }, now);
+      }
+      return new Response("window.rawData=" + JSON.stringify({ hasMore: false,
+        orders: items.map(item => ({ ...item, traces: round === 1 ? [] : history })) }));
+    });
+    const manual = () => refreshPlatformParcels(() => {}, "manual", "pinduoduo");
+    assert.equal((await manual()).added, 0);
+    const pending = loadState().pendingQueries;
+    assert.equal(pending.length, 3);
+    assert.equal(visibleShipments(loadState()).length, 0);
+    now += 4 * 3_600_000 + 1;
+    const retry = mode === "background" ? await refreshPlatformParcels(() => {}, "observe", "pinduoduo", undefined, {
+      signal: new AbortController().signal, deadlineAtMs: now + 120_000, isCurrent: () => true,
+    }) : await manual();
+    assert.equal(round, 2);
+    const state = loadState();
+    if (mode === "changed") {
+      assert.deepEqual(state.shipments.map(row => row.identity.sourceId), [pending[2].waybill]);
+      assert.deepEqual(state.pendingQueries.map(row => [row.id, row.createdAtMs]), [[pending[1].id, now]]);
+      return;
+    }
+    assert.equal(retry.added, 3);
+    assert.deepEqual(state.pendingQueries, []);
+    assert.equal(visibleShipments(state).length, 3);
+    for (const row of state.shipments) {
+      assert.equal(row.identity.createdAtMs, pending.find(item => item.waybill === row.identity.sourceId)?.createdAtMs);
+      assert.deepEqual(row.timeline.tracks.map(track => track.detail), history.map(track => track.info));
+    }
+    assert.equal((await manual()).added, 0);
+    assert.equal(loadState().shipments.length, 3);
+  });
+}
+
 test("PDD manual import continues an incomplete preview and keeps its scan when other sources fail", async t => {
   const { reads, row, pending } = await importWithHistory(t, [arrival], [arrival]);
   assert.equal(pending, true);

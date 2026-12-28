@@ -116,7 +116,7 @@ export function pddParcelProductImage(shipment: Shipment): string {
     ? pddProductImageURL(fields.pddImage.url) : "";
 }
 
-function samePddOrder(a: PddParcelImport, b: PddParcelImport): boolean {
+export function samePddOrder(a: PddParcelImport, b: PddParcelImport): boolean {
   return a.ownerKey === b.ownerKey && a.orderId === b.orderId &&
     (!a.shippingId || !b.shippingId || a.shippingId === b.shippingId);
 }

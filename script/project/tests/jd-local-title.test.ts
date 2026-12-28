@@ -283,7 +283,7 @@ for (const mode of ["unlisted", "listed", "reopened"]) test("JD reaches the next
   pages.advance(listed ? 601_000 : 10_000);
   await pull();
   assert.equal(pages.details[0], target, "never-read orders go first even after earlier attempts expire");
-  assert.equal(pages.details.length, listed ? 4 : 1);
+  assert.equal(pages.details.length, 4, "one empty read remains eligible alongside the unvisited order");
   const saved = visibleShipments(loadState()).filter(item => displayedPlatformFields(item).estimate);
   assert.deepEqual(saved.map(item => item.identity.sourceId), [target]);
   assert.match(displayedPlatformFields(saved[0]).estimate ?? "", /09:00-15:00/);

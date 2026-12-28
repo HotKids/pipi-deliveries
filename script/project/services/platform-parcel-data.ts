@@ -521,6 +521,9 @@ export function oldPddDiscoveryAnchor(parcel: PlatformParcel, now: number): numb
   return start && now - start > PDD_DISCOVERY_WINDOW_MS ? start : 0;
 }
 
+// The same object can contain the last scan, which is not an independent delivery estimate.
+const CAINIAO_ESTIMATE_FIELD = /^(?:forecast(?:Time|Text)?|arriveTime|deliveryEstimate|deliveryForecast|eta|(?:estimated?|expected|predict(?:ed)?|promise(?:d)?)(?:Arrival|Arrive|Delivery|Deliver|Receive|Sign)?(?:Time|Date|Text)?)$/i;
+
 function cainiaoParcelFields(parcel: JsonObject, now: number) {
   let dynamic = asPlainObject(parcel.packageDyn);
   if (typeof parcel.packageDyn === "string") {
@@ -530,7 +533,8 @@ function cainiaoParcelFields(parcel: JsonObject, now: number) {
   return {
     title: itemTitles.length ? itemTitles[itemTitles.length - 1]! : "",
     estimate: CN_RECIPIENT_TERMINAL.test(firstCleanScalarText(parcel, "status", "statusDesc", "packageStatus")) ? "" :
-      uniqueDeliveryForecast([...Object.values(parcel), ...Object.values(dynamic)], now),
+      uniqueDeliveryForecast([parcel, dynamic].flatMap(item => Object.entries(item)
+        .filter(([name]) => CAINIAO_ESTIMATE_FIELD.test(name.replace(/_/g, ""))).map(([, value]) => value)), now),
   };
 }
 
@@ -629,7 +633,9 @@ export function cainiaoRecipientParcels(data: JsonObject, now: number): Platform
     if (taken) {
       const takenAtMs = firstTime(pkg, ["statusTime", "statusUpdateTime", "status_update_time"]);
       if (takenAtMs && (takenAtMs > now || takenAtMs < now - 14 * DAY)) continue;
-      output.push({ source: "cainiao", waybill, code, name, address, unnumbered: !rawWaybill, taken, takenAtMs, ...arrival });
+      const title = waybill && cainiaoParcelFields(pkg, now).title;
+      output.push({ source: "cainiao", waybill, code, name, address, unnumbered: !rawWaybill, taken, takenAtMs,
+        ...(title ? { title } : {}), ...arrival });
       continue;
     }
     if (cainiaoStationDispatch(statuses)) {
