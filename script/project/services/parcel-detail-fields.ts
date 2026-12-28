@@ -7,12 +7,12 @@ import type { PlatformParcel } from "./platform-parcel-data";
 import { deliveryEstimateApplies, displayedPlatformFields, hasLocalParcelTitle, jdOrderFor, jdShoppingOrder, matchPlatformParcel, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
 import { resolveParcelCodeCarrier } from "./carrier-query";
 import { parcelPrivacyExtension } from "./parcel-cloud-sync";
-import { fetchJdParcelDetails, fetchPddParcelDetails, fetchPddPrivacyExtension } from "./platform-web-parcels";
+import { fetchJdParcelDetails, fetchPddParcelDetails, fetchPddOrderPhones } from "./platform-web-parcels";
 import { projectionSceneActive } from "./projection-viewport";
 import { acquireDurableRefreshLease } from "./refresh-runtime-state";
 import { displayWaybill, hasSinglePddDetailTrack, unprojectedAccountOrder } from "./shipment-policy";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
-import { normalizeWaybill } from "./status";
+import { normalizeWaybill, shipmentDetailPhoneTail } from "./status";
 import { loadState, privateHash, savePlatformParcelData, visibleShipments } from "./storage";
 import { attachedProjectedOrders } from "./waybill-ownership";
 
@@ -23,7 +23,8 @@ export function needsParcelDetailFields(shipment: Shipment, detailRead = false):
   if (!hasLocalParcelTitle(shipment) || ((detailRead || !fields.estimate) && deliveryEstimateApplies(shipment))) return true;
   if (shipment.pddImport?.orderId && shipment.pddImport.shippingId) {
     if (!shipment.identity.productImageURL && !pddParcelProductImage(shipment)) return true;
-    return detailRead && hasSinglePddDetailTrack(shipment);
+    return detailRead && (hasSinglePddDetailTrack(shipment) || (!shipment.identity.sender &&
+      /^[0-9]{6}-[0-9]{8,24}$/.test(shipment.pddImport.orderId) && !shipmentDetailPhoneTail(shipment)));
   }
   if (!isCainiaoParcel(shipment) || shipment.identity.productImageURL) return false;
   try {
@@ -100,7 +101,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
     let result: "committed" | "unchanged" | undefined;
     const commit = (parcel: PlatformParcel) => {
       if (parcel.waybill !== waybill || !(parcel.title || parcel.estimate || parcel.productImageURL ||
-          parcel.traces?.length || parcel.privacyExtension) || !eligible()) return;
+          parcel.traces?.length || parcel.privacyExtension || parcel.recipientTail) || !eligible()) return;
       const saved = savePlatformParcelData({ observed, owner: session.ownerKey, detailTarget: owner, userPull,
         cainiaoGeneration: platform === "cainiao" ? platformFieldGeneration(session) : undefined, parcels: [parcel], current: eligible }).state;
       settledRead = true;
@@ -135,9 +136,12 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       await read("pinduoduo", pddSession, async (eligible, commit) => {
         const parcel = await fetchPddParcelDetails(pddSession, shippingId, waybill, userPull || !hasLocalParcelTitle(owner), estimate, image,
           eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId, commit);
-        if (!pdd.orderId || parcelPrivacyExtension(owner) || !resolveParcelCodeCarrier(owner.identity.courierCode, waybill)?.requiresPhoneTail) return parcel;
-        const extension = await fetchPddPrivacyExtension(pddSession, pdd.orderId, waybill, eligible, signal).catch(() => "");
-        return extension ? { source: "pinduoduo", waybill, shippingId, ...parcel, privacyExtension: extension } : parcel;
+        const needsExtension = !parcelPrivacyExtension(owner) &&
+          resolveParcelCodeCarrier(owner.identity.courierCode, waybill)?.requiresPhoneTail;
+        if (!pdd.orderId || owner.identity.sender || (!needsExtension && shipmentDetailPhoneTail(owner))) return parcel;
+        const phones = await fetchPddOrderPhones(pddSession, pdd.orderId, waybill, eligible, signal).catch(() => undefined);
+        return phones?.privacyExtension || phones?.recipientTail
+          ? { source: "pinduoduo", waybill, shippingId, ...parcel, orderIds: [pdd.orderId], ...phones } : parcel;
       });
     }
     if (jd) await read("jingdong", jd, (eligible) => fetchJdParcelDetails(

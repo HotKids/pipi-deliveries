@@ -3,6 +3,12 @@ import { test } from "node:test";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { memory, NOW } from "./state-storage-mock";
+import { randomUUID } from "node:crypto";
+import { seedRecognizedCarriers } from "./carrier-recognition-seed";
+import { savePlatformLogin } from "../services/platform-accounts";
+import { shipmentDetailPhoneTail } from "../services/status";
+import { setProjectionSceneActive } from "../services/projection-viewport";
+import { readParcelCloudState, reconcileParcelCloudRecordsWithLocal, applyParcelPage } from "../services/parcel-cloud-sync";
 
 import { pddQueryPhoneTails, type PlatformSession } from "../services/platform-accounts";
 import type { Shipment, TimelinePackage } from "../models";
@@ -521,7 +527,7 @@ const accountApp = () => "菜鸟";
 {
   const same: PlatformSession = { ownerKey: OWNER, generation: "synthetic", label: "", state: "active", credentials: { kind: "web",
     cookies: [], pddPhoneTails: ["2222", "3333"] } };
-  assert.deepEqual(pddQueryPhoneTails(OWNER, "3333", ["1111", "2222"], same, [], "0042"), ["3333", "0042", "2222", "1111"]);
+  assert.deepEqual(pddQueryPhoneTails(OWNER, "3333", ["1111", "2222"], same, [], "0042"), ["0042", "3333", "2222", "1111"]);
   assert.deepEqual(pddQueryPhoneTails("", "", ["1111", "0042"], null, [], "0042"), ["0042", "1111"]);
   assert.deepEqual(pddQueryPhoneTails(OWNER, "3333", ["1111", "2222"], same), ["3333", "2222", "1111"]);
   assert.deepEqual(pddQueryPhoneTails(OWNER, "", ["1111"], same, ["0000"]), ["0000", "2222", "3333", "1111"]);
@@ -632,4 +638,84 @@ test("the first matching detail saves the PDD extension and blocks later replace
   assert.equal(capture("other-order", "3210"), undefined);
   assert.equal(capture(orderId, "0042"), "0042");
   assert.equal(capture(orderId, "9876"), "0042");
+});
+
+function publishedPhone(waybill: string) {
+  const scope = randomUUID();
+  const session = { ownerId: "a".repeat(64), endpointId: "scripting-parcel:" + "b".repeat(64),
+    generation: 1, epoch: "11111111-2222-4333-8444-555555555555", nextSequence: 1,
+    expressParcelDetailsSupported: true as const, expressTitleClockSupported: true as const,
+    expressWatchFeedbackSupported: true as const };
+  const initial = { ...readParcelCloudState(scope), session };
+  const enrolled = applyParcelPage(initial, initial, { ...session, ok: true, schemaVersion: 1, enabled: true,
+    mode: "snapshot", reset: true, cursor: 0, hasMore: false, pageToken: null, records: [] });
+  memory.set("file:/group/pipi-deliveries/parcel-cloud-sync-v1.json", JSON.stringify({ version: 1, scopes: { [scope]: enrolled } }));
+  reconcileParcelCloudRecordsWithLocal(scope, ++clock);
+  const edits = Object.values(readParcelCloudState(scope).edits);
+  const express = edits.find(row => row.type === "express" && row.payload?.waybill === waybill);
+  assert.ok(express?.payload);
+  return express.payload.phone4;
+}
+
+test("PDD account candidates cannot become the parcel recipient on import, display or upload", async t => {
+  const waybill = "SF8000000001001";
+  const original = globalThis.WebViewController;
+  const originalUUID = globalThis.UUID;
+  t.after(() => {
+    Object.assign(globalThis, { WebViewController: original, UUID: originalUUID });
+    setProjectionSceneActive(true);
+    memory.clear();
+  });
+  setProjectionSceneActive(false);
+  let candidates: string[] = [];
+  t.mock.method(globalThis, "fetch", async (address: string) => {
+    if (new URL(address).pathname === "/api/apoc/express/detail") {
+      return Response.json({ result: { new_binding_list: candidates.map(value => ({ mock_mobile: "138****" + value })) } });
+    }
+    return Response.json({}, { status: 503 });
+  });
+  Object.assign(globalThis, {
+    UUID: { string: randomUUID },
+    WebViewController: class {
+      async setCookie() {}
+      async addUserScript() { return "fixture"; }
+      async loadURL() { return true; }
+      async evaluateJavaScript() {
+        return { orderListRead: true, orders: [{ orderId: "88000008222", waybill, shippedAt: String(clock - HOUR),
+          traces: [{ time: "2026-09-07 11:00:00", info: "Synthetic transfer" },
+            { time: "2026-09-07 10:00:00", info: "Synthetic receipt" }] }] };
+      }
+      dispose() {}
+    },
+  });
+  for (candidates of [["1111", "2222"], ["2222", "1111"], []]) {
+    memory.clear();
+    clock = NOW;
+    saveState(emptyState(), clock);
+    seedRecognizedCarriers({ [waybill]: "SF" }, clock);
+    savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [{ name: "PDDAccessToken", value: "synthetic",
+      domain: ".pinduoduo.com", path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: true }] }, OWNER);
+    await refreshAllShipments("interface5", { backgroundHostSafe: true, budgetMs: 120000 });
+    const row = loadState().shipments[0]!;
+    assert.equal(row.timeline.tracks.length, 2);
+    assert.deepEqual([row.identity.phoneTail, shipmentDetailPhoneTail(row), publishedPhone(waybill)], ["", "", ""]);
+  }
+});
+
+test("verified PDD address suffix appears in the existing detail field and phone4 without replacing known numbers", () => {
+  const waybill = "YT8200000000001";
+  const original = pddManual(waybill, "import");
+  for (const previous of ["", "0057"]) {
+    const row = { ...original, identity: { ...original.identity, phoneTail: previous } };
+    const linked = { source: "pinduoduo" as const, waybill, shippingId: row.pddImport!.shippingId,
+      orderIds: [row.pddImport!.orderId], recipientTail: "0069", privacyExtension: "0042" };
+    const next = enrichPlatformParcel(row, linked, NOW, undefined, OWNER);
+    seed([next]);
+    const saved = loadState().shipments[0]!;
+    assert.equal(shipmentDetailPhoneTail(saved), previous || "0069");
+    assert.equal(saved.pddImport?.privacyExtension, "0042");
+    assert.equal(publishedPhone(waybill), previous || "0069");
+    assert.equal(enrichPlatformParcel(row, linked, NOW, undefined, "another").identity.phoneTail, previous);
+    assert.equal(enrichPlatformParcel(row, { ...linked, orderIds: ["other"] }, NOW, undefined, OWNER).identity.phoneTail, previous);
+  }
 });

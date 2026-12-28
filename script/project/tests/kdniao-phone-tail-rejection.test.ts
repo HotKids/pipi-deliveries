@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { memory } from "./state-storage-mock";
 import { clearDiagnostics, diagnosticText, readDiagnostics, setDiagnosticsEnabled, writeDiagnostic } from "../services/logger";
 import { GatewayError } from "../services/gateway";
+import { platformSession, savePddPhoneTails, savePlatformLogin } from "../services/platform-accounts";
 import { queryKdniaoShipment, queryManualForSource } from "../services/manual-query";
 
 // User 2026-10-02 「补：全不对时提示重新输入」: the Worker gives a KDNiao phone-tail rejection the code
@@ -192,15 +194,74 @@ for (const reason of ["收寄件人手机号后四位校验不通过", "手机�
   }), error => error === failure);
   assert.deepEqual(attempts().map(({details: d}) => [d.phoneTailSource, d.phoneTailRetryCount]), [["parcel", 0]]);
   assert.ok(!diagnosticText().includes("sensitive-1111"));
+  Object.assign(globalThis, { UUID: { string: randomUUID } });
+  assert.ok(savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [{
+    name: "PDDAccessToken", value: "synthetic-pdd-session", domain: ".pinduoduo.com",
+    path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: true,
+  }] }, "synthetic-pdd-account"));
+  const { ownerKey, generation } = platformSession("pinduoduo")!;
+  savePddPhoneTails(generation, ["2222", "2222", "3333"]);
+  const seed = await queryKdniaoShipment({ waybill: WAYBILL, rawCourierCode: "SF",
+    dependencies: { now: () => NOW, post: async () => success() } });
+  const pddImport = { ownerKey, orderId: "260101-0000000123456", shippingId: "4242" };
+  const currentShipment = { ...seed, pddImport };
   clearDiagnostics();
   const sent: string[] = [];
-  await queryManualForSource({ source: "interface5", bindings: [], waybill: WAYBILL, rawCourierCode: "SF",
-    phoneTail: "2222", importTailSource: "pdd_binding", fallbackOnly: true, includeKdniaoFallback: true,
+  const imported = await queryManualForSource({ source: "interface5", bindings: [], waybill: WAYBILL, rawCourierCode: "SF",
+    currentShipment, fallbackOnly: true, includeKdniaoFallback: true,
     dependencies: { post: async (_path, payload) => { sent.push(String(payload.phone)); return success(); } },
   });
   assert.deepEqual(sent, ["2222"]);
+  assert.equal(imported.shipment?.identity.phoneTail, "", "a matching PDD binding is still only a query candidate");
   assert.deepEqual(attempts().map(({details: d}) => [d.phoneTailSource, d.phoneTailRetryCount]), [["pdd_binding", 0]]);
   assert.match(diagnosticText(), /phoneTailSource=pdd_binding/);
+  clearDiagnostics();
+  const protectedOwner = { ...seed, identity: { ...seed.identity, phoneTail: "1111" },
+    pddImport: { ...pddImport, privacyExtension: "0042" } };
+  const protectedTried: string[] = [];
+  const protectedResult = await queryKdniaoShipment({ waybill: WAYBILL, rawCourierCode: "SF",
+    verificationOwner: protectedOwner, phoneTail: "1111", phoneTails: ["2222", "4444", "5555", "6666"],
+    dependencies: { post: async (_path, payload) => {
+      protectedTried.push(String(payload.phone));
+      if (payload.phone !== "4444") throw rejection();
+      return success();
+    } },
+  });
+  assert.deepEqual(protectedTried, ["0042", "1111", "2222", "3333", "4444"]);
+  assert.equal(protectedResult.identity.phoneTail, "1111");
+  assert.deepEqual(attempts().map(entry => entry.details.phoneTailSource),
+    ["pdd_privacy", "parcel", "pdd_binding", "pdd_binding", "pipi_binding"]);
+  assert.doesNotMatch(diagnosticText(), /(?:phone(?:Tail)?|phoneTails)=(0042|1111|2222|3333|4444)/);
+  const pendingTried: string[] = [];
+  const pending = await queryManualForSource({ source: "interface5", bindings: [], waybill: WAYBILL, rawCourierCode: "SF",
+    verificationOwner: currentShipment, fallbackOnly: true, includeKdniaoFallback: true,
+    dependencies: { post: async (_path, payload) => {
+      pendingTried.push(String(payload.phone));
+      return { ...success(), traces: [] };
+    } },
+  });
+  assert.deepEqual(pendingTried, ["2222"]);
+  assert.equal(pending.pending?.phoneTail, "", "an incomplete query cannot persist a binding for the next round");
+  const rejected: string[] = [];
+  await assert.rejects(queryKdniaoShipment({ waybill: WAYBILL, rawCourierCode: "SF", verificationOwner: currentShipment,
+    phoneTails: ["4444", "4444"], dependencies: { post: async (_path, payload) => {
+      rejected.push(String(payload.phone));
+      throw rejection();
+    } },
+  }), { needsPhoneTail: true });
+  assert.deepEqual(rejected, ["2222", "3333"], "the paid budget stays at one anonymous slot plus one unique binding");
+  for (const verificationOwner of [
+    { ...seed, pddImport: { ...pddImport, ownerKey: "other" } },
+    { ...protectedOwner, identity: { ...protectedOwner.identity, sourceId: "SF0000000000002" },
+      timeline: { ...protectedOwner.timeline, waybill: "SF0000000000002" } },
+  ]) {
+    const tried: string[] = [];
+    const result = await queryKdniaoShipment({ waybill: WAYBILL, rawCourierCode: "SF", verificationOwner,
+      dependencies: { post: async (_path, payload) => { tried.push(String(payload.phone)); return success(); } },
+    });
+    assert.deepEqual(tried, [""], "neither another account's binding nor another parcel's extension may be used");
+    assert.equal(result.identity.phoneTail, "");
+  }
   clearDiagnostics();
   writeDiagnostic("manual.kdniao.request", {
     phoneTailSource: "2222", phoneTailIncluded: "2222", phoneTailRetryCount: "2222", phone: "2222",
@@ -208,8 +269,6 @@ for (const reason of ["收寄件人手机号后四位校验不通过", "手机�
   assert.ok(!Object.keys(attempts()[0]?.details ?? {}).some(key => key.startsWith("phone")));
   setDiagnosticsEnabled(false);
 }
-
-console.log("KDNiao phone-tail rejection tests passed");
 
 {
   const tried: string[] = [];
@@ -226,3 +285,5 @@ console.log("KDNiao phone-tail rejection tests passed");
   assert.deepEqual(tried, ["0042", "2222"]);
   assert.equal(result.identity.phoneTail, "");
 }
+
+console.log("KDNiao phone-tail rejection tests passed");

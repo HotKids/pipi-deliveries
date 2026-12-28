@@ -5,10 +5,11 @@ import { runInNewContext } from "node:vm";
 import { memory, NOW } from "./state-storage-mock";
 import { platformSession, savePlatformLogin } from "../services/platform-accounts";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
+import { shipmentDetailPhoneTail } from "../services/status";
 import { pddParcelProductImage } from "../services/platform-parcel-merge";
 import type { PlatformParcel } from "../services/platform-parcel-data";
 import { OperationTimeoutError } from "../services/deadline";
-import { fetchPddParcelDetails, fetchPddPrivacyExtension } from "../services/platform-web-parcels";
+import { fetchPddParcelDetails, fetchPddOrderPhones } from "../services/platform-web-parcels";
 import { mergeParcelCloudPddLink } from "../services/parcel-cloud-metadata";
 import { savePlatformParcelData, saveState, loadState } from "../services/storage";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
@@ -116,16 +117,16 @@ function scenario(t: TestContext, options: {
     }] }, NOW);
     const result = refreshParcelDetailFields(loadState().shipments[0]!, () => true, loadState, controller.signal, true)
       .then(() => undefined);
-    return { result, visits, reads, extension: Promise.resolve("") };
+    return { result, visits, reads, phones: Promise.resolve({}) };
   }
   if (options.detail) {
-    const extension = fetchPddPrivacyExtension(platformSession("pinduoduo")!, order, waybill, () => true, controller.signal);
-    return { result: Promise.resolve(undefined), extension, visits, reads };
+    const phones = fetchPddOrderPhones(platformSession("pinduoduo")!, order, waybill, () => true, controller.signal);
+    return { result: Promise.resolve(undefined), phones, visits, reads };
   }
   const result = fetchPddParcelDetails(platformSession("pinduoduo")!, shippingId, waybill, !!options.direct,
     !options.imageOnly, !!options.imageOnly || !!options.direct, () => true, controller.signal, options.needsTraces,
     undefined, order, options.partial);
-  return { result, visits, reads, extension: Promise.resolve("") };
+  return { result, visits, reads, phones: Promise.resolve({}) };
 }
 
 test("partial direct fields survive a failed page in persisted parcel details", async t => {
@@ -237,9 +238,37 @@ for (const [name, data, expected] of [
   ["extra digits", detail("隐私号码 10000000000-12345"), ""],
 ] as const) {
   test("PDD order routing: " + name, async t => {
-    assert.equal(await scenario(t, { detail: data }).extension, expected);
+    const resolved = await scenario(t, { detail: data }).phones;
+    assert.equal(("privacyExtension" in resolved && resolved.privacyExtension) || "", expected);
   });
 }
+
+for (const [name, fields, expected] of [
+  ["both on one order", detail(protectedText), { privacyExtension: "0042", recipientTail: "1111" }],
+  ["no relay", { addressModule: { maskedMobile: "138****0032" } }, { recipientTail: "0032" }],
+  ["snake case", { masked_mobile: "138****0032" }, { recipientTail: "0032" }],
+  ["international prefix", { mobile: "+86 138 **** 0032" }, { recipientTail: "0032" }],
+  ["unrelated phone", { postmanInfo: { phone: "138****0032" } }, {}],
+  ["conflicting recipient", { ...detail(protectedText), maskedMobile: "138****0032" }, { privacyExtension: "0042" }],
+  ["only two digits", { maskedMobile: "138******32" }, {}],
+  ["switched order", { ...detail(protectedText), orderSn: order + "0" }, {}],
+  ["different parcel", { ...detail(protectedText), trackingNumber: waybill + "0" }, {}],
+] as const) {
+  test("PDD address fields: " + name, async t => {
+    const data = { orderSn: order, trackingNumber: waybill, ...fields };
+    assert.deepEqual(await scenario(t, { detail: data }).phones, expected);
+  });
+}
+
+test("PDD detail displays the receipt address suffix independently of the routing extension", async t => {
+  const { result, visits } = scenario(t, { savedRow: true, detail: detail(protectedText), needsTraces: true });
+  await result;
+  const row = loadState().shipments[0]!;
+  assert.equal(shipmentDetailPhoneTail(row), "1111");
+  assert.equal(row.pddImport?.privacyExtension, "0042");
+  assert.equal(visits.filter(page => !page).length, 1);
+  assert.ok(!JSON.stringify(row).includes("10000001111"));
+});
 
 test("PDD privacy extension locks first verified value across cloud merge and local detail saves", t => {
   memory.clear();

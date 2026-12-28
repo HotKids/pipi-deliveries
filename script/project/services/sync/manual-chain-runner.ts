@@ -964,7 +964,6 @@ export async function continueManualShipmentPreview(
     deadlineAtMs?: number;
     lookup?: ParcelLookup;
     dependencies?: ManualPreviewContinuationDependencies;
-    importTailSource?: "pdd_binding" | "pipi_binding";
     onPreview?: (shipment: Shipment) => void;
   }> = {},
 ): Promise<ShipmentRefreshResult> {
@@ -1018,8 +1017,7 @@ export async function continueManualShipmentPreview(
     source,
     bindings,
     waybill: canonical,
-    phoneTail: pending.phoneTail,
-    importTailSource: options.importTailSource,
+    phoneTail: seed.identity.phoneTail,
     rawCourierCode: pending.rawCourierCode,
     courierCode: pending.courierCode,
     companyName: pending.companyName,

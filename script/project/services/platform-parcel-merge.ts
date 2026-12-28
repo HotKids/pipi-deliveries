@@ -5,7 +5,7 @@ import { projectedCarrierPresentation } from "./carrier-presentation";
 import { pendingManualPreviewExpired, pendingManualPreviewShipment } from "./manual-preview";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { currentPddCloudOrigin, displayWaybill, hasPddParcelSource, selectShipmentDetailPresentation, selectShipmentTimeline, unprojectedAccountOrder } from "./shipment-policy";
-import { mergeTimelineAuthorities, normalizeWaybill, shipmentDetailPresentationStatus, shipmentPresentationStatus } from "./status";
+import { mergeTimelineAuthorities, normalizeWaybill, shipmentDetailPhoneTail, shipmentDetailPresentationStatus, shipmentPresentationStatus } from "./status";
 import { matchesParcelMetadataLifecycle } from "./waybill-reuse";
 import { displayDeliveryEstimate, pddParcelNativeAppURL, pddTimelineFromTraces, type PlatformParcel } from "./platform-parcel-data";
 import { cainiaoProductImageURL, pddProductImageURL } from "./product-image-url";
@@ -591,9 +591,14 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
     }
   }
   if (parcel.source === "pinduoduo" && saved?.ownerKey === platformOwner && saved?.orderId &&
-      saved.shippingId && saved.shippingId === parcel.shippingId && !saved.privacyExtension &&
-      parcel.privacyExtension && /^[0-9]{4}$/.test(parcel.privacyExtension)) {
-    next = { ...next, pddImport: { ...saved, privacyExtension: parcel.privacyExtension } };
+      saved.shippingId && saved.shippingId === parcel.shippingId) {
+    if (!saved.privacyExtension && parcel.privacyExtension && /^[0-9]{4}$/.test(parcel.privacyExtension)) {
+      next = { ...next, pddImport: { ...saved, privacyExtension: parcel.privacyExtension } };
+    }
+    if (parcel.orderIds?.length === 1 && parcel.orderIds[0] === saved.orderId && !next.identity.sender &&
+        parcel.recipientTail && /^[0-9]{4}$/.test(parcel.recipientTail) && !shipmentDetailPhoneTail(next)) {
+      next = { ...next, identity: { ...next.identity, phoneTail: parcel.recipientTail } };
+    }
   }
   if (parcel.source === "pinduoduo" && parcel.traces?.length && waybill && !next.forcedCompletedAtMs) {
     const pddTimeline = pddTimelineFromTraces(

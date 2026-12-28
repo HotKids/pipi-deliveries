@@ -49,6 +49,7 @@ import {
 import {
   applyManualShipment,
   displayWaybill,
+  hasPddParcelSource,
   hasPickerTimelineStart,
   hasTimelineStartBeforeKdniao,
 } from "./shipment-policy";
@@ -561,7 +562,6 @@ export async function queryKuaidi100Shipment(input: {
 type ManualSourceShipmentInput = Readonly<{
   waybill: string;
   diagnosticFlowId?: string;
-  importTailSource?: "pdd_binding" | "pipi_binding";
   verificationOwner?: Shipment;
   phoneTail?: string;
   phoneTails?: readonly string[];
@@ -827,12 +827,14 @@ export async function queryKdniaoShipment(
     : [""];
   if (carrier.requiresPhoneTail && !explicitTail) tails.unshift("");
   const owner = input.verificationOwner;
-  const extension = carrier.requiresPhoneTail && owner && normalizeWaybill(displayWaybill(owner)) === waybill
-    ? parcelPrivacyExtension(owner) : "";
-  const accountTails = extension
-    ? pddQueryPhoneTails(owner?.pddImport?.ownerKey || "", "", [], platformSession("pinduoduo")) : [];
-  if (extension) {
-    const ordered = queryPhoneTails(carrier, explicitTail, [extension, ...accountTails, ...input.phoneTails || []]);
+  const pdd = carrier.requiresPhoneTail && owner && !owner.identity.sender &&
+    displayWaybill(owner) === waybill && hasPddParcelSource(owner);
+  const extension = pdd ? parcelPrivacyExtension(owner) : "";
+  const pddTails = pdd ? pddQueryPhoneTails(owner.pddImport?.ownerKey || "", explicitTail, [],
+    platformSession("pinduoduo"), [], extension) : [];
+  if (pddTails.length) {
+    // The anonymous slot and unique local tails already define the paid retry budget.
+    const ordered = queryPhoneTails(carrier, "", [...pddTails, ...tails]);
     tails.splice(0, tails.length, ...ordered.slice(0, tails.length));
   }
   let lastPhoneError: ManualQueryError | null = null;
@@ -875,8 +877,8 @@ export async function queryKdniaoShipment(
       writeDiagnostic("manual.kdniao.request", {
         flowId, stage: TIMELINE_SLOT.KDNIAO, timelineProvider: TIMELINE_SLOT.KDNIAO,
         phoneTailIncluded: Boolean(phoneTail),
-        phoneTailSource: !phoneTail ? "none" : phoneTail === explicitTail ? input.importTailSource ?? "parcel"
-          : phoneTail === extension ? "pdd_privacy" : accountTails.includes(phoneTail) ? "pdd_binding" : "pipi_binding",
+        phoneTailSource: !phoneTail ? "none" : phoneTail === extension ? "pdd_privacy"
+          : phoneTail === explicitTail ? "parcel" : pddTails.includes(phoneTail) ? "pdd_binding" : "pipi_binding",
         phoneTailRetryCount: retryCount, durationMs: Date.now() - startedAt,
         result: received ? "received" : "request_failed",
       }, received ? "info" : "warning");
@@ -993,7 +995,6 @@ export async function queryManualForSource(input: {
   bindings: readonly AccountBinding[];
   waybill: string;
   phoneTail?: string;
-  importTailSource?: ManualSourceShipmentInput["importTailSource"];
   rawCourierCode?: string;
   courierCode?: string;
   companyName?: string;
@@ -1062,7 +1063,6 @@ export async function queryManualForSource(input: {
     waybill,
     diagnosticFlowId,
     phoneTail,
-    importTailSource: input.importTailSource,
     verificationOwner: input.verificationOwner ?? input.currentShipment,
     phoneTails,
     rawCourierCode: rawCarrierCode,

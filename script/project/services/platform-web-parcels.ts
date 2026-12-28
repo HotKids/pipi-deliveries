@@ -8,7 +8,7 @@ import {
 } from "./platform-accounts";
 import {
   jsForecastMatchesFunction, normalizeParcelDeliveryEstimate, objectList, pddParcelDetailPath, productTitle, uniqueDeliveryForecast,
-  type PlatformParcel,
+  type PddOrderPhones, type PlatformParcel,
 } from "./platform-parcel-data";
 import { jdParcelURL } from "./account-app-links";
 import { observeOfficialPage } from "./official-page-diagnostics";
@@ -1685,22 +1685,39 @@ const pddCaptureRules = String.raw`
   const byOrder = trusted && !!order && single('_t_module_name', 'goods_express') && single('order_sn', order);
   const byBill = trusted && single('_t_module_name', 'assistant_waybill') &&
     single('tracking_number', waybill) && single('shipping_id', shippingId);
-  function protectedExtension() {
+  function orderPhones() {
     if (window !== window.top || doc.origin !== 'https://mobile.yangkeduo.com' || doc.username || doc.password ||
         doc.pathname !== '/order.html' || !/^[0-9]{6}-[0-9]{8,24}$/.test(order) || !single('order_sn', order) ||
-        !/^[A-Z0-9]{6,64}$/.test(waybill) || /安全验证|滑动验证/.test(document.body?.innerText || '')) return '';
-    const data = window.rawData?.data;
-    const same = value => typeof value === 'string' && value.trim().toUpperCase() === waybill;
-    if (data?.orderSn !== order || !same(data.trackingNumber) ||
-        (data.expressInfo?.trackingNumber != null && !same(data.expressInfo.trackingNumber))) return '';
-    const value = data.addressModule?.privacyNumberCellBar?.typeValue;
-    if (typeof value !== 'string' || value.length > 8192) return '';
-    try {
-      const dialog = JSON.parse(value);
-      if (dialog.title !== '隐私号码保护中' || typeof dialog.text !== 'string') return '';
-      const matches = [...dialog.text.matchAll(/隐私号码\s*1[0-9]{10}\s*[-－]\s*([0-9]{4})(?![0-9])/g)];
-      return matches.length === 1 ? matches[0][1] : '';
-    } catch (_) { return ''; }
+        !/^[A-Z0-9]{6,64}$/.test(waybill) || /安全验证|滑动验证/.test(document.body?.innerText || '')) return {};
+    const initial = window.__NEXT_DATA__?.props?.pageProps?.initialState;
+    const data = window.rawData?.data ?? initial?.data ?? initial;
+    const ids = [data?.orderSn, data?.order_sn].filter(x => x != null);
+    const bills = [data?.trackingNumber, data?.tracking_number, data?.expressInfo?.trackingNumber,
+      data?.express_info?.tracking_number].filter(x => x != null);
+    if (!ids.length || ids.some(x => x !== order) || !bills.length ||
+        bills.some(x => typeof x !== 'string' || x.trim().toUpperCase() !== waybill)) return {};
+    const address = data.addressModule ?? data.address_module;
+    const value = address?.privacyNumberCellBar?.typeValue;
+    let extension = '', relay = '';
+    if (typeof value === 'string' && value.length <= 8192) {
+      try {
+        const dialog = JSON.parse(value);
+        if (dialog.title === '隐私号码保护中' && typeof dialog.text === 'string') {
+          const matches = [...dialog.text.matchAll(/隐私号码\s*(1[0-9]{10})\s*[-－]\s*([0-9]{4})(?![0-9])/g)];
+          if (matches.length === 1) [relay, extension] = matches[0].slice(1);
+        }
+      } catch (_) { /* A missing protection dialog does not invalidate the delivery address. */ }
+    }
+    const tails = new Set();
+    for (const source of [address, data]) {
+      for (const phone of [source?.mobile, source?.maskedMobile, source?.masked_mobile]) {
+        if (typeof phone !== 'string' && typeof phone !== 'number') continue;
+        const digits = String(phone).replace(/[\s-]/g, '').replace(/^\+?86(?=1)/, '');
+        if (/^1\d{2}[\d*]{4}\d{4}$/.test(digits) && digits !== relay) tails.add(digits.slice(-4));
+      }
+    }
+    return { extension, recipientTail: tails.size === 1 ? [...tails][0] : '', matched: true,
+      addressPresent: !!(address || data.shippingAddress || data.shipping_address) };
   }
   function firstShipping() {
     return (byOrder ? window.rawData?.store : window.rawData?.stores?.store)?.traceData?.shipping;
@@ -1734,19 +1751,22 @@ const pddCaptureRules = String.raw`
   }
 `;
 
-export function fetchPddPrivacyExtension(session: PlatformSession, order: string, waybill: string,
-  eligible: () => boolean, signal?: AbortSignal, background?: PlatformBackgroundRun): Promise<string> {
-  if (!/^[0-9]{6}-[0-9]{8,24}$/.test(order) || !/^[A-Z0-9]{6,64}$/.test(waybill) || !eligible()) return Promise.resolve("");
+export function fetchPddOrderPhones(session: PlatformSession, order: string, waybill: string,
+  eligible: () => boolean, signal?: AbortSignal, background?: PlatformBackgroundRun): Promise<PddOrderPhones> {
+  if (!/^[0-9]{6}-[0-9]{8,24}$/.test(order) || !/^[A-Z0-9]{6,64}$/.test(waybill) || !eligible()) return Promise.resolve({});
   return withProviderPage("pinduoduo", session, async (web, deadline) => {
-    if (!eligible()) return "";
+    if (!eligible()) return {};
     const result = asPlainObject(await pageResult("pinduoduo", session, web,
       "https://mobile.yangkeduo.com/order.html?order_sn=" + order, String.raw`
       const waybill = ${JSON.stringify(waybill)}, order = ${JSON.stringify(order)}, shippingId = "";
       ${pddCaptureRules}
       if (document.readyState !== 'complete' && !window.rawData?.data) return null;
-      return { state: 'complete', extension: protectedExtension() };
+      return { state: 'complete', ...orderPhones() };
     `, Math.min(deadline, Date.now() + 5000), undefined, undefined, signal, undefined, undefined, background));
-    return eligible() && typeof result.extension === "string" && /^\d{4}$/.test(result.extension) ? result.extension : "";
+    if (!eligible() || signal?.aborted || !result.matched) return {};
+    const four = (value: unknown): value is string => typeof value === "string" && /^\d{4}$/.test(value);
+    return { ...(four(result.extension) ? { privacyExtension: result.extension } : {}),
+      ...(four(result.recipientTail) ? { recipientTail: result.recipientTail } : {}) };
   }, signal, undefined, background);
 }
 

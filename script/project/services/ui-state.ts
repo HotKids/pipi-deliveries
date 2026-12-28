@@ -1,6 +1,6 @@
 import type { AppState, RefreshSummary, Shipment } from "../models";
 import { displayWaybill } from "./shipment-policy";
-import { listHeadline, shipmentPresentationStatus, statusTextTint } from "./status";
+import { listHeadline, shipmentDetailPhoneTail, shipmentPresentationStatus, statusTextTint } from "./status";
 import type { ManualShipmentPreview } from "./sync";
 
 export type ShipmentNavigationTarget =
@@ -128,6 +128,7 @@ export function sameForegroundShipmentProjection(left: Shipment, right: Shipment
     left.waybillReuseAtMs === right.waybillReuseAtMs &&
     sameShipmentRowPresentation(left, right) &&
     left.identity.productImageURL === right.identity.productImageURL &&
+    shipmentDetailPhoneTail(left) === shipmentDetailPhoneTail(right) &&
     left.pddImport?.ownerKey === right.pddImport?.ownerKey &&
     left.pddImport?.orderId === right.pddImport?.orderId &&
     left.pddImport?.shippingId === right.pddImport?.shippingId &&

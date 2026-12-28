@@ -7,7 +7,7 @@ import { detectManualCarrier } from "./manual-query";
 import { pendingManualPreviewShipment } from "./manual-preview";
 import { pendingGenerationVersion } from "./sync/route-publications";
 import {
-  currentPlatformSession, notePlatformSync, onPlatformAccountsChanged, platformSession, saveCainiaoNickname, savePddPhoneTails, pddQueryPhoneTails, PLATFORM_NAMES, PLATFORM_SOURCES,
+  currentPlatformSession, notePlatformSync, onPlatformAccountsChanged, platformSession, saveCainiaoNickname, savePddPhoneTails, PLATFORM_NAMES, PLATFORM_SOURCES,
   type ExpressPlatform, type PlatformSession,
 } from "./platform-accounts";
 import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, CAINIAO_STATION_PACKAGES,
@@ -17,11 +17,11 @@ import {
   cainiaoBoundMobile, cainiaoHandoffId, cainiaoHandoffs, cainiaoPackageRows, cainiaoRecipientPageHasMore,
   cainiaoRecipientParcels, cainiaoStationArrivals,
   cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces, recentPddDiscovery, oldPddDiscoveryAnchor,
-  type CainiaoStationArrival, type CainiaoStationSnapshot, type PlatformParcel,
+  type CainiaoStationArrival, type CainiaoStationSnapshot, type PddOrderPhones, type PlatformParcel,
 } from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening } from "./fengchao-account";
 import {
-  fetchJdParcels, fetchPddOrderList, fetchPddParcelDetails, fetchPddPrivacyExtension, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
+  fetchJdParcels, fetchPddOrderList, fetchPddParcelDetails, fetchPddOrderPhones, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
 } from "./platform-web-parcels";
 import {
   eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder, samePddOrder,
@@ -490,8 +490,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
   const imported = new Set<string>();
   const existing = new Set(before.shipments.map(displayWaybill));
   const waiting = new Map(before.pendingQueries.map(row => [normalizeWaybill(row.waybill), row]));
-  let resolvedPhoneTails: string[] | undefined;
-  let pddTails = new Set<string>();
+  let checkedBoundPhones = false;
   try {
     for (const item of observations) {
       if (!current()) throw new PlatformWireError("changed");
@@ -519,28 +518,19 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         if (background) deferred = true;
         continue;
       }
-      let phoneTails: string[] = [];
-      let privacyExtension = "";
+      let phones: PddOrderPhones = {};
       if (presentation.requiresPhoneTail) {
-        if (!resolvedPhoneTails) {
+        if (!checkedBoundPhones) {
           const fetched = await fetchPddBoundPhoneTails(session, abort.signal).catch(() => []);
           if (!current()) throw new PlatformWireError("changed");
           if (fetched.length) savePddPhoneTails(session.generation, fetched);
-          const live = currentPlatformSession("pinduoduo", session.generation);
-          const localBound = readAppStateSnapshot().state.bindings
-            .filter(binding => binding.source === SCRIPT_BINDING_SOURCE)
-            .map(binding => binding.phone.slice(-4));
-          // PDD precedes local bindings when both accounts contribute the same suffix.
-          pddTails = new Set(pddQueryPhoneTails(session.ownerKey, "", [], live, fetched));
-          resolvedPhoneTails = pddQueryPhoneTails(session.ownerKey, "", localBound, live, fetched);
+          checkedBoundPhones = true;
         }
         if (item.shippingId && item.orderIds?.length === 1) {
-          privacyExtension = await fetchPddPrivacyExtension(session, item.orderIds[0], item.waybill, current,
-            abort.signal, background).catch(() => "");
+          phones = await fetchPddOrderPhones(session, item.orderIds[0], item.waybill, current,
+            abort.signal, background).catch(() => ({}));
           if (!current()) break;
         }
-        // The preview persists its supplied tail. Protected orders pass the suffix only to the query stages.
-        phoneTails = privacyExtension ? [] : resolvedPhoneTails;
       }
       const listTimeline = pddTimelineFromTraces(
         item.waybill, presentation.courierCode, presentation.companyName, item.traces, Date.now(),
@@ -559,16 +549,14 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       );
       let preview: Awaited<ReturnType<typeof queryManualShipmentPreview>> | null = null;
       if (queued && !pddTimeline) continue;
-      const tailsToTry = queued ? [] : phoneTails.length ? phoneTails : [""];
-      for (const candidateTail of tailsToTry) {
+      // The picker sends only the waybill. Its supplied phone becomes the saved recipient.
+      if (!queued) {
         preview = await queryManualShipmentPreview({
           waybill: item.waybill,
-          ...(candidateTail ? { phoneTail: candidateTail } : {}),
+          phoneTail: phones.recipientTail,
           presentation,
           ...(background ? { deadlineAtMs: background.deadlineAtMs } : {}),
         }).catch(() => null);
-        if (!current()) break;
-        if (preview?.hasTimedResult) break;
       }
       if (!current()) break;
       if (background && !preview?.hasTimedResult && !pddTimeline) {
@@ -581,7 +569,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       const pddImport = {
         ownerKey: session.ownerKey,
         orderId: item.orderIds?.[0] || "",
-        ...(privacyExtension ? { privacyExtension } : {}),
+        ...(phones.privacyExtension ? { privacyExtension: phones.privacyExtension } : {}),
         ...(item.shippingId && item.orderIds?.length === 1 ? { shippingId: item.shippingId } : {}),
       };
       if (!preview && pddTimeline) {
@@ -589,7 +577,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
           id: `${SCRIPT_BINDING_SOURCE}:${item.waybill}`,
           source: SCRIPT_BINDING_SOURCE,
           waybill: item.waybill,
-          phoneTail: phoneTails[0] || "",
+          phoneTail: phones.recipientTail || "",
           courierCode: presentation.courierCode,
           companyName: presentation.companyName,
           createdAtMs: now,
@@ -613,10 +601,10 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         const withPdd: Shipment = { ...mergedShipment, manualTimelines };
         mergedShipment = { ...withPdd, timeline: selectShipmentTimeline(withPdd) };
       }
-      if (mergedShipment && (item.productImageURL || item.title || item.estimate)) {
+      if (mergedShipment && (item.productImageURL || item.title || item.estimate || phones.recipientTail)) {
         mergedShipment = enrichPlatformParcel(mergedShipment, { source: item.source, waybill: item.waybill,
           title: item.title, estimate: item.estimate, productImageURL: item.productImageURL,
-          shippingId: item.shippingId, orderIds: item.orderIds }, now, undefined, session.ownerKey);
+          shippingId: item.shippingId, orderIds: item.orderIds, recipientTail: phones.recipientTail }, now, undefined, session.ownerKey);
       }
       if (mergedShipment && detailParcel) {
         // Without a list scan the detail packet already seeded this manual row.
@@ -649,11 +637,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         publish(committed);
         let final = committed;
         if (continueRound && current()) {
-          const finish = () => continueManualShipmentPreview(tagged, {
-            signal: abort.signal,
-            importTailSource: !tagged.pending?.phoneTail ? undefined
-              : pddTails.has(tagged.pending.phoneTail) ? "pdd_binding" : "pipi_binding",
-          });
+          const finish = () => continueManualShipmentPreview(tagged, { signal: abort.signal });
           if (tagged.publishedImport) {
             continuations.push(async () => {
               const result = await finish();

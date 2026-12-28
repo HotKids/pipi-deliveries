@@ -10,13 +10,14 @@ import { asPlainObject, cleanScalarText, firstCleanScalarText, isPlainObject, ty
 
 export type PddTrace = Readonly<{ time: string; info: string }>;
 
-export type PlatformParcel = Readonly<{
+export type PddOrderPhones = Readonly<{ privacyExtension?: string; recipientTail?: string }>;
+
+export type PlatformParcel = PddOrderPhones & Readonly<{
   source: ExpressPlatform;
   waybill: string;
   orderIds?: readonly string[];
   jdOrder?: { id: string; generation: string };
   shippingId?: string;
-  privacyExtension?: string;
   title?: string;
   estimate?: string;
   shippedAt?: string;
