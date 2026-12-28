@@ -21,6 +21,13 @@ const raw = {
   deliveryEstimate: estimate, deliveryEstimateObservedAt: now - 2_000,
 };
 const row = internationalShipmentSnapshot(raw, now);
+const label = { ...raw, status: "ORDERED", statusText: "Label created", tracks: [] };
+const cloud = { waybill: raw.waybill, anchorAt: raw.updatedAt, deliveryEstimate: "预计今天送达",
+  deliveryEstimateObservedAt: raw.updatedAt };
+assert.equal(displayedPlatformFields(internationalShipmentSnapshot(label, now), now, cloud).estimate, "预计明天送达");
+const noProviderDate = internationalShipmentSnapshot({ ...label, deliveryEstimate: "" }, now);
+assert.equal(displayedPlatformFields(noProviderDate, now, cloud).estimate, "预计今天送达");
+assert.equal(displayedPlatformFields(noProviderDate, now, { ...cloud, terminalAt: now }).estimate, "");
 const inbound = { scope, snapshot: "snapshot-a", observedAtMs: now - 1_000, shipments: [row] };
 const state = commitWatchSnapshot(inbound);
 const [visible] = visibleShipments(state);

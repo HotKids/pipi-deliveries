@@ -286,6 +286,11 @@ export function normalizedEstimateForWire(text: string | undefined): string {
   return ESTIMATE_WIRE_PATTERN.test(suffixed) && [...suffixed].length <= ESTIMATE_MAX_CHARS ? suffixed : "";
 }
 
+export function jdOrderEstimatesEnabled(state: ParcelCloudSnapshot, session: ParcelCloudSession): boolean {
+  return Boolean(state.jdOrderTitlesSnapshot && session.jdOrderTitlesSupported &&
+    state.jdOrderEstimatesSnapshot && session.jdOrderEstimatesSupported);
+}
+
 export function enqueueParcelMetadata(shipment: Shipment, waybill: string, anchorAt: number, terminalAt: number,
   jdOrderId: string | null | undefined, cloudState: ParcelCloudSnapshot, session: ParcelCloudSession, now: number,
   nextEdits: Record<string, ParcelCloudEdit>,
@@ -305,7 +310,8 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
     : platformTitle
       ? Math.min(now, Math.max(1, shipment.identity.createdAtMs || anchorAt))
       : 0;
-  const rawEstimate = !orderSubject && fieldsMatch && !internationalShipment(shipment) && deliveryEstimateApplies(shipment)
+  const includeEstimate = !orderSubject || jdOrderEstimatesEnabled(cloudState, session);
+  const rawEstimate = includeEstimate && fieldsMatch && !internationalShipment(shipment) && deliveryEstimateApplies(shipment)
     ? normalizedEstimateForWire(fields.estimate?.text)
     : "";
   const estimateObservedAt = rawEstimate && fields?.estimate?.capturedAtMs
@@ -326,7 +332,7 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
         : false;
       const remoteTitle = remoteLifecycleMatches ? productTitle(remotePayload?.productName) : "";
       const remoteTitleAt = remoteLifecycleMatches ? cloudTime(remotePayload?.productNameObservedAt, now) : 0;
-      const remoteEstimate = !orderSubject && remoteLifecycleMatches ? normalizedEstimateForWire(cleanString(remotePayload?.deliveryEstimate)) : "";
+      const remoteEstimate = includeEstimate && remoteLifecycleMatches ? normalizedEstimateForWire(cleanString(remotePayload?.deliveryEstimate)) : "";
       const remoteEstimateAt = remoteLifecycleMatches ? cloudTime(remotePayload?.deliveryEstimateObservedAt, now) : 0;
 
       const local = titleObservation(chosenTitle, chosenTitleObservedAt,
@@ -393,6 +399,9 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
         delete nextEdits[metaId];
       }
     }
+  } else if (orderSubject && nextEdits[metaId]?.payload?.deliveryEstimate && !deliveryEstimateApplies(shipment) &&
+      cloudState.batch?.mutations[0]?.recordId !== metaId) {
+    delete nextEdits[metaId];
   }
 }
 
@@ -463,6 +472,12 @@ export function defaultLocalKeyForMutation(mutation: ParcelCloudMutation): strin
   return mutation.recordId;
 }
 
+export function cloudEstimateObservation(payload: Record<string, unknown>, now: number) {
+  const deliveryEstimate = cleanString(payload.deliveryEstimate).replace(/。$/, "");
+  const deliveryEstimateObservedAt = cloudTime(payload.deliveryEstimateObservedAt, now);
+  return deliveryEstimate && deliveryEstimateObservedAt ? { deliveryEstimate, deliveryEstimateObservedAt } : undefined;
+}
+
 export function applyInboundParcelMetadata(
   workingState: AppState, cloudState: ParcelCloudSnapshot, now: number,
   nextSynced: Record<string, ParcelSyncedBaseline>,
@@ -479,18 +494,15 @@ export function applyInboundParcelMetadata(
     const name = productTitle(payload.productName);
     const nameObservedAt = cloudTime(payload.productNameObservedAt, now);
     const imageURL = cloudProductImageURL(payload.productImageUrl);
-    const estimate = cleanString(payload.deliveryEstimate).replace(/。$/, "");
-    const estimateObservedAt = cloudTime(payload.deliveryEstimateObservedAt, now);
-    if (!name && !imageURL && !(estimate && estimateObservedAt)) continue;
+    const estimate = cloudEstimateObservation(payload, now);
+    if (!name && !imageURL && !estimate) continue;
     const meta: CloudParcelMetadata = {
       waybill,
       anchorAt,
       terminalAt,
       ...titleObservation(name, nameObservedAt, payload.productNameManual),
       ...(imageURL ? { productImageURL: imageURL } : {}),
-      ...(estimate && estimateObservedAt
-        ? { deliveryEstimate: estimate, deliveryEstimateObservedAt: estimateObservedAt }
-        : {}),
+      ...estimate,
     };
     metadataByWaybill.set(waybill, meta);
     const matchingLocal = workingState.shipments.find(

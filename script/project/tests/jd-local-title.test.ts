@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { memory, NOW } from "./state-storage-mock";
 import type { Shipment } from "../models";
 import { clearPlatformLogin, platformSession, savePlatformLogin } from "../services/platform-accounts";
-import { displayedPlatformFields } from "../services/platform-parcel-merge";
+import { displayedPlatformFields, keepPlatformFields } from "../services/platform-parcel-merge";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
 import { resetJdEstimateCooldownsForTests } from "../services/platform-web-parcels";
@@ -357,8 +357,22 @@ test("JD shopping detail cannot write a title after the caller exits", async t =
   assert.equal(current().platformFields?.title?.text, "Synthetic product 530g");
 });
 
+function boundShoppingOrder(t: TestContext) {
+  const { current, data } = shoppingOrder(t);
+  const phone = "13900000001";
+  const row = current();
+  const bound = { ...row,
+    identity: { ...row.identity, phone, phoneTail: phone.slice(-4), id: "interface5:account:" + order },
+    accountRecord: { companyCode: "JDKD", waybill: order, provider: "JingDong", name: "JD",
+      stateNumber: 103, updateTime: "synthetic", channel: "", phone } };
+  const binding = { source: "interface5" as const, phone, boundAtMs: NOW - 100_000 };
+  saveState({ ...loadState(), bindings: [binding], shipments: [bound] }, NOW);
+  return { current, data, bound, binding };
+}
+
 test("JD title synchronization upgrades one snapshot and binds order-only records without exposing the order", async t => {
-  const { current } = shoppingOrder(t);
+  const { current, data, bound, binding } = boundShoppingOrder(t);
+  data.callouts = ["预计明天09:00-15:00送达"];
   const { cloud, scope, subject, session, ownerId, seed, read } = await titleSyncFixture();
   const requests: Record<string, unknown>[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -370,16 +384,9 @@ test("JD title synchronization upgrades one snapshot and binds order-only record
     return Response.json({ ...response, mode: body.epoch ? "delta" : "snapshot",
       reset: !body.epoch, cursor: 10, hasMore: false, records: [] });
   });
-  const phone = "13900000001";
-  const row = current();
-  const bound = { ...row,
-    identity: { ...row.identity, phone, phoneTail: phone.slice(-4), id: "interface5:account:" + order },
-    accountRecord: { companyCode: "JDKD", waybill: order, provider: "JingDong", name: "JD",
-      stateNumber: 103, updateTime: "synthetic", channel: "", phone } };
-  const binding = { source: "interface5" as const, phone, boundAtMs: NOW - 100_000 };
-  saveState({ ...loadState(), bindings: [binding], shipments: [bound] }, NOW);
   await refreshParcelDetailFields(current(), () => true);
   assert.equal(current().platformFields?.title?.text, "Synthetic product 530g");
+  assert.match(current().platformFields?.estimate?.text ?? "", /09:00-15:00/);
   const reconcile = () => cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
   reconcile();
   assert.deepEqual(read().edits, {}, "an older gateway must not receive order records");
@@ -395,6 +402,7 @@ test("JD title synchronization upgrades one snapshot and binds order-only record
   const queued = read();
   const batch = cloud.prepareParcelBatch(queued, randomUUID()).batch!;
   assert.equal(batch.includeJdOrderTitles, true);
+  assert.equal(batch.includeJdOrderEstimates, undefined);
   const metadata = batch.mutations[0]!;
   assert.equal(metadata.recordId, recordId);
   assert.equal(metadata.payload?.orderSubject, subject(order));
@@ -402,6 +410,9 @@ test("JD title synchronization upgrades one snapshot and binds order-only record
   assert.deepEqual(Object.keys(metadata.payload!).sort(), ["anchorAt", "orderSubject", "productName", "productNameObservedAt"]);
   assert.ok(!JSON.stringify(batch).includes(order));
   assert.equal(cloud.prepareParcelBatch({ ...queued, session }, randomUUID()).batch, undefined);
+  const { upgradeParcelProjection } = await import("../services/parcel-cloud-pull-request");
+  const pending = { ...queued, batch, session: { ...queued.session!, jdOrderEstimatesSupported: true as const } };
+  assert.equal(upgradeParcelProjection(pending), pending, "pending requests keep their wire format");
   saveState({ ...loadState(), bindings: [] }, NOW + 3);
   reconcile();
   assert.equal(read().edits[recordId], undefined, "a queued edit cannot outlive a binding");
@@ -447,6 +458,157 @@ test("JD title synchronization upgrades one snapshot and binds order-only record
   assert.equal(cloud.readCachedParcelCloudJdTitle(bound, { bindings: [], shipments: [bound] }), undefined);
   seed({ ...queued, session: { ...queued.session, ownerId: "f".repeat(64) }, edits: {}, remote });
   assert.equal(title(bound), "");
+});
+
+test("JD order estimates are pulled once when upgrading from titles and keep both fields at the same revision", async t => {
+  const { bound, binding } = boundShoppingOrder(t);
+  const { cloud, read, seed, session, subject } = await titleSyncFixture();
+  const old = { ...session, jdOrderTitlesSupported: true };
+  const recordId = cloud.parcelDetailRecordId("parcel-metadata:", subject(order));
+  const payload = { orderSubject: subject(order), anchorAt: NOW - 10_000, productName: "Example", productNameObservedAt: NOW };
+  const previous = { recordId, type: "express_metadata", revision: 9, changedAt: NOW, editedAt: NOW,
+    lifecycle: "active", historyAt: 0, deleted: false, payload };
+  seed({ ...read(), session: old, jdOrderTitlesSnapshot: true, remote: { [recordId]: previous } });
+  const requests: Record<string, unknown>[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    assert.ok(url.endsWith("/pull"));
+    requests.push(body);
+    const records = !body.epoch && body.includeJdOrderEstimates ? [{ ...previous, payload: { ...payload,
+      deliveryEstimate: "预计明天送达", deliveryEstimateObservedAt: NOW } }] : [];
+    return Response.json({ ...old, ok: true, schemaVersion: 1, enabled: true, jdOrderEstimatesSupported: true,
+      mode: body.epoch ? "delta" : "snapshot", reset: !body.epoch, cursor: 9, hasMore: false, records });
+  });
+  await cloud.synchronizeParcelCloudRecords();
+  assert.equal(requests[0].includeJdOrderEstimates, undefined);
+  assert.equal(requests.filter(body => !body.epoch && body.includeJdOrderEstimates).length, 1);
+  const cached = cloud.readCachedParcelCloudJdTitle(bound, { bindings: [binding], shipments: [bound] });
+  assert.deepEqual(displayedPlatformFields(bound, NOW, undefined, cached), { title: "Example", estimate: "预计明天送达" });
+});
+
+test("JD order estimate support upgrades the title snapshot only after pending work", async t => {
+  boundShoppingOrder(t);
+  const { cloud, read, session } = await titleSyncFixture();
+  const { sessionFromParcelResponse, upgradeParcelProjection, needsParcelProjectionUpgrade } =
+    await import("../services/parcel-cloud-pull-request");
+  const response = { ...session, ok: true, schemaVersion: 1, enabled: true, jdOrderEstimatesSupported: true };
+  assert.equal(sessionFromParcelResponse(response).jdOrderEstimatesSupported, undefined);
+  const negotiated = sessionFromParcelResponse({ ...response, jdOrderTitlesSupported: true });
+  const state = { ...read(), jdOrderTitlesSnapshot: true as const, session: negotiated };
+  const pinned = { ...state, snapshot: { epoch: session.epoch, cursor: 4, token: "page-2", records: {} } };
+  assert.equal(needsParcelProjectionUpgrade(pinned), false);
+  assert.equal(upgradeParcelProjection(pinned), pinned);
+  assert.equal(cloud.parcelPullRequest(pinned).includeJdOrderEstimates, undefined);
+  assert.equal(needsParcelProjectionUpgrade(state), true);
+  const upgraded = upgradeParcelProjection(state);
+  assert.equal(upgraded.cursor, null);
+  const pull = cloud.parcelPullRequest(upgraded);
+  assert.equal(pull.includeExpressMetadata, true);
+  assert.equal(pull.includeJdOrderTitles, true);
+  assert.equal(pull.includeJdOrderEstimates, true);
+  assert.equal(needsParcelProjectionUpgrade(upgraded), false);
+});
+
+test("JD order estimate from a separate callout syncs with no title and follows a verified waybill", async t => {
+  const { current, data, bound } = boundShoppingOrder(t);
+  const { cloud, read, seed, session, scope, subject } = await titleSyncFixture();
+  const capable = { ...session, jdOrderTitlesSupported: true, jdOrderEstimatesSupported: true };
+  seed({ ...read(), session: capable, jdOrderTitlesSnapshot: true, jdOrderEstimatesSnapshot: true });
+  data.body = "订单编号：" + order + "\n预计明天送达";
+  const update = async () => {
+    await refreshParcelDetailFields(current(), () => true, loadState, undefined, true);
+    cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+  };
+  await update();
+  assert.deepEqual(read().edits, {}, "tracking text cannot be uploaded as an estimate");
+  data.callouts = ["预计今天17:22前送达"];
+  resetJdEstimateCooldownsForTests();
+  await update();
+  const raw = current().platformFields?.estimate;
+  assert.match(raw?.text ?? "", /17:22/);
+  const queued = read();
+  const batch = cloud.prepareParcelBatch(queued, randomUUID()).batch;
+  assert.ok(batch, "an order estimate alone should produce a mutation");
+  assert.equal(batch.includeJdOrderTitles, true);
+  assert.equal(batch.includeJdOrderEstimates, true);
+  const recordId = cloud.parcelDetailRecordId("parcel-metadata:", subject(order));
+  const payload = batch.mutations[0].payload!;
+  assert.equal(batch.mutations[0].recordId, recordId);
+  assert.deepEqual(payload, { orderSubject: subject(order), anchorAt: NOW - 10_000,
+    deliveryEstimate: raw?.text, deliveryEstimateObservedAt: raw?.capturedAtMs });
+  assert.ok(!JSON.stringify(batch).includes(order));
+  const old = { ...session, jdOrderTitlesSupported: true as const };
+  assert.equal(cloud.prepareParcelBatch({ ...queued, session: old }, randomUUID()).batch, undefined);
+  const remote = { [recordId]: { ...batch.mutations[0], revision: 3, deleted: false } };
+  seed({ ...queued, remote });
+  cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+  assert.deepEqual(read().edits, {}, "the same remote estimate must not be queued again");
+  const projected = keepPlatformFields(current(), { ...bound,
+    identity: { ...bound.identity, projectedWaybill: waybill }, timeline: { ...bound.timeline, waybill } });
+  saveState({ ...loadState(), shipments: [projected] }, NOW);
+  cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+  const billId = cloud.parcelDetailRecordId("parcel-metadata:", waybill);
+  assert.equal(read().edits[billId]?.payload?.deliveryEstimate, raw?.text);
+  assert.equal(read().edits[recordId], undefined);
+});
+
+test("JD order estimates queued without a title do not survive manual completion", async t => {
+  const { current } = boundShoppingOrder(t);
+  const { cloud, read, seed, session, scope } = await titleSyncFixture();
+  const { forceCompleteShipment } = await import("../services/storage");
+  seed({ ...read(), session: { ...session, jdOrderTitlesSupported: true, jdOrderEstimatesSupported: true },
+    jdOrderTitlesSnapshot: true, jdOrderEstimatesSnapshot: true });
+  const row = current();
+  saveState({ ...loadState(), shipments: [{ ...row, platformFields: { waybill: "", waybillGeneration: 0,
+    estimate: { text: "预计明天送达", capturedAtMs: NOW, source: "jingdong" } } }] }, NOW);
+  cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+  assert.equal(Object.keys(read().edits).length, 1);
+  forceCompleteShipment(row.identity.id, NOW);
+  cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+  assert.deepEqual(read().edits, {});
+});
+
+test("JD order estimates only fill active, unambiguous same-account gaps before and after projection", async t => {
+  const { bound, binding } = boundShoppingOrder(t);
+  const { seed, cloud, subject, session, read } = await titleSyncFixture();
+  const base = { ...read(), session: { ...session, jdOrderTitlesSupported: true, jdOrderEstimatesSupported: true },
+    jdOrderTitlesSnapshot: true, jdOrderEstimatesSnapshot: true };
+  const recordId = cloud.parcelDetailRecordId("parcel-metadata:", subject(order));
+  const envelope = { recordId, lifecycle: "active", type: "express_metadata", revision: 4, deleted: false };
+  const payload = { orderSubject: subject(order), anchorAt: NOW - 10_000,
+    deliveryEstimate: "预计今天17:22前送达", deliveryEstimateObservedAt: NOW };
+  const remote = { [recordId]: { ...envelope, payload } };
+  seed({ ...base, remote });
+  const observed = (row: Shipment, shipments = [row]) => cloud.readCachedParcelCloudJdTitle(row, { bindings: [binding], shipments });
+  const estimate = (row: Shipment, shipments = [row]) => displayedPlatformFields(row, NOW, undefined, observed(row, shipments)).estimate || "";
+  assert.match(estimate(bound), /17:22/);
+  const noScan = { ...bound, sourceTimeline: undefined,
+    timeline: { ...bound.timeline, tracks: [], statusEventAtMs: null, latestTimeText: "" } };
+  assert.match(estimate(noScan), /17:22/);
+  const parcel = { ...bound, identity: { ...bound.identity, projectedWaybill: waybill }, timeline: { ...bound.timeline, waybill } };
+  assert.match(estimate(parcel), /17:22/);
+  assert.equal(estimate(parcel, [parcel, bound]), "");
+  const { forceCompleteShipment } = await import("../services/storage");
+  const completed = forceCompleteShipment(bound.identity.id, NOW);
+  assert.equal(estimate(visibleShipments(completed)[0]), "");
+  assert.equal(estimate({ ...parcel, waybillReuseAtMs: NOW }), "");
+  assert.equal(cloud.readCachedParcelCloudJdTitle(bound, { bindings: [], shipments: [bound] }), undefined);
+  const billId = cloud.parcelDetailRecordId("parcel-metadata:", waybill);
+  const bill = { waybill, anchorAt: NOW - 10_000, productName: "Bill", productNameObservedAt: NOW };
+  const withBill = (extra = {}) => seed({ ...base, remote: { ...remote,
+    [billId]: { ...envelope, recordId: billId, payload: { ...bill, ...extra } } } });
+  withBill();
+  assert.match(estimate(parcel), /17:22/);
+  assert.equal(displayedPlatformFields(parcel, NOW, { ...bill, deliveryEstimate: "预计明天送达",
+    deliveryEstimateObservedAt: NOW }, observed(parcel)).estimate, "预计明天送达");
+  withBill({ jdOrderConflict: true });
+  assert.equal(estimate(parcel), "");
+  for (const extra of [{ terminalAt: NOW }, { deliveryEstimateObservedAt: 0 }, { deliveryEstimateObservedAt: NOW - 86400000 }]) {
+    seed({ ...base, remote: { [recordId]: { ...envelope, payload: { ...payload, ...extra } } } });
+    assert.equal(estimate(bound), "");
+  }
+  seed({ ...base, remote, session: { ...base.session, ownerId: "f".repeat(64) } });
+  assert.equal(estimate(bound), "");
 });
 
 async function titleSyncFixture() {

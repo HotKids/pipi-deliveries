@@ -101,8 +101,10 @@ export function shipmentReuseAnchorAtMs(shipment: Shipment, now = Date.now()): n
 }
 
 export function matchesParcelMetadataLifecycle(shipment: Shipment, anchorAt: number, terminalAt: number, now: number): boolean {
+  // A new Watch label has no scans yet. Its creation time comes from the verified Watch update.
   const localAnchor = shipmentReuseAnchorAtMs(shipment, now) ||
-    (shipment.identity.manuallyAdded ? validTime(shipment.identity.createdAtMs, now) || validTime(shipment.updatedAtMs, now) : 0);
+    (shipment.identity.manuallyAdded || shipment.identity.sourceProvider === "lastscanned"
+      ? validTime(shipment.identity.createdAtMs, now) || validTime(shipment.updatedAtMs, now) : 0);
   const localTerminal = waybillReuseTerminalAtMs(reuseTimeline(shipment), now);
   return localAnchor > 0 && validTime(anchorAt, now) > 0 &&
     !reusesWaybill(validTime(terminalAt, now), localAnchor) && !reusesWaybill(localTerminal, anchorAt);

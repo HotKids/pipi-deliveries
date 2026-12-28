@@ -482,6 +482,8 @@ export type CloudParcelMetadata = Readonly<{
   deliveryEstimateObservedAt?: number;
 }>;
 
+export type CloudJdOrderMetadata = ProductName & Pick<CloudParcelMetadata, "deliveryEstimate" | "deliveryEstimateObservedAt">;
+
 export type CloudParcelPddLink = CloudPddParcelIdentity & Readonly<{
   shippingId: string;
   privacyExtension?: string;
@@ -502,7 +504,7 @@ export function cloudPddParcelAppURL(shipment: Shipment, link: CloudParcelPddLin
 }
 
 export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cloud?: CloudParcelMetadata,
-  jdOrderTitle?: ProductName): {
+  jdOrderTitle?: CloudJdOrderMetadata): {
   title?: string; estimate?: string; productImageURL?: string;
 } {
   const saved = shipment.platformFields && sameFields(shipment, shipment.platformFields) ? shipment.platformFields : undefined;
@@ -515,6 +517,8 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   const localEstimate = estimate && inTransit ? displayDeliveryEstimate(estimate.text, estimate.capturedAtMs, now) : "";
   const cloudEstimate = inTransit && matchingCloud?.deliveryEstimate && !matchingCloud.terminalAt
     ? displayDeliveryEstimate(matchingCloud.deliveryEstimate, matchingCloud.deliveryEstimateObservedAt ?? 0, now) : "";
+  const orderEstimate = inTransit && jdOrderTitle?.deliveryEstimate && !matchingCloud?.terminalAt
+    ? displayDeliveryEstimate(jdOrderTitle.deliveryEstimate, jdOrderTitle.deliveryEstimateObservedAt ?? 0, now) : "";
   const cloudTitle = preferredProductName(savedCloudTitle(saved),
     titleObservation(matchingCloud?.productName, matchingCloud?.productNameObservedAt, matchingCloud?.productNameManual));
   const manual = preferredProductName(cloudTitle.productNameManual ? cloudTitle : {},
@@ -527,7 +531,7 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   const title = remoteEditWins ? manual.productName : saved?.manualTitle || saved?.title?.text || remoteTitle;
   return {
     title: title || undefined,
-    estimate: localEstimate || cloudEstimate,
+    estimate: localEstimate || cloudEstimate || orderEstimate,
     ...(matchingCloud?.productImageURL ? { productImageURL: matchingCloud.productImageURL } : {}),
   };
 }

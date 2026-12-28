@@ -105,6 +105,7 @@ export type ParcelCloudSession = Readonly<{
   expressParcelDetailsSupported?: true;
   manualProductNamesSupported?: true;
   jdOrderTitlesSupported?: true;
+  jdOrderEstimatesSupported?: true;
   expressTitleClockSupported?: true;
   expressWatchFeedbackSupported?: true;
   recordDetailsSupported?: true;
@@ -148,24 +149,12 @@ export type ParcelCloudMutation = Readonly<{
   payload?: Record<string, unknown>;
 }>;
 
-export type ParcelCloudBatch = Readonly<{
+export type ParcelCloudBatch = Readonly<ReturnType<typeof parcelProjection> & {
   schemaVersion: 1;
   generation: number;
   epoch: string;
   sequence: number;
   requestId: string;
-  includeExpressMetadata: true;
-  includeManualProductNames?: true;
-  includeJdOrderTitles?: true;
-  includeExpressTitleClock?: true;
-  includeExpressPddLink: true;
-  includeParcelCodeNotes: true;
-  includeParcelCodeLinks: true;
-  includeRecordDetails?: true;
-  includeRecordDetailsV2?: true;
-  includePdd: true;
-  includeVivoDouyin: true;
-  includeExpressWatchFeedback?: true;
   mutations: readonly [ParcelCloudMutation];
 }>;
 
@@ -213,6 +202,7 @@ export type ParcelCloudSnapshot = Readonly<{
   recordDetailsSnapshot?: true;
   manualProductNamesSnapshot?: true;
   jdOrderTitlesSnapshot?: true;
+  jdOrderEstimatesSnapshot?: true;
   recordDetailsV2Snapshot?: true;
   batch?: ParcelCloudBatch;
 }>;
@@ -335,6 +325,7 @@ export function readParcelCloudState(scope: string, now = Date.now()): ParcelClo
     ...(raw.recordDetailsSnapshot === true ? { recordDetailsSnapshot: true as const } : {}),
     ...(raw.manualProductNamesSnapshot === true ? { manualProductNamesSnapshot: true as const } : {}),
     ...(raw.jdOrderTitlesSnapshot === true ? { jdOrderTitlesSnapshot: true as const } : {}),
+    ...(raw.jdOrderEstimatesSnapshot === true ? { jdOrderEstimatesSnapshot: true as const } : {}),
     ...(raw.recordDetailsV2Snapshot === true ? { recordDetailsV2Snapshot: true as const } : {}),
     ...(raw.batch ? { batch: raw.batch } : {}),
   };
@@ -615,6 +606,7 @@ export function prepareParcelBatch(
   requestId: string,
 ): ParcelCloudSnapshot {
   if (!state.session || state.batch || state.snapshot || state.cursor === null) return state;
+  const projection = parcelProjection(state, state.session);
   const entries = Object.values(state.edits).sort((left, right) =>
     left.editedAt - right.editedAt || left.recordId.localeCompare(right.recordId),
   );
@@ -625,7 +617,8 @@ export function prepareParcelBatch(
     } else if (!edit.payload || edit.payload.jdOrderConflict !== undefined ||
         (edit.payload.productNameManual && !(state.manualProductNamesSnapshot && state.session.manualProductNamesSupported &&
           state.session.expressTitleClockSupported)) ||
-        (edit.payload.orderSubject !== undefined && !(state.jdOrderTitlesSnapshot && state.session.jdOrderTitlesSupported)) ||
+        (edit.payload.orderSubject !== undefined && (!projection.includeJdOrderTitles ||
+          (edit.payload.deliveryEstimate !== undefined && !projection.includeJdOrderEstimates))) ||
         ((edit.payload.jdOrderId !== undefined || edit.payload.returnPlatform !== undefined) &&
           !(state.recordDetailsV2Snapshot && state.session.recordDetailsV2Supported))) continue;
     const operation = edit.deleted ? "delete" : cloud?.deleted ? "restore" : "put";
@@ -635,7 +628,7 @@ export function prepareParcelBatch(
       epoch: state.session.epoch,
       sequence: state.session.nextSequence,
       requestId,
-      ...parcelProjection(state, state.session),
+      ...projection,
       mutations: [{
         mutationId: edit.mutationId,
         recordId: edit.recordId,
