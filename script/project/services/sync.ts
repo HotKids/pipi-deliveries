@@ -64,7 +64,7 @@ import {
 } from "./sync/shared";
 import { fullRefreshCheckpoints } from "./sync/route-publications";
 import { withH5Controller } from "./sync/h5-capture";
-import { logJingDongListRecords, synchronizeAccountList } from "./sync/account-list-sync";
+import { logJingDongListRecords, retryWidgetWaybills, synchronizeAccountList } from "./sync/account-list-sync";
 import {
   hasActiveAccountOrderProjection as hasActiveAccountOrderProjectionWithRuntime,
   listParcelStructuredSemantic,
@@ -216,6 +216,7 @@ async function runFullRefresh(
   options: Readonly<{
     fullRefreshStartedAt?: number;
     widgetTimeline?: boolean;
+    widgetWaybillRetry?: boolean;
     queueOffsetMs?: number;
     onAccountCheckpoint?: (summary: RefreshSummary) => void;
     onBackgroundMetric?: (patch: Partial<BackgroundRefreshMetrics>) => void;
@@ -312,14 +313,17 @@ async function runFullRefresh(
   // 「这样做」。The waybills any time limit of this round cuts off go last in the next rounds.
   const recognitionBudget = new CarrierRecognitionBudget(undefined, { syncRound: true, flowId });
 
+  const accountWindowEnd = deadlineAtMs == null ? undefined : deadlineAtMs - finalizationReserveMs;
+  if (options.widgetWaybillRetry) {
+    const next = await retryWidgetWaybills(initial, flowId, accountWindowEnd, lease.signal, recognitionBudget);
+    const state = checkpoint(next, new Map(), "account_enhancement");
+    // This metadata-only pass must not advance the last successful list refresh or count as a notification round.
+    return { state, attempted: 0, succeeded: 0, failed: 0, promotedPendingShipmentIds };
+  }
+
   try {
     const accountMutations: DeferredRouteMutations = new Map();
-    const accountDeadlineAtMs = deadlineAtMs == null
-      ? undefined
-      : Math.max(
-          startedAt + 1,
-          deadlineAtMs - finalizationReserveMs,
-        );
+    const accountDeadlineAtMs = accountWindowEnd == null ? undefined : Math.max(startedAt + 1, accountWindowEnd);
     const accountStartedAt = Date.now();
     const account = await synchronizeAccountList(
       initial,
@@ -333,6 +337,7 @@ async function runFullRefresh(
       orderMerges,
       recognitionBudget,
       {
+        widgetTimeline: backgroundHostSafe && options.widgetTimeline,
         queueOffsetMs: options.queueOffsetMs,
         onAccountHttpTiming: (accountHttpMs) => {
           phases.accountHttpMs = accountHttpMs;
@@ -840,6 +845,7 @@ async function startFullRefresh(
     accountOrderProjection?: boolean;
     backgroundHostSafe?: boolean;
     widgetTimeline?: boolean;
+    widgetWaybillRetry?: boolean;
     forceManualRefresh?: boolean;
     accountListOnly?: boolean;
     /** Legacy caller hint; all non-list-only refreshes now share the account follow-up policy. */
@@ -854,7 +860,8 @@ async function startFullRefresh(
     sourceOverride || SCRIPT_BINDING_SOURCE,
   );
   // Every full-list entry shares account supplementation; host safety controls WebView and budgets.
-  const accountSourceFollowup = !options.accountListOnly;
+  const widgetWaybillRetry = options.backgroundHostSafe && options.widgetTimeline && options.widgetWaybillRetry;
+  const accountSourceFollowup = !options.accountListOnly && !widgetWaybillRetry;
   const existing = runtimeState.refreshCoordinator.full(source);
   if (existing && !(options.forceManualRefresh && !options.backgroundHostSafe &&
       pullCanReplaceForeground(`full:${source}`))) {
@@ -1005,6 +1012,7 @@ async function startFullRefresh(
         {
           fullRefreshStartedAt: startedAt,
           widgetTimeline: options.widgetTimeline,
+          widgetWaybillRetry,
           queueOffsetMs: blockedMs,
           onAccountCheckpoint: options.onAccountCheckpoint,
           onBackgroundMetric: updateBackgroundMetric,

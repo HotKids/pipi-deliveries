@@ -267,9 +267,25 @@ const syncSource = accountSyncSource.slice(syncStart, manualStart);
 // its own order (old shape: `for (const parcel of parsed.parcels) { parcels.push(await prepareAccountParcelCarrier(parcel, {`).
 // IOS-SAMSUNG-CAINIAO-20261210: only a stored Cainiao row carried to the Samsung request
 // (`cachedEnhancementReference`) skips the helper; it is sliced off the returned parcels.
+const referencesStart = accountSyncSource.indexOf("function accountReferences(");
+const enhancedStart = accountSyncSource.indexOf("export async function enhanceAccountReferences(");
+assert.ok(referencesStart >= 0 && referencesStart < enhancedStart && enhancedStart < syncStart);
+const references = accountSyncSource.slice(referencesStart, enhancedStart);
+const sharedEnhancement = accountSyncSource.slice(enhancedStart, syncStart);
+assert.match(references, /return parcels\.map\([\s\S]*?withCurrentAccountEnhancement\(parcel, bindings\)/);
 assert.match(
   syncSource,
-  /const references = \[\.\.\.parsed\.parcels, \.\.\.cachedOrders\]\.map\([\s\S]*?const parcels = await enhanceAccountParcels\(references, bindings,[\s\S]*?const recognitionOrder = truncatedCarrierRecognitionLast\(\s*parcels\.map\(\(_parcel, index\) => index\),[\s\S]*?\);\s*for \(const index of recognitionOrder\) \{\s*(?:if \(parcels\[index\]\.cachedEnhancementReference\) continue;\s*)?parcels\[index\] = await prepareAccountParcelCarrier\(parcels\[index\], \{/,
+  /const references = accountReferences\(\[\.\.\.parsed\.parcels, \.\.\.cachedOrders\], cachedShipments, bindings\);\s*const parcels = await enhanceAccountReferences\(references, bindings,/,
+);
+const accountList = await readFile(resolve(projectDir, "services/sync/account-list-sync.ts"), "utf8");
+assert.match(
+  accountList,
+  /function retryWidgetWaybills\([\s\S]*?const orders = pendingWidgetWaybills\(state\);[\s\S]*?await enhanceAccountReferences\(orders, state\.bindings,/,
+  "widget retries must use the same carrier recognition as a full account sync",
+);
+assert.match(
+  sharedEnhancement,
+  /const parcels = await enhanceAccountParcels\(references, bindings,[\s\S]*?const recognitionOrder = truncatedCarrierRecognitionLast\(\s*parcels\.map\(\(_parcel, index\) => index\),[\s\S]*?\);\s*for \(const index of recognitionOrder\) \{\s*(?:if \(parcels\[index\]\.cachedEnhancementReference\) continue;\s*)?parcels\[index\] = await prepareAccountParcelCarrier\(parcels\[index\], \{/,
   "background account sync must pass every parcel through the shared carrier helper",
 );
 assert.equal(
@@ -282,7 +298,7 @@ assert.ok(
     > accountSyncSource.indexOf("function cainiaoCachedEnhancementParcel"),
   "the skip flag belongs to the cached Cainiao reference",
 );
-assert.doesNotMatch(syncSource, /parcel\.accountOrder\s*\?/, "normalization is not gated on order rows");
+assert.doesNotMatch(syncSource + sharedEnhancement + references, /parcel\.accountOrder\s*\?/, "normalization is not gated on order rows");
 // T23 (user 2026-09-26, 其余裁决 28): the helper recognises an order's feed-text waybill first and applies it only with
 // its carrier (old shape: `normalizeAccountParcelCarrierBestEffort(withAccountOrderTextWaybill(parcel), options)`).
 assert.match(

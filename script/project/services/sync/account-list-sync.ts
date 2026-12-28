@@ -1,7 +1,7 @@
 /** Account list synchronization, parcel owner merging, and phone binding operations. */
 import type { AbortSignal } from "scripting";
 import type { AccountBinding, AppState, BindingSource, Shipment } from "../../models";
-import { accountParcelWithExistingProjection, fetchAccountParcels, parcelToShipment, applyEnhancementMetadata, withListStructuredSemantic, verifyAccountBinding, type AccountListPhaseTimings } from "../account-sync";
+import { enhanceAccountReferences, pendingWidgetWaybills, accountParcelWithExistingProjection, fetchAccountParcels, parcelToShipment, applyEnhancementMetadata, withListStructuredSemantic, verifyAccountBinding, type AccountListPhaseTimings } from "../account-sync";
 import type { AccountParcelDto } from "../account-parser";
 import { EnhancementUnbindUnavailable } from "../enhancement-unsubscribe";
 import { absorbHistoricalShipment, absorbManualShipment, accountShipmentIsSupersededRecord, accountShipmentReusesWaybill, applyAccountShipment, automaticBindingIdentityOf, automaticSourceOf, displayWaybill, isCainiaoV5AutomaticShipment, isHistoricalAccountDuplicate, manualShipmentReusedBy, reusedWaybillShipment, recordAutomaticOwnerRefresh, sameCanonicalWaybill, selectShipmentTimeline } from "../shipment-policy";
@@ -278,6 +278,26 @@ export function mergeAccountParcel(
   ];
 }
 
+function applyCachedEnhancements(shipments: Shipment[], parcels: readonly AccountParcelDto[], now: number) {
+  for (const parcel of parcels) {
+    shipments = shipments.map(shipment => applyEnhancementMetadata(shipment, parcel, now));
+  }
+  return shipments;
+}
+
+export async function retryWidgetWaybills(state: AppState, flowId: string, deadlineAtMs: number | undefined,
+  signal: AbortSignal, budget: CarrierRecognitionBudget) {
+  // Rebuild under the full-refresh lease. A concurrent host may already have resolved or deleted these orders.
+  const orders = pendingWidgetWaybills(state);
+  if (!orders.length) return state;
+  const parcels = await enhanceAccountReferences(orders, state.bindings, state.shipments,
+    deadlineAtMs, signal, budget, { flowId, widgetTimeline: true });
+  assertRefreshSignal(signal);
+  const shipments = applyCachedEnhancements([...state.shipments], parcels, Date.now());
+  return shipments.some((row, index) => row !== state.shipments[index])
+    ? { ...state, shipments: sortShipments(shipments) } : state;
+}
+
 export async function synchronizeAccountList(
   state: AppState,
   source: BindingSource,
@@ -291,6 +311,7 @@ export async function synchronizeAccountList(
   /** The sync round's recognition wait (用户 2026-09-27 第二轮清单：识别总时长三端对齐 30 秒). */
   recognitionBudget: CarrierRecognitionBudget = new CarrierRecognitionBudget(),
   timingOptions: Readonly<{
+    widgetTimeline?: boolean;
     queueOffsetMs?: number;
     onAccountHttpTiming?: (accountHttpMs: number) => void;
   }> = {},
@@ -365,6 +386,7 @@ export async function synchronizeAccountList(
       state.shipments,
       {
         flowId,
+        widgetTimeline: timingOptions.widgetTimeline,
         queueOffsetMs: timingOptions.queueOffsetMs,
         timings: listTimings,
         onAccountHttpTiming: timingOptions.onAccountHttpTiming,
@@ -375,9 +397,7 @@ export async function synchronizeAccountList(
     });
     endCancelledList();
     assertRefreshSignal(signal);
-    for (const parcel of fetched.cachedEnhancements ?? []) {
-      shipments = shipments.map(shipment => applyEnhancementMetadata(shipment, parcel, now));
-    }
+    shipments = applyCachedEnhancements(shipments, fetched.cachedEnhancements ?? [], now);
     if (fetched.listFailure) throw fetched.listFailure;
   } catch (error) {
     rethrowRefreshCancellation(error, signal);

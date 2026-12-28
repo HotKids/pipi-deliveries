@@ -84,6 +84,7 @@ import {
   cainiaoEnhancementPhone,
   enhanceAccountParcels,
   enhancementPhone,
+  enhancementRequested,
   withCurrentAccountEnhancement,
 } from "./enhanced-account";
 import { accountParcelWithProjectionReference } from "./account-order-reference";
@@ -377,6 +378,46 @@ export function cachedEnhancementParcels(shipments: readonly Shipment[], binding
   });
 }
 
+function accountReferences(parcels: readonly AccountParcelDto[], cachedShipments: readonly Shipment[],
+  bindings: readonly AccountBinding[]): AccountParcelDto[] {
+  return parcels.map(parcel => {
+    const current = withCurrentAccountEnhancement(parcel, bindings);
+    return current.enhancedMode ? accountParcelWithExistingProjection(current, cachedShipments) : current;
+  });
+}
+
+export function pendingWidgetWaybills(state: AppState): AccountParcelDto[] {
+  const orders = state.shipments.filter(row => row.identity.accountOrder && !normalizedProjectedWaybill(row.identity));
+  const candidates = cachedEnhancementParcels(orders, state.bindings, new Set());
+  return accountReferences(candidates, state.shipments, state.bindings)
+    .filter(parcel => enhancementRequested(parcel, "waybill"));
+}
+
+export async function enhanceAccountReferences(references: readonly AccountParcelDto[], bindings: readonly AccountBinding[],
+  cachedShipments: readonly Shipment[], requestDeadlineAtMs: number | undefined, signal: AbortSignal | undefined,
+  recognitionBudget: CarrierRecognitionBudget, context: { flowId?: string; trigger?: string; widgetTimeline?: boolean }) {
+  const parcels = await enhanceAccountParcels(references, bindings,
+    { purpose: "waybill", deadlineAtMs: requestDeadlineAtMs, signal, storedShipments: cachedShipments, flowId: context.flowId,
+      trigger: context.trigger, widgetTimeline: context.widgetTimeline });
+  // 用户 2026-09-27 第二轮清单：截断排后。A waybill cut off in an earlier round is recognised after the others;
+  // the list keeps its own order.
+  const recognitionOrder = truncatedCarrierRecognitionLast(
+    parcels.map((_parcel, index) => index),
+    (index) => parcels[index].cachedEnhancementReference
+      ? []
+      : [parcels[index].enhancedWaybill || accountOrderTextWaybill(parcels[index]), parcels[index].waybill],
+  );
+  for (const index of recognitionOrder) {
+    if (parcels[index].cachedEnhancementReference) continue;
+    parcels[index] = await prepareAccountParcelCarrier(parcels[index], {
+      deadlineAtMs: requestDeadlineAtMs,
+      signal,
+      budget: recognitionBudget,
+    });
+  }
+  return parcels;
+}
+
 export async function fetchAccountParcels(
   source: BindingSource,
   bindings: readonly AccountBinding[],
@@ -389,6 +430,7 @@ export async function fetchAccountParcels(
   recognitionBudget: CarrierRecognitionBudget = new CarrierRecognitionBudget(),
   cachedShipments: readonly Shipment[] = [],
   diagnosticContext: {
+    widgetTimeline?: boolean;
     flowId?: string;
     trigger?: string;
     queueOffsetMs?: number;
@@ -445,29 +487,9 @@ export async function fetchAccountParcels(
   const cachedOrders = cachedEnhancementParcels(cachedShipments, bindings, freshIds).filter(row =>
     !listFailure || (row.source === source && row.accountOrder && row.sourceProvider.toLowerCase() === "jingdong"));
   if (listFailure && !cachedOrders.length) throw listFailure;
-  const references = [...parsed.parcels, ...cachedOrders].map(parcel => {
-    const current = withCurrentAccountEnhancement(parcel, bindings);
-    return current.enhancedMode ? accountParcelWithExistingProjection(current, cachedShipments) : current;
-  });
-  const { queueOffsetMs: _q, timings: _t, onAccountHttpTiming: _h, ...enhanceDiagnostics } = diagnosticContext;
-  const parcels = await enhanceAccountParcels(references, bindings,
-    { purpose: "waybill", deadlineAtMs: requestDeadlineAtMs, signal, storedShipments: cachedShipments, ...enhanceDiagnostics });
-  // 用户 2026-09-27 第二轮清单：截断排后。A waybill cut off in an earlier round is recognised after the others;
-  // the list keeps its own order.
-  const recognitionOrder = truncatedCarrierRecognitionLast(
-    parcels.map((_parcel, index) => index),
-    (index) => parcels[index].cachedEnhancementReference
-      ? []
-      : [parcels[index].enhancedWaybill || accountOrderTextWaybill(parcels[index]), parcels[index].waybill],
-  );
-  for (const index of recognitionOrder) {
-    if (parcels[index].cachedEnhancementReference) continue;
-    parcels[index] = await prepareAccountParcelCarrier(parcels[index], {
-      deadlineAtMs: requestDeadlineAtMs,
-      signal,
-      budget: recognitionBudget,
-    });
-  }
+  const references = accountReferences([...parsed.parcels, ...cachedOrders], cachedShipments, bindings);
+  const parcels = await enhanceAccountReferences(references, bindings, cachedShipments, requestDeadlineAtMs,
+    signal, recognitionBudget, diagnosticContext);
   const retryMs = Math.max(0, recognitionBeforeMs - recognitionBudget.remainingAt(Date.now()));
   if (diagnosticContext.timings) {
     diagnosticContext.timings.retryMs = retryMs;

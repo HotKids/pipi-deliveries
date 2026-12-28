@@ -179,13 +179,13 @@ const { readSyncSource } = await import("./sync-source-helper");
 const syncSource = readSyncSource();
 assert.match(
   widgetSource,
-  /shouldRunWidgetNetworkRefresh\(\s*lastNetworkRefreshSuccessAtMs\(\),?\s*\)[\s\S]*?if \(bootstrapReady && shouldRefresh && waitMs > 1_000\)[\s\S]*?await bestEffortWidgetRefresh[\s\S]*?const budget = Math\.min\(WIDGET_REFRESH_BUDGET_MS, waitMs - 1_000\)[\s\S]*?backgroundRefreshOptions\(budget\)[\s\S]*?Widget\.present\(content,/,
+  /shouldRunWidgetNetworkRefresh\(\s*lastNetworkRefreshSuccessAtMs\(\),?\s*\)[\s\S]*?if \(bootstrapReady && \(shouldRefresh \|\| retryWaybills\) && waitMs > 1_000\)[\s\S]*?await bestEffortWidgetRefresh[\s\S]*?const budget = Math\.min\(WIDGET_REFRESH_BUDGET_MS, waitMs - 1_000\)[\s\S]*?backgroundRefreshOptions\(budget\)[\s\S]*?Widget\.present\(content,/,
   "widget freshness must be based on successful network work rather than unrelated local state writes",
 );
 // Watch rows run concurrently beside the domestic pass inside the same budget and never discard its result (§8.4 #6).
 assert.match(
   widgetSource,
-  /Promise\.all\(\[\s*refreshAllShipments\(undefined, \{ \.\.\.backgroundRefreshOptions\(budget\), widgetTimeline: true \}\),\s*initialState \? refreshDueWatchShipments\(initialState, budget\)/,
+  /const options = \{ \.\.\.backgroundRefreshOptions\(budget\), widgetTimeline: true \};[\s\S]*?Promise\.all\(\[\s*refreshAllShipments\(undefined, options\),\s*initialState \? refreshDueWatchShipments\(initialState, budget\)/,
   "the widget runs Watch reads concurrently with the domestic pass while isolating failures",
 );
 assert.deepEqual(backgroundRefreshOptions(WIDGET_REFRESH_BUDGET_MS), {

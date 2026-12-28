@@ -3,6 +3,7 @@ import type { AppState, WidgetSnapshot } from "./models";
 import { formatCjkSpacing } from "./services/cjk-spacing";
 import { readAppStateSnapshot, loadWidgetSnapshot, peekStateRevision, refreshDueWatchShipments, visibleShipments } from "./services/storage";
 import { retireCompletedParcelActivities, retireExpiredMealActivities } from "./services/parcel-live-activity";
+import { pendingWidgetWaybills } from "./services/account-sync";
 import { buildWidgetSnapshot } from "./services/status";
 import {
   lastNetworkRefreshSuccessAtMs,
@@ -188,11 +189,14 @@ async function run() {
   const preparationMs = Date.now() - prepStartedAtMs;
   let shouldRefresh = true;
   let backedOffAfterFailure = false;
+  let retryWaybills = false;
   try {
     shouldRefresh = shouldRunWidgetNetworkRefresh(
       lastNetworkRefreshSuccessAtMs(),
     );
-    if (shouldRefresh && typeof lastWidgetNetworkFailure === "function") {
+    if (!shouldRefresh && initialState) {
+      retryWaybills = pendingWidgetWaybills(initialState).length > 0;
+    } else if (shouldRefresh && typeof lastWidgetNetworkFailure === "function") {
       const failure = lastWidgetNetworkFailure();
       if (
         !shouldRunWidgetNetworkRefresh(0, Date.now(), {
@@ -214,7 +218,7 @@ async function run() {
   let extra: DiagnosticDetails = {};
   let level: "info" | "warning" = "warning";
   let checkpointLookupMs = 0;
-  if (bootstrapReady && shouldRefresh && waitMs > 1_000) {
+  if (bootstrapReady && (shouldRefresh || retryWaybills) && waitMs > 1_000) {
     checkpoint?.("refresh");
     const refreshStartedAtMs = Date.now();
     let watchState: AppState | undefined;
@@ -223,6 +227,12 @@ async function run() {
       : Math.max(1, waitMs - 600);
     const outcome = await bestEffortWidgetRefresh(async () => {
       const budget = Math.min(WIDGET_REFRESH_BUDGET_MS, waitMs - 1_000);
+      const options = { ...backgroundRefreshOptions(budget), widgetTimeline: true };
+      if (retryWaybills) {
+        const summary = await refreshAllShipments(undefined, { ...options, widgetWaybillRetry: true });
+        refreshed.state = summary.state;
+        return summary;
+      }
       const syncWidgetMeals = async (mealBudgetMs: number): Promise<void> => {
         try {
           if (typeof synchronizeMeals !== "function") return;
@@ -240,7 +250,7 @@ async function run() {
         try { initialState = readAppStateSnapshot().state; } catch { /* Domestic refresh still runs with its own state load. */ }
       }
       const [summary, watch] = await Promise.all([
-        refreshAllShipments(undefined, { ...backgroundRefreshOptions(budget), widgetTimeline: true }),
+        refreshAllShipments(undefined, options),
         initialState ? refreshDueWatchShipments(initialState, budget) : Promise.resolve(undefined),
         syncWidgetMeals(budget),
       ]);
@@ -328,7 +338,7 @@ async function run() {
           ? watchState
           : (checkpointState ?? null);
       if (
-        (outcome === "timed_out" || outcome === "failed") &&
+        !retryWaybills && (outcome === "timed_out" || outcome === "failed") &&
         !refreshed.state &&
         typeof recordWidgetNetworkFailure === "function"
       ) {
@@ -356,7 +366,7 @@ async function run() {
     };
     level = outcome === "completed" || outcome === "skipped" ? "info" : "warning";
   } else if (bootstrapReady) {
-    result = shouldRefresh ? "budget_exhausted" : "recent_state";
+    result = shouldRefresh || retryWaybills ? "budget_exhausted" : "recent_state";
     extra = {
       preparationMs,
       ...(initialState ? { baseRevision: initialState.revision } : {}),

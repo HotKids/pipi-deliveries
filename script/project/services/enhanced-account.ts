@@ -311,7 +311,7 @@ function parseEnhancedCainiaoTimeline(
 export const ENHANCEMENT_MIN_BUDGET_MS = 2_200;
 
 export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[], bindings: readonly AccountBinding[],
-  options: { purpose?: "waybill" | "image"; deadlineAtMs?: number; signal?: AbortSignal;
+  options: { purpose?: "waybill" | "image"; deadlineAtMs?: number; signal?: AbortSignal; widgetTimeline?: boolean;
     flowId?: string; trigger?: string;
     storedShipments?: readonly Shipment[];
     now?: number;
@@ -372,12 +372,15 @@ export async function enhanceAccountParcels(parcels: readonly AccountParcelDto[]
     return marked;
   }
   const startedAt = Date.now();
-  if (purpose === "waybill" && options.deadlineAtMs !== undefined && options.deadlineAtMs - startedAt < ENHANCEMENT_MIN_BUDGET_MS) {
+  // A widget already reserved finalization time. Use its remaining account window for missing JD numbers.
+  const prioritizeWaybills = options.widgetTimeline && distinctOrders.length > 0;
+  const remaining = options.deadlineAtMs == null ? Infinity : options.deadlineAtMs - startedAt;
+  if (purpose === "waybill" && (remaining <= 0 || (!prioritizeWaybills && remaining < ENHANCEMENT_MIN_BUDGET_MS))) {
     writeDiagnostic("account.enhanced.skipped", {
       ...diagnostic,
       result: "budget_exhausted",
       skipReason: "budget_exhausted",
-      budgetMs: Math.max(0, Math.round(options.deadlineAtMs - startedAt)),
+      budgetMs: Math.max(0, Math.round(remaining)),
       requestedOrderCount: distinctOrders.length,
       matchedOrderCount: 0,
       realWaybillCount: 0,

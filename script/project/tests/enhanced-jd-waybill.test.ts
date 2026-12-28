@@ -1,4 +1,15 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { runInNewContext } from "node:vm";
+import * as storage from "../services/storage";
+import * as accountSync from "../services/account-sync";
+import * as refreshState from "../services/refresh-runtime-state";
+import * as backgroundHost from "../services/background-refresh";
+import * as log from "../services/logger";
+import * as runtime from "../widget/runtime";
+import * as telemetry from "../widget/telemetry";
+import { buildWidgetSnapshot } from "../services/status";
 import { createHmac } from "node:crypto";
 import { memory, NOW } from "./state-storage-mock";
 import { seedRecognizedCarriers } from "./carrier-recognition-seed";
@@ -13,7 +24,7 @@ import { refreshAllShipments, runShipmentRefreshForTesting } from "../services/s
 import { readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
 
 const PHONE = "13800000004", ORDER = "3650000000001044";
-const SAMSUNG = "JD0000000001044", PAGE = "JD0000000001045";
+const SAMSUNG = "JD0000000001088", PAGE = "JD0000000001045";
 const URL_JD = "https://u.jd.com/forward?synthetic=enhanced";
 const originalNow = Date.now;
 let clock = NOW;
@@ -47,6 +58,8 @@ let beforeMount: (() => void) | undefined;
 registerProjectionViewportHost({ mount: async () => { beforeMount?.(); return true; }, unmount() {} });
 let stateNum = 104, omitted = false, listTime = 0;
 let listStatus = 200;
+let listCalls = 0;
+let beforeSamsungReply: (() => void) | undefined;
 let reply: "empty" | "number" | "ambiguous" | "mismatch" | "offline" | "network" | "denied" | "malformed" = "empty";
 const record = () => ({
   mailNo: ORDER, provider: "JingDong", cpCode: "JDKD", name: "京东商品快递", phone: PHONE, stateNum,
@@ -58,11 +71,13 @@ globalThis.fetch = (async (url: string, options: { body: string }) => {
   const path = new URL(url).pathname;
   const ok = (payload: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(payload) });
   if (path === "/api/express/accounts/sync") {
+    listCalls++;
     clock += listTime;
     if (listStatus !== 200) return { ok: false, status: listStatus, text: async () => JSON.stringify({ error: "upstream_unavailable" }) };
     return ok(list());
   }
   if (path === ENHANCEMENT_ROUTE) {
+    beforeSamsungReply?.();
     const orders = JSON.parse(options.body).orders;
     calls.push(orders.length === 1 && orders[0].phone === PHONE && orders[0].orderId === ORDER ? "Samsung" : "wrong order");
     if (reply === "network") throw new TypeError("synthetic network error");
@@ -83,6 +98,8 @@ function seed(code = 104) {
   calls.length = 0;
   stateNum = code;
   listStatus = 200;
+  listCalls = 0;
+  beforeSamsungReply = undefined;
   omitted = false;
   listTime = 0;
   beforeMount = undefined;
@@ -157,6 +174,12 @@ assert.ok(!owner().identity.orderProjectionRetry);
 
 seed();
 listTime = 3000;
+reply = "number";
+await background();
+assert.deepEqual(calls, ["Samsung"], "an eligible JD order uses the remaining widget time");
+assert.equal(owner().identity.projectedWaybill, SAMSUNG);
+seed();
+listTime = 4500;
 await background();
 assert.deepEqual(calls, [], "insufficient widget budget cannot open H5");
 assert.ok(readDiagnostics().some(e => e.event === "account.enhanced.skipped" && e.details.result === "budget_exhausted"));
@@ -193,5 +216,107 @@ for (const status of [401, 403, 400]) {
   listStatus = status;
   await background().catch(error => { assert.equal(error.status, status); });
   assert.deepEqual(calls, []);
+}
+const widget = readFileSync(new URL("../widget.tsx", import.meta.url), "utf8");
+const run = stripTypeScriptTypes(widget.slice(widget.indexOf("async function run()"), widget.lastIndexOf("void run();")));
+async function timeline(family: string, refresh = refreshAllShipments) {
+  let displayed: string | undefined;
+  const unrelated: string[] = [];
+  await runInNewContext(run + "\nrun();", {
+    ...backgroundHost, ...storage, ...accountSync, ...runtime, ...telemetry, ...refreshState, ...log,
+    Date, refreshAllShipments: refresh, buildWidgetSnapshot, writeRuntimeCapabilities() {},
+    refreshDueWatchShipments: async () => { unrelated.push("watch"); },
+    synchronizeMeals: async () => { unrelated.push("meals"); },
+    synchronizeParcelCloudRecords: async () => { unrelated.push("cloud"); },
+    widgetContent(state: ReturnType<typeof loadState> | undefined, prepared?: ReturnType<typeof buildWidgetSnapshot>) {
+      displayed = (state ? buildWidgetSnapshot(state.shipments, clock) : prepared)?.rows[0]?.waybillSuffix;
+    },
+    Widget: { family, present() {} },
+  });
+  return { displayed, unrelated };
+}
+
+for (const miss of ["empty", "offline", "ambiguous", "mismatch", "malformed", "expired-budget"] as const) {
+  seed();
+  setProjectionSceneActive(false);
+  setDiagnosticsEnabled(false);
+  if (miss === "expired-budget") {
+    listTime = 3000;
+    reply = "number";
+    beforeSamsungReply = () => { clock += 1500; };
+  }
+  else reply = miss;
+  const first = await timeline("systemMedium");
+  assert.equal(first.displayed, ORDER.slice(-4));
+  assert.equal(listCalls, 1);
+  assert.deepEqual(calls, ["Samsung"]);
+  beforeSamsungReply = undefined;
+  const lastFull = refreshState.lastNetworkRefreshSuccessAtMs();
+  assert.ok(lastFull);
+  clock += 2000;
+  if (miss === "empty") {
+    const unresolved = await timeline("systemSmall");
+    assert.deepEqual(calls, ["Samsung", "Samsung"]);
+    assert.equal(unresolved.displayed, ORDER.slice(-4));
+    assert.equal(refreshState.lastNetworkRefreshSuccessAtMs(), lastFull);
+    clock += 2000;
+  }
+  calls.length = 0;
+  reply = "number";
+  const retry = await timeline("systemSmall");
+  assert.deepEqual(calls, ["Samsung"], miss + " must not suppress the next widget lookup");
+  assert.equal(retry.displayed, SAMSUNG.slice(-4));
+  assert.equal(owner().identity.projectedWaybill, SAMSUNG);
+  assert.equal(listCalls, 1);
+  assert.deepEqual(retry.unrelated, []);
+  assert.equal(refreshState.lastNetworkRefreshSuccessAtMs(), lastFull);
+  clock += 2000;
+  await timeline("systemMedium");
+  assert.deepEqual(calls, ["Samsung"], "resolved orders use the recent snapshot");
+  assert.equal(listCalls, 1);
+}
+
+seed();
+listTime = 4500;
+await timeline("systemMedium");
+assert.equal(refreshState.lastNetworkRefreshSuccessAtMs(), 0);
+clock += 46000;
+listTime = 1000;
+reply = "number";
+await timeline("systemSmall");
+assert.equal(listCalls, 2, "a timed-out Xiaomi list retries through its existing failure policy");
+assert.deepEqual(calls, ["Samsung"]);
+assert.equal(owner().identity.projectedWaybill, SAMSUNG);
+
+seed();
+await timeline("systemMedium");
+clock += 59000;
+let interrupted = false;
+await timeline("systemSmall", async () => { interrupted = true; throw new Error("interrupted retry"); });
+assert.ok(interrupted);
+assert.equal(refreshState.lastWidgetNetworkFailure().failedAtMs, 0, "a retry failure must not back off the next list");
+clock += 2000;
+reply = "number";
+await timeline("systemMedium");
+assert.equal(listCalls, 2);
+assert.equal(owner().identity.projectedWaybill, SAMSUNG);
+
+for (const scenario of ["disabled", "deleted", "rebound"] as const) {
+  const remove = scenario === "deleted";
+  seed();
+  await timeline("systemSmall");
+  clock += 2000;
+  reply = "number";
+  const invalidate = () => {
+    const state = loadState();
+    const bindings = scenario === "rebound" ? state.bindings.map(b => ({ ...b, boundAtMs: clock })) : [];
+    saveState(remove ? { ...state, shipments: [] } : { ...state, bindings }, clock);
+  };
+  if (scenario !== "disabled") beforeSamsungReply = invalidate;
+  else invalidate();
+  await timeline("systemMedium");
+  assert.equal(listCalls, 1);
+  assert.deepEqual(calls, scenario === "disabled" ? ["Samsung"] : ["Samsung", "Samsung"]);
+  assert.ok(remove ? !owner() : !owner().identity.projectedWaybill);
 }
 console.log("Enhanced JD waybill foreground and background tests passed");
