@@ -45,6 +45,8 @@ public final class LiveActivityPriorityTest {
     private static final List<Integer> NOTIFY_ORDER = new ArrayList<>();
     private static int activeReads;
     private static boolean activeReadUnavailable;
+    private static int rejectedId;
+
 
     @Implements(NotificationManager.class)
     public static class RecordingNotificationManager extends ShadowNotificationManager {
@@ -59,6 +61,7 @@ public final class LiveActivityPriorityTest {
         @Override
         @Implementation
         protected void notify(String tag, int id, Notification notification) {
+            if (id == rejectedId) throw new IllegalStateException("synthetic rejection");
             NOTIFY_ORDER.add(id);
             super.notify(tag, id, notification);
         }
@@ -72,6 +75,7 @@ public final class LiveActivityPriorityTest {
     public void setUp() {
         activeReads = 0;
         activeReadUnavailable = false;
+        rejectedId = -1;
         NOTIFY_ORDER.clear();
         context = RuntimeEnvironment.getApplication();
         Shadows.shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);
@@ -464,6 +468,32 @@ public final class LiveActivityPriorityTest {
 
     private static NotificationKey pickupKey(int index) {
         return NotificationKey.persisted("pickup.live:synthetic-" + index, 210 + index);
+    }
+
+    public static class ReportingHost extends Application implements PromotedNotificationPublisher.Diagnostics {
+        final List<Boolean> reasons = new ArrayList<>();
+
+        @Override public void onLiveReassertionFailed(boolean afterCancel) {
+            reasons.add(afterCancel);
+        }
+    }
+
+    @Test @Config(application = ReportingHost.class)
+    public void rejectedReassertionsReportOnlyTheirPhaseAndLeaveTheOtherPostActive() {
+        enableSamsungProbes();
+        var reports = ((ReportingHost) context).reasons;
+        var weather = NotificationKey.singleton("weather.alert", 801);
+        var taxi = NotificationKey.singleton("taxi.live", 802);
+        postLive(taxi, LiveActivityPriority.TAXI, 20_000L);
+        rejectedId = taxi.id;
+        postLive(weather, LiveActivityPriority.WEATHER_RED, 0L);
+        assertEquals(List.of(false), reports);
+        assertNotNull(Shadows.shadowOf(manager).getNotification(weather.id));
+        rejectedId = -1;
+        postLive(taxi, LiveActivityPriority.TAXI, 20_000L);
+        rejectedId = weather.id;
+        PromotedNotificationPublisher.cancel(manager, taxi);
+        assertEquals(List.of(false, true), reports);
     }
 
     @Test public void reassertionReadsEachActiveListOnceAndNeverReusesItAcrossOperations() {

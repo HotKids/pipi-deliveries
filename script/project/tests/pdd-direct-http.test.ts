@@ -197,10 +197,22 @@ const arrival = { time: "2026-09-08 11:00:00", info: "Synthetic parcel out for d
 const pickup = { time: "2026-09-07 08:00:00", info: "Synthetic parcel collected" };
 const history = [arrival, pickup];
 
+async function enableSyntheticGateway(t: TestContext) {
+  const { saveGatewayToken } = await import("../services/credentials");
+  const original = globalThis.Crypto;
+  t.after(() => { Object.assign(globalThis, { Crypto: original }); });
+  Object.assign(globalThis, { Crypto: { ...original,
+    hmacSHA256: (value: string, key: string) => ({ toHexString: () => createHmac("sha256", key).update(value).digest("hex") }),
+    generateSymmetricKey: () => ({ toHexString: () => "0123456789abcdef0123456789abcdef" }),
+  } });
+  saveGatewayToken("syntheticPdd0001");
+}
+
 async function importWithHistory(t: TestContext,
-  listed: typeof history, detail: typeof history, background = false, station: boolean | "offline" = false, signing = arrival) {
+  listed: typeof history, detail: typeof history, background = false, station: boolean | "offline" = false, signing = arrival,
+  onStationRead?: () => void) {
   const { seedRecognizedCarriers } = await import("./carrier-recognition-seed");
-  const { refreshPlatformParcels } = await import("../services/platform-parcel-sync");
+  const { refreshPlatformParcels, waitForPddImportContinuationsForTest } = await import("../services/platform-parcel-sync");
   const { emptyState, loadState, saveState } = await import("../services/storage");
   const now = new Date(2026, 8, 8, 14).getTime();
   t.mock.method(Date, "now", () => now);
@@ -210,16 +222,7 @@ async function importWithHistory(t: TestContext,
   seedRecognizedCarriers({ [item.trackingNumber]: "YTO" }, now);
   const reads: string[] = [];
   const providers: string[] = [];
-  if (station) {
-    const { saveGatewayToken } = await import("../services/credentials");
-    const original = globalThis.Crypto;
-    t.after(() => { Object.assign(globalThis, { Crypto: original }); });
-    Object.assign(globalThis, { Crypto: { ...original,
-      hmacSHA256: (value: string, key: string) => ({ toHexString: () => createHmac("sha256", key).update(value).digest("hex") }),
-      generateSymmetricKey: () => ({ toHexString: () => "0123456789abcdef0123456789abcdef" }),
-    } });
-    saveGatewayToken("syntheticPdd0001");
-  }
+  if (station) await enableSyntheticGateway(t);
   let pending = false;
   t.mock.method(globalThis, "fetch", async (url: string) => {
     const route = new URL(url);
@@ -240,6 +243,7 @@ async function importWithHistory(t: TestContext,
         normalizedStatus: { ...status, eventAtMs: Date.parse(signing.time.replace(" ", "T") + "+08:00"),
           semantic: "COMPLETED", code: "SIGN", text: "已签收", priority: 0 },
         value: { nu: item.trackingNumber, com: "YTO", state: "3", data: [{ time: signing.time, context: signing.info }] } });
+      if (kind === "public") onStationRead?.();
       if (kind === "public" && station !== "offline") return Response.json({ status: 0,
         normalizedStatus: { ...status, semantic: "DELIVERY", code: "STA_DELIVERING", text: "驿站派送中", priority: 1 },
         data: { cpCode: "YTO", logisticsStatus: "STA_DELIVERING", logisticsStatusDesc: "驿站派送中",
@@ -252,6 +256,7 @@ async function importWithHistory(t: TestContext,
   }, background ? "observe" : "manual", "pinduoduo", undefined, background ? {
     signal: new AbortController().signal, deadlineAtMs: now + 120_000, isCurrent: () => true,
   } : undefined);
+  await waitForPddImportContinuationsForTest();
   const saved = loadState();
   assert.equal(result.added, 1);
   assert.deepEqual(saved.pendingQueries, []);
@@ -330,9 +335,81 @@ for (const mode of ["manual", "background", "changed"] as const) {
   });
 }
 
+for (const mode of ["manual", "pull", "logout", "inactive", "delete"] as const) {
+  test("PDD publishes timed imports before serial web continuation: " + mode, async t => {
+    const { seedRecognizedCarriers } = await import("./carrier-recognition-seed");
+    const sync = await import("../services/platform-parcel-sync");
+    const { clearPlatformLogin } = await import("../services/platform-accounts");
+    const { registerProjectionViewportHost, setProjectionSceneActive } = await import("../services/projection-viewport");
+    const { emptyState, loadState, saveState, visibleShipments } = await import("../services/storage");
+    const now = new Date(2026, 8, 8, 14).getTime();
+    const start = performance.now();
+    t.mock.method(Date, "now", () => now + Math.floor(performance.now() - start));
+    const session = login();
+    await enableSyntheticGateway(t);
+    saveState(emptyState(), now);
+    const items = [1, 2, 3].map(i => ({ ...order(i), shippingId: String(1024 + i), traces: history }));
+    seedRecognizedCarriers(Object.fromEntries(items.map(item => [item.trackingNumber, "YTO"])), now);
+    let stationReads = 0;
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/orders.html") return new Response("window.rawData=" + JSON.stringify({ hasMore: false, orders: items }));
+      if (path === "/api/express/timeline/public") stationReads++;
+      return Response.json({}, { status: 503 });
+    });
+    const original = globalThis.WebViewController;
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const reads: string[] = [];
+    registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
+    Object.assign(globalThis, { WebViewController: class {
+      async setCookie() {}
+      async addUserScript() { return "fixture"; }
+      async loadURL(url: string) {
+        if (url.includes("/app/query/")) {
+          reads.push(url);
+          await blocked;
+        }
+        return false;
+      }
+      dispose() {}
+    } });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = sync.refreshPlatformParcels(() => {}, mode === "pull" ? "pull" : "manual", "pinduoduo");
+    try {
+      const outcome = await Promise.race([refresh, new Promise<null>(resolve => {
+        timer = setTimeout(() => resolve(null), 1000);
+      })]);
+      assert.ok(outcome, "foreground synchronization waited for a web provider");
+      assert.equal(outcome.added, 3);
+      const state = loadState();
+      assert.equal(visibleShipments(state).length, 3);
+      assert.deepEqual(state.pendingQueries, []);
+      assert.equal(reads.length, 1);
+      assert.equal(stationReads, 1, "another parcel started Moto before the first web lookup finished");
+      if (mode === "logout") clearPlatformLogin("pinduoduo", session.generation);
+      if (mode === "inactive") {
+        setProjectionSceneActive(false);
+        setProjectionSceneActive(true);
+      }
+      if (mode === "delete") saveState({ ...state, shipments: [] }, Date.now());
+    } finally {
+      clearTimeout(timer);
+      release();
+      await refresh;
+      await sync.waitForPddImportContinuationsForTest();
+      registerProjectionViewportHost(null);
+      Object.assign(globalThis, { WebViewController: original });
+    }
+    assert.equal(reads.length, mode === "manual" || mode === "pull" ? 3 : 1);
+    assert.equal(stationReads, reads.length);
+    assert.equal(loadState().shipments.length, mode === "delete" ? 0 : 3);
+  });
+}
+
 test("PDD manual import continues an incomplete preview and keeps its scan when other sources fail", async t => {
   const { reads, row, pending } = await importWithHistory(t, [arrival], [arrival]);
-  assert.equal(pending, true);
+  assert.equal(pending, false);
   assert.deepEqual(reads, [order(1).trackingNumber]);
   assert.deepEqual(row.timeline.tracks.map(node => node.detail), [arrival.info]);
 });
@@ -367,6 +444,19 @@ test("PDD manual import asks Moto after a one-scan signing and uses its same-tim
   assert.equal(shipmentPresentationStatus(row).text, "待上门");
   assert.equal(shipmentDetailPresentationStatus(row, shown).text, "待上门");
   assert.equal(shown.tracks.length, 2);
+});
+
+test("late PDD station status cannot cross a shipping ID change on the same order", async t => {
+  const { loadState, saveState } = await import("../services/storage");
+  const { providers, row } = await importWithHistory(t, [arrival], [arrival], false, true, arrival, () => {
+    const state = loadState();
+    saveState({ ...state, shipments: state.shipments.map(entry => ({
+      ...entry, pddImport: { ...entry.pddImport!, shippingId: "9999" },
+    })) }, Date.now());
+  });
+  assert.deepEqual(providers, ["source", "public"]);
+  assert.equal(row.pddImport?.shippingId, "9999");
+  assert.notEqual(row.timeline.normalizedStatus?.code, "STA_DELIVERING");
 });
 
 test("A complete PDD list does not suppress a manual status lookup", async t => {

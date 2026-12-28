@@ -38,6 +38,10 @@ import me.pipi.deliveries.util.PipiExecutors;
  * probe can never repost a notification after cancellation or a newer post.</p>
  */
 public final class PromotedNotificationPublisher {
+    public interface Diagnostics {
+        void onLiveReassertionFailed(boolean afterCancel);
+    }
+
     private static final String TAG = "PipiPromoted";
     private static final long PROBE_DELAY_MS = 1_200L;
     private static final long PROBE_CONFIRM_DELAY_MS = 6_000L;
@@ -823,9 +827,8 @@ public final class PromotedNotificationPublisher {
             try {
                 reassertLocked(manager, entry);
             } catch (RuntimeException error) {
-                Log.w(TAG, "Unable to re-assert higher priority live update key="
-                        + entry.key.logLabel() + " kind=" + error.getClass().getSimpleName());
                 ACTIVE_LIVE_POSTS.remove(entry.key);
+                if (entry.app instanceof Diagnostics diagnostics) diagnostics.onLiveReassertionFailed(false);
             }
         }
     }
@@ -871,9 +874,8 @@ public final class PromotedNotificationPublisher {
         try {
             reassertLocked(manager, top);
         } catch (RuntimeException error) {
-            Log.w(TAG, "Unable to re-assert top remaining live update key="
-                    + top.key.logLabel() + " kind=" + error.getClass().getSimpleName());
             ACTIVE_LIVE_POSTS.remove(top.key);
+            if (top.app instanceof Diagnostics diagnostics) diagnostics.onLiveReassertionFailed(true);
         }
     }
 

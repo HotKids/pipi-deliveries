@@ -801,6 +801,102 @@
       "nowDate": "2026-12-29",
       "expectedDynamic": "",
       "expectedStatic": ""
+    },
+    {
+      "id": "morning_before_observed",
+      "raw": "预计明早 9 点前送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2026-12-31",
+      "expectedDynamic": "预计明早 9 点前送达",
+      "expectedStatic": "预计 1 月 1 日早上 9 点前送达"
+    },
+    {
+      "id": "morning_before_last_day",
+      "raw": "预计明早 9 点前送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2027-01-01",
+      "expectedDynamic": "预计今天早上 9 点前送达",
+      "expectedStatic": "预计 1 月 1 日早上 9 点前送达"
+    },
+    {
+      "id": "morning_before_expired",
+      "raw": "预计明早 9 点前送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2027-01-02",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "two_days_observed",
+      "raw": "预计今明两天 09:00-15:00送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2026-12-31",
+      "expectedDynamic": "预计今明两天 09:00-15:00 送达",
+      "expectedStatic": "预计 12 月 31 日至 1 月 1 日 09:00-15:00 送达"
+    },
+    {
+      "id": "two_days_last_day",
+      "raw": "预计今明两天 09:00-15:00送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2027-01-01",
+      "expectedDynamic": "预计 12 月 31 日至今天 09:00-15:00 送达",
+      "expectedStatic": "预计 12 月 31 日至 1 月 1 日 09:00-15:00 送达"
+    },
+    {
+      "id": "two_days_expired",
+      "raw": "预计今明两天 09:00-15:00送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2027-01-02",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "morning_long_word",
+      "raw": "预计明早上送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2026-12-31",
+      "expectedDynamic": "预计明天早上送达",
+      "expectedStatic": "预计 1 月 1 日早上送达"
+    },
+    {
+      "id": "two_days_variant",
+      "raw": "预计今明两日送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2027-01-01",
+      "expectedDynamic": "预计 12 月 31 日至今天送达",
+      "expectedStatic": "预计 12 月 31 日至 1 月 1 日送达"
+    },
+    {
+      "id": "morning_latest",
+      "raw": "预计明早，最晚后天送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2026-12-31",
+      "expectedDynamic": "预计明天早上，最晚后天送达",
+      "expectedStatic": "预计 1 月 1 日早上，最晚 1 月 2 日送达"
+    },
+    {
+      "id": "morning_negative",
+      "raw": "预计明早无法送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2026-12-31",
+      "expectedDynamic": "",
+      "expectedStatic": ""
+    },
+    {
+      "id": "overnight_morning",
+      "raw": "预计今晚至明早 9 点前送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2027-01-01",
+      "expectedDynamic": "预计 12 月 31 日晚上至今天早上 9 点前送达",
+      "expectedStatic": "预计 12 月 31 日晚上至 1 月 1 日早上 9 点前送达"
+    },
+    {
+      "id": "short_range_morning",
+      "raw": "预计今至 明早 9 点前送达",
+      "observedDate": "2026-12-31",
+      "nowDate": "2027-01-01",
+      "expectedDynamic": "预计 12 月 31 日至 今天早上 9 点前送达",
+      "expectedStatic": "预计 12 月 31 日至 1 月 1 日早上 9 点前送达"
     }
   ]
 }

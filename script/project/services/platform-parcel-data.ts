@@ -128,8 +128,9 @@ const ESTIMATE_NON_DATE_UNIT_NO_RI =
   "(?:(?:个\\s*)?(?:天|小时|时|点|分钟|分|秒|周|工作日|自然日)|元|块|折|%|(?:kg|g|ml|l|cm|mm|m)(?![a-z]))";
 const ESTIMATE_NON_DATE_UNIT_PART = `(?:日|号|${ESTIMATE_NON_DATE_UNIT_NO_RI})`;
 const ESTIMATE_DATE_PREFIX = "(?<![:\\d/.])(?<![¥￥]\\s*)";
+const ESTIMATE_RELATIVE_DAY = "明早(?:上)?|今明两[天日]|今天|今日|明天|明日|次日|后天";
 // Disambiguate only the join between complete dates. Keep source offsets for display.
-const ESTIMATE_DATE_ENDPOINT = "(?:(?:\\d{4}[-/.年])?(?:0?[1-9]|1[0-2])(?:[-.月]|\\s*/\\s*)(?:0?[1-9]|[12]\\d|3[01])(?:\\s*[日号])?|今天|今日|明天|明日|次日|后天)";
+const ESTIMATE_DATE_ENDPOINT = `(?:(?:\\d{4}[-/.年])?(?:0?[1-9]|1[0-2])(?:[-.月]|\\s*/\\s*)(?:0?[1-9]|[12]\\d|3[01])(?:\\s*[日号])?|${ESTIMATE_RELATIVE_DAY})`;
 const ESTIMATE_DATE_JOIN = new RegExp(
   `(?<![¥￥:\\d/.-])(${ESTIMATE_DATE_ENDPOINT}${ESTIMATE_WEEKDAY_PART}\\s*)-(?=\\s*${ESTIMATE_DATE_ENDPOINT}(?![:\\d/.-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI}))`,
   "gi",
@@ -141,7 +142,7 @@ function estimateDateScan(text: string): string {
 }
 
 const ESTIMATE_DAY_RE = new RegExp(
-  `(?:(?<rel>今天|今日|明天|明日|次日|后天|(?<![今明])(?:今|明)(?=\\s*[-~～至到—―–])|(?<=[-~～至到—―–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
+  `(?:(?<rel>${ESTIMATE_RELATIVE_DAY}|(?<![今明])(?:今晚|今|明)(?=\\s*[-~～至到—―–])|(?<=[-~～至到—―–]\\s*)明(?![天日早晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
     `|${ESTIMATE_DATE_PREFIX}(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*[日号])?)(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
     `|${ESTIMATE_DATE_PREFIX}(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|\\s*/\\s*(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})` +
     `|(?<=最晚|最迟|最快)\\s*(?<shortDay>\\d{1,2})\\s*[日号](?!\\s*内)${ESTIMATE_WEEKDAY_PART})` +
@@ -181,6 +182,14 @@ type EstimateDayToken = Readonly<{
   isRelative: boolean;
 }>;
 
+function estimateTokenLabel(token: EstimateDayToken, today: number): string {
+  const relative = token.match.groups?.rel;
+  const label = formatRelativeOrMonthDayLabel(token.arrivals[0]!, today);
+  if (relative?.startsWith("今明")) return label + "至" + formatRelativeOrMonthDayLabel(token.arrivals[1]!, today);
+  if (relative === "今晚") return label + "晚上";
+  return relative?.startsWith("明早") ? label + "早上" : label;
+}
+
 function isDayCountRangeMatch(day: RegExpExecArray): boolean {
   const groups = day.groups ?? {};
   if (!groups.dd || !groups.dri) return false;
@@ -206,7 +215,7 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number, anchor?: num
     start = resolveDayOfMonth(anchor, Number(groups.shortDay), earlier);
     if (start == null) return null;
   } else if (groups.rel) {
-    const offset = groups.rel === "明天" || groups.rel === "明日" || groups.rel === "次日" || groups.rel === "明"
+    const offset = groups.rel.startsWith("明") || groups.rel.startsWith("今明") || groups.rel === "次日"
       ? 1
       : groups.rel === "后天"
         ? 2
@@ -218,7 +227,7 @@ function resolveEstimateDay(day: RegExpExecArray, observed: number, anchor?: num
     start = resolveMonthDay(groups.yyr, month, date, observed);
     if (start == null) return null;
   }
-  const arrivals = [start];
+  const arrivals = groups.rel?.startsWith("今明") ? [observed, start] : [start];
   if (groups.endDay) {
     const end = resolveDayOfMonth(start, Number(groups.endDay), false);
     if (end == null) return null;
@@ -376,13 +385,8 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
         const token = validMatches[idx]!;
         const tokenArrival = token.arrivals[0]!;
         const diff = Math.round((tokenArrival - today) / DAY);
-        if (diff >= 0 && diff <= 2) {
-          const label = formatRelativeOrMonthDayLabel(tokenArrival, today);
-          const before = rewritten.slice(0, token.match.index).replace(/\s+$/u, "");
-          const after = rewritten.slice((token.match.index ?? 0) + token.match[0].length).replace(/^\s+/u, "");
-          rewritten = before + label + after;
-        } else if (token.isRelative) {
-          const label = formatMonthDayLabel(tokenArrival);
+        if ((diff >= 0 && diff <= 2) || token.isRelative) {
+          const label = estimateTokenLabel(token, today);
           const before = rewritten.slice(0, token.match.index).replace(/\s+$/u, "");
           const after = rewritten.slice((token.match.index ?? 0) + token.match[0].length).replace(/^\s+/u, "");
           rewritten = before + label + after;
@@ -402,8 +406,7 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
       const start = token.match.index ?? 0;
       const relWord = token.match.groups?.rel ?? token.match[0];
       const end = start + relWord.length;
-      const tokenArrival = token.arrivals[0]!;
-      const replacement = formatRelativeOrMonthDayLabel(tokenArrival, today);
+      const replacement = estimateTokenLabel(token, today);
       rewritten += text.slice(cursor, start) + replacement;
       cursor = end;
     }
@@ -413,7 +416,7 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
   if (diffDays > 2 && !lastValid.isRelative) {
     return formatCjkSpacing(text);
   }
-  const dateLabel = formatRelativeOrMonthDayLabel(arrival, today);
+  const dateLabel = estimateTokenLabel(lastValid, today);
   const beforeDay = text.slice(0, day.index).replace(/\s+$/u, "");
   const trimmedAfter = afterDay.replace(/^\s+/u, "");
   return formatCjkSpacing(beforeDay + dateLabel + trimmedAfter);

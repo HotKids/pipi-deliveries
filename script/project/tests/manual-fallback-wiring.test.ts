@@ -53,7 +53,11 @@ assert.match(full, /synchronizeAccountList[\s\S]*?checkpoint\(account.state[\s\S
 const preview = syncSource.slice(syncSource.indexOf("export async function queryManualShipmentPreview"), syncSource.indexOf("export function commitManualShipmentPreview"));
 assert.match(preview, /includeKdniaoFallback:\s*false[\s\S]*?pickerOnly:\s*true/);
 const pendingCommit = syncSource.slice(syncSource.indexOf("export function commitManualShipmentPreview"), syncSource.indexOf("export type ManualPreviewContinuationDependencies"));
-const previewOnly = pendingCommit.slice(pendingCommit.indexOf("if (!preview.hasTimedResult || preview.roundComplete === false)"), pendingCommit.indexOf("if (!preview.shipment) return state;"));
+const previewOnly = pendingCommit.slice(
+  pendingCommit.indexOf("if (!preview.hasTimedResult || (preview.roundComplete === false && !preview.publishedImport))"),
+  pendingCommit.indexOf("if (!preview.shipment) return state;"),
+);
+assert.match(previewOnly, /pendingQueries:\s*\[/);
 assert.doesNotMatch(previewOnly, /shipments:\s*replaceById|requestWidgetReload\(|notifyShipmentChanges\(/);
 const detail = syncSource.slice(syncSource.indexOf("async function runShipmentRefreshById"), syncSource.indexOf("function runTargetedShipmentRefresh"));
 assert.match(detail, /trigger === "detail_open"[\s\S]*?await runDetailEntryQuery/);

@@ -7,9 +7,10 @@ import { manualProviderSchedule, queryManualForSource, type ManualCarrierDetecti
 import { committedPendingPromotionShipmentId } from "../pending-promotion";
 import { loadShipmentRoute, saveShipmentRoute } from "../routes";
 import { applyManualShipment, beginManualRefreshAttempt, displayWaybill, MANUAL_REFRESH_MIN_INTERVAL_MS, forcedCompletedAt, hasPickerTimelineStart, hasTimelineStartBeforeKdniao, isShunFengSourceShipment, isHomeAccountQuerySource, ownsManualRefreshLease, releaseManualRefreshLease, selectShipmentTimeline, shipmentSelectionEvidence, shipmentHeadlineMatchesStatus, shipmentDetailComplete, shouldRefreshShipmentRow, shouldScheduleManualRefresh, manualPullHistoryIncomplete, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, type StatusAlignmentTimes, unprojectedAccountOrder, withoutStaleStatusClock } from "../shipment-policy";
-import { bindingsForSource, commitRefreshState, commitRoutePointers, loadState, pruneRoutesForState as safelyPruneRoutes, saveState } from "../storage";
+import { bindingsForSource, commitRefreshState, commitRoutePointers, commitTargetShipmentRefresh, loadState, pruneRoutesForState as safelyPruneRoutes, saveState } from "../storage";
 import { normalizeWaybill, shipmentPresentationStatus, sortShipments, timedTracks } from "../status";
 import { acquireRenewingDurableRefreshLease, beginRuntimeManualRefreshAttempt, ownsRuntimeManualRefreshAttempt, refreshProviderDue, refreshProviderCooldownDetails, releaseRuntimeManualRefreshAttempt } from "../refresh-runtime-state";
+import { ShipmentLifecycleChangedError } from "../shipment-lifecycle";
 import { requestWidgetReload } from "../widgets";
 import { loadAlignmentRecords, parseAlignmentAttempt, rowLedgerKey, type AlignmentAttempt } from "../row-ledger";
 import { alignmentAttemptDue, alignmentOwnerCurrent, alignmentTimesKey, countSigningHoldRefresh, reserveAlignmentAttempt, finishAlignmentAttempt, newerAlignmentEvidence, publishAlignmentPresentation } from "../status-alignment-state";
@@ -639,6 +640,8 @@ export type ManualShipmentPreview = {
   roundComplete?: boolean;
   /** Recheck automatic import eligibility against the same state used for the write. */
   canCommit?: (state: AppState, now: number) => boolean;
+  /** An imported timed preview can own a row before the remaining providers settle. */
+  publishedImport?: (state: AppState) => Shipment | undefined;
   commitBase?: {
     shipment: Shipment | null;
     pending: PendingManualQuery | null;
@@ -776,7 +779,7 @@ export function commitManualShipmentPreview(
       throw new Error("该快递查询已被移除或更新");
     }
 
-    if (!preview.hasTimedResult || preview.roundComplete === false) {
+    if (!preview.hasTimedResult || (preview.roundComplete === false && !preview.publishedImport)) {
       if (!preview.pending || current) return state;
       const existingPending = state.pendingQueries.find(
         (item) => item.id === preview.pending?.id,
@@ -949,8 +952,8 @@ function applyManualRoundPackages(
 
 /**
  * Finishes the first pure-manual round while the Picker package remains a
- * detail-only preview. The first owner and every provider package become
- * visible through one fenced state commit after all required sources settle.
+ * detail-only preview. An already published import can update its existing
+ * row only while the original owner and lifecycle still match.
  */
 export async function continueManualShipmentPreview(
   runtimeState: SyncRuntimeState,
@@ -978,7 +981,9 @@ export async function continueManualShipmentPreview(
   assertRefreshSignal(options.signal);
   assertWithinDeadline(deadlineAtMs, startedAtMs);
   const base = loadState(startedAtMs);
-  const pending = base.pendingQueries.find(
+  const published = preview.publishedImport?.(base);
+  if (preview.publishedImport && !published) throw new ShipmentLifecycleChangedError();
+  const pending = published ? previewPending : base.pendingQueries.find(
     (candidate) => candidate.id === previewPending.id,
   );
   if (
@@ -995,7 +1000,7 @@ export async function continueManualShipmentPreview(
   ) {
     throw new Error("手动查询续跑状态无效");
   }
-  const seed: Shipment = {
+  const seed: Shipment = published ?? {
     ...seedPreview,
     identity: {
       ...seedPreview.identity,
@@ -1063,6 +1068,9 @@ export async function continueManualShipmentPreview(
     return result;
   };
   const contest = await runManualDetailSourceContest({
+    canQueryKdniao: preview.publishedImport
+      ? () => !options.signal?.aborted && !!preview.publishedImport?.(loadState(now()))
+      : undefined,
     queryMoto: () => previewResult(queryMoto(seed, deadlineAtMs, options.signal)),
     queryKuaidi100: () =>
       previewResult(queryKuaidi100(seed, deadlineAtMs, options.signal)),
@@ -1079,6 +1087,17 @@ export async function continueManualShipmentPreview(
     contest.kuaidi100.shipment,
     contest.kdniao.shipment,
   ], settledAtMs);
+  if (published && preview.publishedImport) {
+    if (accumulated === seed) return { shipment: seed, state: base, refreshed: false };
+    const commit = commitTargetShipmentRefresh(base, accumulated, settledAtMs, {
+      isCurrent: () => !options.signal?.aborted,
+      acceptsState: state => !!preview.publishedImport?.(state),
+    });
+    const shipment = commit.applied && preview.publishedImport(commit.state);
+    if (!shipment) throw new ShipmentLifecycleChangedError();
+    requestWidgetReload();
+    return { shipment, state: commit.state, refreshed: true };
+  }
   const roundSucceeded = preview.hasTimedResult || [
     contest.moto.shipment, contest.kuaidi100.shipment, contest.kdniao.shipment,
   ].some(shipment => shipment && timedTracks(shipment.timeline.tracks).length > 0);

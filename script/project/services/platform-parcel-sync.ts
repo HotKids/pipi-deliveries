@@ -24,9 +24,9 @@ import {
   fetchJdParcels, fetchPddOrderList, fetchPddParcelDetails, fetchPddPrivacyExtension, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
 } from "./platform-web-parcels";
 import {
-  eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder,
+  eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder, samePddOrder,
 } from "./platform-parcel-merge";
-import { projectionSceneActive } from "./projection-viewport";
+import { onProjectionSceneChange, projectionSceneActive } from "./projection-viewport";
 import { cachedPlatformFields, needsPlatformPickup, needsStationVisit, PlatformEstimateRound } from "./platform-refresh-needs";
 import { fillCainiaoGoods, goodsQueue, isCainiaoParcel } from "./cainiao-goods";
 import { needsParcelDetailFields } from "./parcel-detail-fields";
@@ -468,12 +468,21 @@ function scopeFor(
     baseObservedKeys, pickupKeys, sourceKeysByShipment };
 }
 
+// Only one foreground import at a time may occupy the shared web viewport.
+let pddImportTail = Promise.resolve();
+
+export function waitForPddImportContinuationsForTest(): Promise<void> {
+  return pddImportTail;
+}
+
 async function importPddParcels(session: PlatformSession, observations: readonly PlatformParcel[], before: AppState,
   publish: (state: AppState) => void, background?: PlatformBackgroundRun): Promise<{ added: number; deferred: boolean; lifecycles: Set<string> }> {
-  const current = () => (background ? background.isCurrent() : projectionSceneActive()) &&
-    currentPlatformSession("pinduoduo", session.generation) != null;
   const abort = new AbortController();
+  const current = () => !abort.signal.aborted && (background ? background.isCurrent() : projectionSceneActive()) &&
+    currentPlatformSession("pinduoduo", session.generation) != null;
+  const continuations: Array<() => Promise<void>> = [];
   const cancel = () => abort.abort();
+  const stopScene = background ? undefined : onProjectionSceneChange(active => { if (!active) cancel(); });
   background?.signal.addEventListener("abort", cancel);
   const unsubscribe = onPlatformAccountsChanged(() => { if (!current()) abort.abort(); });
   let added = 0;
@@ -616,13 +625,21 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       }
       // PDD contributes history. Only the ordinary manual preview can finish the foreground round.
       const continueRound = !background && preview.roundComplete === false && !!preview.pending;
+      const hasTimedResult = preview.hasTimedResult || Boolean(pddTimeline);
+      const lifecycle = continueRound && hasTimedResult && mergedShipment ? shipmentLifecycleKey(mergedShipment) : null;
       const tagged: ManualShipmentPreview = {
         ...preview,
         canCommit: (state, now) => {
           if (!unchanged(state)) throw new ShipmentLifecycleChangedError();
           return canImport(state, now);
         },
-        hasTimedResult: preview.hasTimedResult || Boolean(pddTimeline),
+        hasTimedResult,
+        publishedImport: lifecycle ? state => {
+          if (!current() || !canImport(state, Date.now())) return undefined;
+          return state.shipments.find(row => shipmentLifecycleKey(row) === lifecycle &&
+            row.identity.manuallyAdded && !row.forcedCompletedAtMs && displayWaybill(row) === item.waybill &&
+            !!row.pddImport && samePddOrder(row.pddImport, pddImport));
+        } : undefined,
         roundComplete: !continueRound,
         shipment: mergedShipment,
       };
@@ -630,13 +647,23 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         const committed = commitManualShipmentPreview(tagged);
         if (!canImport(committed, Date.now())) continue;
         publish(committed);
-        const final = continueRound && current()
-          ? (await continueManualShipmentPreview(tagged, {
-              signal: abort.signal,
-              importTailSource: !tagged.pending?.phoneTail ? undefined
-                : pddTails.has(tagged.pending.phoneTail) ? "pdd_binding" : "pipi_binding",
-            })).state : committed;
-        publish(final);
+        let final = committed;
+        if (continueRound && current()) {
+          const finish = () => continueManualShipmentPreview(tagged, {
+            signal: abort.signal,
+            importTailSource: !tagged.pending?.phoneTail ? undefined
+              : pddTails.has(tagged.pending.phoneTail) ? "pdd_binding" : "pipi_binding",
+          });
+          if (tagged.publishedImport) {
+            continuations.push(async () => {
+              const result = await finish();
+              if (result.refreshed && current()) publish(readAppStateSnapshot().state);
+            });
+          } else {
+            final = (await finish()).state;
+            publish(final);
+          }
+        }
         const saved = final.shipments.find(row => displayWaybill(row) === item.waybill);
         if (saved) {
           added++;
@@ -654,7 +681,22 @@ async function importPddParcels(session: PlatformSession, observations: readonly
     return { added, deferred, lifecycles: imported };
   } finally {
     background?.signal.removeEventListener("abort", cancel);
-    unsubscribe();
+    const release = () => { stopScene?.(); unsubscribe(); };
+    if (continuations.length && !abort.signal.aborted) {
+      pddImportTail = pddImportTail.then(async () => {
+        for (const run of continuations) {
+          if (!current()) break;
+          try { await run(); }
+          catch (error) {
+            if (current() && !(error instanceof ShipmentLifecycleChangedError)) {
+              writeDiagnostic("platform.pdd.import.unavailable", {}, "warning");
+            }
+          }
+        }
+      }).catch(() => {
+        writeDiagnostic("platform.pdd.import.unavailable", {}, "warning");
+      }).finally(release);
+    } else release();
   }
 }
 
