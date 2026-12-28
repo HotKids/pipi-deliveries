@@ -19,7 +19,6 @@ import { attachedProjectedOrders } from "./waybill-ownership";
 const DETAIL_FIELDS_INTERVAL_MS = 3_600_000;
 
 export function needsParcelDetailFields(shipment: Shipment, detailRead = false): boolean {
-  if (jdShoppingOrder(shipment)) return !hasLocalParcelTitle(shipment);
   const fields = displayedPlatformFields(shipment);
   if (!hasLocalParcelTitle(shipment) || ((detailRead || !fields.estimate) && deliveryEstimateApplies(shipment))) return true;
   if (shipment.pddImport?.orderId && shipment.pddImport.shippingId) {
@@ -142,7 +141,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       });
     }
     if (jd) await read("jingdong", jd, (eligible) => fetchJdParcelDetails(
-      jd, jdOrder, waybill, eligible, signal, userPull || !hasLocalParcelTitle(owner)));
+      jd, jdOrder, waybill, eligible, signal, userPull || !hasLocalParcelTitle(owner), deliveryEstimateApplies(owner)));
   } finally {
     reading.release();
     if (!settledRead && reservation) {

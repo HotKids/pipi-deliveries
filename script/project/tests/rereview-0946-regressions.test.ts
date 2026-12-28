@@ -332,6 +332,9 @@ test("Task 2: JD 派送中/等待收货 estimated delivery time capture, normali
               { traceList: [{ promiseText: old }], events: [history], trackNodeState: old },
               { message: old, title: old, address: old, addressDetail: { tip: old } },
               { orderMessageList: [{ arrival: old }] }, { trackProgressList: [{ promiseTip: old }] },
+              { tracePointVOList: [{ promiseTime: "明天" }] }, { data: { trackTime: "12:30", promiseTime: "后天" } },
+              { body: { orderId: jdOrder + "1", promiseTime: "明天" } },
+              { data: [{ promiseTime: "今天" }, { promiseTime: "明天" }] },
               { tracks: [{ deliveryTip: old }] }, { recommendList: [{ promiseTip: old }] },
               { body: { orderId: jdOrder + "1", promiseTip: old } }, { data: [history] },
               old, '{"orderMessageList":[{"promiseTip":"' + old + '"}',
@@ -340,6 +343,14 @@ test("Task 2: JD 派送中/等待收货 estimated delivery time capture, normali
               await fetchPage(api);
               const found = this.sandbox.__pipiDeliveriesJdForecasts as string[];
               if (found.length) rejected.push(response);
+              found.length = 0;
+            }
+            for (const stamp of ["明天09:00-15:00", "今天17:22前", "预计今天17:22前送达"]) {
+              response = JSON.stringify({ data: { orderId: jdOrder, promiseTime: stamp,
+                tracePointVOList: [{ promiseTime: "昨天", message: "预计昨天送达" }] } });
+              await fetchPage("https://api.m.jd.com/client.action?functionId=get_logistics_list_by_order_m");
+              const found = this.sandbox.__pipiDeliveriesJdForecasts as string[];
+              assert.deepEqual([...found], [stamp.startsWith("预计") ? stamp : "预计" + stamp + "送达"]);
               found.length = 0;
             }
             response = JSON.stringify({ body: { promiseText: promise, orderMessageList: [history] } });
@@ -846,7 +857,7 @@ test("I11-3: legacy 0.9.52 persisted JD seen-keys migrate cleanly with 0 spuriou
     clock += 30_000;
     await refreshPlatformParcels(() => {}, "observe", "jingdong");
     assert.equal(orderListVisits, 1, "new ORDERED JD row observed once on initial discovery");
-    assert.equal(detailVisits, 0, "ORDERED row does not scrape logistics page");
+    assert.equal(detailVisits, 1, "a new ORDERED row missing its estimate checks the detail page once");
 
     const transitRow = makeLegacyJdRow(7, "TRANSIT");
     assert.equal(

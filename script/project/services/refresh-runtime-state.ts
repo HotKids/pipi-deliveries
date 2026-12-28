@@ -513,6 +513,18 @@ export type DurableRefreshLease = Readonly<{
 const DURABLE_REFRESH_LEASE_TTL_MS = 30_000;
 const DURABLE_REFRESH_LEASE_RENEW_INTERVAL_MS = 10_000;
 
+function missedForegroundRenewal(held: RuntimeLease, now: number): boolean {
+  // A lease already extended to its hard limit has no further heartbeat scheduled.
+  return held.trigger === "foreground" && held.key.startsWith("full:") &&
+    held.maxExpiresAtMs != null && held.expiresAtMs < held.maxExpiresAtMs &&
+    held.expiresAtMs - now < DURABLE_REFRESH_LEASE_TTL_MS - DURABLE_REFRESH_LEASE_RENEW_INTERVAL_MS;
+}
+
+export function pullCanReplaceForeground(key: string, now = Date.now()): boolean {
+  const held = readRuntimeState(now).leases.find(item => item.key === key);
+  return !!held && missedForegroundRenewal(held, now);
+}
+
 export function acquireDurableRefreshLease(
   key: string,
   ttlMs: number,
@@ -531,7 +543,8 @@ function acquireLease(
 ): DurableRefreshLease | null {
   return withSharedFileTransaction(() => {
     const current = readRuntimeState(now);
-    if (current.leases.some((lease) => lease.key === key && lease.expiresAtMs > now)) {
+    const held = current.leases.find(item => item.key === key);
+    if (held && !(context?.trigger === "list_pull" && missedForegroundRenewal(held, now))) {
       return null;
     }
     const token = `${now.toString(36)}-${Math.random().toString(36).slice(2, 12)}`;

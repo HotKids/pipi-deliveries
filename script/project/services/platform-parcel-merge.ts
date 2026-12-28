@@ -19,7 +19,7 @@ export function eligiblePickup(shipment: Shipment): boolean {
 
 export function deliveryEstimateApplies(shipment: Shipment): boolean {
   const status = shipmentDetailPresentationStatus(shipment, selectShipmentDetailPresentation(shipment));
-  return ["PICKED", "TRANSIT", "DELIVERY"].includes(status.semantic);
+  return ["ORDERED", "SHIPPED", "PICKED", "TRANSIT", "DELIVERY"].includes(status.semantic);
 }
 
 function orderMatches(shipment: Shipment, parcel: PlatformParcel, owner: string): boolean {

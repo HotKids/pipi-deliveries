@@ -19,7 +19,7 @@ const cookies = ["pt_key", "pt_pin"].map(name => ({
   isSecure: true, isHTTPOnly: true, isSessionOnly: true,
 }));
 
-function prepare(t: TestContext, knownOrder = true, shopping = false) {
+function prepare(t: TestContext, knownOrder = true, shopping = false, picked = false) {
   memory.clear();
   resetJdEstimateCooldownsForTests();
   let now = NOW;
@@ -42,6 +42,11 @@ function prepare(t: TestContext, knownOrder = true, shopping = false) {
       estimate: { source: "jingdong", capturedAtMs: NOW, text: "预计明天送达" } },
     updatedAtMs: NOW,
   };
+  if (picked) {
+    row.timeline = { ...row.timeline, semantic: "PICKED", structuredStatus: true, latestDetail: "已揽件",
+      tracks: row.timeline.tracks.map(track => ({ ...track, statusCode: "PICKED", detail: "已揽件" })) };
+    row.platformFields = { waybill, waybillGeneration: 0, title: { text: "Main", source: "jingdong" } };
+  }
   if (shopping) {
     row.identity = { ...row.identity, sourceId: order, sourceOwner: "interface5:order", bindingSource: "interface5",
       accountOrder: true, orderId: order, sourceProvider: "JingDong", courierCode: "JDKD" };
@@ -85,7 +90,7 @@ function prepare(t: TestContext, knownOrder = true, shopping = false) {
     Object.assign(globalThis, previous);
     registerProjectionViewportHost(null);
   });
-  if (!shopping) {
+  if (!shopping && !picked) {
     assert.equal(displayedPlatformFields(current()).title, "Cloud product");
     assert.ok(displayedPlatformFields(current()).estimate);
   }
@@ -152,8 +157,8 @@ function shoppingOrder(t: TestContext) {
   const data = {
     primary: [] as object[], waiting: [] as object[],
     body: "订单编号：" + order + "\n我要催单\nSynthetic product 530g\n1件\n国内承运人：普通快递\n预计明天送达\n取件码 12345",
-    summary: "", pageOrder: order, last: undefined as { orders: {
-      skuId: string; shopId: string; state: string; awaitingDelivery: boolean;
+    summary: "", pageOrder: order, callouts: [] as string[], last: undefined as { orders: {
+      skuId: string; shopId: string; state: string; awaitingDelivery: boolean; forecast: string;
     }[] } | undefined,
   };
   pages.evaluate = (script, detail) => {
@@ -165,19 +170,124 @@ function shoppingOrder(t: TestContext) {
     const app = { __reactContainer$test: { memoizedProps: { value: { getState: () => ({ orderList }) } } } };
     const summary = { querySelectorAll: (selector: string) => selector.includes("data-copy-cont")
       ? [{ getAttribute: () => order }] : [{ textContent: data.summary }] };
-    data.last = runInNewContext("(() => {" + script + "})()", {
+    const result = runInNewContext("(() => {" + script + "})()", {
       window, URLSearchParams, URL, location: new URL(detail
         ? "https://trade.m.jd.com/order/deal_wuliu_jdm.shtml?dealId=" + data.pageOrder : "https://o.m.jd.com/list"),
       document: {
-        body: { innerText: detail ? data.body : "" }, getElementById: () => app, querySelectorAll: () => [],
+        body: { innerText: detail ? data.body : "" }, getElementById: () => app,
+        querySelectorAll: (selector: string) => selector.includes("bubble")
+          ? data.callouts.map(innerText => ({ innerText })) : [],
         querySelector: (selector: string) => selector.includes("Summary-module") && data.summary ? summary : null,
       },
     });
     if (detail) pages.beforeReply();
-    return data.last ?? { state: "ok" };
+    else data.last = result;
+    return result ?? { state: "ok" };
   };
   return { pages, current, data };
 }
+
+test("JD list pull collects the delivery tab promise for an order with a cached product", async t => {
+  const { current, pages, data } = shoppingOrder(t);
+  const product = { orderId: order, shopId: "307", wareInfoList: [{ wname: "Main", wareId: "701" }] };
+  data.primary = [{ ...product, trackProgress: { content: "预计昨天送达" } }];
+  data.waiting = [{ ...product, promptInfo: { content: "预计%%%%%%送达", variableList: ["明天", "09:00-15:00"] } }];
+  saveState({ ...loadState(), shipments: [{ ...current(), platformFields: {
+    waybill: "", waybillGeneration: 0, title: { text: "Main", source: "jingdong" },
+  } }] }, NOW);
+  await refreshPlatformParcels(() => {}, "pull", "jingdong");
+  assert.equal(data.last?.orders[0].forecast.replaceAll(" ", ""), "预计明天09:00-15:00送达");
+  assert.match(displayedPlatformFields(current()).estimate ?? "", /明天\s*09:00-15:00/);
+  assert.deepEqual(pages.details, []);
+  assert.equal(current().timeline.semantic, "ORDERED");
+});
+
+test("JD order pulls use the account order identity even when the timeline has no waybill", async t => {
+  const { current, pages, data } = shoppingOrder(t);
+  data.primary = [{ orderId: order, wareInfoList: [{ wname: "Main" }] }];
+  data.callouts = ["预计明天09:00-15:00送达"];
+  saveState({ ...loadState(), shipments: [{ ...current(), timeline: { ...current().timeline, waybill: "" } }] }, NOW);
+  await refreshPlatformParcels(() => {}, "pull", "jingdong");
+  assert.deepEqual(pages.details, [order]);
+  assert.match(displayedPlatformFields(current()).estimate ?? "", /09:00-15:00/);
+  assert.equal(displayedPlatformFields(current()).title, "Main");
+  assert.equal(current().platformFields?.waybill, "");
+});
+
+test("JD shopping detail keeps the list title and reads a missing promise before a waybill exists", async t => {
+  const { current, pages, data } = shoppingOrder(t);
+  data.primary = [{ orderId: order, wareInfoList: [{ wname: "List product" }] }];
+  data.callouts = ["预计明天09:00-15:00送达"];
+  await refreshParcelDetailFields(current(), () => true);
+  const fields = displayedPlatformFields(current());
+  assert.equal(fields.title, "List product");
+  assert.match(fields.estimate ?? "", /09:00-15:00/);
+  assert.equal(current().platformFields?.waybill, "");
+  assert.equal(pages.lists, 1);
+  assert.deepEqual(pages.details, [order]);
+});
+
+test("JD detail accepts an order callout independently of title and rejects a different order", async t => {
+  const { current, data } = shoppingOrder(t);
+  data.body = "订单编号：" + order + "\n预计昨天送达";
+  data.callouts = ["预计今天17:22前送达"];
+  data.pageOrder += "1";
+  await refreshParcelDetailFields(current(), () => true, loadState, undefined, true);
+  assert.equal(current().platformFields?.estimate, undefined);
+  data.pageOrder = order;
+  await refreshParcelDetailFields(current(), () => true, loadState, undefined, true);
+  assert.match(displayedPlatformFields(current()).estimate ?? "", /今天\s*17:22\s*前/);
+  assert.equal(current().platformFields?.title, undefined);
+});
+
+test("JD picked parcel with a product uses its order card when the matching detail has no promise", async t => {
+  const { current, pages } = prepare(t, true, false, true);
+  assert.equal(current().timeline.semantic, "PICKED");
+  pages.evaluate = (_, detail) => detail ? { state: "ok", waybill, title: "Main" }
+    : { orders: [{ orderId: order + "1", forecast: "预计后天送达" }, { orderId: order, forecast: "预计明天09:00-15:00送达" }] };
+  await refreshParcelDetailFields(current(), () => true);
+  assert.match(displayedPlatformFields(current()).estimate ?? "", /明天\s*09:00-15:00/);
+  assert.equal(current().timeline.semantic, "PICKED");
+  assert.equal(pages.lists, 1);
+});
+
+for (const mode of ["unlisted", "listed", "reopened"]) test("JD reaches the next missing window on a later pull: " + mode, async t => {
+  const listed = mode !== "unlisted";
+  const { current, pages } = prepare(t, true, true);
+  const row = current();
+  const shipments: Shipment[] = Array.from({ length: 5 }, (_, index) => {
+    const id = order + index;
+    return { ...row, identity: { ...row.identity, id, orderId: id, sourceId: id },
+      timeline: { ...row.timeline, waybill: id }, sourceTimeline: undefined,
+      platformFields: { waybill: "", waybillGeneration: 0, title: { source: "jingdong", text: "Main" } } };
+  });
+  saveState({ ...loadState(), shipments }, NOW);
+  const cards = shipments.map(item => ({ orderId: item.identity.orderId, title: "Main", state: "待收货" }));
+  let target: string | undefined;
+  pages.evaluate = (_, detail) => {
+    if (!detail) return { orders: listed ? cards : [] };
+    const orderId = pages.details.at(-1);
+    pages.advance(1_300);
+    return { orderId, waybill: "", title: "Main", ...(orderId === target ? { forecast: "预计明天09:00-15:00送达" } : {}) };
+  };
+  const pull = () => refreshPlatformParcels(() => {}, "pull", "jingdong");
+  await pull();
+  assert.equal(new Set(pages.details).size, 4);
+  target = shipments.find(item => !pages.details.includes(item.identity.sourceId))!.identity.sourceId;
+  pages.details.length = 0;
+  if (mode === "reopened") {
+    const discovery = memory.get("pipi.deliveries.jd.discovery.v1");
+    resetJdEstimateCooldownsForTests();
+    memory.set("pipi.deliveries.jd.discovery.v1", discovery);
+  }
+  pages.advance(listed ? 601_000 : 10_000);
+  await pull();
+  assert.equal(pages.details[0], target, "never-read orders go first even after earlier attempts expire");
+  assert.equal(pages.details.length, listed ? 4 : 1);
+  const saved = visibleShipments(loadState()).filter(item => displayedPlatformFields(item).estimate);
+  assert.deepEqual(saved.map(item => item.identity.sourceId), [target]);
+  assert.match(displayedPlatformFields(saved[0]).estimate ?? "", /09:00-15:00/);
+});
 
 test("JD fills a missing order title from the same delivery tab without replacing the first card", async t => {
   const { data, current, pages } = shoppingOrder(t);
@@ -185,9 +295,11 @@ test("JD fills a missing order title from the same delivery tab without replacin
   data.waiting = [{ orderId: order, shopId: "307", wareInfoList: [
     { wname: "Extra", isGift: 1 }, { wareName: "Main", wareId: "701", isMain: true },
   ] }];
+  data.callouts = ["预计明天09:00-15:00送达"];
   await refreshPlatformParcels(() => {}, "manual", "jingdong");
   assert.equal(displayedPlatformFields(current()).title, "Main");
-  assert.deepEqual(pages.details, []);
+  assert.match(displayedPlatformFields(current()).estimate ?? "", /09:00-15:00/);
+  assert.deepEqual(pages.details, [order]);
   assert.equal(data.last?.orders.length, 1);
   const first = data.last.orders[0];
   assert.deepEqual([first.skuId, first.shopId, first.state, first.awaitingDelivery], ["701", "307", "First state", true]);

@@ -22,7 +22,7 @@ import {
   fetchJdParcels, fetchPddOrderList, fetchPddParcelDetails, fetchPddPrivacyExtension, isJdOrderEstimateCoolingDown, isJdWaybillDiscoveryCoolingDown, missingJdDeliveryEstimate,
 } from "./platform-web-parcels";
 import {
-  deliveryEstimateApplies, eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder,
+  eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder,
 } from "./platform-parcel-merge";
 import { projectionSceneActive } from "./projection-viewport";
 import { fillCainiaoGoods } from "./cainiao-goods";
@@ -419,7 +419,7 @@ function scopeFor(
           isJdWaybillDiscoveryCoolingDown(waybill, session.generation, now);
         const coolingDown = orderCoolingDown || discoveryCoolingDown;
         if (coolingDown) coolingDownJdShipments.add(shipment);
-        if (!coolingDown && (deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now) ||
+        if (!coolingDown && (missingJdDeliveryEstimate(shipment, now) ||
           (order ? waybill && !hasLocalParcelTitle(shipment) : mayDiscoverJdOrder(shipment, now)))) {
           jdNeedsFields = true;
         }
@@ -460,12 +460,11 @@ function scopeFor(
   const jdEstimateShipments = platform !== "jingdong"
     ? []
     : mode === "pull" || mode === "manual"
-      ? visible.filter((shipment) => !eligiblePickup(shipment) && deliveryEstimateApplies(shipment) && missingJdDeliveryEstimate(shipment, now))
+      ? visible.filter((shipment) => !eligiblePickup(shipment) && missingJdDeliveryEstimate(shipment, now))
       : visible.filter((shipment) => {
           const shipmentKeys = sourceKeysByShipment.get(shipment);
           return Boolean(
             shipmentKeys?.some((key) => newKeySet.has(key)) &&
-            deliveryEstimateApplies(shipment) &&
             missingJdDeliveryEstimate(shipment, now),
           );
         });

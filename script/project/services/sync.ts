@@ -30,7 +30,7 @@ import {
 import { cainiaoForcedSupplementDue } from "./sync/cainiao-v5-supplement";
 import { loadState, loadStateSnapshot, readAppStateSnapshot, refreshStoredWatchShipments, saveCloudPddParcels, visibleShipments, type LoadedStateSnapshot } from "./storage";
 import { shipmentPresentationStatus } from "./status";
-import { acquireRenewingDurableRefreshLease, durableRefreshLeaseDiagnostics, recordNetworkRefreshSuccess } from "./refresh-runtime-state";
+import { acquireRenewingDurableRefreshLease, durableRefreshLeaseDiagnostics, pullCanReplaceForeground, recordNetworkRefreshSuccess } from "./refresh-runtime-state";
 import { requestWidgetReload } from "./widgets";
 import { refreshCarrierAuthorityIfNeeded } from "./carrier-authority";
 import { assertWithinDeadline, deadlineAfter, deadlineExpired, pauseWhileActive } from "./deadline";
@@ -856,7 +856,8 @@ async function startFullRefresh(
   // Every full-list entry shares account supplementation; host safety controls WebView and budgets.
   const accountSourceFollowup = !options.accountListOnly;
   const existing = runtimeState.refreshCoordinator.full(source);
-  if (existing) {
+  if (existing && !(options.forceManualRefresh && !options.backgroundHostSafe &&
+      pullCanReplaceForeground(`full:${source}`))) {
     if (options.backgroundHostSafe) {
       const waitStartedAt = Date.now();
       latestBackgroundRefreshMetrics = { ownerWaitMs: 0 };

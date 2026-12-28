@@ -403,8 +403,9 @@ test("Cainiao, PDD, and JD multi-item orders grab the LAST non-empty product tit
     detailTitles = ["Detail item", "【赠品】Sample"];
     const detail = await fetchJdParcelDetails(session, jdOrder, jdWaybill, () => true);
     assert.equal(detail?.title, "Detail item");
+    assert.equal(listReads, beforeFallback + 2, "a missing estimate gets one list read even with a title");
     assert.equal(await fetchJdParcelDetails(session, jdOrder, "JD0000000001002", () => true), undefined);
-    assert.equal(listReads, beforeFallback + 1);
+    assert.equal(listReads, beforeFallback + 2, "a different waybill cannot trigger a list read");
     // An ambiguous summary normally causes a bounded wait. Replay its page reader directly.
     detailWaybills.push("JD0000000001002");
     assert.equal(replayDetail?.(), null);

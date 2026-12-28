@@ -106,6 +106,13 @@ const JD_FORECAST_FIELDS = String.raw`
           .some(key => key in row)) return;
       if (['title', 'name', 'header', 'floorName', 'subTitle', 'text', 'label', 'mId', 'bId', 'moduleId']
           .some(key => typeof row[key] === 'string' && /可能您还想要|猜你喜欢|为你推荐|recommend|guessyoulike|diviner/i.test(row[key]))) return;
+      // JD renders info.promiseTime as a window without the surrounding delivery label.
+      const windowText = typeof row.promiseTime === 'string' ? row.promiseTime.trim() : '';
+      if (windowText) {
+        const start = windowText.startsWith('预计') ? '' : '预计';
+        const end = windowText.endsWith('送达') ? '' : '送达';
+        values.add(start + windowText + end);
+      }
       for (const key of ['promiseTip', 'promiseText', 'promise', 'deliveryTip', 'arrival', 'deliveryEstimate', 'arriveTime']) {
         const value = row[key];
         if (typeof value !== 'string') continue;
@@ -129,17 +136,32 @@ const READ_JD_ORDERS = JD_ACCOUNT_PAGE_CHECK + JD_PRODUCT_READER + JD_FORECAST_F
       return;
     }
     const prior = first.row;
-    if (prior.title || !row.title || first.virtual || virtual ||
+    if (first.virtual || virtual ||
         (prior.shopId && row.shopId && prior.shopId !== row.shopId) ||
         (prior.skuId && row.skuId && prior.skuId !== row.skuId)) return;
+    if (row.forecast && prior.forecast && row.forecast !== prior.forecast) first.conflict = true;
+    if (row.forecast) prior.forecast = first.conflict ? '' : row.forecast;
+    if (prior.title || !row.title) return;
     prior.title = row.title;
     if (row.skuId) prior.skuId = row.skuId;
     if (row.shopId) prior.shopId = row.shopId;
   };
   const collected = () => Array.from(cards.values(), item => item.row);
   const jdOrderForecast = (row, orderId) => {
-    const values = jdForecastValues(row, orderId);
-    return values.length === 1 ? values[0] : '';
+    const values = new Set(jdForecastValues(row, orderId));
+    const prompt = row.promptInfo;
+    if (typeof prompt?.content === 'string') {
+      const parts = prompt.content.split('%%%');
+      const variables = Array.isArray(prompt.variableList) ? prompt.variableList : [];
+      const slots = variables.slice(0, parts.length - 1);
+      if (slots.length === parts.length - 1 && slots.every(v => typeof v === 'string' && v.trim())) {
+        const text = slots.reduce((value, v, i) => value + v.trim() + parts[i + 1], parts[0]);
+        if (text.includes('送达')) {
+          for (const value of jdForecastValues({...prompt, promiseText:text}, orderId)) values.add(value);
+        }
+      }
+    }
+    return values.size === 1 ? [...values][0] : '';
   };
   if (!['https://my.m.jd.com','https://trade.m.jd.com','https://home.m.jd.com','https://o.m.jd.com'].includes(location.origin)) {
     return { state: 'pending', stage: 'jd_sync_unexpected_page', scheme: location.protocol, hostname: location.hostname };
@@ -407,12 +429,12 @@ const CAPTURE_JD_FORECASTS = `(() => {
   }
 })();`;
 
-function readJdParcel(order: string, orderTitleOnly = false) {
+function readJdParcel(order: string, orderOnly = false) {
   return JD_ACCOUNT_PAGE_CHECK + JD_PRODUCT_READER + String.raw`
     if (location.origin !== 'https://trade.m.jd.com' || location.pathname !== '/order/deal_wuliu_jdm.shtml') return null;
     const orderIds = new URLSearchParams(location.search).getAll('dealId');
     const orderId = ` + JSON.stringify(order) + String.raw`;
-    const orderTitleOnly = ` + orderTitleOnly + String.raw`;
+    const orderOnly = ` + orderOnly + String.raw`;
     if (orderIds.length !== 1 || orderIds[0] !== orderId) return null;
     const text = (document.body?.innerText || '').split(/可能您还想要|猜你喜欢|为你推荐/)[0];
     const summary = document.querySelector?.('[class*="Summary-module__m___"]') || null;
@@ -428,18 +450,6 @@ function readJdParcel(order: string, orderTitleOnly = false) {
     const nodes = summary?.querySelectorAll?.(
       '[class*="Summary-module__single___"] [class*="Summary-module__text___"],' +
       '[class*="Summary-module__multi"] [class*="Summary-module__text___"]');
-    if (orderTitleOnly) {
-      const ids = Array.from(text.matchAll(/(?:订单编号|订单号)\s*[:：]?\s*([A-Za-z0-9_-]+)/g), item => item[1]);
-      if (ids.length !== 1 || ids[0] !== orderId || waybills.size > 1) return null;
-      const line = text.match(/我要催单\s*([^\r\n]{2,160}?)\s*(?:(?:\d+\s*件\s*)?(?:国内承运人|承运人|运单号)|\d+\s*件\s*$)/);
-      const title = (nodes?.length ? selectJdProduct([], nodes) : selectJdProduct([{wname:line?.[1]}]))?.title;
-      if (!title || /^(?:预计|温馨提示|您的订单|订单编号|取件码|收货地址|运单号)/.test(title)) return null;
-      return {orderId, waybill:'', title};
-    }
-    const product = structured ? selectJdProduct([], nodes)
-      : selectJdProduct([{ wname: text.match(/我要催单\s*([\s\S]{4,160}?)\s*(?:\d+\s*件|国内承运人|承运人|运单号|$)/)?.[1] }]);
-    const title = product?.title || '';
-    const codes = new Set(Array.from(text.matchAll(/(?:取件码|提货码|取货码|凭码|自提码)[:：\s]*([A-Za-z0-9-]{3,12})(?![A-Za-z0-9-])/g), item => item[1]));
     const estimates = new Set();
     ` + jsForecastMatchesFunction("extractForecastMatches") + String.raw`
     const collectEstimates = raw => {
@@ -462,6 +472,18 @@ function readJdParcel(order: string, orderTitleOnly = false) {
       collectEstimates(node.innerText || node.textContent || '');
     }
     const forecast = estimates.size === 1 ? [...estimates][0] : '';
+    if (orderOnly) {
+      const ids = Array.from(text.matchAll(/(?:订单编号|订单号)\s*[:：]?\s*([A-Za-z0-9_-]+)/g), item => item[1]);
+      if (ids.length !== 1 || ids[0] !== orderId || waybills.size > 1) return null;
+      const line = text.match(/我要催单\s*([^\r\n]{2,160}?)\s*(?:(?:\d+\s*件\s*)?(?:国内承运人|承运人|运单号)|\d+\s*件\s*$)/);
+      const candidate = (nodes?.length ? selectJdProduct([], nodes) : selectJdProduct([{wname:line?.[1]}]))?.title;
+      const title = candidate && !/^(?:预计|温馨提示|您的订单|订单编号|取件码|收货地址|运单号)/.test(candidate) ? candidate : '';
+      return title || forecast ? {orderId, waybill:'', title, ...(forecast ? {forecast} : {})} : null;
+    }
+    const product = structured ? selectJdProduct([], nodes)
+      : selectJdProduct([{ wname: text.match(/我要催单\s*([\s\S]{4,160}?)\s*(?:\d+\s*件|国内承运人|承运人|运单号|$)/)?.[1] }]);
+    const title = product?.title || '';
+    const codes = new Set(Array.from(text.matchAll(/(?:取件码|提货码|取货码|凭码|自提码)[:：\s]*([A-Za-z0-9-]{3,12})(?![A-Za-z0-9-])/g), item => item[1]));
     return waybills.size === 1 && (structured || title || forecast || estimates.size > 0 || codes.size === 1) ?
       { waybill: [...waybills][0], title, forecast, forecasts: [...estimates], code: codes.size === 1 ? [...codes][0] : '' } : null;
   `;
@@ -884,7 +906,10 @@ const JD_FORECAST_SETTLE_MAX_POLLS = 3;
 const JD_FORECAST_SETTLE_MAX_MS = 1_200;
 const jdOrderEstimateAttempts = new Map<string, { generation: string; atMs: number }>();
 
-type JdCheckedOrderEntry = { waybill: string; atMs: number };
+type JdCheckedOrderEntry = { waybill: string; atMs: number; fieldsAtMs?: number };
+function lastJdOrderRead(entry?: JdCheckedOrderEntry): number {
+  return Math.max(entry?.atMs ?? 0, entry?.fieldsAtMs ?? 0);
+}
 type JdPersistedDiscoveryState = {
   generation: string;
   waybillCooldowns: Record<string, number>;
@@ -913,7 +938,9 @@ function readJdDiscoveryState(generation: string): JdPersistedDiscoveryState {
             for (const [oid, entry] of Object.entries(parsed.checkedOrders)) {
               if (isPlainObject(entry) && typeof entry.waybill === "string" &&
                   typeof entry.atMs === "number" && Number.isFinite(entry.atMs)) {
-                checkedOrders[oid] = { waybill: entry.waybill, atMs: entry.atMs };
+                checkedOrders[oid] = { waybill: entry.waybill, atMs: entry.atMs,
+                  ...(typeof entry.fieldsAtMs === "number" && Number.isFinite(entry.fieldsAtMs)
+                    ? { fieldsAtMs: entry.fieldsAtMs } : {}) };
               }
             }
           }
@@ -936,7 +963,7 @@ function readJdDiscoveryState(generation: string): JdPersistedDiscoveryState {
 
 function writeJdDiscoveryState(state: JdPersistedDiscoveryState): void {
   const orderEntries = Object.entries(state.checkedOrders)
-    .sort((a, b) => b[1].atMs - a[1].atMs)
+    .sort((a, b) => lastJdOrderRead(b[1]) - lastJdOrderRead(a[1]))
     .slice(0, 256);
   const waybillEntries = Object.entries(state.waybillCooldowns)
     .sort((a, b) => b[1] - a[1])
@@ -973,20 +1000,18 @@ export function isJdWaybillDiscoveryCoolingDown(waybill: string, generation: str
   return typeof atMs === "number" && now - atMs < JD_WAYBILL_DISCOVERY_COOLDOWN_MS;
 }
 
+function jdOrderAttempt(orderId: string, generation: string) {
+  const attempt = jdOrderEstimateAttempts.get(orderId);
+  return attempt?.generation === generation ? attempt.atMs : undefined;
+}
+
 export function isJdOrderEstimateCoolingDown(orderId: string, generation: string, now = Date.now()): boolean {
-  if (!orderId) return false;
-  const prevAttempt = jdOrderEstimateAttempts.get(orderId);
-  return Boolean(
-    prevAttempt &&
-    prevAttempt.generation === generation &&
-    now - prevAttempt.atMs < JD_ESTIMATE_ORDER_COOLDOWN_MS,
-  );
+  const atMs = jdOrderAttempt(orderId, generation);
+  return atMs !== undefined && now - atMs < JD_ESTIMATE_ORDER_COOLDOWN_MS;
 }
 
 export function missingJdDeliveryEstimate(shipment: Shipment, now = Date.now()): boolean {
   if (!deliveryEstimateApplies(shipment)) return false;
-  const identityEstimate = (shipment.identity as { deliveryEstimate?: unknown }).deliveryEstimate;
-  if (typeof identityEstimate === "string" && identityEstimate.trim()) return false;
   return !displayedPlatformFields(shipment, now).estimate;
 }
 
@@ -1015,12 +1040,12 @@ async function readJdParcelPage(
   url: string,
   order: string,
   deadline: number,
-  fields: { forecast?: boolean; title: boolean; orderTitleOnly?: boolean },
+  fields: { forecast?: boolean; title: boolean; orderOnly?: boolean },
   signal?: AbortSignal,
   background?: PlatformBackgroundRun,
 ): Promise<Record<string, unknown>> {
-  const { forecast: waitForForecast, title: waitForTitle, orderTitleOnly = false } = fields;
-  if (!orderTitleOnly) await ensureJdForecastCapture(web, deadline, signal);
+  const { forecast: waitForForecast, title: waitForTitle, orderOnly = false } = fields;
+  if (!orderOnly || waitForForecast) await ensureJdForecastCapture(web, deadline, signal);
   const settleDeadline = Math.min(deadline, Date.now() + 12_000);
   let waybillSeenAt = 0;
   let settlePolls = 0;
@@ -1029,7 +1054,7 @@ async function readJdParcelPage(
     session,
     web,
     url,
-    readJdParcel(order, orderTitleOnly),
+    readJdParcel(order, orderOnly),
     deadline,
     undefined,
     undefined,
@@ -1037,7 +1062,7 @@ async function readJdParcelPage(
     waitForForecast || waitForTitle
       ? (value) => {
           const item = asPlainObject(value);
-          if (!normalizeWaybill(cleanScalarText(item.waybill))) return false;
+          if (orderOnly ? item.orderId !== order : !normalizeWaybill(cleanScalarText(item.waybill))) return false;
           const nowMs = Date.now();
           if ((!waitForForecast || resolveJdParcelEstimate(item, nowMs)) && (!waitForTitle || productTitle(item.title))) return false;
           if (!waybillSeenAt) waybillSeenAt = nowMs;
@@ -1054,15 +1079,17 @@ async function readJdParcelPage(
   return asPlainObject(raw);
 }
 
-function orderTitle(order: string, row: Record<string, unknown>): PlatformParcel | undefined {
+function jdOrderFields(order: string, row: Record<string, unknown>): PlatformParcel | undefined {
+  if (row.orderId !== order) return;
   const title = productTitle(row.title);
-  if (row.orderId !== order || !title) return;
-  return { source: "jingdong", waybill: "", orderIds: [order], title };
+  const estimate = resolveJdParcelEstimate(row, Date.now());
+  if (!title && !estimate) return;
+  return { source: "jingdong", waybill: "", orderIds: [order], title, estimate };
 }
 
 export function fetchJdParcelDetails(session: PlatformSession, order: string, waybill: string,
-  eligible: () => boolean, signal?: AbortSignal, needsTitle = true): Promise<PlatformParcel | undefined> {
-  if (!/^\d{8,32}$/.test(order) || (!waybill && !needsTitle)) return Promise.resolve(undefined);
+  eligible: () => boolean, signal?: AbortSignal, needsTitle = true, needsEstimate = true): Promise<PlatformParcel | undefined> {
+  if (!/^\d{8,32}$/.test(order) || (!needsEstimate && !needsTitle)) return Promise.resolve(undefined);
   return withProviderPage("jingdong", session, async (web, deadline, reportStage) => {
     if (!eligible()) return undefined;
     const card = async () => {
@@ -1077,21 +1104,29 @@ export function fetchJdParcelDetails(session: PlatformSession, order: string, wa
     if (!waybill) {
       const matched = await card();
       if (!eligible()) return;
-      const fromList = matched && orderTitle(order, matched);
-      if (fromList || Date.now() >= deadline) return fromList;
+      const fromList = matched && jdOrderFields(order, matched);
+      const title = needsTitle && !fromList?.title;
+      const forecast = needsEstimate && !fromList?.estimate;
+      if ((!title && !forecast) || Date.now() >= deadline) return fromList;
       const row = await readJdParcelPage(session, web, jdParcelURL(order), order, deadline,
-        { title: true, orderTitleOnly: true }, signal);
-      return orderTitle(order, row);
+        { title, forecast, orderOnly: true }, signal).catch(error => {
+          if (fromList && (error instanceof OperationTimeoutError ||
+              error instanceof PlatformWireError && error.reason === "unavailable")) return {};
+          throw error;
+        });
+      const detail = jdOrderFields(order, row);
+      if (!detail) return fromList;
+      return { ...detail, title: fromList?.title || detail.title, estimate: fromList?.estimate || detail.estimate };
     }
     const row = await readJdParcelPage(session, web, jdParcelURL(order), order, deadline,
-      { forecast: true, title: needsTitle }, signal);
+      { forecast: needsEstimate, title: needsTitle }, signal);
     if (normalizeWaybill(cleanScalarText(row.waybill)) !== waybill) return undefined;
     let title = needsTitle ? productTitle(row.title) : "";
     let estimate = resolveJdParcelEstimate(row, Date.now());
-    if (needsTitle && !title && Date.now() < deadline && eligible()) {
+    if ((needsTitle && !title || needsEstimate && !estimate) && Date.now() < deadline && eligible()) {
       const matched = await card();
       if (matched) {
-        title = productTitle(matched.title);
+        if (needsTitle && !title) title = productTitle(matched.title);
         if (!estimate) estimate = normalizeParcelDeliveryEstimate(matched.forecast, Date.now());
       }
     }
@@ -1291,7 +1326,7 @@ export async function fetchJdParcels(
 ) {
   const background = options?.background;
   const jdOrders = new Map<string, Shipment>();
-  const titleOnlyOrders = new Set<Shipment>();
+  const orderOnlyRows = new Set<Shipment>();
   const allRows = options?.allShipments ?? shipments;
   for (const shipment of shipments) {
     const id = jdOrderFor(shipment, attachedProjectedOrders(allRows, shipment), session.generation);
@@ -1300,7 +1335,7 @@ export async function fetchJdParcels(
       // Existing carrier rows can use the waybill itself as the source ID. In that case
       // normalizedProjectedWaybill is empty even though the order has a real waybill.
       const bill = displayWaybill(shipment);
-      if (jdShoppingOrder(shipment) === id) titleOnlyOrders.add(shipment);
+      if (jdShoppingOrder(shipment) === id) orderOnlyRows.add(shipment);
       else if (!bill || bill === id || bill !== normalizeWaybill(shipment.identity.sourceId) ||
           shipment.identity.orderId !== id) continue;
     }
@@ -1392,35 +1427,40 @@ export async function fetchJdParcels(
     const listed = new Set(orders.map(({ order }) => order));
     const unlisted = [...jdOrders].filter(([order, shipment]) => {
       if (listed.has(order)) return false;
-      if (titleOnlyOrders.has(shipment)) return !hasLocalParcelTitle(shipment);
+      if (orderOnlyRows.has(shipment)) return !hasLocalParcelTitle(shipment) || missingEstimate.has(order);
       const waybill = normalizeWaybill(displayWaybill(shipment));
       return waybill &&
         !isConfirmedMismatchedOrder(order, waybill) &&
         (waiting.has(waybill) || missingEstimate.has(waybill) || !hasLocalParcelTitle(shipment));
     });
-    const detailOrders = [...unlisted.slice(0, discoveryLimit).map(([order, associated]) => ({
+    const detailOrders = [...unlisted.map(([order, associated]) => ({
       row: {} as Record<string, unknown>, order, associated, title: "",
     })), ...orders];
     const pendingDetailOrders = new Set<string>();
     const completedDetailOrders = new Set<string>();
     const demands = detailOrders.map(({ row, order, associated, title }) => {
       const activeState = row.awaitingDelivery === true || /待收货|待取件|等待收货|配送中|派送中|运输中/.test(cleanScalarText(row.state));
-      const orderOnly = !!associated && titleOnlyOrders.has(associated);
+      const orderOnly = !!associated && orderOnlyRows.has(associated);
       const associatedWaybill = associated && !orderOnly ? normalizeWaybill(displayWaybill(associated)) : "";
       const confirmedMismatch = isConfirmedMismatchedOrder(order, associatedWaybill);
       const needsTitle = Boolean(associated && !title && !confirmedMismatch && !hasLocalParcelTitle(associated));
       const needsWaitingCode = !orderOnly && (associatedWaybill
         ? waiting.has(associatedWaybill) && !confirmedMismatch : activeState && waiting.size > 0);
-      const wantsEstimate = !orderOnly && (associated
-        ? missingEstimate.has(associatedWaybill) && !confirmedMismatch : activeState && missingEstimate.size > 0);
+      const wantsEstimate = associated
+        ? missingEstimate.has(orderOnly ? order : associatedWaybill) && !confirmedMismatch
+        : activeState && missingEstimate.size > 0;
       if (associated && (needsTitle || needsWaitingCode || wantsEstimate)) {
         pendingDetailOrders.add(order);
       }
       return { row, order, associated, title, associatedWaybill, orderOnly, needsTitle, needsWaitingCode, wantsEstimate,
-        priority: activeState || waiting.has(associatedWaybill) };
+        priority: activeState, lastRead: Math.max(lastJdOrderRead(discoveryState.checkedOrders[order]),
+          jdOrderAttempt(order, session.generation) ?? 0) };
     });
-    demands.sort((first, second) => Number(second.priority) - Number(first.priority));
+    // Apply the page budget after ordering. A repeated empty response must not displace an unread order.
+    demands.sort((first, second) => Number(second.needsWaitingCode) - Number(first.needsWaitingCode)
+      || first.lastRead - second.lastRead || Number(second.priority) - Number(first.priority));
     const parcels: PlatformParcel[] = [];
+    let unlistedReads = 0;
     let estimateDetailReads = 0;
     let discoveryReads = 0;
     let discoveryInterrupted = false;
@@ -1442,7 +1482,7 @@ export async function fetchJdParcels(
       const checkedOrder = discoveryState.checkedOrders[order];
       const knownOtherWaybill = Boolean(!associated && checkedOrder?.waybill && !discoveryTargets.has(checkedOrder.waybill));
       const persistedEmptyCooldown = Boolean(
-        !options?.bypassEstimateCooldown && checkedOrder && !checkedOrder.waybill &&
+        !options?.bypassEstimateCooldown && checkedOrder && checkedOrder.atMs > 0 && !checkedOrder.waybill &&
         Date.now() - checkedOrder.atMs < JD_ESTIMATE_ORDER_COOLDOWN_MS,
       );
       const canAttemptDiscovery = !associated && discoveryTargets.size > 0 && !knownOtherWaybill;
@@ -1455,10 +1495,20 @@ export async function fetchJdParcels(
       const discover = canAttemptDiscovery && discoveryReads < discoveryLimit && estimateCooledDown && !persistedEmptyCooldown;
       if (!effectiveNeedsTitle && !needsWaitingCode && !needsEstimate && !discover) continue;
       if (orderOnly && estimateDetailReads >= discoveryLimit) continue;
+      if (!listed.has(order)) {
+        if (unlistedReads >= discoveryLimit) continue;
+        unlistedReads++;
+      }
       if (discover) discoveryReads++;
       const estimateOnly = needsEstimate && !effectiveNeedsTitle && !needsWaitingCode;
       if (!needsWaitingCode) {
-        jdOrderEstimateAttempts.set(order, { generation: session.generation, atMs: Date.now() });
+        const atMs = Date.now();
+        jdOrderEstimateAttempts.set(order, { generation: session.generation, atMs });
+        if (orderOnly) {
+          // Keep the attempt separate from any verified mapping and its discovery cooldown.
+          discoveryState.checkedOrders[order] = { ...(checkedOrder ?? { waybill: "", atMs: 0 }), fieldsAtMs: atMs };
+          discoveryStateDirty = true;
+        }
       }
       if (estimateOnly || orderOnly) {
         estimateDetailReads += 1;
@@ -1475,7 +1525,7 @@ export async function fetchJdParcels(
         {
           forecast: Boolean(wantsEstimate || discover && [...discoveryTargets.values()].some((target) => deliveryEstimateApplies(target))),
           title: effectiveNeedsTitle || discover && !title,
-          orderTitleOnly: orderOnly,
+          orderOnly: orderOnly,
         },
         background?.signal, background,
       ).catch((error) => {
@@ -1488,9 +1538,9 @@ export async function fetchJdParcels(
         continue;
       }
       if (orderOnly) {
-        const field = orderTitle(order, match);
+        const field = jdOrderFields(order, match);
         if (field) {
-          saveOrderFields([field]);
+          saveOrderFields([{ ...field, title: effectiveNeedsTitle ? field.title : undefined }]);
           completedDetailOrders.add(order);
         }
         continue;
@@ -1537,7 +1587,7 @@ export async function fetchJdParcels(
     }
     if (background) assertCurrent("jingdong", session, background.signal, background);
     if (discoveryStateDirty) writeJdDiscoveryState(discoveryState);
-    const uncompletedShipments = new Set<Shipment>(unlisted.slice(discoveryLimit).map(([, shipment]) => shipment));
+    const uncompletedShipments = new Set<Shipment>();
     for (const order of pendingDetailOrders) {
       if (!completedDetailOrders.has(order)) {
         const associated = jdOrders.get(order);

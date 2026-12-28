@@ -298,6 +298,71 @@ const openMarkers = () => Object.values(openFlows()).map((flow) => flow.event);
   next.release();
 }
 
+// The app was suspended for 16.435 s after the last heartbeat. A pull should reach the
+// account endpoint immediately, including when the old request lives in this runtime.
+for (const sameRuntime of [false, true]) {
+  seed();
+  const previous = await runtime("old-foreground-" + sameRuntime);
+  const app = sameRuntime ? previous : await runtime("pull-after-suspension");
+  let releaseOld = () => {};
+  listGate = new Promise<void>(resolve => { releaseOld = resolve; });
+  const old = Promise.allSettled([previous.refreshAllShipments("interface5", { accountOrderProjection: false })]);
+  await until(() => listRequests === 1);
+  clock += 16_435;
+  listRecords = [listRow("CNCURRENT0001", 104, NOW - 3600000)];
+  let releaseNew = () => {};
+  listGate = new Promise<void>(resolve => { releaseNew = resolve; });
+  const pull = app.refreshAllShipmentsForPull("interface5", { accountOrderProjection: false });
+  const duplicate = app.refreshAllShipmentsForPull("interface5", { accountOrderProjection: false });
+  await drain();
+  assert.equal(listRequests, 2, "the pull starts without waiting out the remaining 13.565 seconds");
+  assert.equal(leases.durableRefreshLeaseDiagnostics("full:interface5").blockingTrigger, "list_pull");
+  releaseNew();
+  const results = await settle(Promise.all([pull, duplicate]), clock + 5_000);
+  assert.equal(results.status, "fulfilled");
+  const [answer, joined] = results.value;
+  assert.equal(joined.completion, answer.completion);
+  assert.equal((await settle(answer.completion, clock + 60_000)).status, "fulfilled");
+  const revision = peekStateRevision();
+  listRecords = [listRow("CNSTALE0001", 104, NOW - 7200000)];
+  releaseOld();
+  const late = await settle(old, clock + 60_000);
+  assert.equal(late.status, "fulfilled");
+  assert.equal(late.value[0].status, "rejected");
+  await drain();
+  assert.equal(peekStateRevision(), revision, "the late foreground response cannot write");
+  assert.deepEqual(loadState().shipments.map(row => row.identity.sourceId), ["CNCURRENT0001"]);
+  assert.equal(listRequests, 2);
+}
+
+{
+  const key = "full:interface5";
+  const manual = { flowId: "pull", trigger: "list_pull" };
+  const acquire = leases.acquireRenewingDurableRefreshLease;
+  for (const trigger of ["foreground", "background", "list_pull", "home_projection"]) {
+    seed();
+    const old = acquire(key, 125_000, clock, { flowId: "holder", trigger })!;
+    await advanceTo(NOW + 70_000);
+    clock += 10_000;
+    assert.equal(acquire(key, 125_000, clock, manual), null, "a renewal due now is not late");
+    clock += 6_435;
+    assert.equal(acquire(key, 125_000, clock, { ...manual, trigger: "background" }), null);
+    const next = acquire(key, 125_000, clock, manual);
+    assert.equal(!!next, trigger === "foreground");
+    assert.equal(leases.renewDurableRefreshLease(key, old.token), !next);
+    old.release();
+    if (next) {
+      assert.ok(next.isCurrent(), "the old release cannot remove the replacement");
+      next.release();
+    }
+  }
+  seed();
+  const capped = acquire(key, 35_000, clock, { flowId: "capped", trigger: "foreground" })!;
+  await advanceTo(NOW + 26_000);
+  assert.equal(acquire(key, 125_000, clock, manual), null, "no renewal is expected at the hard limit");
+  capped.release();
+}
+
 // Renewal extends only a lease its token still holds: never a lapsed one, never another holder's.
 {
   seed();
