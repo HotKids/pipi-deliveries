@@ -183,6 +183,7 @@ export function migrateShipmentSource(shipment: Shipment): Shipment | null {
   const rawPlatformFields = shipment.platformFields;
   const cleanedPlatformFields = rawPlatformFields &&
     manuallyAdded &&
+    !rawPlatformFields.cloudProductNameManual &&
     typeof rawPlatformFields.manualTitle === "string" &&
     typeof rawPlatformFields.cloudProductName === "string" &&
     rawPlatformFields.manualTitle === rawPlatformFields.cloudProductName &&

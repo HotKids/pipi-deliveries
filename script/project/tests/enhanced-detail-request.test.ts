@@ -207,6 +207,8 @@ assert.equal(repaired.shipment.identity.projectedWaybill, WAYBILL);
 assert.ok(repaired.shipment.manualTimelines?.some(pack => pack.provider === "jd_h5"));
 
 for (const source of ["jingdong", "cainiao", "pinduoduo"] as const) {
+  // Each provider starts with an independent parcel. A saved user edit survives a provider handoff.
+  seed();
   const owner = "synthetic-owner";
   const target = { ...projected, platformFields: { waybill: WAYBILL, waybillGeneration: 0,
     title: { source, text: "Stored product" } } };
@@ -223,6 +225,8 @@ for (const source of ["jingdong", "cainiao", "pinduoduo"] as const) {
   const manual = { ...target, platformFields: { ...target.platformFields, manualTitle: "My label" } };
   saveState({ ...loadState(), shipments: [manual] }, NOW);
   assert.equal(refresh("Another product", true), "My label");
+  const restored = saveState({ ...loadState(), shipments: [target] }, NOW);
+  assert.equal(displayedPlatformFields(restored.shipments[0], NOW).title, "My label");
 }
 
 console.log("Enhanced visible-detail metadata and background request isolation tests passed");

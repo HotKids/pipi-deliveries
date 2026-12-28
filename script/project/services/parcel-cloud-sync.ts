@@ -23,12 +23,11 @@ import {
 import { pendingManualPreviewShipment } from "./manual-preview";
 import { MEAL_UUID } from "./meal/records";
 import { mealCredentialScope } from "./meal/rules";
-import { defaultLocalKeyForMutation, detailPayloadConverged, enqueueParcelMetadata, normalizedEstimateForWire, parcelDetailRecordId, cloudTime, shipmentTerminalAtMs, shipmentAnchorAtMs, matchesCloudShipmentLifecycle, integer, mergeParcelCloudMetadata, mergeParcelCloudPddLink } from "./parcel-cloud-metadata";
+import { applyInboundParcelMetadata, WAYBILL_PATTERN, defaultLocalKeyForMutation, detailPayloadConverged, enqueueParcelMetadata, normalizedEstimateForWire, parcelDetailRecordId, cloudTime, shipmentTerminalAtMs, shipmentAnchorAtMs, matchesCloudShipmentLifecycle, integer, mergeParcelCloudMetadata, mergeParcelCloudPddLink } from "./parcel-cloud-metadata";
 import { cloudJdOrderForTap, cloudJdTitle, jdTitleSubjects, localJdOrders } from "./parcel-cloud-jd";
 import { localReturnPlatform, returnPlatform, sameHandoffCapture } from "./parcel-return-platform";
 import { parcelHandoffDeadline } from "./parcel-handoff-expiry";
 import { linkedHandoffIdentity, linkedPickupIdentity, parcelCodeCarrier, parcelPickupDigest, pickupCloudPayload, savedCloudPickup, waybillPickupIdentity } from "./parcel-cloud-pickup";
-import { productTitle } from "./platform-parcel-data";
 import {
   applyCloudPddParcels,
   hasPddParcelSource, pddExtension,
@@ -37,7 +36,6 @@ import {
   type CloudParcelPddLink,
   type CloudPddParcel,
 } from "./platform-parcel-merge";
-import { cloudProductImageURL } from "./product-image-url";
 import { acquireRenewingDurableRefreshLease } from "./refresh-runtime-state";
 import { publishSharedData, sharedData, withSharedFileTransaction } from "./shared-file-transaction";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
@@ -57,7 +55,7 @@ import {
 } from "./waybill-reuse";
 import { requestWidgetReload } from "./widgets";
 
-import { needsParcelProjectionUpgrade, upgradeParcelProjection, sessionFromParcelResponse, sameEndpoint, parseEnvelope, isInvalidPullSnapshotError, mergeParcelCloudWatchFeedback, parcelPullRequest, recoverInvalidPullState } from "./parcel-cloud-pull-request";
+import { parcelProjection, needsParcelProjectionUpgrade, upgradeParcelProjection, sessionFromParcelResponse, sameEndpoint, parseEnvelope, isInvalidPullSnapshotError, mergeParcelCloudWatchFeedback, parcelPullRequest, recoverInvalidPullState } from "./parcel-cloud-pull-request";
 
 export { mergeParcelCloudMetadata, mergeParcelCloudPddLink, mergeParcelCloudWatchFeedback, parcelPullRequest };
 
@@ -73,7 +71,6 @@ const CLOUD_TITLE_CACHE_LIMIT = 64;
 export const PARCEL_CLOUD_QUARANTINE_TTL_MS = 24 * 60 * 60 * 1_000;
 export const PARCEL_CLOUD_QUARANTINE_MAX_REJECTIONS = 2;
 
-const WAYBILL_PATTERN = /^[A-Z0-9]{6,64}$/;
 const WATCH_WAYBILL_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,63}$/;
 const SHIPPING_ID_PATTERN = /^[1-9][0-9]{0,19}$/;
 
@@ -106,6 +103,7 @@ export type ParcelCloudSession = Readonly<{
   epoch: string;
   nextSequence: number;
   expressParcelDetailsSupported?: true;
+  manualProductNamesSupported?: true;
   jdOrderTitlesSupported?: true;
   expressTitleClockSupported?: true;
   expressWatchFeedbackSupported?: true;
@@ -157,6 +155,7 @@ export type ParcelCloudBatch = Readonly<{
   sequence: number;
   requestId: string;
   includeExpressMetadata: true;
+  includeManualProductNames?: true;
   includeJdOrderTitles?: true;
   includeExpressTitleClock?: true;
   includeExpressPddLink: true;
@@ -212,6 +211,7 @@ export type ParcelCloudSnapshot = Readonly<{
   legacyManualTitleCleaned?: true;
   parcelCodeLinksSnapshot?: true;
   recordDetailsSnapshot?: true;
+  manualProductNamesSnapshot?: true;
   jdOrderTitlesSnapshot?: true;
   recordDetailsV2Snapshot?: true;
   batch?: ParcelCloudBatch;
@@ -333,6 +333,7 @@ export function readParcelCloudState(scope: string, now = Date.now()): ParcelClo
     ...(raw.legacyManualTitleCleaned === true ? { legacyManualTitleCleaned: true as const } : {}),
     ...(raw.parcelCodeLinksSnapshot === true ? { parcelCodeLinksSnapshot: true as const } : {}),
     ...(raw.recordDetailsSnapshot === true ? { recordDetailsSnapshot: true as const } : {}),
+    ...(raw.manualProductNamesSnapshot === true ? { manualProductNamesSnapshot: true as const } : {}),
     ...(raw.jdOrderTitlesSnapshot === true ? { jdOrderTitlesSnapshot: true as const } : {}),
     ...(raw.recordDetailsV2Snapshot === true ? { recordDetailsV2Snapshot: true as const } : {}),
     ...(raw.batch ? { batch: raw.batch } : {}),
@@ -384,9 +385,9 @@ function currentJdSnapshot(expected?: string): ParcelCloudSnapshot | undefined {
   if (!cloud.snapshot && cloud.cursor !== null) return cloud;
 }
 
-export function readCachedParcelCloudJdTitle(shipment: Shipment, state: Pick<AppState, "bindings" | "shipments">): string {
+export function readCachedParcelCloudJdTitle(shipment: Shipment, state: Pick<AppState, "bindings" | "shipments">) {
   const cloud = currentJdSnapshot();
-  return cloud ? cloudJdTitle(shipment, state, cloud, Date.now()) : "";
+  return cloud ? cloudJdTitle(shipment, state, cloud, Date.now()) : undefined;
 }
 
 export function readCachedParcelCloudJdOrder(
@@ -622,6 +623,8 @@ export function prepareParcelBatch(
     if (edit.deleted) {
       if (!cloud || cloud.deleted) continue;
     } else if (!edit.payload || edit.payload.jdOrderConflict !== undefined ||
+        (edit.payload.productNameManual && !(state.manualProductNamesSnapshot && state.session.manualProductNamesSupported &&
+          state.session.expressTitleClockSupported)) ||
         (edit.payload.orderSubject !== undefined && !(state.jdOrderTitlesSnapshot && state.session.jdOrderTitlesSupported)) ||
         ((edit.payload.jdOrderId !== undefined || edit.payload.returnPlatform !== undefined) &&
           !(state.recordDetailsV2Snapshot && state.session.recordDetailsV2Supported))) continue;
@@ -632,17 +635,7 @@ export function prepareParcelBatch(
       epoch: state.session.epoch,
       sequence: state.session.nextSequence,
       requestId,
-      includeExpressMetadata: true,
-      ...(state.jdOrderTitlesSnapshot && state.session.jdOrderTitlesSupported ? { includeJdOrderTitles: true } : {}),
-      ...(state.session.expressTitleClockSupported ? { includeExpressTitleClock: true } : {}),
-      includeExpressPddLink: true,
-      includeParcelCodeNotes: true,
-      includeParcelCodeLinks: true,
-      includePdd: true,
-      includeVivoDouyin: true,
-      ...(state.session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true } : {}),
-      ...(state.recordDetailsSnapshot && state.session.recordDetailsSupported ? { includeRecordDetails: true } : {}),
-      ...(state.recordDetailsV2Snapshot && state.session.recordDetailsV2Supported ? { includeRecordDetailsV2: true } : {}),
+      ...parcelProjection(state, state.session),
       mutations: [{
         mutationId: edit.mutationId,
         recordId: edit.recordId,
@@ -1536,134 +1529,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       if (pddSyncedAny) workingState = { ...workingState, shipments: nextShipments };
     }
 
-    // 2. Inbound `express_metadata` -> shared cache + monotonic title update
-    const metadataByWaybill = new Map<string, { envelope: ParcelCloudEnvelope; meta: CloudParcelMetadata }>();
-    for (const envelope of Object.values(cloudState.remote)) {
-      if (envelope.type !== "express_metadata" || envelope.deleted || envelope.payload?.orderSubject) continue;
-      const payload = envelope.payload ?? {};
-      const waybill = normalizeWaybill(cleanString(payload.waybill));
-      const anchorAt = cloudTime(payload.anchorAt, now);
-      const terminalAt = cloudTime(payload.terminalAt, now);
-      if (!WAYBILL_PATTERN.test(waybill) || anchorAt <= 0 || (terminalAt > 0 && terminalAt < anchorAt)) continue;
-      const name = productTitle(payload.productName);
-      const nameObservedAt = cloudTime(payload.productNameObservedAt, now);
-      const imageURL = cloudProductImageURL(payload.productImageUrl);
-      const estimate = cleanString(payload.deliveryEstimate).replace(/。$/, "");
-      const estimateObservedAt = cloudTime(payload.deliveryEstimateObservedAt, now);
-      if (!name && !imageURL && !(estimate && estimateObservedAt)) continue;
-      const meta: CloudParcelMetadata = {
-        waybill,
-        anchorAt,
-        terminalAt,
-        ...(name ? { productName: name } : {}),
-        ...(name && nameObservedAt ? { productNameObservedAt: nameObservedAt } : {}),
-        ...(imageURL ? { productImageURL: imageURL } : {}),
-        ...(estimate && estimateObservedAt
-          ? { deliveryEstimate: estimate, deliveryEstimateObservedAt: estimateObservedAt }
-          : {}),
-      };
-      metadataByWaybill.set(waybill, { envelope, meta });
-      const matchingLocal = workingState.shipments.find(
-        (row) => !unprojectedAccountOrder(row) && normalizeWaybill(displayWaybill(row)) === waybill,
-      );
-      const cacheParcelKey = matchingLocal
-        ? JSON.stringify([waybill, shipmentLifecycleKey(matchingLocal)])
-        : waybill;
-      pulledTitles.push({ parcel: cacheParcelKey, requestedAt: Math.max(envelope.editedAt, now), title: meta });
-      nextSynced[envelope.recordId] = {
-        revision: envelope.revision,
-        type: "express_metadata",
-        localKey: `metadata:${waybill}`,
-        editedAt: envelope.editedAt,
-      };
-    }
-
-    if (!cloudState.legacyManualTitleCleaned) {
-      let cleanedAny = false;
-      const cleanedShipments = workingState.shipments.map((shipment) => {
-        if (unprojectedAccountOrder(shipment)) return shipment;
-        const fields = shipment.platformFields;
-        if (!fields?.manualTitle) return shipment;
-        const generation = shipment.waybillReuseAtMs ?? 0;
-        if (fields.waybill !== displayWaybill(shipment) || fields.waybillGeneration !== generation) return shipment;
-        const waybill = normalizeWaybill(displayWaybill(shipment));
-        const entry = metadataByWaybill.get(waybill);
-        const matchesRemoteLifecycle = entry
-          ? matchesCloudShipmentLifecycle(shipment, entry.meta.anchorAt, entry.meta.terminalAt ?? 0, now)
-          : false;
-        const matchesCloudCopy = Boolean(
-          fields.cloudProductName &&
-          fields.manualTitle === fields.cloudProductName &&
-          (fields.manualTitleEditedAtMs === undefined ||
-            fields.manualTitleEditedAtMs === fields.cloudProductNameObservedAtMs),
-        );
-        const matchesLegacyRemoteCopy = Boolean(
-          matchesRemoteLifecycle &&
-          entry?.meta.productName &&
-          fields.manualTitle === entry.meta.productName &&
-          (fields.manualTitleEditedAtMs === undefined ||
-            fields.manualTitleEditedAtMs === (entry.meta.productNameObservedAt ?? 0)),
-        );
-        if (!matchesCloudCopy && !matchesLegacyRemoteCopy) return shipment;
-        cleanedAny = true;
-        const { manualTitle: _mt, manualTitleEditedAtMs: _mtAt, ...restFields } = fields;
-        const preservedCloudName = restFields.cloudProductName || (matchesRemoteLifecycle ? entry?.meta.productName : undefined);
-        const preservedCloudAt = restFields.cloudProductNameObservedAtMs ??
-          (matchesRemoteLifecycle ? entry?.meta.productNameObservedAt : undefined);
-        return {
-          ...shipment,
-          platformFields: {
-            ...restFields,
-            ...(preservedCloudName ? { cloudProductName: preservedCloudName } : {}),
-            ...(preservedCloudAt && preservedCloudAt > 0 ? { cloudProductNameObservedAtMs: preservedCloudAt } : {}),
-          },
-        };
-      });
-      if (cleanedAny) workingState = { ...workingState, shipments: cleanedShipments };
-    }
-
-    if (metadataByWaybill.size) {
-      let updatedAny = false;
-      const updatedShipments = workingState.shipments.map((shipment) => {
-        if (unprojectedAccountOrder(shipment)) return shipment;
-        const waybill = normalizeWaybill(displayWaybill(shipment));
-        const entry = metadataByWaybill.get(waybill);
-        if (!entry) return shipment;
-        if (!matchesCloudShipmentLifecycle(shipment, entry.meta.anchorAt, entry.meta.terminalAt ?? 0, now)) {
-          return shipment;
-        }
-        const incomingName = entry.meta.productName;
-        if (!incomingName) return shipment;
-        const incomingObservedAt = entry.meta.productNameObservedAt ?? 0;
-        const fields = shipment.platformFields;
-        const generation = shipment.waybillReuseAtMs ?? 0;
-        const sameTarget = Boolean(
-          fields && fields.waybill === displayWaybill(shipment) && fields.waybillGeneration === generation,
-        );
-        const existingCloudName = sameTarget ? (fields?.cloudProductName || "") : "";
-        const existingCloudAt = sameTarget ? (fields?.cloudProductNameObservedAtMs ?? 0) : 0;
-        if (existingCloudName) {
-          if (incomingObservedAt > 0 && existingCloudAt > 0 && incomingObservedAt <= existingCloudAt) {
-            if (existingCloudName === incomingName) return shipment;
-            return shipment;
-          }
-          if (existingCloudAt > 0 && incomingObservedAt === 0) return shipment;
-          if (existingCloudName === incomingName && existingCloudAt === incomingObservedAt) return shipment;
-        }
-        updatedAny = true;
-        return {
-          ...shipment,
-          platformFields: {
-            ...(sameTarget ? fields : {}),
-            waybill: displayWaybill(shipment),
-            waybillGeneration: generation,
-            cloudProductName: incomingName,
-            ...(incomingObservedAt > 0 ? { cloudProductNameObservedAtMs: incomingObservedAt } : {}),
-          },
-        };
-      });
-      if (updatedAny) workingState = { ...workingState, shipments: updatedShipments };
-    }
+    workingState = applyInboundParcelMetadata(workingState, cloudState, now, nextSynced, pulledTitles);
 
     // 3. Inbound `express_note` -> Shipment.note
     const latestNoteByWaybill = new Map<string, ParcelCloudEnvelope>();

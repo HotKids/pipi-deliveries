@@ -331,6 +331,7 @@ export function DetailPage(props: {
   async function editProductName() {
     // D247: the product name edit ends with one line like the note edit.
     const editStartedAt = Date.now();
+    const displayedName = (typeof rawPlatformFields !== "undefined" ? rawPlatformFields.title : platformFields.title) || "";
     const editEnd = (result: "committed" | "cancelled") => writeDiagnostic("detail.product_name.completed", {
       stage: "commit", result, persisted: result === "committed", durationMs: Date.now() - editStartedAt,
     });
@@ -339,7 +340,7 @@ export function DetailPage(props: {
       value = await Dialog.prompt({
         title: "编辑商品名",
         message: "清空后恢复平台提供的商品名。",
-        defaultValue: (typeof rawPlatformFields !== "undefined" ? rawPlatformFields.title : platformFields.title) || "",
+        defaultValue: displayedName,
         placeholder: "请输入商品名",
         cancelLabel: "取消",
         confirmLabel: "保存",
@@ -355,7 +356,7 @@ export function DetailPage(props: {
       return;
     }
     try {
-      const state = setShipmentProductName(shipment, value);
+      const state = setShipmentProductName(shipment, value, Date.now(), displayedName);
       editEnd("committed");
       const updated = state.shipments.find(
         (item) => item.identity.id === shipment.identity.id,
@@ -614,7 +615,7 @@ export function DetailPage(props: {
   const jdCurrent = jdDetail?.scope === jdScope ? jdDetail : null;
   const jdOrderTitle = useMemo(() =>
     canReadSyncLocalCache && props.persistedShipment && source === "jingdong" && SCRIPT_BUILD_TRACK === "formal"
-      ? readCachedParcelCloudJdTitle(shipment, readOwnerState()) : "",
+      ? readCachedParcelCloudJdTitle(shipment, readOwnerState()) : undefined,
     [canReadSyncLocalCache, props.persistedShipment, source, shipment, cloudGeneration, cloudDetails]);
   const rawPlatformFields = displayedPlatformFields(shipment, Date.now(), cloudDetails?.metadata, jdOrderTitle);
   rawPlatformFields.title ||= jdCurrent?.productName;

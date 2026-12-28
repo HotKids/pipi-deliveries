@@ -192,9 +192,14 @@ export function diagnosticFiles(epoch = diagnosticEpoch(), olderThan?: number): 
         if (!ROW.test(leaf)) continue;
         const path = `${directory}/${leaf}`;
         try { result.push({ value: JSON.parse(FileManager.readAsStringSync(path)), path, order: `${name}/${leaf}` }); }
-        catch { /* Another reader may already have retired this row. */ }
+        catch (error) {
+          if (olderThan !== undefined && FileManager.existsSync(path)) throw error;
+        }
       }
-    } catch { /* Unpublished or partially retired batches never grant log records. */ }
+    } catch (error) {
+      // Display can tolerate missing rows. A daily scan must retry any batch that still exists.
+      if (olderThan !== undefined && FileManager.existsSync(directory)) throw error;
+    }
   }
   return result;
 }

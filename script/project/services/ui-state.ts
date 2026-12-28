@@ -138,6 +138,9 @@ export function sameForegroundShipmentProjection(left: Shipment, right: Shipment
     left.platformFields?.pddImage?.association === right.platformFields?.pddImage?.association &&
     left.platformFields?.manualTitle === right.platformFields?.manualTitle &&
     left.platformFields?.cloudProductName === right.platformFields?.cloudProductName &&
+    left.platformFields?.cloudProductNameObservedAtMs === right.platformFields?.cloudProductNameObservedAtMs &&
+    left.platformFields?.cloudProductNameManual === right.platformFields?.cloudProductNameManual &&
+    left.platformFields?.manualTitleEditedAtMs === right.platformFields?.manualTitleEditedAtMs &&
     left.platformFields?.title?.text === right.platformFields?.title?.text &&
     left.platformFields?.estimate?.text === right.platformFields?.estimate?.text &&
     left.platformFields?.cainiaoImage?.url === right.platformFields?.cainiaoImage?.url &&

@@ -209,6 +209,7 @@ export type ParcelPlatformFields = Readonly<{
   manualTitleEditedAtMs?: number;
   cloudProductName?: string;
   cloudProductNameObservedAtMs?: number;
+  cloudProductNameManual?: true;
   title?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo" };
   jdOrder?: { id: string; generation: string };
   cainiaoImage?: { url: string; generation: string };

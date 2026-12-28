@@ -1,3 +1,4 @@
+import { preferredProductName, retainedProductNames, savedCloudTitle, titleObservation, type ProductName } from "./parcel-product-title";
 import type { AppState, CloudPddParcelTombstone, ParcelPlatformFields, PddParcelImport, Shipment } from "../models";
 import { jdOrderNumber } from "./account-app-links";
 import { projectedCarrierPresentation } from "./carrier-presentation";
@@ -137,16 +138,10 @@ export function keepPlatformFields(previous: Shipment | undefined, current: Ship
   const retained = fields && (sameFields(current, fields) ||
     !fields.waybill && !!current.identity.projectedWaybill && previous.identity.accountOrder)
     ? { ...fields, waybill: current.identity.projectedWaybill ? displayWaybill(current) : fields.waybill } : undefined;
-  // R5-NEW-09 ②: a Watch row's fields come from its own snapshot. A snapshot without its estimate withdrew it, so only
-  // the user's title edit is carried and the cloud parcel metadata's estimate can show again.
+  // A Watch snapshot can withdraw its estimate. Carry only names across snapshots.
+  const names = retainedProductNames(undefined, retained);
   const carried = retained && internationalShipment(current)
-    ? retained.manualTitle != null || retained.manualTitleEditedAtMs != null || retained.cloudProductName != null
-      ? { waybill: retained.waybill, waybillGeneration: retained.waybillGeneration,
-          ...(retained.manualTitle != null ? { manualTitle: retained.manualTitle } : {}),
-          ...(retained.manualTitleEditedAtMs != null ? { manualTitleEditedAtMs: retained.manualTitleEditedAtMs } : {}),
-          ...(retained.cloudProductName != null ? { cloudProductName: retained.cloudProductName } : {}),
-          ...(retained.cloudProductNameObservedAtMs != null ? { cloudProductNameObservedAtMs: retained.cloudProductNameObservedAtMs } : {}) }
-      : undefined
+    ? names && { waybill: retained.waybill, waybillGeneration: retained.waybillGeneration, ...names }
     : retained;
   const changedOrder = !!current.pddImport && !!previous.pddImport && !samePddOrder(current.pddImport, previous.pddImport);
   const pddImport = changedOrder ? current.pddImport : mergePddImport(previous.pddImport, current.pddImport);
@@ -165,24 +160,9 @@ export function keepPlatformFields(previous: Shipment | undefined, current: Ship
       platformFields = { ...platformFields, pddImage };
     }
   }
-  if (platformFields && retained && sameFields(current, platformFields) &&
-      (retained.manualTitleEditedAtMs ?? 0) > (platformFields.manualTitleEditedAtMs ?? 0)) {
-    platformFields = {
-      ...platformFields,
-      manualTitle: retained.manualTitle,
-      manualTitleEditedAtMs: retained.manualTitleEditedAtMs,
-    };
-  }
-  if (platformFields && retained && sameFields(current, platformFields) &&
-      retained.cloudProductName &&
-      (!platformFields.cloudProductName || (retained.cloudProductNameObservedAtMs ?? 0) > (platformFields.cloudProductNameObservedAtMs ?? 0))) {
-    platformFields = {
-      ...platformFields,
-      cloudProductName: retained.cloudProductName,
-      ...(retained.cloudProductNameObservedAtMs !== undefined
-        ? { cloudProductNameObservedAtMs: retained.cloudProductNameObservedAtMs }
-        : {}),
-    };
+  if (platformFields && retained && sameFields(current, platformFields)) {
+    const edits = retainedProductNames(platformFields, retained);
+    if (edits) platformFields = { ...platformFields, ...edits };
   }
   const cloudExpressOrigin = currentPddCloudOrigin(current, current.cloudExpressOrigin ?? previous.cloudExpressOrigin);
   return {
@@ -257,19 +237,18 @@ function withAbsorbedPddParcelSource(survivor: Shipment, absorbed: Shipment): Sh
   const association = pddProductAssociation(pddImport);
   const sameOrder = !survivor.pddImport || !!absorbed.pddImport && samePddOrder(survivor.pddImport, absorbed.pddImport);
   const title = sameOrder && !own?.title && carried?.title?.source === "pinduoduo" ? carried.title : undefined;
-  const named = !own?.manualTitle && carried?.manualTitle ? carried : undefined;
+  const names = retainedProductNames(own, carried);
   const estimate = sameOrder && carried?.estimate?.source === "pinduoduo" &&
     (!own?.estimate || carried.estimate.capturedAtMs > own.estimate.capturedAtMs) ? carried.estimate : undefined;
   const pddImage = !own?.pddImage && association && carried?.pddImage?.association === association
     ? carried.pddImage : undefined;
-  const platformFields = title || named || estimate || pddImage ? {
+  const platformFields = title || names || estimate || pddImage ? {
     ...own,
     waybill: displayWaybill(survivor),
     waybillGeneration: generation,
     ...(title ? { title } : {}),
     ...(estimate ? { estimate } : {}),
-    ...(named ? { manualTitle: named.manualTitle } : {}),
-    ...(named?.manualTitleEditedAtMs !== undefined ? { manualTitleEditedAtMs: named.manualTitleEditedAtMs } : {}),
+    ...names,
     ...(pddImage ? { pddImage } : {}),
   } : undefined;
   return {
@@ -343,37 +322,19 @@ export function withAbsorbedParcelFields(
     : undefined;
   let platformFields = own;
   if (carried) {
-    const manualTitleNewer = carried.manualTitle !== undefined &&
-      (!own?.manualTitle || (carried.manualTitleEditedAtMs ?? 0) > (own.manualTitleEditedAtMs ?? 0));
-    const cloudTitleNewer = carried.cloudProductName !== undefined &&
-      (!own?.cloudProductName || (carried.cloudProductNameObservedAtMs ?? 0) > (own.cloudProductNameObservedAtMs ?? 0));
+    const names = retainedProductNames(own, carried);
     const nonPddTitle = !own?.title && carried.title && carried.title.source !== "pinduoduo"
       ? carried.title
       : undefined;
     const allowEstimate = carried.estimate && carried.estimate.source !== "pinduoduo";
     const estimate = !own?.estimate && allowEstimate ? carried.estimate : undefined;
     const cainiaoImage = !own?.cainiaoImage && carried.cainiaoImage ? carried.cainiaoImage : undefined;
-    if (manualTitleNewer || cloudTitleNewer || nonPddTitle || estimate || cainiaoImage) {
+    if (names || nonPddTitle || estimate || cainiaoImage) {
       platformFields = {
         ...own,
         waybill: displayWaybill(target),
         waybillGeneration: generation,
-        ...(manualTitleNewer
-          ? {
-              manualTitle: carried.manualTitle,
-              ...(carried.manualTitleEditedAtMs !== undefined
-                ? { manualTitleEditedAtMs: carried.manualTitleEditedAtMs }
-                : {}),
-            }
-          : {}),
-        ...(cloudTitleNewer
-          ? {
-              cloudProductName: carried.cloudProductName,
-              ...(carried.cloudProductNameObservedAtMs !== undefined
-                ? { cloudProductNameObservedAtMs: carried.cloudProductNameObservedAtMs }
-                : {}),
-            }
-          : {}),
+        ...names,
         ...(nonPddTitle ? { title: nonPddTitle } : {}),
         ...(estimate ? { estimate } : {}),
         ...(cainiaoImage ? { cainiaoImage } : {}),
@@ -515,6 +476,7 @@ export type CloudParcelMetadata = Readonly<{
   terminalAt?: number;
   productName?: string;
   productNameObservedAt?: number;
+  productNameManual?: true;
   productImageURL?: string;
   deliveryEstimate?: string;
   deliveryEstimateObservedAt?: number;
@@ -540,7 +502,7 @@ export function cloudPddParcelAppURL(shipment: Shipment, link: CloudParcelPddLin
 }
 
 export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cloud?: CloudParcelMetadata,
-  jdOrderTitle?: string): {
+  jdOrderTitle?: ProductName): {
   title?: string; estimate?: string; productImageURL?: string;
 } {
   const saved = shipment.platformFields && sameFields(shipment, shipment.platformFields) ? shipment.platformFields : undefined;
@@ -553,22 +515,16 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   const localEstimate = estimate && inTransit ? displayDeliveryEstimate(estimate.text, estimate.capturedAtMs, now) : "";
   const cloudEstimate = inTransit && matchingCloud?.deliveryEstimate && !matchingCloud.terminalAt
     ? displayDeliveryEstimate(matchingCloud.deliveryEstimate, matchingCloud.deliveryEstimateObservedAt ?? 0, now) : "";
-  const effectiveCloudName = matchingCloud?.productName || saved?.cloudProductName;
-  const effectiveCloudAt = matchingCloud?.productName
-    ? (matchingCloud.productNameObservedAt ?? 0)
-    : (saved?.cloudProductNameObservedAtMs ?? 0);
-  const cloudTitleNewerThanLocalEdit = Boolean(
-    effectiveCloudName &&
-    effectiveCloudAt &&
-    saved?.manualTitle &&
-    saved?.manualTitleEditedAtMs &&
-    effectiveCloudAt > saved.manualTitleEditedAtMs,
-  );
-  // An undated waybill label is a fallback, even when it arrived after the verified order title.
-  const remoteTitle = effectiveCloudName && effectiveCloudAt ? effectiveCloudName : jdOrderTitle || effectiveCloudName;
-  const title = cloudTitleNewerThanLocalEdit
-    ? effectiveCloudName
-    : saved?.manualTitle || saved?.title?.text || remoteTitle;
+  const cloudTitle = preferredProductName(savedCloudTitle(saved),
+    titleObservation(matchingCloud?.productName, matchingCloud?.productNameObservedAt, matchingCloud?.productNameManual));
+  const manual = preferredProductName(cloudTitle.productNameManual ? cloudTitle : {},
+    jdOrderTitle?.productNameManual ? jdOrderTitle : {});
+  // A cleared local edit also has a clock. Do not restore the old manual name as an automatic fallback.
+  const remoteEditWins = (manual.productNameObservedAt ?? 0) > (saved?.manualTitleEditedAtMs ?? 0);
+  const billTitle = cloudTitle.productNameManual ? undefined : cloudTitle.productName;
+  const orderTitle = jdOrderTitle?.productNameManual ? undefined : jdOrderTitle?.productName;
+  const remoteTitle = billTitle && cloudTitle.productNameObservedAt ? billTitle : orderTitle || billTitle;
+  const title = remoteEditWins ? manual.productName : saved?.manualTitle || saved?.title?.text || remoteTitle;
   return {
     title: title || undefined,
     estimate: localEstimate || cloudEstimate,

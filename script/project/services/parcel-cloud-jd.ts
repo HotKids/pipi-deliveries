@@ -1,3 +1,4 @@
+import { titleObservation, type ProductName } from "./parcel-product-title";
 import type { AppState, Shipment } from "../models";
 import { jdOrderNumber } from "./account-app-links";
 import { isJingDongAccountOrder } from "./account-parser";
@@ -5,7 +6,7 @@ import { internationalShipment } from "./international-records";
 import { writeDiagnostic } from "./logger";
 import { platformSession } from "./platform-accounts";
 import type { ParcelCloudSnapshot } from "./parcel-cloud-sync";
-import { parcelDetailRecordId } from "./parcel-cloud-metadata";
+import { cloudTime, parcelDetailRecordId } from "./parcel-cloud-metadata";
 import { productTitle } from "./platform-parcel-data";
 import { capturedJdOrder, jdShoppingOrder, samePlatformTarget } from "./platform-parcel-merge";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
@@ -108,31 +109,36 @@ export function jdTitleSubjects(state: BoundShipments, ownerId: string, orders =
   return subjects;
 }
 
-export function cloudJdTitle(expected: Shipment, state: BoundShipments, cloud: ParcelCloudSnapshot, now: number): string {
-  if (!cloud.session?.jdOrderTitlesSupported || !cloud.jdOrderTitlesSnapshot) return "";
+export function cloudJdTitle(expected: Shipment, state: BoundShipments, cloud: ParcelCloudSnapshot, now: number): ProductName | undefined {
+  if (!cloud.session?.jdOrderTitlesSupported || !cloud.jdOrderTitlesSnapshot) return;
   const row = state.shipments.find(value => value.identity.id === expected.identity.id);
-  if (!row || !samePlatformTarget(expected, row) || row.identity.phone !== expected.identity.phone) return "";
+  if (!row || !samePlatformTarget(expected, row) || row.identity.phone !== expected.identity.phone) return;
   const orders = localJdOrders(state);
   const subject = jdTitleSubjects(state, cloud.session.ownerId, orders).get(row.identity.id);
-  if (!subject) return "";
+  if (!subject) return;
+  let hasWaybillTitle = false;
   if (!unprojectedAccountOrder(row)) {
     const bill = displayWaybill(row);
     const byBill = cloud.remote[parcelDetailRecordId("parcel-metadata:", bill)];
     const payload = !byBill?.deleted ? byBill?.payload : undefined;
-    if (payload && (payload.jdOrderConflict || payload.productNameObservedAt ||
-      (payload.jdOrderId && payload.jdOrderId !== orders.get(bill)))) return "";
+    if (payload && matchesParcelMetadataLifecycle(row, cloudTime(payload.anchorAt, now), cloudTime(payload.terminalAt, now), now)) {
+      if (payload.jdOrderConflict || payload.jdOrderId && payload.jdOrderId !== orders.get(bill)) return;
+      hasWaybillTitle = Boolean(payload.productNameObservedAt);
+    }
   }
   const id = parcelDetailRecordId("parcel-metadata:", subject);
   const envelope = cloud.remote[id];
   const payload = envelope?.payload;
   if (envelope?.recordId !== id || envelope.type !== "express_metadata" || envelope.lifecycle !== "active" ||
       envelope.deleted || payload?.orderSubject !== subject ||
-      Object.keys(payload).some(key => !["anchorAt", "terminalAt", "orderSubject", "productName", "productNameObservedAt"].includes(key))) return "";
+      Object.keys(payload).some(key => !["anchorAt", "terminalAt", "orderSubject", "productName", "productNameObservedAt", "productNameManual"].includes(key))) return;
   const anchor = cloudRecordTime(payload.anchorAt, now);
   const terminal = cloudRecordTime(payload.terminalAt, now);
   if (!anchor || !Number.isSafeInteger(payload.anchorAt) || terminal === null || (terminal && terminal < anchor) ||
       (payload.terminalAt !== undefined && (!Number.isSafeInteger(payload.terminalAt) || Number(payload.terminalAt) < 0)) ||
       (row.waybillReuseAtMs && anchor < row.waybillReuseAtMs) ||
-      !matchesParcelMetadataLifecycle(row, anchor, terminal, now)) return "";
-  return productTitle(payload.productName);
+      !matchesParcelMetadataLifecycle(row, anchor, terminal, now)) return;
+  const title = titleObservation(productTitle(payload.productName), cloudTime(payload.productNameObservedAt, now),
+    cloud.manualProductNamesSnapshot && cloud.session.manualProductNamesSupported && payload.productNameManual);
+  return title.productName && (!hasWaybillTitle || title.productNameManual) ? title : undefined;
 }

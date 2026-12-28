@@ -129,9 +129,9 @@ const ESTIMATE_NON_DATE_UNIT_NO_RI =
 const ESTIMATE_NON_DATE_UNIT_PART = `(?:日|号|${ESTIMATE_NON_DATE_UNIT_NO_RI})`;
 const ESTIMATE_DATE_PREFIX = "(?<![:\\d/.])(?<![¥￥]\\s*)";
 // Disambiguate only the join between complete dates. Keep source offsets for display.
-const ESTIMATE_DATE_ENDPOINT = "(?:(?:\\d{4}[-/.])?(?:0?[1-9]|1[0-2])[-/.月](?:0?[1-9]|[12]\\d|3[01])[日号]?|今天|今日|明天|明日|次日|后天)";
+const ESTIMATE_DATE_ENDPOINT = "(?:(?:\\d{4}[-/.年])?(?:0?[1-9]|1[0-2])(?:[-.月]|\\s*/\\s*)(?:0?[1-9]|[12]\\d|3[01])(?:\\s*[日号])?|今天|今日|明天|明日|次日|后天)";
 const ESTIMATE_DATE_JOIN = new RegExp(
-  `(?<![¥￥:\\d/.-])(${ESTIMATE_DATE_ENDPOINT})-(?=${ESTIMATE_DATE_ENDPOINT}(?![:\\d/.-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI}))`,
+  `(?<![¥￥:\\d/.-])(${ESTIMATE_DATE_ENDPOINT}${ESTIMATE_WEEKDAY_PART}\\s*)-(?=\\s*${ESTIMATE_DATE_ENDPOINT}(?![:\\d/.-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI}))`,
   "gi",
 );
 function estimateDateScan(text: string): string {
@@ -141,9 +141,9 @@ function estimateDateScan(text: string): string {
 }
 
 const ESTIMATE_DAY_RE = new RegExp(
-  `(?:(?<rel>今天|今日|明天|明日|次日|后天|今(?=\\s*[-~～至到—―–])|(?<=[-~～至到—―–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
+  `(?:(?<rel>今天|今日|明天|明日|次日|后天|(?<![今明])(?:今|明)(?=\\s*[-~～至到—―–])|(?<=[-~～至到—―–]\\s*)明(?![天日晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
     `|${ESTIMATE_DATE_PREFIX}(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*[日号])?)(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
-    `|${ESTIMATE_DATE_PREFIX}(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|/(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})` +
+    `|${ESTIMATE_DATE_PREFIX}(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|\\s*/\\s*(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})` +
     `|(?<=最晚|最迟|最快)\\s*(?<shortDay>\\d{1,2})\\s*[日号](?!\\s*内)${ESTIMATE_WEEKDAY_PART})` +
     `(?:\\s*[-~～至到—―–]\\s*(?<endDay>\\d{1,2})(?:\\s*[日号](?!\\s*内)|(?=\\s*(?:[（(]|(?:周|星期)[一二三四五六日天]|送达|[，,]|$)))${ESTIMATE_WEEKDAY_PART})?`,
   "gi",

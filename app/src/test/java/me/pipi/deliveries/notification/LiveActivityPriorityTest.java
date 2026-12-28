@@ -43,9 +43,19 @@ import org.robolectric.util.ReflectionHelpers;
 public final class LiveActivityPriorityTest {
     private static final String CHANNEL = "priority_live_test";
     private static final List<Integer> NOTIFY_ORDER = new ArrayList<>();
+    private static int activeReads;
+    private static boolean activeReadUnavailable;
 
     @Implements(NotificationManager.class)
     public static class RecordingNotificationManager extends ShadowNotificationManager {
+        @Override
+        @Implementation
+        public StatusBarNotification[] getActiveNotifications() {
+            activeReads++;
+            if (activeReadUnavailable) throw new IllegalStateException("Unavailable");
+            return super.getActiveNotifications();
+        }
+
         @Override
         @Implementation
         protected void notify(String tag, int id, Notification notification) {
@@ -60,6 +70,8 @@ public final class LiveActivityPriorityTest {
 
     @Before
     public void setUp() {
+        activeReads = 0;
+        activeReadUnavailable = false;
         NOTIFY_ORDER.clear();
         context = RuntimeEnvironment.getApplication();
         Shadows.shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS);
@@ -448,6 +460,57 @@ public final class LiveActivityPriorityTest {
         PromotedNotificationPublisher.setClockForTest(null);
         PromotedNotificationPublisher.setClocksForTest(() -> 123L, now::get);
         NOTIFY_ORDER.clear();
+    }
+
+    private static NotificationKey pickupKey(int index) {
+        return NotificationKey.persisted("pickup.live:synthetic-" + index, 210 + index);
+    }
+
+    @Test public void reassertionReadsEachActiveListOnceAndNeverReusesItAcrossOperations() {
+        enableSamsungProbes();
+        for (int i = 0; i < 8; ++i) {
+            postLive(pickupKey(i), LiveActivityPriority.PICKUP, 20_000L);
+        }
+        var weather = NotificationKey.singleton("weather.alert", 801);
+        activeReads = 0;
+        NOTIFY_ORDER.clear();
+        postLive(weather, LiveActivityPriority.WEATHER_RED, 0L);
+        assertEquals(1, activeReads);
+        assertEquals(9, NOTIFY_ORDER.size());
+        activeReads = 0;
+        NOTIFY_ORDER.clear();
+        PromotedNotificationPublisher.cancel(manager, weather);
+        assertEquals(1, activeReads);
+        assertTrue(NOTIFY_ORDER.isEmpty());
+
+        manager.cancel(pickupKey(0).id);
+        now.addAndGet(1000L);
+        restartPublisher();
+        activeReads = 0;
+        postLive(weather, LiveActivityPriority.WEATHER_RED, 0L);
+        assertEquals(2, activeReads);
+        assertEquals(8, NOTIFY_ORDER.size());
+        assertFalse(NOTIFY_ORDER.contains(pickupKey(0).id));
+        assertEquals(19_000L, Shadows.shadowOf(manager).getNotification(pickupKey(1).id).getTimeoutAfter());
+    }
+
+    @Test public void unavailableActiveListIsRetriedOnTheNextOperationOnly() {
+        var first = pickupKey(0);
+        var second = pickupKey(1);
+        postLive(first, LiveActivityPriority.PICKUP, 20_000L);
+        postLive(second, LiveActivityPriority.PICKUP, 20_000L);
+        var weather = NotificationKey.singleton("weather.alert", 803);
+        activeReads = 0;
+        NOTIFY_ORDER.clear();
+        activeReadUnavailable = true;
+        postLive(weather, LiveActivityPriority.WEATHER_RED, 0L);
+        assertEquals(1, activeReads);
+        assertEquals(List.of(803), NOTIFY_ORDER);
+        activeReadUnavailable = false;
+        manager.cancel(first.id);
+        NOTIFY_ORDER.clear();
+        postLive(NotificationKey.singleton("weather.alert", 804), LiveActivityPriority.WEATHER_RED, 0L);
+        assertEquals(List.of(804, second.id), NOTIFY_ORDER);
     }
 
     @Test public void weatherAfterRestartReassertsLiveCardsWithTheirOriginalDeadlines() {

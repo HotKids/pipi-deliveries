@@ -105,7 +105,7 @@ export function setShipmentNote(expected: Shipment, note: string, now = Date.now
   });
 }
 
-export function setShipmentProductName(expected: Shipment, name: string, now = Date.now()): AppState {
+export function setShipmentProductName(expected: Shipment, name: string, now = Date.now(), displayedName?: string): AppState {
   return withSharedFileTransaction(() => {
     const state = loadState(now);
     const current = state.shipments.find((item) => item.identity.id === expected.identity.id);
@@ -118,7 +118,10 @@ export function setShipmentProductName(expected: Shipment, name: string, now = D
     const fields = previous?.waybill === waybill && previous.waybillGeneration === waybillGeneration
       ? previous : undefined;
     const title = name.trim().slice(0, 512);
-    if (title === (fields?.manualTitle || "")) return state;
+    // The user can restore an earlier local edit after a peer changed the displayed name.
+    const peerIsNewer = fields?.cloudProductNameManual &&
+      (fields.cloudProductNameObservedAtMs ?? 0) > (fields.manualTitleEditedAtMs ?? 0);
+    if (title === (fields?.manualTitle || "") && !peerIsNewer && (displayedName ?? title) === title) return state;
     const platformFields = {
       ...fields, waybill, waybillGeneration, manualTitle: title || undefined,
       manualTitleEditedAtMs: Math.max(now, (fields?.manualTitleEditedAtMs ?? 0) + 1),

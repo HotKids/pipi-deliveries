@@ -82,9 +82,16 @@ Object.assign(globalThis, {
 
 if (role !== "parent") {
   const logger = await import("../services/logger");
-  if (role === "daily-open" || role === "blocked-open") {
+  if (role.endsWith("-open")) {
     Date.now = () => Number(process.argv[4]);
     if (role === "blocked-open") FileManager.removeSync = () => { throw new Error("Synthetic removal failed"); };
+    if (role === "row-open" || role === "manifest-open") {
+      const read = FileManager.readAsStringSync;
+      FileManager.readAsStringSync = (path: string) => {
+        if (path.endsWith(role === "row-open" ? "/r0000.json" : "/meta.json")) throw new Error("Synthetic read failure");
+        return read(path);
+      };
+    }
     logger.startAppDiagnosticWrites();
   } else if (role.startsWith("clear")) logger.clearDiagnostics();
   else if (role === "late-buffer" || role === "late-read-without-files") {
@@ -247,6 +254,15 @@ if (role !== "parent") {
       assert.deepEqual(saved(), ["new", "sibling"]);
       await run("daily-open", String(current));
       assert.deepEqual(saved(), [], "failed cleanup must not claim the date");
+
+      for (const failure of ["row-open", "manifest-open"]) {
+        current += day;
+        store.publishDiagnosticBatch(store.diagnosticBatchId(), store.diagnosticEpoch(), [stamp(failure, current - 3 * day)]);
+        await run(failure, String(current));
+        assert.deepEqual(saved(), [failure]);
+        await run("daily-open", String(current));
+        assert.deepEqual(saved(), [], failure + " must leave the same day retryable");
+      }
 
       current += day;
       await run("daily-open", String(current));

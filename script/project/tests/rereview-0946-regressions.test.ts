@@ -1454,14 +1454,14 @@ test("I-F: iOS merge helpers match live Worker cloud_records.js merge functions 
     return;
   }
   const workerSrc = readFileSync(workerPath, "utf8");
-  const start = workerSrc.indexOf("function mergeExpressMetadata(");
+  const start = workerSrc.indexOf("function mergeExpressWatchFeedback(");
   const end = workerSrc.indexOf("function readOnlySubrouteInput(");
   assert.ok(start > 0 && end > start);
   const detailsSrc = readFileSync(detailsPath, "utf8");
-  const detailsStart = detailsSrc.indexOf("export function mergeExpressPddLink(");
+  const detailsStart = detailsSrc.indexOf("export function mergeExpressMetadata(");
   assert.ok(detailsStart >= 0);
-  const pddLinkSlice = detailsSrc.slice(detailsStart).replace(/^export /, "");
-  const slice = `${workerSrc.slice(start, end)}\n${pddLinkSlice}`;
+  const detailsSlice = detailsSrc.slice(detailsStart).replace(/^export /gm, "");
+  const slice = `${workerSrc.slice(start, end)}\n${detailsSlice}`;
   const fail = (code: string) => { throw new Error(code); };
   const rawMerges = runInNewContext(
     `${slice}\n;({ mergeExpressMetadata, mergeExpressPddLink, mergeExpressWatchFeedback });`,
@@ -1472,12 +1472,13 @@ test("I-F: iOS merge helpers match live Worker cloud_records.js merge functions 
       fail,
     },
   ) as {
-    mergeExpressMetadata: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>) => Record<string, unknown>;
+    mergeExpressMetadata: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>, failFn: typeof fail, dayMs: number) => Record<string, unknown>;
     mergeExpressPddLink: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>, failFn: typeof fail, dayMs: number) => Record<string, unknown>;
     mergeExpressWatchFeedback: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>) => Record<string, unknown>;
   };
   const workerMerges = {
-    mergeExpressMetadata: rawMerges.mergeExpressMetadata,
+    mergeExpressMetadata: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>) =>
+      rawMerges.mergeExpressMetadata(prev, next, fail, DAY),
     mergeExpressPddLink: (prev: Record<string, unknown> | undefined, next: Record<string, unknown>) =>
       rawMerges.mergeExpressPddLink(prev, next, fail, DAY),
     mergeExpressWatchFeedback: rawMerges.mergeExpressWatchFeedback,
@@ -1485,6 +1486,13 @@ test("I-F: iOS merge helpers match live Worker cloud_records.js merge functions 
   const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
   const metadataVectors: ReadonlyArray<readonly [Record<string, unknown> | undefined, Record<string, unknown>]> = [
+    ...[true, false].flatMap(priorManual => [true, false].flatMap(nextManual =>
+      [false, true].flatMap(same => [-1, 0, 1].map(offset => [
+        { waybill: "SYNTHETICNAME", anchorAt: NOW - 30, productName: "First", productNameObservedAt: NOW,
+          ...(priorManual ? { productNameManual: true } : {}) },
+        { waybill: "SYNTHETICNAME", anchorAt: NOW - 30, productName: same ? "First" : "Second",
+          productNameObservedAt: NOW + offset, ...(nextManual ? { productNameManual: true } : {}) },
+      ] as const)))),
     [
       {
         waybill: "YT7700000000901",

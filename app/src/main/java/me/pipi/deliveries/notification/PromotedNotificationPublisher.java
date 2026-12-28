@@ -17,8 +17,10 @@ import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -698,11 +700,15 @@ public final class PromotedNotificationPublisher {
     private static Boolean isNotificationActive(
             Context context, NotificationManager manager, NotificationKey key) {
         StatusBarNotification[] active = activeNotifications(manager, key);
-        if (active == null) return null;
+        return active == null ? null : containsNotification(active, context, key);
+    }
+
+    private static boolean containsNotification(
+            StatusBarNotification[] active, Context context, NotificationKey key) {
         for (var status : active) {
-            if (key.matches(status, context.getPackageName())) return Boolean.TRUE;
+            if (key.matches(status, context.getPackageName())) return true;
         }
-        return Boolean.FALSE;
+        return false;
     }
 
     private static StatusBarNotification[] activeNotifications(
@@ -806,34 +812,8 @@ public final class PromotedNotificationPublisher {
 
     private static void recordLivePostLocked(NotificationManager manager, ActiveLivePost post) {
         ACTIVE_LIVE_POSTS.put(post.key, post);
-        reassertHigherPriorityLocked(manager, post.key, post.priority);
-    }
-
-    private static void reassertHigherPriorityLocked(
-            NotificationManager manager, NotificationKey postedKey,
-            LiveActivityPriority postedPriority) {
-        if (ACTIVE_LIVE_POSTS.size() <= 1 || postedPriority == null) return;
-        long now = elapsedClock.getAsLong();
-        java.util.ArrayList<ActiveLivePost> higher = new java.util.ArrayList<>();
-        Iterator<Map.Entry<NotificationKey, ActiveLivePost>> iterator =
-                ACTIVE_LIVE_POSTS.entrySet().iterator();
-        while (iterator.hasNext()) {
-            ActiveLivePost entry = iterator.next().getValue();
-            if (entry.key.equals(postedKey)) continue;
-            if (shouldPruneActiveLocked(manager, entry, now)) {
-                iterator.remove();
-                continue;
-            }
-            if (!entry.priority.outranks(postedPriority)) continue;
-            Boolean active = isNotificationActive(entry.app, manager, entry.key);
-            if (Boolean.FALSE.equals(active)) {
-                iterator.remove();
-                continue;
-            }
-            if (active == null) continue;
-            higher.add(entry);
-        }
-        if (higher.isEmpty()) return;
+        if (ACTIVE_LIVE_POSTS.size() <= 1 || post.priority == null) return;
+        List<ActiveLivePost> higher = reassertionCandidatesLocked(manager, post);
         // Post lowest rank first so the highest priority card ends up most recently notified.
         higher.sort((a, b) -> {
             int rankDiff = Integer.compare(b.priority.rank(), a.priority.rank());
@@ -850,25 +830,36 @@ public final class PromotedNotificationPublisher {
         }
     }
 
-    private static void reassertTopRemainingLocked(
-            NotificationManager manager, LiveActivityPriority removedPriority) {
-        if (ACTIVE_LIVE_POSTS.isEmpty()) return;
+    private static List<ActiveLivePost> reassertionCandidatesLocked(
+            NotificationManager manager, ActiveLivePost posted) {
+        List<ActiveLivePost> candidates = new ArrayList<>();
         long now = elapsedClock.getAsLong();
-        ActiveLivePost top = null;
-        Iterator<Map.Entry<NotificationKey, ActiveLivePost>> iterator =
-                ACTIVE_LIVE_POSTS.entrySet().iterator();
+        StatusBarNotification[] active = null;
+        Iterator<ActiveLivePost> iterator = ACTIVE_LIVE_POSTS.values().iterator();
         while (iterator.hasNext()) {
-            ActiveLivePost entry = iterator.next().getValue();
+            ActiveLivePost entry = iterator.next();
+            if (entry == posted) continue;
             if (shouldPruneActiveLocked(manager, entry, now)) {
                 iterator.remove();
                 continue;
             }
-            Boolean active = isNotificationActive(entry.app, manager, entry.key);
-            if (Boolean.FALSE.equals(active)) {
-                iterator.remove();
-                continue;
+            if (posted != null && !entry.priority.outranks(posted.priority)) continue;
+            // Re-read after every post or cancellation. A failed read is not a dismissal.
+            if (active == null) {
+                active = activeNotifications(manager, entry.key);
+                if (active == null) break;
             }
-            if (active == null) continue;
+            if (containsNotification(active, entry.app, entry.key)) candidates.add(entry);
+            else iterator.remove();
+        }
+        return candidates;
+    }
+
+    private static void reassertTopRemainingLocked(
+            NotificationManager manager, LiveActivityPriority removedPriority) {
+        if (ACTIVE_LIVE_POSTS.isEmpty()) return;
+        ActiveLivePost top = null;
+        for (ActiveLivePost entry : reassertionCandidatesLocked(manager, null)) {
             if (top == null
                     || entry.priority.rank() < top.priority.rank()
                     || (entry.priority.rank() == top.priority.rank()

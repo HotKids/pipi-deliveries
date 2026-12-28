@@ -247,27 +247,7 @@ test("JD shopping detail cannot write a title after the caller exits", async t =
 
 test("JD title synchronization upgrades one snapshot and binds order-only records without exposing the order", async t => {
   const { current } = shoppingOrder(t);
-  const cloud = await import("../services/parcel-cloud-sync");
-  const { saveGatewayToken } = await import("../services/credentials");
-  const { mealCredentialScope } = await import("../services/meal/rules");
-  saveGatewayToken("AbCdEfGh_123-456");
-  const scope = mealCredentialScope()!;
-  const { createHash, createHmac } = await import("node:crypto");
-  Object.assign(Crypto, {
-    hmacSHA256: (value: string, key: string) => ({
-      toHexString: () => createHmac("sha256", key).update(value).digest("hex"),
-    }),
-    generateSymmetricKey: () => ({ toHexString: () => "0123456789abcdef0123456789abcdef" }),
-  });
-  const ownerId = createHash("sha256").update("cloud-record-owner-v1\n12345").digest("hex");
-  const subject = (id: string) => "jd:" + cloud.parcelDetailRecordId("jd-order:", ownerId + ":" + id);
-  assert.equal(subject("9100000000000001"), "jd:a45b08e7-2cae-5000-b11b-d70104482d4c");
-  const session = { ownerId, endpointId: "scripting-parcel:" + "b".repeat(64), generation: 1,
-    epoch: "11111111-2222-4333-8444-555555555555", nextSequence: 1, expressTitleClockSupported: true };
-  const seed = (snapshot: unknown) => memory.set("file:/group/pipi-deliveries/parcel-cloud-sync-v1.json",
-    JSON.stringify({ version: 1, scopes: { [scope]: snapshot } }));
-  seed({ schemaVersion: 1, parcelCodeLinksSnapshot: true, session, cursor: 9, remote: {}, synced: {}, edits: {} });
-  const read = () => cloud.readParcelCloudState(scope);
+  const { cloud, scope, subject, session, ownerId, seed, read } = await titleSyncFixture();
   const requests: Record<string, unknown>[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
@@ -317,14 +297,146 @@ test("JD title synchronization upgrades one snapshot and binds order-only record
   seed({ ...queued, edits: {}, remote });
   const projected = (bill: string) => ({ ...bound, identity: { ...bound.identity,
     id: bound.identity.id + bill, projectedWaybill: bill }, timeline: { ...bound.timeline, waybill: bill } });
-  const title = (target: Shipment, shipments = [target]) =>
+  const observed = (target: Shipment, shipments = [target]) =>
     cloud.readCachedParcelCloudJdTitle(target, { bindings: [binding], shipments });
+  const title = (target: Shipment, shipments = [target]) => observed(target, shipments)?.productName ?? "";
   assert.equal(title(bound), "Synthetic product 530g");
   const parcel = projected("TESTJDSHIPMENTA");
   assert.equal(title(parcel), "Synthetic product 530g");
+  const { shipmentAnchorAtMs } = await import("../services/parcel-cloud-metadata");
+  const anchor = shipmentAnchorAtMs(parcel, NOW);
+  const bill = parcel.identity.projectedWaybill!;
+  const billId = cloud.parcelDetailRecordId("parcel-metadata:", bill);
+  for (const [extra, currentTitle] of [
+    [{ jdOrderConflict: true }, ""],
+    [{ jdOrderId: "99900000009099" }, ""],
+    [{ productName: "Dated", productNameObservedAt: NOW }, ""],
+    [{ productName: "Label" }, "Synthetic product 530g"],
+  ] as const) {
+    for (const reused of [true, false]) {
+      const payload = { waybill: bill, ...extra, anchorAt: reused ? anchor - 72 * 3600000 : anchor,
+        terminalAt: reused ? anchor - 71 * 3600000 : 0 };
+      const byBill = { ...remote[recordId], recordId: billId, payload };
+      seed({ ...queued, edits: {}, remote: { ...remote, [billId]: byBill } });
+      const cached = title(parcel);
+      assert.equal(cached, reused ? "Synthetic product 530g" : currentTitle);
+      if (reused) assert.equal(displayedPlatformFields(parcel, NOW, payload, observed(parcel)).title, cached);
+    }
+  }
+  seed({ ...queued, manualProductNamesSnapshot: true, session: { ...queued.session, manualProductNamesSupported: true },
+    edits: {}, remote: { [recordId]: { ...remote[recordId], payload: { ...metadata.payload, productName: "Other device",
+      productNameObservedAt: NOW, productNameManual: true } } } });
+  assert.equal(displayedPlatformFields(titled, NOW, undefined, observed(titled)).title, "Other device");
+  assert.equal(observed(parcel)?.productNameManual, true);
+  assert.equal(observed(parcel, [parcel, projected("TESTJDSHIPMENTB")]), undefined);
+  seed({ ...queued, edits: {}, remote });
   assert.equal(title(parcel, [parcel, projected("TESTJDSHIPMENTB")]), "");
   assert.equal(title({ ...bound, identity: { ...bound.identity, sender: true } }), "");
-  assert.equal(cloud.readCachedParcelCloudJdTitle(bound, { bindings: [], shipments: [bound] }), "");
+  assert.equal(cloud.readCachedParcelCloudJdTitle(bound, { bindings: [], shipments: [bound] }), undefined);
   seed({ ...queued, session: { ...queued.session, ownerId: "f".repeat(64) }, edits: {}, remote });
   assert.equal(title(bound), "");
+});
+
+async function titleSyncFixture() {
+  const cloud = await import("../services/parcel-cloud-sync");
+  const { saveGatewayToken } = await import("../services/credentials");
+  const { mealCredentialScope } = await import("../services/meal/rules");
+  saveGatewayToken("AbCdEfGh_123-456");
+  const scope = mealCredentialScope()!;
+  const { createHash, createHmac } = await import("node:crypto");
+  Object.assign(Crypto, {
+    hmacSHA256: (value: string, key: string) => ({
+      toHexString: () => createHmac("sha256", key).update(value).digest("hex"),
+    }),
+    generateSymmetricKey: () => ({ toHexString: () => "0123456789abcdef0123456789abcdef" }),
+  });
+  const ownerId = createHash("sha256").update("cloud-record-owner-v1\n12345").digest("hex");
+  const subject = (id: string) => "jd:" + cloud.parcelDetailRecordId("jd-order:", ownerId + ":" + id);
+  assert.equal(subject("9100000000000001"), "jd:a45b08e7-2cae-5000-b11b-d70104482d4c");
+  const session = { ownerId, endpointId: "scripting-parcel:" + "b".repeat(64), generation: 1,
+    epoch: "11111111-2222-4333-8444-555555555555", nextSequence: 1, expressTitleClockSupported: true };
+  const seed = (snapshot: unknown) => memory.set("file:/group/pipi-deliveries/parcel-cloud-sync-v1.json",
+    JSON.stringify({ version: 1, scopes: { [scope]: snapshot } }));
+  seed({ schemaVersion: 1, parcelCodeLinksSnapshot: true, session, cursor: 9, remote: {}, synced: {}, edits: {} });
+  const read = () => cloud.readParcelCloudState(scope);
+  return { cloud, scope, subject, session, ownerId, seed, read };
+}
+
+for (const [name, priorAt, currentAt, incoming, expectedAt, expected] of [
+  ["tie correction", -4000, -4000, "Correction", -4000, "Correction"],
+  ["earlier same", -3000, -6000, "Prior", -6000, "Prior"],
+  ["later same", -6000, -3000, "Prior", -6000, "Prior"],
+  ["later change", -6000, -3000, "Correction", -3000, "Correction"],
+  ["earlier change", -3000, -6000, "Correction", -3000, "Prior"],
+  ["clock upgrade", 0, -4000, "Correction", -4000, "Correction"],
+  ["undated fallback", -4000, 0, "Correction", -4000, "Prior"],
+] as const) {
+  test("title sync, save and detail agree on " + name, async t => {
+    const { current } = prepare(t);
+    const { cloud, scope, seed, read } = await titleSyncFixture();
+    const prior = { waybill, anchorAt: NOW - 20_000, productName: "Prior",
+      ...(priorAt ? { productNameObservedAt: NOW + priorAt } : {}) };
+    const payload = { waybill, anchorAt: prior.anchorAt, productName: incoming,
+      ...(currentAt ? { productNameObservedAt: NOW + currentAt } : {}) };
+    const row = current();
+    saveState({ ...loadState(), shipments: [{ ...row,
+      platformFields: { waybill, waybillGeneration: 0, cloudProductName: prior.productName,
+        cloudProductNameObservedAtMs: prior.productNameObservedAt } }] }, NOW);
+    const recordId = cloud.parcelDetailRecordId("parcel-metadata:", waybill);
+    seed({ ...read(), remote: { [recordId]: { recordId, type: "express_metadata", revision: 1, changedAt: NOW,
+      editedAt: NOW, lifecycle: "active", historyAt: 0, deleted: false, payload } } });
+    cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+    const merged = cloud.mergeParcelCloudMetadata(prior, payload);
+    assert.equal(merged.productName, expected);
+    assert.equal(merged.productNameObservedAt, NOW + expectedAt);
+    const saved = current();
+    assert.equal(saved.platformFields?.cloudProductName, expected);
+    assert.equal(saved.platformFields?.cloudProductNameObservedAtMs, NOW + expectedAt);
+    assert.equal(displayedPlatformFields(saved, NOW).title, expected);
+    assert.equal(displayedPlatformFields(saved, NOW, payload).title, expected);
+  });
+}
+
+test("manual title synchronization preserves intent and stops once the peer edit wins", async t => {
+  const { current } = prepare(t);
+  const { cloud, scope, session, seed, read } = await titleSyncFixture();
+  const { setShipmentProductName } = await import("../services/storage");
+  const { sessionFromParcelResponse, upgradeParcelProjection, needsParcelProjectionUpgrade } =
+    await import("../services/parcel-cloud-pull-request");
+  const edited = setShipmentProductName(current(), "Device A", NOW - 4000).shipments[0];
+  const recordId = cloud.parcelDetailRecordId("parcel-metadata:", waybill);
+  const remote = (extra = {}) => ({ [recordId]: { recordId, type: "express_metadata", revision: 1, changedAt: NOW,
+    editedAt: NOW, lifecycle: "active", historyAt: 0, deleted: false,
+    payload: { waybill, anchorAt: NOW - 20_000, productName: "Automated", productNameObservedAt: NOW - 2000,
+      deliveryEstimate: "预计明天送达", deliveryEstimateObservedAt: NOW, ...extra } } });
+  const upgraded = { ...read(), session: sessionFromParcelResponse({ ok: true, schemaVersion: 1, enabled: true,
+    ...session, manualProductNamesSupported: true }) };
+  assert.equal(needsParcelProjectionUpgrade(upgraded), true);
+  const snap = upgradeParcelProjection(upgraded);
+  assert.equal(needsParcelProjectionUpgrade(snap), false);
+  assert.equal(cloud.parcelPullRequest(snap).includeManualProductNames, true);
+  seed({ ...snap, cursor: 3, remote: remote() });
+  cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+  const pending = read();
+  const batch = cloud.prepareParcelBatch(pending, randomUUID()).batch!;
+  assert.equal(batch.includeManualProductNames, true);
+  const change = batch.mutations.find(m => m.recordId === recordId)!;
+  assert.equal(change.payload?.productName, "Device A");
+  assert.equal(change.payload?.productNameManual, true);
+  assert.equal(cloud.prepareParcelBatch({ ...pending, session }, randomUUID()).batch, undefined);
+  assert.equal(displayedPlatformFields(edited, NOW).title, "Device A");
+  for (const [productName, productNameObservedAt] of [["Device A", NOW - 4000], ["Device B", NOW - 1000]] as const) {
+    seed({ ...snap, cursor: 4, remote: remote({ productName, productNameObservedAt, productNameManual: true }) });
+    cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+    assert.equal(current().platformFields?.manualTitle, "Device A");
+    assert.equal(displayedPlatformFields(current(), NOW).title, productName);
+    assert.equal(read().edits[recordId], undefined);
+  }
+  const restored = setShipmentProductName(current(), "Device A", NOW).shipments[0];
+  assert.equal(displayedPlatformFields(restored, NOW).title, "Device A");
+  const cleared = setShipmentProductName(restored, "", NOW + 1).shipments[0];
+  const provider = { ...cleared, platformFields: { ...cleared.platformFields!,
+    title: { text: "Current source", source: "jingdong" as const } } };
+  assert.equal(displayedPlatformFields(provider, NOW + 1).title, "Current source");
+  assert.equal(displayedPlatformFields(cleared, NOW + 1).title, undefined);
 });

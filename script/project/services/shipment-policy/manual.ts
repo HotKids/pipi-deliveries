@@ -1,3 +1,4 @@
+import { retainedProductNames } from "../parcel-product-title";
 import { preservesTerminalStatus } from "../terminal-clock-policy";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, TimelinePackage } from "../../models";
@@ -307,10 +308,7 @@ export function absorbManualShipment(
     : undefined;
   let platformFields = ownFields;
   if (carriedFields) {
-    const manualTitleNewer = carriedFields.manualTitle !== undefined &&
-      (!ownFields?.manualTitle || (carriedFields.manualTitleEditedAtMs ?? 0) > (ownFields.manualTitleEditedAtMs ?? 0));
-    const cloudTitleNewer = carriedFields.cloudProductName !== undefined &&
-      (!ownFields?.cloudProductName || (carriedFields.cloudProductNameObservedAtMs ?? 0) > (ownFields.cloudProductNameObservedAtMs ?? 0));
+    const names = retainedProductNames(ownFields, carriedFields);
     const nonPddTitle = !ownFields?.title && carriedFields.title && carriedFields.title.source !== "pinduoduo"
       ? carriedFields.title
       : undefined;
@@ -320,27 +318,12 @@ export function absorbManualShipment(
     const cainiaoImage = !ownFields?.cainiaoImage && carriedFields.cainiaoImage
       ? carriedFields.cainiaoImage
       : undefined;
-    if (manualTitleNewer || cloudTitleNewer || nonPddTitle || nonPddEstimate || cainiaoImage) {
+    if (names || nonPddTitle || nonPddEstimate || cainiaoImage) {
       platformFields = {
         ...ownFields,
         waybill: displayWaybill(result),
         waybillGeneration: generation,
-        ...(manualTitleNewer
-          ? {
-              manualTitle: carriedFields.manualTitle,
-              ...(carriedFields.manualTitleEditedAtMs !== undefined
-                ? { manualTitleEditedAtMs: carriedFields.manualTitleEditedAtMs }
-                : {}),
-            }
-          : {}),
-        ...(cloudTitleNewer
-          ? {
-              cloudProductName: carriedFields.cloudProductName,
-              ...(carriedFields.cloudProductNameObservedAtMs !== undefined
-                ? { cloudProductNameObservedAtMs: carriedFields.cloudProductNameObservedAtMs }
-                : {}),
-            }
-          : {}),
+        ...names,
         ...(nonPddTitle ? { title: nonPddTitle } : {}),
         ...(nonPddEstimate ? { estimate: nonPddEstimate } : {}),
         ...(cainiaoImage ? { cainiaoImage } : {}),

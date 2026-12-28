@@ -143,7 +143,7 @@ const NOW = Date.UTC(2026, 11, 31, 15, 0, 0); // 2026-12-31 23:00:00 CST (+08:00
   assert.deepEqual(visibleOccupant?.pddImport, secondAutoPdd.pddImport, "occupant inherits attached row's pddImport");
 }
 
-// 2. Protocol Alignment #1: express_metadata productNameObservedAt monotonic comparison against manualTitleEditedAtMs
+// 2. Only another explicit edit can replace a local rename.
 {
   const parsed = parseCloudParcelDetails({
     ok: true,
@@ -197,9 +197,15 @@ const NOW = Date.UTC(2026, 11, 31, 15, 0, 0); // 2026-12-31 23:00:00 CST (+08:00
       deliveryEstimate: "",
       deliveryEstimateObservedAt: 0,
     }).title,
-    "新云端名",
-    "newer cloud productNameObservedAt wins over older local manualTitle",
+    "本地改名",
+    "a later automated observation cannot replace the local edit",
   );
+  for (const [delay, expected] of [[500, "本地改名"], [5000, "其他设备改名"]] as const) {
+    assert.equal(displayedPlatformFields(renamed, NOW + 6000, {
+      waybill: "SF1550000007777", anchorAt: NOW - 10_000,
+      productName: "其他设备改名", productNameObservedAt: NOW + delay, productNameManual: true,
+    }).title, expected);
+  }
 }
 
 // 3. International WATCH_STATES + watchFeedback + Subtype Donor Clock

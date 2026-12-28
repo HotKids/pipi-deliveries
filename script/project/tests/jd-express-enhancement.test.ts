@@ -139,7 +139,8 @@ try {
   function detailTitle(saved: object, jdCurrent: unknown = delivery, jdOrderTitle = "", metadata?: object) {
     return runInNewContext(projection + "\nplatformFields.title", {
       shipment: { ...shipment, platformFields: { ...fields, ...saved } }, displayedPlatformFields,
-      cloudDetails: { metadata }, jdCurrent, jdOrderTitle, formatCjkSpacing: (value: string) => value,
+      cloudDetails: { metadata }, jdCurrent, jdOrderTitle: jdOrderTitle ? { productName: jdOrderTitle } : undefined,
+      formatCjkSpacing: (value: string) => value,
     });
   }
   assert.equal(detailTitle({}), "Primary");

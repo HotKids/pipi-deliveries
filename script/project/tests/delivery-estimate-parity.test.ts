@@ -32,8 +32,8 @@ function chinaNoonMs(dateText: string): number {
   return parsed;
 }
 
-test("displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 93 shared parity cases", () => {
-  assert.equal(fixture.cases.length, 93);
+test("displayDeliveryEstimate and normalizeParcelDeliveryEstimate match all 98 shared parity cases", () => {
+  assert.equal(fixture.cases.length, 98);
   // A stored standalone forecast may wrap immediately before its arrival verb (R1).
   // Raw track context and separate clauses still need normalization before display (I-9).
   const standaloneForecastRe = /^预计[^\r\n。；;]+送达。?$/u;
@@ -100,6 +100,7 @@ test("relative, slash and paired numeric ranges keep both endpoints through thei
   for (const text of [
     "预计 12/27-28 日送达", "预计 12 月 26 日，最晚 12/27-28 日送达",
     "预计 12-27-12-28 送达", "预计 12-27-12-28 日送达", "预计 12-27-12-28 号送达",
+    "预计 12-27（周日）-12-28 送达", "预计 12 / 27 -12-28 送达",
     "预计 2026-12-27-28 日送达",
   ]) {
     const stored = normalizeParcelDeliveryEstimate(text, start);
@@ -113,7 +114,7 @@ test("relative, slash and paired numeric ranges keep both endpoints through thei
   const relative = normalizeParcelDeliveryEstimate("预计明天至 28 日送达", start);
   assert.equal(displayDeliveryEstimate(relative, start, last), "预计 12 月 27 日至 28 日送达");
   assert.equal(displayDeliveryEstimate(relative, start, next), "");
-  for (const invalid of ["12-27-28", "12-27-12-32", "12-27-12-28元", "12-27-12-28 元", "12-27-12-28:00", "明天至32日", "12月26日，最晚12-27-28日"]) {
+  for (const invalid of ["12-27-28", "12-27- 28日", "12-27- 12-28 元", "12-27-12-32", "12-27-12-28元", "12-27-12-28 元", "12-27-12-28:00", "明天至32日", "12月26日，最晚12-27-28日"]) {
     assert.equal(normalizeParcelDeliveryEstimate(`预计${invalid}送达`, start), "", invalid);
   }
 });

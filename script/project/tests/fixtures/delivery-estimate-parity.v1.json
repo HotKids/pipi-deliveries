@@ -761,6 +761,46 @@
       "expectedDynamic": "",
       "expectedStatic": "",
       "expectedDirectDynamic": ""
+    },
+    {
+      "id": "day_suffix_space",
+      "raw": "预计12-27 日-12-28 日送达",
+      "observedDate": "2026-12-26",
+      "nowDate": "2026-12-28",
+      "expectedDynamic": "预计 12-27 日-12-28 日送达",
+      "expectedStatic": "预计 12-27 日-12-28 日送达"
+    },
+    {
+      "id": "day_join_space",
+      "raw": "预计12-27 -12-28送达",
+      "observedDate": "2026-12-26",
+      "nowDate": "2026-12-28",
+      "expectedDynamic": "预计 12-27 -12-28 送达",
+      "expectedStatic": "预计 12-27 -12-28 送达"
+    },
+    {
+      "id": "shorthand_start",
+      "raw": "预计明至后天送达",
+      "observedDate": "2026-12-26",
+      "nowDate": "2026-12-28",
+      "expectedDynamic": "预计 12 月 27 日至今天送达",
+      "expectedStatic": "预计 12 月 27 日至 12 月 28 日送达"
+    },
+    {
+      "id": "spaced_both",
+      "raw": "预计12-27 号 - 12-28 号送达",
+      "observedDate": "2026-12-26",
+      "nowDate": "2026-12-28",
+      "expectedDynamic": "预计 12-27 号 - 12-28 号送达",
+      "expectedStatic": "预计 12-27 号 - 12-28 号送达"
+    },
+    {
+      "id": "day_join_expired",
+      "raw": "预计12-27 日-12-28 日送达",
+      "observedDate": "2026-12-26",
+      "nowDate": "2026-12-29",
+      "expectedDynamic": "",
+      "expectedStatic": ""
     }
   ]
 }

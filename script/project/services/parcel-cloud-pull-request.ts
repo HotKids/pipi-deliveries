@@ -14,20 +14,28 @@ export function parcelPullRequest(state: ParcelCloudSnapshot): Record<string, un
     ...(snapshot ? { pageToken: snapshot.token } : {}),
     includeEditTime: true,
     includeExpressNotes: true,
-    includeExpressMetadata: true,
-    ...(state.jdOrderTitlesSnapshot && session.jdOrderTitlesSupported ? { includeJdOrderTitles: true } : {}),
-    ...(session.expressTitleClockSupported ? { includeExpressTitleClock: true } : {}),
-    includeExpressPddLink: true,
     includePddPrivacyExtension: true,
     includeParcelHandoffs: true,
+    ...parcelProjection(state, session),
+  };
+}
+
+export function parcelProjection(state: ParcelCloudSnapshot, session: ParcelCloudSession) {
+  return {
+    includeExpressMetadata: true,
+    ...(state.manualProductNamesSnapshot && session.manualProductNamesSupported && session.expressTitleClockSupported
+      ? { includeManualProductNames: true as const } : {}),
+    ...(state.jdOrderTitlesSnapshot && session.jdOrderTitlesSupported ? { includeJdOrderTitles: true as const } : {}),
+    ...(session.expressTitleClockSupported ? { includeExpressTitleClock: true as const } : {}),
+    includeExpressPddLink: true,
     includeParcelCodeNotes: true,
     includeParcelCodeLinks: true,
     includePdd: true,
     includeVivoDouyin: true,
-    ...(session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true } : {}),
-    ...(state.recordDetailsSnapshot && session.recordDetailsSupported ? { includeRecordDetails: true } : {}),
-    ...(state.recordDetailsV2Snapshot && session.recordDetailsV2Supported ? { includeRecordDetailsV2: true } : {}),
-  };
+    ...(session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true as const } : {}),
+    ...(state.recordDetailsSnapshot && session.recordDetailsSupported ? { includeRecordDetails: true as const } : {}),
+    ...(state.recordDetailsV2Snapshot && session.recordDetailsV2Supported ? { includeRecordDetailsV2: true as const } : {}),
+  } as const;
 }
 
 export function recoverInvalidPullState(
@@ -108,6 +116,8 @@ export function sessionFromParcelResponse(value: Record<string, unknown>): Parce
     epoch: value.epoch,
     nextSequence: value.nextSequence,
     ...(value.expressParcelDetailsSupported === true ? { expressParcelDetailsSupported: true as const } : {}),
+    ...(value.manualProductNamesSupported === true && value.expressTitleClockSupported === true
+      ? { manualProductNamesSupported: true as const } : {}),
     ...(value.jdOrderTitlesSupported === true ? { jdOrderTitlesSupported: true as const } : {}),
     ...(value.expressTitleClockSupported === true ? { expressTitleClockSupported: true as const } : {}),
     ...(value.expressWatchFeedbackSupported === true ? { expressWatchFeedbackSupported: true as const } : {}),
@@ -174,6 +184,7 @@ export function needsParcelProjectionUpgrade(state: ParcelCloudSnapshot): boolea
   return Boolean(session && !state.batch && !state.snapshot && (
     (session.recordDetailsSupported && !state.recordDetailsSnapshot) ||
     (session.recordDetailsV2Supported && !state.recordDetailsV2Snapshot) ||
+    (session.manualProductNamesSupported && !state.manualProductNamesSnapshot) ||
     (session.jdOrderTitlesSupported && !state.jdOrderTitlesSnapshot)));
 }
 
@@ -183,9 +194,11 @@ export function upgradeParcelProjection(state: ParcelCloudSnapshot): ParcelCloud
   const initial = session.recordDetailsSupported && !state.recordDetailsSnapshot;
   const details = session.recordDetailsV2Supported && !state.recordDetailsV2Snapshot;
   const titles = session.jdOrderTitlesSupported && !state.jdOrderTitlesSnapshot;
-  if (!initial && !details && !titles) return state;
+  const manual = session.manualProductNamesSupported && !state.manualProductNamesSnapshot;
+  if (!initial && !details && !titles && !manual) return state;
   return {
     ...state, cursor: null,
+    ...(manual ? { manualProductNamesSnapshot: true } : {}),
     ...(titles ? { jdOrderTitlesSnapshot: true } : {}),
     ...(initial ? { recordDetailsSnapshot: true } : {}),
     ...(details ? { recordDetailsV2Snapshot: true,

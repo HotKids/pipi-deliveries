@@ -1,19 +1,24 @@
-import type { Shipment } from "../models";
+import type { AppState, Shipment } from "../models";
 import { normalizeWaybill, shipmentPresentationStatus, timelineLatestEventAt } from "./status";
 import { cleanString, cloudRecordTime } from "./value-guards";
-import type { ParcelCloudMutation, ParcelCloudEnvelope, ParcelCloudRecordType, ParcelCloudEdit, ParcelCloudSession, ParcelCloudSnapshot } from "./parcel-cloud-sync";
+import type { ParcelSyncedBaseline, ParcelCloudMutation, ParcelCloudEnvelope, ParcelCloudRecordType, ParcelCloudEdit, ParcelCloudSession, ParcelCloudSnapshot } from "./parcel-cloud-sync";
 import { cachedJdReceivingTitle } from "./jd-express-enhancement";
 import { internationalShipment } from "./international-records";
+import { changedCloudTitle, preferredProductName, titleObservation } from "./parcel-product-title";
 import { productTitle } from "./platform-parcel-data";
-import { deliveryEstimateApplies } from "./platform-parcel-merge";
-import { displayWaybill } from "./shipment-policy";
+import { deliveryEstimateApplies, type CloudParcelMetadata } from "./platform-parcel-merge";
+import { cloudProductImageURL } from "./product-image-url";
+import { shipmentLifecycleKey } from "./shipment-lifecycle";
+import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { matchesParcelMetadataLifecycle, shipmentReuseAnchorAtMs, WAYBILL_REUSE_MIN_GAP_MS } from "./waybill-reuse";
+
+export const WAYBILL_PATTERN = /^[A-Z0-9]{6,64}$/;
 
 export function integer(value: unknown, minimum = 0): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum;
 }
 
-/** Matches Worker `mergeExpressMetadata` (`cloud_records.js:340-382`). */
+/** Matches the Worker merge in cloud_record_details.js. */
 export function mergeParcelCloudMetadata(
   previous: Record<string, unknown> | undefined,
   incoming: Record<string, unknown>,
@@ -53,28 +58,16 @@ export function mergeParcelCloudMetadata(
       // Ignore malformed URLs.
     }
   }
-  const prevTitle = typeof previous.productName === "string" ? previous.productName : "";
-  const nextTitle = typeof incoming.productName === "string" ? incoming.productName : "";
-  const prevTitleAt = integer(previous.productNameObservedAt, 1) ? previous.productNameObservedAt : 0;
-  const nextTitleAt = integer(incoming.productNameObservedAt, 1) ? incoming.productNameObservedAt : 0;
-  if (prevTitle && !nextTitle) {
-    merged.productName = prevTitle;
-    if (prevTitleAt > 0) merged.productNameObservedAt = prevTitleAt;
+  const title = preferredProductName(
+    titleObservation(previous.productName, previous.productNameObservedAt, previous.productNameManual),
+    titleObservation(incoming.productName, incoming.productNameObservedAt, incoming.productNameManual),
+  );
+  if (title.productName) {
+    merged.productName = title.productName;
+    if (title.productNameObservedAt) merged.productNameObservedAt = title.productNameObservedAt;
     else delete merged.productNameObservedAt;
-  } else if (prevTitle && nextTitle) {
-    if (prevTitle === nextTitle) {
-      merged.productName = prevTitle;
-      const chosenAt = prevTitleAt && nextTitleAt ? Math.min(prevTitleAt, nextTitleAt) : (prevTitleAt || nextTitleAt);
-      if (chosenAt > 0) merged.productNameObservedAt = chosenAt;
-      else delete merged.productNameObservedAt;
-    } else if (prevTitleAt > nextTitleAt) {
-      merged.productName = prevTitle;
-      merged.productNameObservedAt = prevTitleAt;
-    } else {
-      merged.productName = nextTitle;
-      if (nextTitleAt > 0) merged.productNameObservedAt = nextTitleAt;
-      else delete merged.productNameObservedAt;
-    }
+    if (title.productNameManual) merged.productNameManual = true;
+    else delete merged.productNameManual;
   }
   const before = integer(previous.deliveryEstimateObservedAt, 1) ? previous.deliveryEstimateObservedAt : 0;
   const after = integer(incoming.deliveryEstimateObservedAt, 1) ? incoming.deliveryEstimateObservedAt : 0;
@@ -301,6 +294,8 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
   const fields = shipment.platformFields;
   const fieldsMatch = fields && fields.waybill === (orderSubject ? "" : displayWaybill(shipment)) && fields.waybillGeneration === (shipment.waybillReuseAtMs ?? 0);
   const manualTitle = fieldsMatch ? productTitle(fields.manualTitle) : "";
+  const canMarkEdit = cloudState.manualProductNamesSnapshot && session.manualProductNamesSupported &&
+    session.expressTitleClockSupported;
   const platformTitle = fieldsMatch && !internationalShipment(shipment) ? productTitle(fields.title?.text) : "";
   // Unclocked receiving labels fill gaps without displacing shopping titles or user edits.
   const chosenTitle = manualTitle || platformTitle || (!orderSubject && !internationalShipment(shipment)
@@ -334,14 +329,14 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
       const remoteEstimate = !orderSubject && remoteLifecycleMatches ? normalizedEstimateForWire(cleanString(remotePayload?.deliveryEstimate)) : "";
       const remoteEstimateAt = remoteLifecycleMatches ? cloudTime(remotePayload?.deliveryEstimateObservedAt, now) : 0;
 
-      const shouldPushTitle = Boolean(
-        chosenTitle &&
-        (!remoteTitle
-          ? true
-          : chosenTitle === remoteTitle
-            ? Boolean(session.expressTitleClockSupported && chosenTitleObservedAt > 0 && !remoteTitleAt)
-            : chosenTitleObservedAt > remoteTitleAt),
-      );
+      const local = titleObservation(chosenTitle, chosenTitleObservedAt,
+        canMarkEdit && Boolean(manualTitle && fields?.manualTitleEditedAtMs));
+      const remote = titleObservation(remoteTitle, remoteTitleAt, remotePayload?.productNameManual);
+      // At equal clocks the accepted remote value is the incoming correction. Do not echo the losing value.
+      const title = preferredProductName(local, remote);
+      const shouldPushTitle = Boolean(local.productName && title === local &&
+        (!remoteTitle || remoteTitle !== chosenTitle || (session.expressTitleClockSupported &&
+          (remoteTitleAt !== chosenTitleObservedAt || remote.productNameManual !== local.productNameManual))));
       const shouldPushEstimate = Boolean(
         rawEstimate &&
         estimateObservedAt > 0 &&
@@ -350,16 +345,8 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
       const shouldPushOrder = jdOrderId && (!remoteLifecycleMatches ||
         (!remotePayload?.jdOrderConflict && jdOrderId !== remotePayload?.jdOrderId));
       if (shouldPushTitle || shouldPushEstimate || shouldPushOrder) {
-        const localTitleWins = Boolean(
-          chosenTitle &&
-          (!remoteTitle || (chosenTitle === remoteTitle && chosenTitleObservedAt > 0) || chosenTitleObservedAt > remoteTitleAt),
-        );
-        const finalTitle = localTitleWins ? chosenTitle : remoteTitle;
-        const finalTitleAt = localTitleWins
-          ? (chosenTitle === remoteTitle && remoteTitleAt > 0
-              ? Math.min(remoteTitleAt, chosenTitleObservedAt)
-              : chosenTitleObservedAt)
-          : remoteTitleAt;
+        const finalTitle = title.productName;
+        const finalTitleAt = title.productNameObservedAt ?? 0;
         const localEstimateWins = Boolean(
           rawEstimate &&
           estimateObservedAt > 0 &&
@@ -381,6 +368,7 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
           ...(finalTitle
             ? {
                 productName: finalTitle,
+                ...(canMarkEdit && title.productNameManual ? { productNameManual: true } : {}),
                 ...(session.expressTitleClockSupported && finalTitleAt > 0
                   ? { productNameObservedAt: finalTitleAt }
                   : {}),
@@ -447,10 +435,9 @@ export function detailPayloadConverged(cloud: ParcelCloudEnvelope, type: ParcelC
   const localNameAt = cloudTime(payload.productNameObservedAt, now);
   const remoteName = productTitle(cp.productName);
   const remoteNameAt = cloudTime(cp.productNameObservedAt, now);
-  const titleConverged =
-    !localName ||
-    (remoteName === localName && (!Object.hasOwn(payload, "productNameObservedAt") || remoteNameAt > 0)) ||
-    (Boolean(remoteName) && localNameAt > 0 && remoteNameAt >= localNameAt);
+  const pending = titleObservation(localName, localNameAt, payload.productNameManual);
+  const committed = titleObservation(remoteName, remoteNameAt, cp.productNameManual);
+  const titleConverged = !localName || preferredProductName(pending, committed) === committed;
 
   const localEst = normalizedEstimateForWire(cleanString(payload.deliveryEstimate));
   const localEstAt = cloudTime(payload.deliveryEstimateObservedAt, now);
@@ -474,4 +461,128 @@ export function defaultLocalKeyForMutation(mutation: ParcelCloudMutation): strin
   if (mutation.type === "express_note") return `note:${waybill}`;
   if (mutation.type === "express_watch_feedback") return `watch_feedback:${waybill}`;
   return mutation.recordId;
+}
+
+export function applyInboundParcelMetadata(
+  workingState: AppState, cloudState: ParcelCloudSnapshot, now: number,
+  nextSynced: Record<string, ParcelSyncedBaseline>,
+  pulledTitles: Array<{ parcel: string; requestedAt: number; title: CloudParcelMetadata }>,
+): AppState {
+  const metadataByWaybill = new Map<string, CloudParcelMetadata>();
+  for (const envelope of Object.values(cloudState.remote)) {
+    if (envelope.type !== "express_metadata" || envelope.deleted || envelope.payload?.orderSubject) continue;
+    const payload = envelope.payload ?? {};
+    const waybill = normalizeWaybill(cleanString(payload.waybill));
+    const anchorAt = cloudTime(payload.anchorAt, now);
+    const terminalAt = cloudTime(payload.terminalAt, now);
+    if (!WAYBILL_PATTERN.test(waybill) || anchorAt <= 0 || (terminalAt > 0 && terminalAt < anchorAt)) continue;
+    const name = productTitle(payload.productName);
+    const nameObservedAt = cloudTime(payload.productNameObservedAt, now);
+    const imageURL = cloudProductImageURL(payload.productImageUrl);
+    const estimate = cleanString(payload.deliveryEstimate).replace(/。$/, "");
+    const estimateObservedAt = cloudTime(payload.deliveryEstimateObservedAt, now);
+    if (!name && !imageURL && !(estimate && estimateObservedAt)) continue;
+    const meta: CloudParcelMetadata = {
+      waybill,
+      anchorAt,
+      terminalAt,
+      ...titleObservation(name, nameObservedAt, payload.productNameManual),
+      ...(imageURL ? { productImageURL: imageURL } : {}),
+      ...(estimate && estimateObservedAt
+        ? { deliveryEstimate: estimate, deliveryEstimateObservedAt: estimateObservedAt }
+        : {}),
+    };
+    metadataByWaybill.set(waybill, meta);
+    const matchingLocal = workingState.shipments.find(
+      (row) => !unprojectedAccountOrder(row) && normalizeWaybill(displayWaybill(row)) === waybill,
+    );
+    const cacheParcelKey = matchingLocal
+      ? JSON.stringify([waybill, shipmentLifecycleKey(matchingLocal)])
+      : waybill;
+    pulledTitles.push({ parcel: cacheParcelKey, requestedAt: Math.max(envelope.editedAt, now), title: meta });
+    nextSynced[envelope.recordId] = {
+      revision: envelope.revision,
+      type: "express_metadata",
+      localKey: `metadata:${waybill}`,
+      editedAt: envelope.editedAt,
+    };
+  }
+
+  if (!cloudState.legacyManualTitleCleaned) {
+    let cleanedAny = false;
+    const cleanedShipments = workingState.shipments.map((shipment) => {
+      if (unprojectedAccountOrder(shipment)) return shipment;
+      const fields = shipment.platformFields;
+      if (!fields?.manualTitle || fields.cloudProductNameManual) return shipment;
+      const generation = shipment.waybillReuseAtMs ?? 0;
+      if (fields.waybill !== displayWaybill(shipment) || fields.waybillGeneration !== generation) return shipment;
+      const waybill = normalizeWaybill(displayWaybill(shipment));
+      const entry = metadataByWaybill.get(waybill);
+      if (entry?.productNameManual) return shipment;
+      const matchesRemoteLifecycle = entry
+        ? matchesCloudShipmentLifecycle(shipment, entry.anchorAt, entry.terminalAt ?? 0, now)
+        : false;
+      const matchesCloudCopy = Boolean(
+        fields.cloudProductName &&
+        fields.manualTitle === fields.cloudProductName &&
+        (fields.manualTitleEditedAtMs === undefined ||
+          fields.manualTitleEditedAtMs === fields.cloudProductNameObservedAtMs),
+      );
+      const matchesLegacyRemoteCopy = Boolean(
+        matchesRemoteLifecycle &&
+        entry?.productName &&
+        fields.manualTitle === entry.productName &&
+        (fields.manualTitleEditedAtMs === undefined ||
+          fields.manualTitleEditedAtMs === (entry.productNameObservedAt ?? 0)),
+      );
+      if (!matchesCloudCopy && !matchesLegacyRemoteCopy) return shipment;
+      cleanedAny = true;
+      const { manualTitle: _mt, manualTitleEditedAtMs: _mtAt, ...restFields } = fields;
+      const preservedCloudName = restFields.cloudProductName || (matchesRemoteLifecycle ? entry?.productName : undefined);
+      const preservedCloudAt = restFields.cloudProductNameObservedAtMs ??
+        (matchesRemoteLifecycle ? entry?.productNameObservedAt : undefined);
+      return {
+        ...shipment,
+        platformFields: {
+          ...restFields,
+          ...(preservedCloudName ? { cloudProductName: preservedCloudName } : {}),
+          ...(preservedCloudAt && preservedCloudAt > 0 ? { cloudProductNameObservedAtMs: preservedCloudAt } : {}),
+        },
+      };
+    });
+    if (cleanedAny) workingState = { ...workingState, shipments: cleanedShipments };
+  }
+
+  if (metadataByWaybill.size) {
+    let updatedAny = false;
+    const updatedShipments = workingState.shipments.map((shipment) => {
+      if (unprojectedAccountOrder(shipment)) return shipment;
+      const waybill = normalizeWaybill(displayWaybill(shipment));
+      const entry = metadataByWaybill.get(waybill);
+      if (!entry) return shipment;
+      if (!matchesCloudShipmentLifecycle(shipment, entry.anchorAt, entry.terminalAt ?? 0, now)) {
+        return shipment;
+      }
+      if (!entry.productName) return shipment;
+      const fields = shipment.platformFields;
+      const generation = shipment.waybillReuseAtMs ?? 0;
+      const sameTarget = Boolean(
+        fields && fields.waybill === displayWaybill(shipment) && fields.waybillGeneration === generation,
+      );
+      const changed = changedCloudTitle(sameTarget ? fields : undefined, entry);
+      if (!changed) return shipment;
+      updatedAny = true;
+      return {
+        ...shipment,
+        platformFields: {
+          ...(sameTarget ? fields : {}),
+          waybill: displayWaybill(shipment),
+          waybillGeneration: generation,
+          ...changed,
+        },
+      };
+    });
+    if (updatedAny) workingState = { ...workingState, shipments: updatedShipments };
+  }
+  return workingState;
 }
