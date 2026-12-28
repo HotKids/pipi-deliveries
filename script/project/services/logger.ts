@@ -12,7 +12,7 @@ import { DIAGNOSTIC_EVENTS } from "./diagnostic-events";
 import {
   MAX_RECORDS, MAX_AGE_MS, SAFE_TEXT, validEntry,
   claimDiagnosticHandleReset, claimOpenFlowMarker, clearDiagnosticFiles, diagnosticBatchId,
-  diagnosticEpoch, diagnosticFiles, diagnosticLegacyImported, DIAGNOSTIC_KEY, retireLegacyDiagnostics, startHourlyRetention,
+  diagnosticEpoch, diagnosticFiles, diagnosticLegacyImported, DIAGNOSTIC_KEY, retireLegacyDiagnostics, pruneDiagnosticsOnOpen,
   pruneDiagnosticBatchesAsync, pruneDiagnosticBatchesByMetadata, pruneDiagnosticFiles, publishDiagnosticBatch,
   publishDiagnosticBatchAsync, readDiagnosticEpoch, releaseDiagnosticHandleReset, retireUnkeyedDiagnosticBatches,
 } from "./diagnostic-store";
@@ -1337,13 +1337,6 @@ function legacyDiagnosticEntries(now: number): DiagnosticEntry[] | undefined {
     .map(entry => cleanStoredEntry(entry, false)) : [];
 }
 
-export function startDiagnosticRetention() {
-  return startHourlyRetention((cutoff) => {
-    lastLoadedDiagnostics = lastLoadedDiagnostics.filter(entry => Date.parse(entry.at) >= cutoff);
-    migrateLegacyDiagnostics(Date.now());
-  });
-}
-
 function migrateLegacyDiagnostics(now: number): void {
   if (diagnosticEpoch() !== "legacy") return;
   const entries = legacyDiagnosticEntries(now);
@@ -2314,7 +2307,12 @@ async function flushAppDiagnosticBatch(): Promise<void> {
 }
 
 export function startAppDiagnosticWrites(): void {
+  if (appDiagnosticWrites) return;
   appDiagnosticWrites = true;
+  pruneDiagnosticsOnOpen((cutoff) => {
+    lastLoadedDiagnostics = lastLoadedDiagnostics.filter(entry => Date.parse(entry.at) >= cutoff);
+    migrateLegacyDiagnostics(Date.now());
+  });
 }
 
 function requestAppDiagnosticFlush(): void {

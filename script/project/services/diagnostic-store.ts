@@ -496,45 +496,25 @@ export function pruneDiagnosticFiles(keep: ReadonlySet<string>, epoch: string, o
   cleanupDiagnosticStagingAndEpochs(epoch, Date.now(), 7 * 24 * 60 * 60 * 1000);
 }
 
-/** Only the mounted app scene owns this clock. An inactive scene never catches up on resume. */
-export function startHourlyRetention(beforePrune: (cutoff: number) => void) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let generation = 0;
-  let stopped = false;
-  const cancel = () => {
-    generation++;
-    if (timer !== undefined) clearTimeout(timer);
-    timer = undefined;
-  };
-  const schedule = () => {
-    const started = Date.now();
-    const local = new Date(started);
-    const delay = 3_600_000 - local.getMinutes() * 60_000 - local.getSeconds() * 1000 - local.getMilliseconds();
-    const boundary = started + delay;
-    const ticket = ++generation;
-    timer = setTimeout(() => {
-      if (ticket !== generation) return;
-      schedule();
-      if (Date.now() < boundary) return;
-      try {
-        const cutoff = boundary - 86_400_000;
-        beforePrune(cutoff);
-        const epoch = diagnosticEpoch();
-        const expired = diagnosticFiles(epoch, cutoff).filter(row => {
-          const at = (row.value as Partial<DiagnosticEntry> | null)?.at;
-          return typeof at === "string" && Date.parse(at) < cutoff;
-        });
-        if (expired.length) pruneDiagnosticFiles(new Set(), epoch, expired);
-      } catch { /* An unavailable shared store is retried at the next foreground hour. */ }
-    }, delay);
-  };
-  schedule();
-  return {
-    stop() { stopped = true; cancel(); },
-    scenePhaseChanged(phase: "active" | "inactive" | "background") {
-      if (stopped) return;
-      if (phase !== "active") cancel();
-      else if (timer === undefined) schedule();
-    },
-  };
+const LAST_PRUNED_DAY = "pipi_deliveries_diagnostic_pruned_day_v1";
+
+export function pruneDiagnosticsOnOpen(beforePrune: (cutoff: number) => void): void {
+  try {
+    const opened = new Date(Date.now());
+    const today = opened.toDateString();
+    if (Storage.get(LAST_PRUNED_DAY, { shared: true }) === today) return;
+    const cutoff = new Date(opened.getFullYear(), opened.getMonth(), opened.getDate() - 1).getTime();
+    beforePrune(cutoff);
+    const epoch = diagnosticEpoch();
+    const expired = diagnosticFiles(epoch, cutoff).filter(row => {
+      const at = (row.value as Partial<DiagnosticEntry> | null)?.at;
+      return typeof at === "string" && Date.parse(at) < cutoff;
+    });
+    if (expired.length) {
+      pruneDiagnosticFiles(new Set(), epoch, expired);
+      // Deletion is best effort for concurrent writers. A failed removal must leave this day retryable.
+      if (expired.some(row => FileManager.existsSync(row.path))) return;
+    }
+    Storage.set(LAST_PRUNED_DAY, today, { shared: true });
+  } catch { /* Leave the marker unchanged if the diagnostic store is unavailable. */ }
 }

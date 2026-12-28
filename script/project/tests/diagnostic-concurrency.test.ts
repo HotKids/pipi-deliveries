@@ -82,7 +82,11 @@ Object.assign(globalThis, {
 
 if (role !== "parent") {
   const logger = await import("../services/logger");
-  if (role.startsWith("clear")) logger.clearDiagnostics();
+  if (role === "daily-open" || role === "blocked-open") {
+    Date.now = () => Number(process.argv[4]);
+    if (role === "blocked-open") FileManager.removeSync = () => { throw new Error("Synthetic removal failed"); };
+    logger.startAppDiagnosticWrites();
+  } else if (role.startsWith("clear")) logger.clearDiagnostics();
   else if (role === "late-buffer" || role === "late-read-without-files") {
     logger.writeDiagnostic("refresh.skipped", { flowId: "pre-clear-buffer" });
     fs.writeFileSync(join(root, `${role}.ready`), "");
@@ -196,69 +200,64 @@ if (role !== "parent") {
 
     logger.clearDiagnostics();
     logger.setDiagnosticsEnabled(false);
-    const time = new Date();
-    time.setMinutes(0, 0, 0);
-    const hour = time.getTime();
+    const originalZone = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    const opened = new Date(2026, 2, 9, 23, 59, 30).getTime();
     const day = 86_400_000;
-    const cutoff = hour - day;
+    const cutoff = new Date(2026, 2, 8, 0, 0, 0).getTime();
     const stamp = (id: string, at: number) => ({ ...make(id, 0), at: new Date(at).toISOString() });
-    store.publishDiagnosticBatch(store.diagnosticBatchId(), store.diagnosticEpoch(), [
-      stamp("past", cutoff - 1), stamp("boundary", cutoff), stamp("new", hour - 100),
-    ]);
-    assert.deepEqual(logger.readDiagnostics().map(row => row.id), ["new", "boundary", "past"]);
-    let current = hour - 25;
-    let sequence = 0;
-    const alarms = new Map<number, { fire: () => void; delay: number }>();
-    const original = { setTimeout, clearTimeout, now: Date.now };
-    const alarm = () => {
-      assert.equal(alarms.size, 1);
-      return [...alarms.values()][0]!;
-    };
-    const advance = (at: number) => {
-      const fire = alarm().fire;
-      alarms.clear();
-      current = at;
-      fire();
-    };
     const saved = () => store.diagnosticFiles().map(row => (row.value as { id: string }).id);
+    const originalNow = Date.now;
+    const { startForegroundRefresh } = await import("../services/foreground-return-refresh");
+    let current = opened;
     try {
       Date.now = () => current;
-      Object.assign(globalThis, {
-        setTimeout(fire: () => void, delay: number) { alarms.set(++sequence, { fire, delay }); return sequence; },
-        clearTimeout(id: number) { alarms.delete(id); },
-      });
-      const retention = logger.startDiagnosticRetention();
-      retention.scenePhaseChanged("active");
-      assert.equal(alarm().delay, 25);
-      advance(hour);
-      assert.deepEqual(saved(), ["boundary", "new"], "a stopped recorder still retires only rows strictly older than a day");
+      store.publishDiagnosticBatch(store.diagnosticBatchId(), store.diagnosticEpoch(), [
+        stamp("past", cutoff - 1), stamp("boundary", cutoff), stamp("new", opened - 100),
+      ]);
+      assert.deepEqual(logger.readDiagnostics().map(row => row.id), ["new", "boundary", "past"]);
+      logger.startAppDiagnosticWrites();
+      assert.deepEqual(saved(), ["boundary", "new"], "yesterday starts at local midnight even across a daylight saving change");
       assert.deepEqual(logger.peekRecentDiagnostics().map(row => row.id), ["new", "boundary"]);
       assert.equal(Storage.get("pipi_deliveries_diagnostic_enabled_v1"), false);
-      assert.equal(alarm().delay, 3_600_000);
-      const stale = alarm().fire;
-      retention.scenePhaseChanged("inactive");
-      retention.scenePhaseChanged("background");
-      assert.equal(alarms.size, 0);
-      current += 3_600_040;
-      retention.scenePhaseChanged("active");
-      stale();
-      assert.deepEqual(saved(), ["boundary", "new"], "no catch-up or stale callback in a new session");
-      assert.equal(alarm().delay, 3_599_960);
+      current += 5_000;
+      await run("daily-open", String(current));
+      assert.deepEqual(saved(), ["boundary", "new"], "restarting the app still uses the first cutoff");
+      const returned = startForegroundRefresh({ applyState: () => {} });
+      current += 30_000;
+      returned.scenePhaseChanged("inactive");
+      returned.scenePhaseChanged("active");
+      assert.deepEqual(saved(), ["boundary", "new"], "staying open across midnight is not a new opening");
       const deadline = current + 3_600_000;
       Storage.set("pipi_deliveries_diagnostic_enabled_v1", true);
       Storage.set("pipi_deliveries_diagnostic_deadline_ms_v1", deadline);
       store.publishDiagnosticBatch(store.diagnosticBatchId(), store.diagnosticEpoch(), [stamp("sibling", current)]);
-      advance(hour + 7_200_000);
-      assert.deepEqual(saved(), ["new", "sibling"]);
+      returned.scenePhaseChanged("background");
+      returned.scenePhaseChanged("active");
+      logger.startAppDiagnosticWrites();
+      assert.deepEqual(saved(), ["boundary", "new", "sibling"], "a warm return must not consume the next date");
+      returned.stop();
+      await run("daily-open", String(current));
+      assert.deepEqual(saved(), ["new", "sibling"], "a new runtime on the next local day advances the cutoff");
       assert.equal(Storage.get("pipi_deliveries_diagnostic_deadline_ms_v1"), deadline);
       assert.equal(Storage.get("pipi_deliveries_diagnostic_enabled_v1"), true);
-      retention.stop();
-      retention.scenePhaseChanged("active");
-      assert.equal(alarms.size, 0, "an unmounted app cannot restart its timer");
+
+      current += 2 * day;
+      await run("blocked-open", String(current));
+      assert.deepEqual(saved(), ["new", "sibling"]);
+      await run("daily-open", String(current));
+      assert.deepEqual(saved(), [], "failed cleanup must not claim the date");
+
+      current += day;
+      await run("daily-open", String(current));
+      store.publishDiagnosticBatch(store.diagnosticBatchId(), store.diagnosticEpoch(), [stamp("late", current - 2 * day)]);
+      current += 1;
+      await run("daily-open", String(current));
+      assert.deepEqual(saved(), ["late"], "an empty first opening still counts");
     } finally {
-      Date.now = original.now;
-      globalThis.setTimeout = original.setTimeout;
-      globalThis.clearTimeout = original.clearTimeout;
+      Date.now = originalNow;
+      if (originalZone === undefined) delete process.env.TZ;
+      else process.env.TZ = originalZone;
     }
     console.log("diagnostic cross-process append/clear/crash/acknowledgement/retention/legacy tests passed");
   } finally {
