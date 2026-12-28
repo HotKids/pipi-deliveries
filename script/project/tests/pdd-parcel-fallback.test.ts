@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import { memory, NOW } from "./state-storage-mock";
 import { platformSession, savePlatformLogin } from "../services/platform-accounts";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
+import { pddParcelDetails, PddDetailCapture } from "../services/pdd-parcel-details";
 import { shipmentDetailPhoneTail } from "../services/status";
 import { pddParcelProductImage } from "../services/platform-parcel-merge";
 import type { PlatformParcel } from "../services/platform-parcel-data";
@@ -21,6 +22,7 @@ const shipping = { tracking_number: waybill, shipping_id: shippingId, order_sn: 
   time_forecast: { time_forecast_desc: "预计明天送达" }, traces: [{ time: "10:20", info: "Synthetic scan" }] };
 
 function scenario(t: TestContext, options: {
+  extra?: Record<string, unknown>; orderExtra?: Record<string, unknown>; split?: () => unknown;
   savedRow?: boolean; direct?: boolean; partial?: (fields: PlatformParcel) => void;
   billMs?: number; orderMs?: number; needsTraces?: boolean; wrongPackage?: Partial<typeof shipping>;
   verification?: boolean; abort?: boolean; imageOnly?: boolean; detail?: Record<string, unknown>;
@@ -37,9 +39,16 @@ function scenario(t: TestContext, options: {
     { ...cookie, name: "PDDAccessToken", value: "synthetic" },
     ...(options.direct ? [{ ...cookie, name: "pdd_user_id", value: "4242" }] : []),
   ] }, "synthetic");
-  if (options.direct) t.mock.method(globalThis, "fetch", async () => new Response("window.rawData=" +
-    JSON.stringify({ store: { traceData: { shipping: { ...shipping, time_forecast: null,
-      goods_name: "Synthetic parcel", thumb_url: "https://img.pddpic.com/direct.jpg" } } } })));
+  if (options.direct || options.split) t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (new URL(url).pathname === "/proxy/api/api/express/split/pack") {
+      reads.push(url);
+      return new Response(JSON.stringify(options.split?.()));
+    }
+    return new Response("window.rawData=" + JSON.stringify({ store: { traceData: {
+      shipping: { ...shipping, time_forecast: options.extra ? shipping.time_forecast : null,
+        goods_name: "Synthetic parcel", thumb_url: "https://img.pddpic.com/direct.jpg" }, ...options.extra,
+    } } }));
+  });
   const original = globalThis.WebViewController;
   registerProjectionViewportHost({ mount: async () => true, unmount: () => {} });
   t.after(() => {
@@ -63,7 +72,7 @@ function scenario(t: TestContext, options: {
     }
     async evaluateJavaScript(script: string) {
       const byOrder = this.page.searchParams.get("_t_module_name") === "goods_express";
-      const data = { shipping: { ...shipping, ...options.wrongPackage,
+      const data = { ...(byOrder ? options.orderExtra : options.extra), shipping: { ...shipping, ...options.wrongPackage,
         ...(options.imageOnly ? { thumb_url: "https://img.pddpic.com/synthetic.jpg" } : {}) } };
       class Request {
         status = 200;
@@ -108,7 +117,7 @@ function scenario(t: TestContext, options: {
     const timeText = "2026-09-08 13:59:59";
     const ownerKey = platformSession("pinduoduo")!.ownerKey;
     saveState({ ...loadState(), shipments: [{
-      identity: { id: "fixture", bindingSource: null, sourceOwner: "manual", sourceId: waybill, phoneTail: "",
+      identity: { id: "fixture", bindingSource: null, sourceOwner: "manual", sourceId: waybill, phoneTail: options.extra || options.orderExtra ? "4242" : "",
         courierCode: "YTO", companyName: "YTO", manuallyAdded: true, createdAtMs: NOW - 20_000 },
       timeline: { provider: "picker", waybill, courierCode: "YTO", companyName: "YTO", semantic: "TRANSIT",
         statusEventAtMs: timeMs, latestTimeText: timeText, latestDetail: "Synthetic",
@@ -299,4 +308,125 @@ test("PDD privacy extension locks first verified value across cloud merge and lo
     parcels: [{ source: "pinduoduo", waybill, shippingId, privacyExtension: "9876" }],
   }).state;
   assert.equal(after.shipments[0]?.pddImport?.privacyExtension, "0042");
+});
+
+const codeImage = "https://img.pddpic.com/synthetic.jpg";
+const jump = "/split.html?tracking_number=" + waybill + "&shipping_id=4242&jump_type=2&partial_shipment_period=1&ignored=canary";
+const extra = {
+  sign_code_info: { sign_code: "0021", pic_url: codeImage },
+  postmanInfo: { name: "Synthetic courier", phone: "13800000000" },
+  packageInfoJumpUrl: jump,
+};
+const first = { tracking_number: waybill, shipping_id: shippingId, shipping_name: "Synthetic carrier",
+  status_type_desc: "Synthetic state", time_forecast_desc: "Synthetic window", track_desc: "Synthetic event", pic_url: codeImage };
+const second = { trackingNumber: "SECOND4242", shippingName: "Second", shippingId: "42",
+  trackDesc: "Synthetic second event", picUrl: codeImage };
+const split = () => ({ result: { list: [first, second, second] } });
+
+test("PDD direct detail associates sign image, courier and unique parcels without importing siblings", async t => {
+  const { result, reads, visits } = scenario(t, { savedRow: true, direct: true, extra, split });
+  await result;
+  const saved = loadState().shipments;
+  assert.equal(saved.length, 1);
+  const row = saved[0]!;
+  const detail = pddParcelDetails(row);
+  assert.equal(detail?.signCode, "0021");
+  assert.equal(detail?.signImageUrl, codeImage);
+  assert.equal(detail?.courierName, "Synthetic courier");
+  assert.equal(detail?.courierPhone, "13800000000");
+  assert.equal(detail?.parts?.length, 2);
+  assert.equal(detail?.parts?.[0]?.estimate, "Synthetic window");
+  assert.equal(detail?.parts?.[1]?.summary, "Synthetic second event");
+  assert.equal(detail?.parts?.[1]?.shippingId, "42");
+  assert.equal(row.timeline.semantic, "TRANSIT");
+  assert.equal(row.platformFields?.estimate?.text, "预计明天送达");
+  assert.equal(JSON.stringify(row).includes("canary"), false);
+  assert.deepEqual(visits, []);
+  assert.equal(reads.length, 1);
+  const url = new URL(reads[0]!);
+  assert.equal(url.origin + url.pathname, "https://mobile.yangkeduo.com/proxy/api/api/express/split/pack");
+  assert.deepEqual(Object.fromEntries(url.searchParams), { order_sn: order, tracking_number: waybill, shipping_id: shippingId,
+    jump_type: "2", partial_shipment_period: "1", pdduid: "4242" });
+  const done = pddParcelDetails({ ...row, forcedCompletedAtMs: NOW });
+  assert.ok(!done?.signImageUrl && !done?.signCode);
+  assert.equal(done?.parts?.length, 2);
+  assert.equal(pddParcelDetails({ ...row, waybillReuseAtMs: NOW }), undefined);
+  assert.equal(pddParcelDetails({ ...row, pddImport: { ...row.pddImport!, orderId: "different" } }), undefined);
+  const session = platformSession("pinduoduo")!;
+  assert.ok(savePlatformLogin("pinduoduo", session.generation, session.credentials, "other"));
+  assert.equal(pddParcelDetails(row), undefined);
+});
+
+test("PDD by-order page supplies separate signing and courier information when waybill has only a forecast", async t => {
+  const { result, visits } = scenario(t, { savedRow: true, needsTraces: true, orderExtra: {
+    signCodeInfo: { signCode: "0034", picUrl: codeImage }, postman_info: { name: "Synthetic" },
+  } });
+  await result;
+  const detail = pddParcelDetails(loadState().shipments[0]!);
+  assert.equal(detail?.signCode, "0034");
+  assert.equal(detail?.signImageUrl, codeImage);
+  assert.equal(detail?.courierName, "Synthetic");
+  assert.deepEqual(visits, ["assistant_waybill", "goods_express"]);
+});
+
+test("PDD WebView ignores mismatched code and contact identities and a conflicting split hint", async t => {
+  const { result, reads } = scenario(t, { savedRow: true, needsTraces: true, split, extra: {
+    signCodeInfo: { signCode: "0042", trackingNumber: "CONFLICT" },
+    postman_info: { name: "Wrong", order_sn: "unrelated" }, packageInfoJumpUrl: jump + "&shipping_id=4242",
+  } });
+  await result;
+  assert.equal(pddParcelDetails(loadState().shipments[0]!), undefined);
+  assert.equal(reads.some(url => url.includes("split/pack")), false);
+});
+
+for (const [name, reply] of [
+  ["transport failure", () => { throw new Error("synthetic"); }],
+  ["missing parent", () => ({ result: { list: [second, { trackingNumber: "OTHER000123" }] } })],
+  ["different order", () => ({ result: { list: [first, { ...second, orderSn: "other" }] } })],
+  ["duplicate carrier conflict", () => ({ result: { list: [first, second, { ...second, shippingId: "9" }] } })],
+] as const) {
+  test("PDD split failure preserves single-parcel fields: " + name, async t => {
+    await scenario(t, { savedRow: true, direct: true, extra, split: reply }).result;
+    const detail = pddParcelDetails(loadState().shipments[0]!);
+    assert.equal(detail?.parts, undefined);
+    assert.equal(detail?.signCode, "0021");
+  });
+}
+
+test("PDD split re-read keeps a verified child image and carrier and drops a cancelled result", async t => {
+  let late = false;
+  const { result } = scenario(t, { savedRow: true, direct: true, extra,
+    split: () => late ? { result: { list: [first, { ...second, shippingId: "", picUrl: "https://img.pddpic.com/new.jpg" }] } } : split() });
+  await result;
+  late = true;
+  const row = loadState().shipments[0]!;
+  const capture = new PddDetailCapture(order, waybill, shippingId);
+  capture.accept(extra);
+  const session = platformSession("pinduoduo")!;
+  const changed = await capture.finish(row, session, () => true);
+  assert.equal(changed?.parts?.[1]?.shippingId, "42");
+  assert.equal(changed?.parts?.[1]?.imageUrl, codeImage);
+  let active = true;
+  const pending = capture.finish(row, session, () => active);
+  active = false;
+  assert.equal(await pending, undefined);
+});
+
+test("PDD sparse updates retain the other local fields and a changed code drops the old image", async t => {
+  await scenario(t, { savedRow: true, direct: true, extra, split }).result;
+  const row = loadState().shipments[0]!;
+  const session = platformSession("pinduoduo")!;
+  const refresh = (value: unknown) => {
+    const capture = new PddDetailCapture(order, waybill, shippingId);
+    capture.accept(value);
+    return capture.finish(row, session, () => true);
+  };
+  const courier = await refresh({ courierName: "Replacement" });
+  assert.equal(courier?.signCode, "0021");
+  assert.equal(courier?.signImageUrl, codeImage);
+  assert.equal(courier?.courierPhone, "");
+  const changed = await refresh({ signCode: "0022" });
+  assert.equal(changed?.courierPhone, "13800000000");
+  assert.equal(changed?.signImageUrl, "");
+  assert.equal(changed?.parts?.length, 2);
 });

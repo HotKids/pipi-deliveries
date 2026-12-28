@@ -197,6 +197,41 @@ assert.equal(remembered.bitmapReads, 0);
 assert.equal(remembered.networkCalls, 0);
 assert.equal(displayedImage(interactive()), remembered.image, "the JD detail cycles all three slots");
 
+{
+  const pdd = mount();
+  pdd.cache.rememberProductImage(key, pdd.image);
+  const code = { syntheticSigningImage: true };
+  const shown: unknown[] = [];
+  const card = (active = true) => pdd.render({ interactiveToggle: true, signCodeImage: active,
+    signPhoto: active ? code : null, onInspectPhoto: (kind: string, value: unknown) => shown.push([kind, value]) });
+  checkLayers(card(), kinds, "product");
+  assert.equal(card().accessibilityHint, "切换到签收码图片");
+  card().tap();
+  assert.equal(displayedImage(card()), code);
+  assert.equal(card().accessibilityActions[0].name, "查看签收码图片");
+  card().accessibilityActions[0].action();
+  assert.deepEqual(shown, [["sign", code]]);
+  card().tap();
+  assert.equal(card().type, "CourierIcon");
+  card().tap();
+  card().tap();
+  checkLayers(card(false), ["carrier", "product"], "product");
+}
+
+{
+  const unavailable = mount();
+  const card = () => unavailable.render({ imageURL: "https://img.pddpic.com/unavailable.png",
+    interactiveToggle: true, signPhoto, signCodeImage: true });
+  checkLayers(card(), ["carrier", "sign"], "carrier");
+  unavailable.runEffects();
+  for (let tick = 0; tick < 30; tick++) await Promise.resolve();
+  assert.equal(unavailable.networkCalls, 1);
+  card().tap();
+  checkLayers(card(), ["carrier", "sign"], "sign");
+  card().tap();
+  checkLayers(card(), ["carrier", "sign"], "carrier");
+}
+
 const rapid = mount();
 rapid.cache.rememberProductImage(key, rapid.image);
 const rapidDetail = () => rapid.render({ interactiveToggle: true, signPhoto });

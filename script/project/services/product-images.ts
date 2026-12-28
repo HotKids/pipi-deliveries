@@ -314,12 +314,36 @@ export async function warmCachedProductImage(
   return image;
 }
 
+export type SignCodeImage = Readonly<{ thumbnail: UIImage; fullSize: () => UIImage }>;
+
+/** A verification image belongs to the open detail, never to the durable product cache. */
+export async function loadSignCodeImage(value: string, signal: AbortSignal): Promise<SignCodeImage | null> {
+  let original: Data | undefined;
+  const thumbnail = await loadImage(value, signal, undefined, undefined, data => { original = data; });
+  const data = original;
+  if (!thumbnail || !data || signal.aborted) return null;
+  return { thumbnail, fullSize() {
+    try { return UIImage.fromData(data, 1) ?? thumbnail; }
+    catch { return thumbnail; }
+  } };
+}
+
 /** Product images are optional; cancellation and every validation failure return null. */
-export async function loadProductImage(
+export function loadProductImage(
   value: string,
   signal?: AbortSignal,
   owner?: ImageOwner,
   diagnosticIdentity?: DiagnosticDetails,
+): Promise<UIImage | null> {
+  return loadImage(value, signal, owner, diagnosticIdentity);
+}
+
+async function loadImage(
+  value: string,
+  signal?: AbortSignal,
+  owner?: ImageOwner,
+  diagnosticIdentity?: DiagnosticDetails,
+  keepOriginal?: (data: Data) => void,
 ): Promise<UIImage | null> {
   if (signal?.aborted || !retained(owner)) return null;
   const remembered = owner ? cachedProductImage(owner.key) : null;
@@ -351,7 +375,7 @@ export async function loadProductImage(
   try {
     const work = async (): Promise<UIImage | null> => {
       let path: string | null = null;
-      try { path = owner ? productImageCachePath(owner.key) : url ? cachePath(url) : null; }
+      try { path = owner ? productImageCachePath(owner.key) : url && !keepOriginal ? cachePath(url) : null; }
       catch { /* A missing cache does not disable downloading. */ }
       if (path) {
         let paths = [path];
@@ -385,6 +409,7 @@ export async function loadProductImage(
       if (!data || controller.signal.aborted) return null;
       const image = await decode(data, controller.signal, details);
       if (!image || controller.signal.aborted || !retained(owner)) return null;
+      keepOriginal?.(data);
       if (owner) {
         const first = rememberProductImage(owner.key, image, owner.isRetained);
         if (first !== image) return first;

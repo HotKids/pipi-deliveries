@@ -13,6 +13,8 @@ export type PddTrace = Readonly<{ time: string; info: string }>;
 export type PddOrderPhones = Readonly<{ privacyExtension?: string; recipientTail?: string }>;
 
 export type PlatformParcel = PddOrderPhones & Readonly<{
+  pddDetails?: PddParcelImport["details"];
+  courierPhone?: string;
   source: ExpressPlatform;
   waybill: string;
   orderIds?: readonly string[];
@@ -642,15 +644,17 @@ export function cainiaoRecipientParcels(data: JsonObject, now: number): Platform
         ...(title ? { title } : {}), ...arrival });
       continue;
     }
+    const postman = cleanScalarText(pkg.postmanMobile);
+    const courier = waybill && /^1[0-9]{10}$/.test(postman) ? { courierPhone: postman } : {};
     if (cainiaoStationDispatch(statuses)) {
       if (waybill) output.push({
-        source: "cainiao", waybill, ...cainiaoParcelFields(pkg, now), stationDispatch: true,
+        source: "cainiao", waybill, ...cainiaoParcelFields(pkg, now), ...courier, stationDispatch: true,
       });
       continue;
     }
     output.push({
       source: "cainiao", waybill, orderIds,
-      ...cainiaoParcelFields(pkg, now),
+      ...cainiaoParcelFields(pkg, now), ...courier,
       code, name, address, unnumbered: !rawWaybill, ...arrival,
       carrierCode: firstCleanScalarText(pkg, "cpCode", "cp_code"),
       carrierName: firstCleanScalarText(pkg, "cpName", "cp_name", "companyName"),

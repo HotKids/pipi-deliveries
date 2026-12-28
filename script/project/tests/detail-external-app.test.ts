@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { displayWaybill } from "../services/shipment-policy";
 import { normalizeWaybill, waybillSuffix } from "../services/status";
 import { accountKuaidi100URL, kuaidi100MiniProgramURL, shunfengKuaidi100FallbackURL } from "../services/kuaidi100-app-link";
-import { pddParcelAppURL } from "../services/platform-parcel-data";
+import { pddParcelAppURL, pddParcelNativeAppURL } from "../services/platform-parcel-data";
 import { cloudPddParcelAppURL, hasPddParcelSource, samePlatformTarget, type CloudParcelPddLink } from "../services/platform-parcel-merge";
-import type { AccountBinding, Shipment } from "../models";
+import type { AccountBinding, PddParcelPart, Shipment } from "../models";
 
 const page = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
-const start = page.indexOf("  async function openExternalApp() {");
+const start = page.indexOf("  async function openExternalApp(");
 const end = page.indexOf("\n  return (", start);
 assert.ok(start >= 0 && end > start);
 assert.match(page.slice(end), /topBarTrailing:[\s\S]*?action=\{openExternalApp\}/);
@@ -22,14 +23,16 @@ const action = new Function(
   "pddExternalAppURL", "samePlatformTarget", "pddParcelAppURL", "gatewayCredentialGeneration", "cloudGeneration",
   "ownsCloudWaybill", "cloudPddParcelAppURL", "cloudDetails",
   "platformSession", "presentPddParcelH5", "hasPddParcelSource",
-  `return (${page.slice(start, end).trim()});`,
+  "pddParcelDetails", "pddParcelNativeAppURL",
+  `return (${stripTypeScriptTypes(page.slice(start, end)).trim()});`,
 );
 
 function scenario(openResult: boolean | Error | (boolean | Error)[] = true, requestFailure = false, appName = "菜鸟",
   options: { jdCurrent?: () => boolean; shipment?: Shipment; persisted?: boolean; current?: Shipment[]; loadFailure?: boolean;
     states?: { shipments: Shipment[]; bindings: AccountBinding[] }[]; currentAppName?: string;
     cancelAfterOpen?: boolean; binding?: AccountBinding; pddURL?: string; pddLink?: CloudParcelPddLink;
-    credentialChanged?: boolean; ownsCloudWaybill?: boolean; pddLogin?: "active" | "expired" | "unavailable" } = {}) {
+    credentialChanged?: boolean; ownsCloudWaybill?: boolean; pddLogin?: "active" | "expired" | "unavailable";
+    parts?: readonly PddParcelPart[] } = {}) {
   let resolveTargets!: (targets: { kind: string; url: string }[]) => void;
   const route = new Promise<{ kind: string; url: string }[]>((resolve) => { resolveTargets = resolve; });
   const resolveRoute = (value: string) => resolveTargets(value ? [{ kind: "cainiao", url: value }] : []);
@@ -75,7 +78,7 @@ function scenario(openResult: boolean | Error | (boolean | Error)[] = true, requ
     if (pddLogin === "unavailable") throw new Error("synthetic page unavailable");
     if (pddLogin === "expired") { pddLogin = undefined; return false; }
     return true;
-  }, hasPddParcelSource) as () => Promise<void>;
+  }, hasPddParcelSource, () => ({ parts: options.parts }), pddParcelNativeAppURL) as (part?: PddParcelPart) => Promise<void>;
   return { run, usesOwnerSnapshot: () => ownerReader === readOwnerState, resolveRoute, resolveTargets, diagnostics, ref, busy, notices, opened, h5, requestCount: () => requests };
 }
 
@@ -210,6 +213,42 @@ for (const [pddLogin, results, expected, opensWeb] of [
   assert.equal(attempt.requestCount(), 0);
   assert.deepEqual(attempt.notices, pddLogin === "unavailable" ? ["无法打开拼多多，请稍后重试"] : []);
   assert.ok(!JSON.stringify(attempt.diagnostics).includes(pdd.pddImport.shippingId));
+}
+{
+  const part = { shippingId: "901", waybill: "SYNTH00000921" };
+  const childURL = pddParcelNativeAppURL(part.shippingId, part.waybill);
+  const fallback = kuaidi100MiniProgramURL(part.waybill);
+  const shared = { shipment: pdd, current: [pdd], persisted: true, pddURL, parts: [part] };
+  for (const [login, handled, expected, web] of [
+    ["active", true, [childURL], []],
+    ["active", false, [childURL], [childURL]],
+    [undefined, false, [childURL, fallback], []],
+  ] as const) {
+    const child = scenario([handled, true], false, "拼多多", { ...shared, pddLogin: login });
+    await child.run(part);
+    assert.deepEqual(child.opened, expected, "a sibling uses its own shipping ID and waybill in every route");
+    assert.deepEqual(child.h5, web);
+    assert.equal(child.requestCount(), 0);
+    assert.ok(!JSON.stringify(child.diagnostics).includes(part.waybill));
+  }
+  const noId = { waybill: part.waybill };
+  const noRoute = scenario(true, false, "拼多多", { ...shared, parts: [noId], pddLogin: "active" });
+  await noRoute.run(noId);
+  assert.deepEqual(noRoute.opened, [fallback], "never borrow the parent shipping ID");
+  for (const changed of [
+    { parts: [] }, { parts: [{ ...part, shippingId: "902" }] },
+    { current: [{ ...pdd, pddImport: { ...pdd.pddImport, orderId: "changed" } }] },
+    { current: [{ ...pdd, pddImport: { ...pdd.pddImport, details: { association: "changed" } } }] },
+  ]) {
+    const stale = scenario(true, false, "拼多多", { ...shared, ...changed });
+    await stale.run(part);
+    assert.deepEqual(stale.opened, []);
+    assert.deepEqual(stale.notices, ["快递信息已更新，请重新打开详情"]);
+  }
+  const cancelled = scenario(false, false, "拼多多", { ...shared, pddLogin: "active", cancelAfterOpen: true });
+  await cancelled.run(part);
+  assert.deepEqual(cancelled.opened, [childURL]);
+  assert.deepEqual(cancelled.h5, []);
 }
 const now = Date.now();
 const cloudPdd = { ...manual, timeline: { ...manual.timeline, statusEventAtMs: now - 1000, tracks: [] } };

@@ -66,6 +66,7 @@ export function ProductThumbnail(props: {
   imageDiagnostics?: DiagnosticDetails;
   size: number;
   signPhoto?: UIImage | null;
+  signCodeImage?: boolean;
   interactiveToggle?: boolean;
   onInspectPhoto?: (kind: "product" | "sign", image: UIImage) => void;
 }) {
@@ -209,11 +210,11 @@ export function ProductThumbnail(props: {
   const cycleSlot = canCycle
     ? () => animateSpring(0.32, 0.12, () => setSlot(nextSlot))
     : undefined;
-  const labels = { carrier: "承运商图标", product: "商品图", sign: "签收照片" };
+  const labels = { carrier: "承运商图标", product: "商品图", sign: props.signCodeImage ? "签收码图片" : "签收照片" };
   const artwork = { carrier: null, product: image, sign: signPhoto };
   const displayedImage = artwork[resolvedSlot];
   const inspect = props.onInspectPhoto && resolvedSlot !== "carrier" && displayedImage ? {
-    name: resolvedSlot === "sign" ? "查看签收照片" : "查看大图",
+    name: resolvedSlot === "sign" ? "查看" + labels.sign : "查看大图",
     action: () => props.onInspectPhoto?.(resolvedSlot, displayedImage),
   } : undefined;
   const accessibility = props.interactiveToggle ? {

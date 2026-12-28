@@ -26,7 +26,7 @@ import { jdOrderScope, refreshJdOrderHistory, richerOrderTracks } from "../servi
 import { accountKuaidi100URL, kuaidi100MiniProgramURL, shunfengKuaidi100FallbackURL } from "../services/kuaidi100-app-link";
 import { trackPhoneText } from "../services/track-phone-links";
 import { internationalShipment } from "../services/international-records";
-import type { AccountBinding, AppState, Shipment, TrackNode } from "../models";
+import type { AccountBinding, AppState, PddParcelPart, Shipment, TrackNode } from "../models";
 import { ProductThumbnail } from "../components/ProductThumbnail";
 import { animateSmooth } from "../components/motion";
 import { bundledImage } from "../components/bundled-image";
@@ -38,7 +38,7 @@ import {
   pddImageCacheKey,
   sourceProductImageCacheKey,
 } from "../services/product-image-cache";
-import { warmCachedProductImage } from "../services/product-images";
+import { loadSignCodeImage, warmCachedProductImage, type SignCodeImage } from "../services/product-images";
 import { SenderBadge } from "../components/SenderBadge";
 import { carrierDisplayName, courierHotline } from "../services/carrier-presentation";
 import {
@@ -76,7 +76,8 @@ import { readAppStateSnapshot, recordShipmentDetailSelection, saveCloudPddParcel
 import { ShipmentLifecycleChangedError, shipmentLifecycleKey } from "../services/shipment-lifecycle";
 import { requestWidgetReload } from "../services/widgets";
 import { cloudPddParcelAppURL, displayedPlatformFields, hasPddParcelSource, samePlatformTarget } from "../services/platform-parcel-merge";
-import { pddParcelAppURL } from "../services/platform-parcel-data";
+import { pddParcelAppURL, pddParcelNativeAppURL } from "../services/platform-parcel-data";
+import { pddParcelDetails } from "../services/pdd-parcel-details";
 import { onPlatformAccountsChanged, platformSession } from "../services/platform-accounts";
 import { presentPddParcelH5 } from "../services/platform-web-parcels";
 import { cloudParcelMetadataForCache, readCachedCloudParcelMetadata, readCloudParcelMetadata, recordCloudParcelMetadata,
@@ -634,8 +635,39 @@ export function DetailPage(props: {
   }), [shipment, waybill]);
   const [jdPull, setJdPull] = useState(0);
   const [jdAccount, setJdAccount] = useState(0);
-  const signCode = jdCurrent && jdSignCodeVisible(shipment) ? jdCurrent.signCode : "";
+  const [pddAccount, setPddAccount] = useState(0);
+  useEffect(() => {
+    if (!shipment.pddImport?.details) return;
+    return onPlatformAccountsChanged(platform => {
+      if (platform === "pinduoduo") setPddAccount(n => n + 1);
+    });
+  }, [shipment.pddImport?.details]);
+  const pddDetails = useMemo(() => detailPostPaintReady ? pddParcelDetails(shipment) : undefined,
+    [detailPostPaintReady, shipment, pddAccount]);
+  const signCode = pddDetails?.signCode || (jdCurrent && jdSignCodeVisible(shipment) ? jdCurrent.signCode : "");
+  const signImage = pddDetails?.signImageUrl;
   const jdSignPhoto = jdCurrent?.photo ?? null;
+  const signScope = signImage ? JSON.stringify([shipment.pddImport?.details?.association, signImage]) : "";
+  const [pddPhoto, setPddPhoto] = useState<{ scope: string; image: SignCodeImage } | null>(null);
+  const pddPreview = pddPhoto?.scope === signScope ? pddPhoto.image : null;
+  function currentSignImage() {
+    try {
+      const current = readOwnerState().shipments.find(row => row.identity.id === shipment.identity.id);
+      return !!current && samePlatformTarget(shipment, current) &&
+        current.pddImport?.details?.association === shipment.pddImport?.details?.association &&
+        pddParcelDetails(current)?.signImageUrl === signImage;
+    } catch { return false; }
+  }
+  useEffect(() => {
+    if (pddPreview) return;
+    if (pddPhoto) setPddPhoto(null);
+    if (!signImage) return;
+    const controller = new AbortController();
+    void loadSignCodeImage(signImage, controller.signal).then(image => {
+      if (image && !controller.signal.aborted && currentSignImage()) setPddPhoto({ scope: signScope, image });
+    });
+    return () => controller.abort();
+  }, [signScope, shipment.updatedAtMs]);
   useEffect(() => {
     if (!jdScope && !orderScope) return;
     let generation = platformSession("jingdong")?.generation;
@@ -710,7 +742,9 @@ export function DetailPage(props: {
   } : undefined;
   const pickup = parcelActivityContent(shipment);
   const inspectDetailPhoto = (kind: "product" | "sign", preview: UIImage) => {
-    const shown = kind === "sign" ? loadCachedJdSignPhoto(shipment, true) : preview;
+    const shown = kind === "product" ? preview : pddPreview
+      ? currentSignImage() ? pddPreview.fullSize() : null
+      : loadCachedJdSignPhoto(shipment, true);
     if (shown) void Navigation.present({
       element: <DetailPhoto image={shown} />,
       modalPresentationStyle: "fullScreen",
@@ -1112,18 +1146,21 @@ export function DetailPage(props: {
     await dialPhone(hotline);
   }
 
-  async function openExternalApp() {
-    if (externalAppAbortRef.current || !externalAppName) return;
+  async function openExternalApp(part?: PddParcelPart) {
+    if (externalAppAbortRef.current || (!part && !externalAppName)) return;
     const controller = new AbortController();
     externalAppAbortRef.current = controller;
     setOpeningExternalApp(true);
-    const showOpenFailure = (name = externalAppName) => setNotice(`无法打开${name}，请稍后重试`);
+    const showOpenFailure = (name = part ? "拼多多" : externalAppName) => setNotice(`无法打开${name}，请稍后重试`);
     function currentPddParcel() {
       if (controller.signal.aborted) return;
       const current = readOwnerState().shipments.find((row) => row.identity.id === shipment.identity.id);
       if (!current || !samePlatformTarget(shipment, current) ||
           current.pddImport?.ownerKey !== shipment.pddImport?.ownerKey ||
           current.pddImport?.orderId !== shipment.pddImport?.orderId) return;
+      if (part) return current.pddImport?.details?.association === shipment.pddImport?.details?.association &&
+        pddParcelDetails(current)?.parts?.some(row =>
+          row.waybill === part.waybill && row.shippingId === part.shippingId) ? current : undefined;
       const localURL = pddParcelAppURL(current.pddImport, normalizeWaybill(displayWaybill(current)));
       const currentURL = localURL || (gatewayCredentialGeneration() === cloudGeneration && ownsCloudWaybill()
         ? cloudPddParcelAppURL(current, cloudDetails?.pddLink) : "");
@@ -1134,25 +1171,26 @@ export function DetailPage(props: {
         binding.source === shipment.identity.bindingSource && binding.phone === shipment.accountRecord?.phone) : undefined;
       let directURL = "";
       let directKind = "kuaidi100";
-      if (externalAppName === "拼多多") {
+      if (part || externalAppName === "拼多多") {
         const current = currentPddParcel();
-        if (!current || (!pddExternalAppURL && !hasPddParcelSource(current))) {
+        if (!current || (!part && !pddExternalAppURL && !hasPddParcelSource(current))) {
           setNotice("快递信息已更新，请重新打开详情");
           return;
         }
-        if (!pddExternalAppURL) {
-          if (platformSession("pinduoduo")) {
+        const targetURL = part ? pddParcelNativeAppURL(part.shippingId || "", part.waybill) : pddExternalAppURL;
+        if (!targetURL) {
+          if (!part && platformSession("pinduoduo")) {
             setNotice("暂无拼多多订单链接");
             return;
           }
-          directURL = kuaidi100MiniProgramURL(displayWaybill(current));
+          directURL = kuaidi100MiniProgramURL(part?.waybill ?? displayWaybill(current));
           if (!directURL) {
             setNotice("暂无可用的运单号");
             return;
           }
         } else {
           directKind = "pinduoduo";
-          directURL = pddExternalAppURL;
+          directURL = targetURL;
         }
       } else if (externalAppName === "快递 100") {
         const currentState = readOwnerState();
@@ -1197,9 +1235,9 @@ export function DetailPage(props: {
         }
         writeDiagnostic("detail.external.open", {
           stage: target.kind, attempted: index + 1, result,
-          waybillTail: waybillSuffix(displayWaybill(shipment)),
-          carrierCode: shipment.identity.courierCode,
-          sourceProvider: shipment.identity.sourceProvider,
+          waybillTail: waybillSuffix(part?.waybill ?? displayWaybill(shipment)),
+          carrierCode: part ? undefined : shipment.identity.courierCode,
+          sourceProvider: part ? "pinduoduo" : shipment.identity.sourceProvider,
         }, opened ? "info" : "warning");
         if (opened || controller.signal.aborted) return;
         if (target.kind === "pinduoduo") {
@@ -1219,7 +1257,7 @@ export function DetailPage(props: {
             setNotice("无法打开拼多多订单，请稍后重试");
             return;
           }
-          const fallbackURL = kuaidi100MiniProgramURL(displayWaybill(current));
+          const fallbackURL = kuaidi100MiniProgramURL(part?.waybill ?? displayWaybill(current));
           if (fallbackURL) targets.push({ kind: "kuaidi100", url: fallbackURL });
         }
         if (target.kind === "sf" && result === "open_failed") {
@@ -1313,7 +1351,8 @@ export function DetailPage(props: {
             imageDiagnostics={imageDiagnostics}
             imageURL={shipment.identity.productImageURL}
             cloudImage={cloudImageProp}
-            signPhoto={jdSignPhoto}
+            signPhoto={pddPreview?.thumbnail ?? jdSignPhoto}
+            signCodeImage={!!pddPreview}
             interactiveToggle={true}
             onInspectPhoto={inspectDetailPhoto}
           />
@@ -1442,6 +1481,38 @@ export function DetailPage(props: {
               </HStack>
             ) : null}
           </VStack>
+        </Section>
+      ) : null}
+
+      {pddDetails?.parts?.length ? (
+        <Section title="同单包裹">
+          {pddDetails.parts.map(part => (
+            <Button key={part.waybill} buttonStyle="plain" disabled={openingExternalApp}
+              action={() => void openExternalApp(part)}>
+              <HStack spacing={10} padding={{ vertical: 5 }} contentShape="rect">
+                {part.imageUrl ? (
+                  <Image imageUrl={part.imageUrl} resizable scaleToFit frame={{ width: 48, height: 48 }}
+                    clipShape={iconTileShape(48)} accessibilityHidden />
+                ) : null}
+                <VStack alignment="leading" spacing={4} frame={{ maxWidth: "infinity", alignment: "leading" }}>
+                  <Text font="subheadline" fontWeight="medium" monospacedDigit fixedSize={{ horizontal: false, vertical: true }}>
+                    {formatCjkSpacing(`${part.carrierName || "快递"} ${part.waybill}`)}
+                  </Text>
+                  {part.status || part.estimate ? (
+                    <Text font="subheadline" fixedSize={{ horizontal: false, vertical: true }}>
+                      {formatCjkSpacing([part.status, part.estimate].filter(Boolean).join(" · "))}
+                    </Text>
+                  ) : null}
+                  {part.summary ? (
+                    <Text font="footnote" foregroundStyle="secondaryLabel" fixedSize={{ horizontal: false, vertical: true }}>
+                      {formatCjkSpacing(part.summary)}
+                    </Text>
+                  ) : null}
+                </VStack>
+                <Image systemName="chevron.right" font="footnote" foregroundStyle="tertiaryLabel" accessibilityHidden />
+              </HStack>
+            </Button>
+          ))}
         </Section>
       ) : null}
 

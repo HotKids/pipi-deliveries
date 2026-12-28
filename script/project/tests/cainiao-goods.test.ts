@@ -4,9 +4,9 @@ import test from "node:test";
 import { memory } from "./state-storage-mock";
 import type { Shipment } from "../models";
 import { platformSession, savePlatformLogin } from "../services/platform-accounts";
-import { cainiaoAllTraceDetails } from "../services/platform-parcel-data";
+import { cainiaoAllTraceDetails, cainiaoRecipientParcels } from "../services/platform-parcel-data";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
-import { emptyState, loadState, saveState, visibleShipments } from "../services/storage";
+import { emptyState, loadState, saveState, savePlatformParcelData, visibleShipments } from "../services/storage";
 import { fillCainiaoGoods, goodsQueue } from "../services/cainiao-goods";
 import { presentCainiaoVerification } from "../services/platform-wire";
 import { cainiaoVerificationUrl } from "../services/platform-parcel-sync";
@@ -252,4 +252,21 @@ test("an automatic detail read rests only for the current waybill lifecycle", as
   assert.equal(visibleShipments(loadState())[0]?.waybillReuseAtMs, now);
   await read();
   assert.ok(calls.mock.callCount() > count);
+});
+
+test("Cainiao keeps the explicit courier phone separate from saved recipient and pickup fields", () => {
+  memory.clear();
+  const now = Date.now();
+  const phone = "13800000000";
+  const rows = cainiaoRecipientParcels({ packages: [
+    { mailNo: bill, postmanMobile: phone, packageItem: [{ itemTitle: "Synthetic" }] },
+    { mailNo: "YT000000008124", mobile: phone },
+    { mailNo: "YT000000008125", postmanMobile: "138****0000" },
+    { mailNo: "YT000000008126", postmanMobile: phone, status: "STA_DELIVERING" },
+  ] }, now);
+  assert.deepEqual(rows.map(row => row.courierPhone), [phone, undefined, undefined, phone]);
+  const observed = saveState({ ...emptyState(), shipments: [parcel()] }, now);
+  const { state } = savePlatformParcelData({ observed, current: () => true, owner: "synthetic", parcels: rows }, now);
+  assert.equal(state.shipments[0]!.identity.phoneTail, "");
+  assert.ok(!JSON.stringify(state).includes(phone));
 });

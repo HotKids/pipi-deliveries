@@ -144,7 +144,10 @@ export function keepPlatformFields(previous: Shipment | undefined, current: Ship
     ? names && { waybill: retained.waybill, waybillGeneration: retained.waybillGeneration, ...names }
     : retained;
   const changedOrder = !!current.pddImport && !!previous.pddImport && !samePddOrder(current.pddImport, previous.pddImport);
-  const pddImport = changedOrder ? current.pddImport : mergePddImport(previous.pddImport, current.pddImport);
+  const linked = changedOrder ? current.pddImport : mergePddImport(previous.pddImport, current.pddImport);
+  // Unlike the immutable routing extension, delivery credentials belong to the latest detail read.
+  const pddImport = linked && current.pddImport?.details && displayWaybill(previous) === displayWaybill(current)
+    ? { ...linked, details: current.pddImport.details } : linked;
   let platformFields: ParcelPlatformFields | undefined = current.platformFields ?? carried;
   if (platformFields && retained && !internationalShipment(current) && sameFields(current, platformFields)) {
     const { cainiaoImage, pddImage } = retained;
@@ -594,6 +597,10 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
       saved.shippingId && saved.shippingId === parcel.shippingId) {
     if (!saved.privacyExtension && parcel.privacyExtension && /^[0-9]{4}$/.test(parcel.privacyExtension)) {
       next = { ...next, pddImport: { ...saved, privacyExtension: parcel.privacyExtension } };
+    }
+    if (parcel.pddDetails && parcel.orderIds?.length === 1 && parcel.orderIds[0] === saved.orderId &&
+        parcel.pddDetails !== saved.details) {
+      next = { ...next, pddImport: { ...saved, ...next.pddImport, details: parcel.pddDetails } };
     }
     if (parcel.orderIds?.length === 1 && parcel.orderIds[0] === saved.orderId && !next.identity.sender &&
         parcel.recipientTail && /^[0-9]{4}$/.test(parcel.recipientTail) && !shipmentDetailPhoneTail(next)) {

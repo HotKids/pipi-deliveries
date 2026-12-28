@@ -64,7 +64,7 @@ export const CAINIAO_LIST_PARAMETERS = {
 const MTOP = "https://h5api.m.taobao.com";
 const MTOP_APP_KEY = "12574478";
 const PDD = "https://api.pinduoduo.com";
-const PDD_MOBILE = "https://mobile.yangkeduo.com";
+export const PDD_MOBILE = "https://mobile.yangkeduo.com";
 const PDD_BINDING_PATH = "/api/apoc/binding/mobile/dsd/fast/bind/c/mobile/pre/check";
 const PDD_STATION_PAGE = "https://m.pinduoduo.net/mdkd/package?pr_page_from=scheme";
 const PDD_PROFILE_PAGE = "https://mobile.yangkeduo.com/personal.html";
@@ -670,14 +670,25 @@ export async function readPdd(session: PlatformSession, path: string, body: Json
 }
 
 export async function readPddCabinet(session: PlatformSession, waybill: string, signal?: AbortSignal): Promise<JsonObject | undefined> {
+  if (!/^[A-Z0-9]{6,64}$/.test(waybill)) return undefined;
+  return readPddExpress(session, new URL("/proxy/api/api/express/cabinet/" + encodeURIComponent(waybill), PDD_MOBILE), signal);
+}
+
+export function readPddSplitPackages(session: PlatformSession, fields: Record<string, string>, signal?: AbortSignal) {
+  const endpoint = new URL("/proxy/api/api/express/split/pack", PDD_MOBILE);
+  return readPddExpress(session, endpoint, signal, fields);
+}
+
+async function readPddExpress(session: PlatformSession, endpoint: URL, signal?: AbortSignal, fields: Record<string, string> = {}) {
   const active = currentPlatformSession("pinduoduo", session.generation);
-  if (active?.credentials.kind !== "web" || !/^[A-Z0-9]{6,64}$/.test(waybill) ||
+  if (signal?.aborted || active?.credentials.kind !== "web" ||
     (pddVerifyUntil.get(session.generation) ?? 0) > Date.now()) return undefined;
-  const endpoint = new URL("/proxy/api/api/express/cabinet/" + encodeURIComponent(waybill), "https://mobile.yangkeduo.com");
   const attached = cookiesForURL(active.credentials.cookies, endpoint.href);
   const user = cookieValue(attached, "pdd_user_id");
   const token = cookieValue(attached, "PDDAccessToken");
-  const address = endpoint.href + (user ? "?pdduid=" + encodeURIComponent(user) : "");
+  const query = Object.entries({ ...fields, ...(user ? { pdduid: user } : {}) })
+    .map(([key, value]) => encodeURIComponent(key) + "=" + encodeURIComponent(value)).join("&");
+  const address = endpoint.href + (query ? "?" + query : "");
   const response = await providerRequest(address, {
     Cookie: cookieHeader(attached), Referer: "https://mobile.yangkeduo.com/orders.html",
     "User-Agent": MOBILE_WEB_USER_AGENT, Accept: "application/json",

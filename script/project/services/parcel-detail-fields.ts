@@ -3,6 +3,7 @@ import type { Shipment } from "../models";
 import { currentPlatformSession, platformFieldGeneration, platformSession, type ExpressPlatform, type PlatformSession } from "./platform-accounts";
 import { diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { goodsDue, isCainiaoParcel, readCainiaoDetail } from "./cainiao-goods";
+import { PddDetailCapture } from "./pdd-parcel-details";
 import type { PlatformParcel } from "./platform-parcel-data";
 import { deliveryEstimateApplies, displayedPlatformFields, hasLocalParcelTitle, jdOrderFor, jdShoppingOrder, matchPlatformParcel, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
 import { resolveParcelCodeCarrier } from "./carrier-query";
@@ -23,8 +24,9 @@ export function needsParcelDetailFields(shipment: Shipment, detailRead = false):
   if (!hasLocalParcelTitle(shipment) || ((detailRead || !fields.estimate) && deliveryEstimateApplies(shipment))) return true;
   if (shipment.pddImport?.orderId && shipment.pddImport.shippingId) {
     if (!shipment.identity.productImageURL && !pddParcelProductImage(shipment)) return true;
-    return detailRead && (hasSinglePddDetailTrack(shipment) || (!shipment.identity.sender &&
-      /^[0-9]{6}-[0-9]{8,24}$/.test(shipment.pddImport.orderId) && !shipmentDetailPhoneTail(shipment)));
+    return detailRead && (hasSinglePddDetailTrack(shipment) ||
+      (/^[0-9]{6}-[0-9]{8,24}$/.test(shipment.pddImport.orderId) &&
+        (!shipment.forcedCompletedAtMs || !shipment.identity.sender && !shipmentDetailPhoneTail(shipment))));
   }
   if (!isCainiaoParcel(shipment) || shipment.identity.productImageURL) return false;
   try {
@@ -101,7 +103,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
     let result: "committed" | "unchanged" | undefined;
     const commit = (parcel: PlatformParcel) => {
       if (parcel.waybill !== waybill || !(parcel.title || parcel.estimate || parcel.productImageURL ||
-          parcel.traces?.length || parcel.privacyExtension || parcel.recipientTail) || !eligible()) return;
+          parcel.traces?.length || parcel.privacyExtension || parcel.recipientTail || parcel.pddDetails) || !eligible()) return;
       const saved = savePlatformParcelData({ observed, owner: session.ownerKey, detailTarget: owner, userPull,
         cainiaoGeneration: platform === "cainiao" ? platformFieldGeneration(session) : undefined, parcels: [parcel], current: eligible }).state;
       settledRead = true;
@@ -134,8 +136,12 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       const estimate = deliveryEstimateApplies(owner);
       const image = !owner.identity.productImageURL && !pddParcelProductImage(owner);
       await read("pinduoduo", pddSession, async (eligible, commit) => {
-        const parcel = await fetchPddParcelDetails(pddSession, shippingId, waybill, userPull || !hasLocalParcelTitle(owner), estimate, image,
-          eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId, commit);
+        const capture = new PddDetailCapture(pdd.orderId, waybill, shippingId);
+        const base = await fetchPddParcelDetails(pddSession, shippingId, waybill, userPull || !hasLocalParcelTitle(owner), estimate, image,
+          eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId, commit, capture);
+        const pddDetails = await capture.finish(owner, pddSession, eligible, signal);
+        const parcel: PlatformParcel | undefined = pddDetails
+          ? { source: "pinduoduo", waybill, shippingId, ...base, orderIds: [pdd.orderId], pddDetails } : base;
         const needsExtension = !parcelPrivacyExtension(owner) &&
           resolveParcelCodeCarrier(owner.identity.courierCode, waybill)?.requiresPhoneTail;
         if (!pdd.orderId || owner.identity.sender || (!needsExtension && shipmentDetailPhoneTail(owner))) return parcel;

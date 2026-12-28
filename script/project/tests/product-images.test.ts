@@ -161,7 +161,7 @@ function response(status: number, url: string) {
     }; } } };
 }
 
-const { initialProductImage, loadProductImage } = await import("../services/product-images");
+const { initialProductImage, loadProductImage, loadSignCodeImage } = await import("../services/product-images");
 const { cachedProductImage, productImageCacheKey, productImageCacheFiles, rememberProductImage,
   pruneProductImages } = await import("../services/product-image-cache");
 let sequence = 0;
@@ -174,6 +174,25 @@ function reset(value: typeof reply = {}) {
   beforeWrite = afterRename = undefined;
   events.length = 0;
   files.clear();
+}
+
+{
+  const signedURL = "https://img.pddpic.com/synthetic-sign.png";
+  reset();
+  const preview = await loadSignCodeImage(signedURL, new nativeController().signal);
+  assert.ok(preview);
+  assert.equal(bitmapReads, 1);
+  assert.equal(preview.fullSize().width, 600, "long press opens the verified original");
+  assert.equal(networkCalls, 1, "opening the original needs no second download");
+  assert.equal(files.size, 0, "the signing image cannot enter either product cache");
+  reset({ pendingBody: true });
+  const cancelledPreview = new nativeController();
+  const pending = loadSignCodeImage(signedURL, cancelledPreview.signal);
+  cancelledPreview.abort();
+  assert.equal(await pending, null);
+  reset({ chunks: [data(3)] });
+  assert.equal(await loadSignCodeImage(signedURL, new nativeController().signal), null);
+  assert.equal(bitmapReads, 0, "invalid dimensions must be rejected before decode");
 }
 
 for (const invalid of ["", "http://img.jd.com/a", "https://jd.com.evil.test/a", "https://eviljd.com/a",

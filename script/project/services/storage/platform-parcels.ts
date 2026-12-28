@@ -279,6 +279,8 @@ export function savePlatformParcelData(input: {
             estimate: deliveryEstimateApplies(latest) ? parcel.estimate : undefined,
             productImageURL: parcel.productImageURL,
             privacyExtension: parcel.privacyExtension, recipientTail: parcel.recipientTail,
+            pddDetails: parcel.pddDetails && stableJson(parcel.pddDetails) !== stableJson(saved?.details ?? null)
+              ? parcel.pddDetails : undefined,
             shippingId: parcel.shippingId,
             orderIds: parcel.orderIds,
             traces: parcel.source === "pinduoduo" && latest.identity.manuallyAdded &&

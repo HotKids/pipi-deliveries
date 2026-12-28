@@ -2,10 +2,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
-import "./state-storage-mock.ts";
+import { NOW } from "./state-storage-mock.ts";
+import { platformShipment } from "./platform-refresh-fixture.ts";
 import type { Shipment } from "../models.ts";
 import { formatCjkSpacing } from "../services/cjk-spacing.ts";
 import { EXPRESS_TOAST_COPY } from "../services/express-toast-copy.ts";
+import { jdSignCodeVisible } from "../services/jd-express-enhancement.ts";
+import { PddDetailCapture, pddParcelDetails } from "../services/pdd-parcel-details.ts";
+import { clearPlatformLogin, platformSession, savePlatformLogin } from "../services/platform-accounts.ts";
+import { samePlatformTarget } from "../services/platform-parcel-merge.ts";
+import { emptyState, loadState, savePlatformParcelData, saveState } from "../services/storage.ts";
+import { iconTileShape } from "../components/icon-tile.ts";
 import { shipmentNotificationEvent } from "../services/notification-events.ts";
 import { saveNotificationStatuses } from "../services/notification-preferences.ts";
 import {
@@ -452,6 +459,123 @@ test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Ty
   assert.equal(signBox.children.length, 1);
   (signBox.props.onTapGesture as () => void)();
   assert.equal(copiedPayloads.at(-1), "4821", "a lone JD code occupies the pickup slot and copies its own value");
+});
+
+test("PDD parcel details keep signing and split logistics actions independent", async t => {
+  t.mock.method(Date, "now", () => NOW);
+  const page = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
+  const fields = page.slice(page.indexOf("  const pddDetails ="), page.indexOf("  const jdSignPhoto ="));
+  const pickup = page.indexOf("{pickup || signCode ? (");
+  const timeline = page.indexOf("<Section\n        header=", pickup);
+  assert.ok(fields && pickup > 0 && timeline > pickup);
+  const nodes = ["Section", "VStack", "HStack", "Text", "Image", "Button"];
+  const source = `function render() {
+    const useMemo = fn => fn(), detailPostPaintReady = true, pddAccount = 0;
+    ${fields}
+    const content = <>${page.slice(pickup, timeline)}</>;
+    return { ...content, signImage };
+  }`;
+  const render = Function("__h", ...nodes, "pddParcelDetails", "jdSignCodeVisible", "shipment", "jdCurrent",
+    "pickup", "copyText", "setNotice", "EXPRESS_TOAST_COPY", "openExternalApp",
+    "openingExternalApp", "iconTileShape", "formatCjkSpacing", stripTypeScriptTypes(lowerTsxJsx(source)) + "\nreturn render();");
+  const actions: unknown[] = [];
+  const action = (value: unknown) => { actions.push(value); };
+  const show = (shipment: Shipment, jdCode = "", pickup = false): VNode & { signImage?: string } =>
+    render(h, ...nodes, pddParcelDetails, jdSignCodeVisible, shipment, { signCode: jdCode },
+      pickup ? { code: "pick" } : undefined, async (code: string) => { action(code); return "copied"; },
+      () => {}, EXPRESS_TOAST_COPY, action, false, iconTileShape, formatCjkSpacing);
+  const descendants = (node: VNode): VNode[] => [node, ...node.children.filter((item): item is VNode =>
+    !!item && typeof item === "object").flatMap(descendants)];
+  const text = (node: VNode) => descendants(node).filter(item => item.type === "Text").flatMap(item => item.children);
+  const photo = "https://img.pddpic.com/synthetic-sign.png";
+  const sibling = { carrierName: "测试快递", waybill: "SYNTH00001234", status: "运输中", estimate: "预计明天送达",
+    summary: "包裹已发出", imageUrl: "https://img.pddpic.com/synthetic-part.png" };
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [{ name: "synthetic", value: "local",
+    domain: ".yangkeduo.com", path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: true }] }, "synthetic-owner");
+  const session = platformSession("pinduoduo")!;
+  const waybill = "SYNTH00001235", orderId = "260908-0000123456789", shippingId = "21";
+  const base = platformShipment(NOW, "pinduoduo", waybill);
+  const initial = { ...base, identity: { ...base.identity, manuallyAdded: true },
+    pddImport: { ownerKey: session.ownerKey, orderId, shippingId } };
+  saveState({ ...emptyState(), shipments: [initial] }, NOW);
+  const observed = loadState();
+  const target = observed.shipments[0]!;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ result: { list: [
+    { shipping_name: sibling.carrierName, tracking_number: sibling.waybill, status_type_desc: sibling.status,
+      time_forecast_desc: sibling.estimate, track_desc: sibling.summary, pic_url: sibling.imageUrl },
+    { tracking_number: waybill, shipping_id: shippingId },
+  ] } }));
+  const capture = new PddDetailCapture(orderId, waybill, shippingId);
+  capture.accept({ signCode: "0012", signImageUrl: photo,
+    packageInfoJumpUrl: "https://mobile.yangkeduo.com/psnl_goods_help.html?order_sn=" + orderId });
+  const pddDetails = await capture.finish(target, session, () => true);
+  savePlatformParcelData({ observed, owner: session.ownerKey, current: () => true, detailTarget: target,
+    parcels: [{ source: "pinduoduo", waybill, orderIds: [orderId], shippingId, pddDetails }] }, NOW + 10);
+  const { shipments } = loadState();
+  assert.equal(shipments.length, 1, "split package previews never create shipments");
+  const persisted = shipments[0]!;
+  const details = persisted.pddImport!.details!;
+  assert.equal(details?.parts?.length, 2);
+  const tree = show(persisted, "4821", true);
+  const entries = descendants(tree);
+  assert.deepEqual(text(tree), ["取件码", "pick", "签收码", "0012",
+    "测试快递 SYNTH00001234", "运输中 · 预计明天送达", "包裹已发出", "快递 SYNTH00001235"]);
+  assert.ok(entries.some(item => item.props.title === "同单包裹"));
+  assert.ok(entries.some(item => item.props.imageUrl === sibling.imageUrl));
+  const sign = entries.find(item => item.type === "HStack" && text(item).includes("签收码"))!;
+  (sign.props.onTapGesture as () => void)();
+  for (const button of entries.filter(item => item.type === "Button")) (button.props.action as () => void)();
+  assert.deepEqual(actions, ["0012", ...details.parts!]);
+  assert.deepEqual(text(show(initial, "4821")), ["签收码", "4821"]);
+  const partial = (fields: object) => show({ ...persisted, pddImport: { ...persisted.pddImport!,
+    details: { association: details.association, ...fields } } });
+  const imageOnly = partial({ signImageUrl: photo });
+  assert.equal(imageOnly.signImage, photo);
+  assert.equal(imageOnly.children.length, 0, "a signing picture uses the same thumbnail, never a second details card");
+  const previewEffect = page.slice(page.indexOf("  const signScope ="), page.indexOf("  useEffect(() => {\n    if (!jdScope"));
+  const inspect = page.slice(page.indexOf("  const inspectDetailPhoto ="), page.indexOf("  useEffect(", page.indexOf("  const inspectDetailPhoto =")));
+  const sourceProps = page.slice(page.indexOf("signPhoto={"), page.indexOf("interactiveToggle={true}"));
+  const mount = Function("__h", "DetailPhoto", "Navigation", "readOwnerState", "shipment", "samePlatformTarget",
+    "pddParcelDetails", "loadSignCodeImage", "signImage", "useState", "useEffect",
+    stripTypeScriptTypes(lowerTsxJsx(`function render() {
+      const jdSignPhoto = null;
+      ${previewEffect}
+      ${inspect}
+      return <DetailPhoto ${sourceProps} onInspectPhoto={inspectDetailPhoto} />;
+    }`)) + "\nreturn render();");
+  const original = { size: "original" }, thumbnail = { size: "thumbnail" }, shown: unknown[] = [];
+  let preview: unknown, release: (() => void) | undefined;
+  let current = persisted;
+  const previewProps = () => mount(h, "DetailPhoto",
+    { present: ({ element }: { element: VNode }) => shown.push(element.props.image) },
+    () => ({ shipments: [current] }), persisted, samePlatformTarget, pddParcelDetails,
+    async (url: string) => { assert.equal(url, photo); return { thumbnail, fullSize: () => original }; },
+    pddParcelDetails(current)?.signImageUrl, () => [preview, (next: unknown) => { preview = next; }],
+    (effect: () => (() => void) | undefined) => { release = effect(); }).props;
+  assert.equal(previewProps().signPhoto, null);
+  release!();
+  await Promise.resolve();
+  assert.ok(!preview);
+  previewProps();
+  await Promise.resolve();
+  const active = previewProps();
+  assert.equal(active.signPhoto, thumbnail);
+  assert.equal(active.signCodeImage, true);
+  active.onInspectPhoto("sign", thumbnail);
+  current = { ...persisted, forcedCompletedAtMs: NOW };
+  active.onInspectPhoto("sign", thumbnail);
+  assert.deepEqual(shown, [original], "completion invalidates even a previously captured long press");
+  assert.equal(previewProps().signPhoto, null);
+  assert.equal(preview, null, "the sign image is released after completion");
+  for (const closed of [show({ ...persisted, timeline: { ...persisted.timeline, semantic: "COMPLETED" } }),
+    show({ ...persisted, timeline: { ...persisted.timeline, semantic: "CANCELLED" } }),
+    show({ ...persisted, forcedCompletedAtMs: NOW })]) {
+    assert.ok(!text(closed).includes("0012") && text(closed).includes("测试快递 SYNTH00001234"));
+    assert.ok(!closed.signImage);
+  }
+  assert.equal(show(initial).children.length, 0);
+  clearPlatformLogin("pinduoduo", session.generation);
+  assert.equal(show(persisted).children.length, 0);
 });
 
 test("2026-12-04 §C (lines 242 & 248): iOS unknown subtype label falls back by DELIVERY semantic to orange, and notification comparison ignores label rename", () => {

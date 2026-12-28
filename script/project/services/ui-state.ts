@@ -133,6 +133,7 @@ export function sameForegroundShipmentProjection(left: Shipment, right: Shipment
     left.pddImport?.orderId === right.pddImport?.orderId &&
     left.pddImport?.shippingId === right.pddImport?.shippingId &&
     left.pddImport?.privacyExtension === right.pddImport?.privacyExtension &&
+    JSON.stringify(left.pddImport?.details) === JSON.stringify(right.pddImport?.details) &&
     left.platformFields?.jdOrder?.id === right.platformFields?.jdOrder?.id &&
     left.platformFields?.jdOrder?.generation === right.platformFields?.jdOrder?.generation &&
     left.platformFields?.cainiaoImage?.generation === right.platformFields?.cainiaoImage?.generation &&

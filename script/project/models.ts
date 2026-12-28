@@ -217,7 +217,31 @@ export type ParcelPlatformFields = Readonly<{
   estimate?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo" | "lastscanned"; capturedAtMs: number };
 }>;
 
-export type PddParcelImport = Readonly<{ ownerKey: string; orderId: string; shippingId?: string; privacyExtension?: string }>;
+export type PddParcelPart = Readonly<{
+  waybill: string;
+  shippingId?: string;
+  carrierName?: string;
+  status?: string;
+  estimate?: string;
+  summary?: string;
+  imageUrl?: string;
+}>;
+
+export type PddParcelDetails = Readonly<{
+  signCode?: string;
+  signImageUrl?: string;
+  courierName?: string;
+  courierPhone?: string;
+  parts?: readonly PddParcelPart[];
+}>;
+
+export type PddParcelImport = Readonly<{
+  ownerKey: string;
+  orderId: string;
+  shippingId?: string;
+  privacyExtension?: string;
+  details?: PddParcelDetails & { association: string };
+}>;
 export type PddCloudOrigin = Readonly<{ waybill: string; waybillGeneration: number }>;
 export type CloudExpressOrigin = Readonly<{ waybill: string; waybillGeneration: number }>;
 

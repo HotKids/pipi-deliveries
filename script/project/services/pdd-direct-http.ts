@@ -1,6 +1,7 @@
 // Pure-Cookie direct HTTP fast path for PDD orders and parcel details.
 // Refused or untrusted responses back off. Optional fields can arrive on different reads.
 import { fetch, type AbortSignal } from "scripting";
+import type { PddDetailCapture } from "./pdd-parcel-details";
 import { pauseWhileActive, remainingTimeoutMs } from "./deadline";
 import { cookieHeader, cookieValue, cookiesForURL, type PlatformSession } from "./platform-accounts";
 import { objectList, pddParcelDetailPath, productTitle, uniqueDeliveryForecast,
@@ -240,10 +241,10 @@ export async function fetchPddOrdersDirect(session: PlatformSession, signal?: Ab
 
 export async function fetchPddParcelDetailsDirect(session: PlatformSession, shippingId: string,
   waybill: string, needsTitle: boolean, needsEstimate: boolean, needsImage: boolean,
-  needsTraces: boolean, signal?: AbortSignal, orderId?: string): Promise<PlatformParcel | undefined> {
+  needsTraces: boolean, signal?: AbortSignal, orderId?: string, capture?: PddDetailCapture): Promise<PlatformParcel | undefined> {
   const detailPath = pddParcelDetailPath(shippingId, waybill);
   const auth = pddOrderHeaders(session, ORDERS_URL);
-  if (!detailPath || !auth || signal?.aborted || !(needsTitle || needsEstimate || needsImage || needsTraces)) return undefined;
+  if (!detailPath || !auth || signal?.aborted || !(needsTitle || needsEstimate || needsImage || needsTraces || capture)) return undefined;
   const now = Date.now();
   const key = `${session.generation}:detail:${waybill}`;
   if (isCooling(key, now)) return undefined;
@@ -291,7 +292,8 @@ export async function fetchPddParcelDetailsDirect(session: PlatformSession, ship
       )
       : "";
     const traces = needsTraces && carriers.length ? sanitizePddTraces(shipping.traces) : undefined;
-    if (!title && !image && !estimate && !traces?.length) return undefined;
+    if (traceData) capture?.acceptShipping(shipping, traceData);
+    if (!title && !image && !estimate && !traces?.length && !capture) return undefined;
     return {
       source: "pinduoduo",
       waybill,
