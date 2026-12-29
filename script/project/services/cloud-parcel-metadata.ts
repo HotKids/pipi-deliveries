@@ -2,7 +2,7 @@ import type { AbortSignal } from "scripting";
 import type { Shipment } from "../models";
 import { GatewayError, postGateway } from "./gateway";
 import { beginDiagnosticOperation, diagnosticErrorDetails } from "./logger";
-import { pddOrderPageId, productTitle } from "./platform-parcel-data";
+import { motoEstimateSource, pddOrderPageId, productTitle } from "./platform-parcel-data";
 import type { CloudParcelMetadata, CloudParcelPddLink } from "./platform-parcel-merge";
 import { cloudProductImageURL } from "./product-image-url";
 import { publishSharedData, sharedData, withSharedFileTransaction } from "./shared-file-transaction";
@@ -91,6 +91,7 @@ export function parseCloudParcelDetails(result: JsonObject, waybill: string, now
   const productImageURL = cloudProductImageURL(value.productImageUrl);
   const deliveryEstimate = cleanString(value.deliveryEstimate).replace(/。$/, "");
   const deliveryEstimateObservedAt = cloudTime(value.deliveryEstimateObservedAt, now);
+  const deliveryEstimateSource = deliveryEstimateObservedAt && motoEstimateSource(value);
   const metadata = identity && (productName || productImageURL || deliveryEstimate && deliveryEstimateObservedAt)
     ? {
         ...identity,
@@ -99,6 +100,7 @@ export function parseCloudParcelDetails(result: JsonObject, waybill: string, now
         ...(productImageURL ? { productImageURL } : {}),
         deliveryEstimate,
         deliveryEstimateObservedAt,
+        ...(deliveryEstimateSource ? { deliveryEstimateSource } : {}),
       } : undefined;
   const link = asPlainObject(result.pddLink);
   const linkIdentity = parcelIdentity(link, waybill, now);
@@ -116,7 +118,7 @@ export async function readCloudParcelMetadata(waybill: string, signal: AbortSign
   const finish = beginDiagnosticOperation("cloud.sync", { domain: "parcel_metadata", stage: "query" });
   try {
     const result = await postGateway("/api/cloud-records/parcel-metadata",
-      { schemaVersion: 1, waybill, includePddOrderId: true, includeCainiaoEstimates: true }, { signal });
+      { schemaVersion: 1, waybill, includePddOrderId: true, includeCainiaoEstimates: true, includeMotoEstimates: true }, { signal });
     if (result.ok !== true || !Object.hasOwn(result, "metadata")) throw new GatewayError("服务响应异常");
     const details = parseCloudParcelDetails(result, waybill, Date.now());
     finish(details ? "succeeded" : "empty");

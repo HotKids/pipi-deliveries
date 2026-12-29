@@ -10,12 +10,13 @@ import {
   currentPlatformSession, notePlatformSync, onPlatformAccountsChanged, platformFieldGeneration, platformSession, saveCainiaoNickname, savePddPhoneTails, PLATFORM_NAMES, PLATFORM_SOURCES,
   type ExpressPlatform, type PlatformSession,
 } from "./platform-accounts";
-import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, CAINIAO_STATION_PACKAGES, TAOBAO_BOUGHT_LIST,
+import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, CAINIAO_STATION_PACKAGES,
+  TAOBAO_BOUGHT_LIST, TAOBAO_LOGISTICS_DETAIL, cainiaoReadPaused,
   fetchPddBoundPhoneTails, PlatformWireError, readCainiao, readCainiaoProfileNickname, readCainiaoSenderAppointments,
   readPdd, readPddCabinet, refreshPddNickname } from "./platform-wire";
 import {
   cainiaoBoundMobile, cainiaoHandoffId, cainiaoHandoffs, cainiaoPackageRows, cainiaoRecipientPageHasMore,
-  cainiaoRecipientParcels, cainiaoStationArrivals, isCainiaoProbability, taobaoOrderEstimates,
+  cainiaoRecipientParcels, cainiaoStationArrivals, isCainiaoProbability, taobaoOrderEstimates, taobaoLogisticsEstimate,
   cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces,
   hasSavedPddOrderHistory, pddOrderHistoryComplete, pddOrderPageId, pddShippedAtMs, recentPddDiscovery, oldPddDiscoveryAnchor,
   type CainiaoStationArrival, type CainiaoStationSnapshot, type PddOrderPhones, type PlatformParcel,
@@ -179,6 +180,7 @@ type ReadScope = {
   stations: boolean;
   goods: boolean;
   estimateRound: PlatformEstimateRound;
+  fieldsFor: ReturnType<typeof cachedPlatformFields>;
   jdFields: ReadonlyMap<Shipment, { title: boolean; estimate: boolean; pickup: boolean }>;
   baseObservedKeys: ReadonlySet<string>;
   pickupKeys: readonly string[];
@@ -424,7 +426,9 @@ function scopeFor(
       : shipment.pddImport?.orderId || shipment.identity.orderId || "";
     const title = manual ? !hasLocalParcelTitle(shipment) : !fields.title;
     const estimate = estimateRound.due(shipment, now, order, Boolean(fields.estimate)) ||
-      (manual && missingJdDeliveryEstimate(shipment, now));
+      (manual && missingJdDeliveryEstimate(shipment, now)) ||
+      (platform === "cainiao" && mode === "pull" && !shipment.identity.sender &&
+        isCainiaoProbability(fields.estimate) && deliveryEstimateApplies(shipment));
     if (platform === "jingdong") {
       const waybill = normalizeWaybill(displayWaybill(shipment));
       const detail = mode !== "observe" || shipmentKeys.some(key => !baseObservedKeys.has(key));
@@ -466,7 +470,7 @@ function scopeFor(
   const regular = manual || (platform === "jingdong" ? fill || waiting && [...jdFields.values()].some(row => row.pickup) :
     platform === "pinduoduo" ? due && daytime || fill : due);
   if (regular && !background) regularAttempts.set(platform, { generation: session.generation, atMs: now });
-  return { recipients, regular, stations, goods, estimateRound, jdFields, periodic: background && due && (regular || recipients),
+  return { recipients, regular, stations, goods, estimateRound, fieldsFor, jdFields, periodic: background && due && (regular || recipients),
     baseObservedKeys, pickupKeys, sourceKeysByShipment };
 }
 
@@ -750,32 +754,56 @@ async function readCainiaoStations(
 }
 
 async function supplementTaobaoEstimates(recipients: PlatformParcel[], visible: readonly Shipment[],
-  session: PlatformSession, now: number, signal?: AbortSignal) {
+  session: PlatformSession, now: number, fieldsFor: ReadScope["fieldsFor"], requestMap: boolean,
+  current: () => boolean, signal?: AbortSignal) {
   const wanted = new Map<string, string>();
+  const mapTargets = new Set<string>();
   for (const item of recipients) {
     if (item.taken || !item.waybill || !item.taobaoTradeId) continue;
     const row = matchPlatformParcel(visible, item, session.ownerKey);
     if (!row || row.identity.sender || !deliveryEstimateApplies(row)) continue;
+    const fields = fieldsFor(row);
+    if (fields.estimateSource === "moto") continue;
+    if (requestMap && (!fields.estimate || isCainiaoProbability(fields.estimate))) mapTargets.add(item.waybill);
     const prior = wanted.get(item.waybill);
     const resolved = item.estimate && !isCainiaoProbability(item.estimate);
     wanted.set(item.waybill, resolved || prior !== undefined && prior !== item.taobaoTradeId ? "" : item.taobaoTradeId);
   }
   const orders = new Set([...wanted.values()].filter(Boolean));
   if (!orders.size || signal?.aborted) return;
-  let data;
-  try {
-    data = await readCainiao(session, TAOBAO_BOUGHT_LIST, {
-      page: 1, tabCode: "all", appVersion: "1.0", appName: "tborder",
-    }, signal);
-  } catch (error) {
-    if (!(error instanceof PlatformWireError) || error.reason === "changed" || signal?.aborted) throw error;
-    writeDiagnostic("platform.parcel_detail.unavailable", { sourceProvider: "cainiao", ...diagnosticErrorDetails(error) }, "warning");
-    return;
+  async function read(api: string, params: Parameters<typeof readCainiao>[2]) {
+    if (!current() || signal?.aborted) throw new PlatformWireError("changed");
+    if (cainiaoReadPaused(session.generation)) return {};
+    try {
+      return await readCainiao(session, api, params, signal);
+    } catch (error) {
+      if (!(error instanceof PlatformWireError) || error.reason === "changed" || signal?.aborted) throw error;
+      writeDiagnostic("platform.parcel_detail.unavailable", { sourceProvider: "cainiao", ...diagnosticErrorDetails(error) }, "warning");
+      return {};
+    }
   }
-  const promises = taobaoOrderEstimates(data, orders, now);
+  const data = await read(TAOBAO_BOUGHT_LIST, { page: 1, tabCode: "all", appVersion: "1.0", appName: "tborder" });
+  const list = taobaoOrderEstimates(data, orders, now);
+  const estimates = new Map<string, string>();
+  for (const [mailNo, tradeId] of wanted) {
+    if (!tradeId) continue;
+    const order = list.get(tradeId);
+    if (order?.estimate) {
+      estimates.set(mailNo, order.estimate);
+    } else if (mapTargets.has(mailNo)) {
+      const detail = await read(TAOBAO_LOGISTICS_DETAIL, {
+        appVersion: "3.0", appName: "tborder", OrderType: "OrderDetail", archive: false, templateConfigVersion: "0",
+        bizOrderId: order?.mainOrderId || tradeId, page: "1",
+        extParams: JSON.stringify({ logistic: { mailNo }, inner: "1", isLogisticDetail: "true", isWeex: "true",
+          isTBH5: "true", isH5: "true", isTb: false, newH5: "external" }),
+        condition: JSON.stringify({ version: "1.0.0" }),
+      });
+      estimates.set(mailNo, taobaoLogisticsEstimate(detail, mailNo, now));
+    }
+  }
   recipients.forEach((item, i) => {
     if (item.taken || !item.taobaoTradeId || wanted.get(item.waybill) !== item.taobaoTradeId) return;
-    const estimate = promises.get(item.taobaoTradeId);
+    const estimate = estimates.get(item.waybill);
     if (estimate) recipients[i] = { ...item, estimate };
   });
 }
@@ -845,7 +873,9 @@ async function syncPlatform(
               break;
             }
           }
-          if (recipients.length && current()) await supplementTaobaoEstimates(recipients, visible, session, now, signal);
+          if (recipients.length && current()) {
+            await supplementTaobaoEstimates(recipients, visible, session, now, scope.fieldsFor, mode !== "observe", current, signal);
+          }
           commitStarted = Date.now();
           progress.reading = false;
           if (recipients.length) persist({ parcels: recipients, cainiaoGeneration: platformFieldGeneration(session) });

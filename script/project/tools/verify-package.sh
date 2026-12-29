@@ -378,9 +378,9 @@ while IFS= read -r network_url; do
         exit 1
       fi
       ;;
-    'https://main.m.taobao.com/'|'https://main.m.taobao.com/olist/index.html')
+    'https://main.m.taobao.com/'|'https://main.m.taobao.com/olist/index.html'|'https://pages-g.m.taobao.com/')
       if rg -l -F "$network_url" "$TEMP_DIR" | grep -Fvx "$TEMP_DIR/services/platform-wire.ts" >/dev/null; then
-        printf 'Taobao order list Referer and verification fallback are reserved for the platform account reader\n' >&2
+        printf 'Taobao order Referers and verification fallback are reserved for the platform account reader\n' >&2
         exit 1
       fi
       ;;

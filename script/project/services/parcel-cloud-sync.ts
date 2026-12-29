@@ -54,7 +54,7 @@ import {
 } from "./waybill-reuse";
 import { requestWidgetReload } from "./widgets";
 
-import { parcelProjection, parcelProjectionAccepts, needsParcelProjectionUpgrade, upgradeParcelProjection, sessionFromParcelResponse, sameEndpoint, parseEnvelope, isInvalidPullSnapshotError, mergeParcelCloudWatchFeedback, parcelPullRequest, recoverInvalidPullState } from "./parcel-cloud-pull-request";
+import { storedParcelProjection, parcelProjection, parcelProjectionAccepts, needsParcelProjectionUpgrade, upgradeParcelProjection, sessionFromParcelResponse, sameEndpoint, parseEnvelope, isInvalidPullSnapshotError, mergeParcelCloudWatchFeedback, parcelPullRequest, recoverInvalidPullState } from "./parcel-cloud-pull-request";
 
 export { mergeParcelCloudMetadata, mergeParcelCloudPddLink, mergeParcelCloudWatchFeedback, parcelPullRequest };
 
@@ -103,6 +103,7 @@ export type ParcelCloudSession = Readonly<{
   pddDispatchSupported?: true;
   pddOrderIdSupported?: true;
   cainiaoEstimatesSupported?: true;
+  motoEstimatesSupported?: true;
   expressTitleClockSupported?: true;
   expressWatchFeedbackSupported?: true;
   recordDetailsSupported?: true;
@@ -204,6 +205,7 @@ export type ParcelCloudSnapshot = Readonly<{
   pddDispatchSnapshot?: true;
   pddOrderIdSnapshot?: true;
   cainiaoEstimatesSnapshot?: true;
+  motoEstimatesSnapshot?: true;
   recordDetailsV2Snapshot?: true;
   batch?: ParcelCloudBatch;
 }>;
@@ -322,16 +324,7 @@ export function readParcelCloudState(scope: string, now = Date.now()): ParcelClo
     ...(Object.keys(quarantined).length ? { quarantined } : {}),
     ...(Object.keys(quarantineHistory).length ? { quarantineHistory } : {}),
     ...(raw.legacyManualTitleCleaned === true ? { legacyManualTitleCleaned: true as const } : {}),
-    ...(raw.parcelCodeLinksSnapshot === true ? { parcelCodeLinksSnapshot: true as const } : {}),
-    ...(raw.recordDetailsSnapshot === true ? { recordDetailsSnapshot: true as const } : {}),
-    ...(raw.manualProductNamesSnapshot === true ? { manualProductNamesSnapshot: true as const } : {}),
-    ...(raw.jdOrderTitlesSnapshot === true ? { jdOrderTitlesSnapshot: true as const } : {}),
-    ...(raw.jdOrderEstimatesSnapshot === true ? { jdOrderEstimatesSnapshot: true as const } : {}),
-    ...(raw.pddDispatchSnapshot === true ? { pddDispatchSnapshot: true as const } : {}),
-    ...(raw.pddOrderIdSnapshot === true ? { pddOrderIdSnapshot: true as const } : {}),
-    ...(raw.cainiaoEstimatesSnapshot === true ? { cainiaoEstimatesSnapshot: true as const } : {}),
-    ...(raw.jdOrderImagesSnapshot === true ? { jdOrderImagesSnapshot: true as const } : {}),
-    ...(raw.recordDetailsV2Snapshot === true ? { recordDetailsV2Snapshot: true as const } : {}),
+    ...storedParcelProjection(raw),
     ...(raw.batch ? { batch: raw.batch } : {}),
   };
 }

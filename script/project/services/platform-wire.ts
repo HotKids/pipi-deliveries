@@ -44,6 +44,11 @@ export const CAINIAO_STATION_PACKAGES = "mtop.cainiao.pickup.search.queryMultiSt
 export const CAINIAO_PICKUP_USER = "mtop.com.cainiao.pickup.user.get";
 const CAINIAO_COUNT = "mtop.cainiao.lpc.packageservice.user.package.count.query";
 export const TAOBAO_BOUGHT_LIST = "mtop.order.queryBoughtList";
+export const TAOBAO_LOGISTICS_DETAIL = "mtop.taobao.order.query.detailv2";
+const TAOBAO_ORDER_QUERY = {
+  ttid: "201200@taobao_h5_9.18.0", isSec: "0", ecode: "1", AntiFlood: "true",
+  AntiCreep: "true", H5Request: "true", needLogin: "true", LoginRequest: "true",
+} as const;
 const TAOBAO_PROFILE = "mtop.taobao.reborn.mclaren.h5";
 const TAOBAO_PROFILE_PAGE = "https://main.m.taobao.com/mytaobao/index.html";
 const TAOBAO_IDENTITY_API = "mtop.cainiao.pickup.identity.getIdentityMessage";
@@ -263,9 +268,11 @@ async function mtopOnce(api: string, data: string, cookies: readonly PlatformCoo
   const query = Object.entries({
     jsv: "2.7.4", appKey: MTOP_APP_KEY, t: now, sign, api, v: version,
     type: "originaljson", dataType: "json", data,
+    ...(api === TAOBAO_BOUGHT_LIST || api === TAOBAO_LOGISTICS_DETAIL ? TAOBAO_ORDER_QUERY : {}),
   }).map(([key, value]) => key + "=" + encodeURIComponent(value)).join("&");
   const referer = api === TAOBAO_PROFILE ? TAOBAO_PROFILE_PAGE :
     api === TAOBAO_BOUGHT_LIST ? "https://main.m.taobao.com/" :
+    api === TAOBAO_LOGISTICS_DETAIL ? "https://pages-g.m.taobao.com/" :
     isCainiaoSenderApi(api) ? CAINIAO_SENDER_PAGE : TAOBAO_H5_PAGE;
   const response = await providerRequest(endpoint + "?" + query, {
     Cookie: cookieHeader(attached), Referer: referer,
@@ -400,7 +407,8 @@ export async function readCainiao(session: PlatformSession, api: string, params:
   const result = await readSessionMtop(session, api, params, signal);
   if (signal?.aborted || !currentPlatformSession("cainiao", generation)) throw new PlatformWireError("changed");
   if (/SESSION_EXPIRED|USER_NOT_LOGIN|NOT_LOGIN|NEED_LOGIN/.test(result.ret)) {
-    if (api === CAINIAO_OUTBOUND_CODE || api === CAINIAO_STATION_PACKAGES || api === CAINIAO_PICKUP_USER || api === TAOBAO_BOUGHT_LIST) {
+    if (api === CAINIAO_OUTBOUND_CODE || api === CAINIAO_STATION_PACKAGES || api === CAINIAO_PICKUP_USER ||
+        api === TAOBAO_BOUGHT_LIST || api === TAOBAO_LOGISTICS_DETAIL) {
       throw new PlatformWireError("unavailable");
     }
     if (isCainiaoSenderApi(api)) {

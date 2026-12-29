@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 import { randomUUID } from "node:crypto";
 import { memory, NOW } from "./state-storage-mock";
 import type { Shipment } from "../models";
-import { clearPlatformLogin, platformSession, savePlatformLogin } from "../services/platform-accounts";
+import { clearPlatformLogin, notePlatformSync, platformSession, savePlatformLogin } from "../services/platform-accounts";
 import { displayedPlatformFields, enrichPlatformParcel, keepPlatformFields } from "../services/platform-parcel-merge";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
@@ -740,6 +740,73 @@ test("Cainiao pickup forecasts sync unchanged and yield to a live same-parcel Ta
   const precise = { waybill, anchorAt: NOW - 20_000, deliveryEstimate: "预计明天送达", deliveryEstimateObservedAt: NOW };
   assert.equal(cloud.mergeParcelCloudMetadata(precise, incoming).deliveryEstimate, precise.deliveryEstimate);
   assert.equal(cloud.mergeParcelCloudMetadata(incoming, precise).deliveryEstimate, precise.deliveryEstimate);
+});
+
+test("a cloud Moto forecast keeps its clock ahead of Taobao and Cainiao until expiry", async t => {
+  const { current } = prepare(t, false);
+  const { cloud, scope, seed, read, session } = await titleSyncFixture();
+  const { sessionFromParcelResponse, upgradeParcelProjection } = await import("../services/parcel-cloud-pull-request");
+  const { parseCloudParcelDetails } = await import("../services/cloud-parcel-metadata");
+  const { cachedPlatformFields } = await import("../services/platform-refresh-needs");
+  const { detailPayloadConverged } = await import("../services/parcel-cloud-metadata");
+  const original = current();
+  const row = { ...original, identity: { ...original.identity, sourceProvider: "cainiao" }, platformFields: undefined };
+  const promised = "预计明天送达";
+  const station = "70%概率明天到菜鸟驿站";
+  const local = enrichPlatformParcel(row, { source: "cainiao", waybill, estimate: promised }, NOW);
+  saveState(emptyState(), NOW);
+  saveState({ ...emptyState(), shipments: [local] }, NOW);
+  const id = cloud.parcelDetailRecordId("parcel-metadata:", waybill);
+  const payload = { waybill, anchorAt: NOW - 20_000, terminalAt: 0, deliveryEstimate: "预计今天送达",
+    deliveryEstimateObservedAt: NOW - 10_000, deliveryEstimateSource: "moto" };
+  const time = NOW + 86_400_000;
+  const envelope = { recordId: id, type: "express_metadata", lifecycle: "active", revision: 1, deleted: false,
+    historyAt: 0, changedAt: NOW, editedAt: NOW, payload } as const;
+  const capable = sessionFromParcelResponse({ ...session, ok: true, schemaVersion: 1, enabled: true,
+    cainiaoEstimatesSupported: true, motoEstimatesSupported: true });
+  const upgrade = upgradeParcelProjection({ ...read(), session: capable });
+  assert.equal(cloud.parcelPullRequest(upgrade).includeMotoEstimates, true);
+  seed(cloud.applyParcelPage(upgrade, upgrade, { ...capable, schemaVersion: 1, enabled: true, ok: true,
+    mode: "snapshot", reset: true, cursor: 10, records: [envelope], hasMore: false }));
+  cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+  assert.equal(cloud.parcelPullRequest(read()).includeMotoEstimates, true);
+  assert.equal(read().edits[id]?.payload?.deliveryEstimate, undefined);
+  const fields = cachedPlatformFields(loadState(), [current()], NOW);
+  assert.equal(fields(current()).estimate, payload.deliveryEstimate);
+  const metadata = parseCloudParcelDetails({ ok: true, metadata: payload }, waybill, NOW)?.metadata;
+  assert.equal(metadata?.deliveryEstimateObservedAt, payload.deliveryEstimateObservedAt);
+  for (const estimate of [promised, station]) {
+    const receiver = enrichPlatformParcel(row, { source: "cainiao", waybill, estimate }, NOW);
+    assert.equal(displayedPlatformFields(receiver, NOW, metadata).estimate, payload.deliveryEstimate);
+    assert.equal(displayedPlatformFields(receiver, time, metadata).estimate, estimate.replace("明天", "今天"));
+    const plain = { waybill, anchorAt: payload.anchorAt, terminalAt: 0, deliveryEstimate: estimate, deliveryEstimateObservedAt: NOW };
+    assert.deepEqual(cloud.mergeParcelCloudMetadata(payload, plain), payload);
+    assert.deepEqual(cloud.mergeParcelCloudMetadata(plain, payload), payload);
+    assert.equal(detailPayloadConverged(envelope, "express_metadata", payload, plain, NOW), true);
+    const next = { ...plain, deliveryEstimateObservedAt: time };
+    assert.deepEqual(cloud.mergeParcelCloudMetadata(payload, next), next);
+  }
+  const { createHash } = await import("node:crypto");
+  const previousCrypto = globalThis.Crypto;
+  Object.assign(globalThis, { Crypto: { ...previousCrypto,
+    md5: (value: string) => ({ toHexString: () => createHash("md5").update(value).digest("hex") }) } });
+  t.after(() => { Object.assign(globalThis, { Crypto: previousCrypto }); });
+  const cookie = { ...cookies[0], name: "cookie2", domain: ".taobao.com" };
+  savePlatformLogin("cainiao", "", { kind: "web", cookies: [cookie] }, "synthetic-cainiao-account", "Example");
+  const generation = platformSession("cainiao")!.generation;
+  notePlatformSync("cainiao", generation, NOW);
+  t.after(() => clearPlatformLogin("cainiao", generation));
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async input => {
+    const api = new URL(String(input)).searchParams.get("api")!;
+    calls.push(api);
+    return Response.json({ ret: ["SUCCESS"], data: { packages: [
+      { mailNo: waybill, pkgSource: "TMALL", tradeId: "930000000002", expectTimeDesc: station },
+    ] } });
+  });
+  await refreshPlatformParcels(() => {}, "pull", "cainiao");
+  assert.ok(calls.some(api => api.endsWith("queryPdsPackageDataList")));
+  assert.ok(!calls.includes("mtop.order.queryBoughtList") && !calls.includes("mtop.taobao.order.query.detailv2"));
 });
 
 test("Cainiao history replaces only a rejected cloud tile without reverting a manual name", async t => {

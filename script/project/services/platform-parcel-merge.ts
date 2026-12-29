@@ -524,6 +524,7 @@ export type CloudParcelMetadata = Readonly<{
   productImageURL?: string;
   deliveryEstimate?: string;
   deliveryEstimateObservedAt?: number;
+  deliveryEstimateSource?: "moto";
 }>;
 
 export type CloudJdOrderMetadata = ProductName & Pick<CloudParcelMetadata, "deliveryEstimate" | "deliveryEstimateObservedAt" | "productImageURL">;
@@ -550,7 +551,7 @@ export function cloudPddParcelAppURL(shipment: Shipment, link: CloudParcelPddLin
 
 export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cloud?: CloudParcelMetadata,
   jdOrderTitle?: CloudJdOrderMetadata): {
-  title?: string; estimate?: string; productImageURL?: string;
+  title?: string; estimate?: string; estimateSource?: "moto"; productImageURL?: string;
 } {
   const saved = shipment.platformFields && sameFields(shipment, shipment.platformFields) ? shipment.platformFields : undefined;
   const matchingCloud = cloud && !unprojectedAccountOrder(shipment) &&
@@ -562,6 +563,7 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   const localEstimate = estimate && inTransit ? displayDeliveryEstimate(estimate.text, estimate.capturedAtMs, now) : "";
   const cloudEstimate = inTransit && matchingCloud?.deliveryEstimate && !matchingCloud.terminalAt
     ? displayDeliveryEstimate(matchingCloud.deliveryEstimate, matchingCloud.deliveryEstimateObservedAt ?? 0, now) : "";
+  const moto = cloudEstimate && matchingCloud?.deliveryEstimateSource === "moto" && (!localEstimate || estimate?.source === "cainiao");
   const orderEstimate = inTransit && jdOrderTitle?.deliveryEstimate && !matchingCloud?.terminalAt
     ? displayDeliveryEstimate(jdOrderTitle.deliveryEstimate, jdOrderTitle.deliveryEstimateObservedAt ?? 0, now) : "";
   const cloudTitle = preferredProductName(savedCloudTitle(saved),
@@ -577,7 +579,8 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   const title = remoteEditWins ? manual.productName : saved?.manualTitle || saved?.title?.text || remoteTitle;
   return {
     title: title || undefined,
-    estimate: [localEstimate, cloudEstimate, orderEstimate].find(text => text && !isCainiaoProbability(text)) ||
+    ...(moto ? { estimateSource: "moto" as const } : {}),
+    estimate: moto ? cloudEstimate : [localEstimate, cloudEstimate, orderEstimate].find(text => text && !isCainiaoProbability(text)) ||
       localEstimate || cloudEstimate || orderEstimate,
     ...(image && image !== saved?.cainiaoImage?.rejectedURL ? { productImageURL: image } : {}),
   };
@@ -655,7 +658,7 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
         ...(parcel.cainiaoTitleRank ? { cainiaoTitleRank: parcel.cainiaoTitleRank } : {}) }
       : previous;
     const estimate = parcel.estimate && preferIncomingEstimate(fields?.estimate?.text, fields?.estimate?.capturedAtMs ?? 0,
-      parcel.estimate, now, true)
+      parcel.estimate, now, { acceptTie: true })
       ? {
         text: parcel.estimate, source: parcel.source,
         capturedAtMs: fields?.estimate?.text === parcel.estimate ? fields.estimate.capturedAtMs : now,

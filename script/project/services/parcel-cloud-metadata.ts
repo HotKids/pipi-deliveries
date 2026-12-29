@@ -5,7 +5,7 @@ import type { ParcelSyncedBaseline, ParcelCloudMutation, ParcelCloudEnvelope, Pa
 import { cachedJdReceivingTitle } from "./jd-express-enhancement";
 import { internationalShipment } from "./international-records";
 import { changedCloudTitle, preferredProductName, titleObservation } from "./parcel-product-title";
-import { isCainiaoProbability, preferIncomingEstimate, productTitle } from "./platform-parcel-data";
+import { isCainiaoProbability, motoEstimateSource, preferIncomingEstimate, productTitle } from "./platform-parcel-data";
 import { writeDiagnostic } from "./logger";
 import { platformFieldGeneration, readPlatformAccount } from "./platform-accounts";
 import { cainiaoParcelProductImage, deliveryEstimateApplies, pddParcelProductImage, type CloudParcelMetadata } from "./platform-parcel-merge";
@@ -68,12 +68,16 @@ export function mergeParcelCloudMetadata(
   }
   const before = integer(previous.deliveryEstimateObservedAt, 1) ? previous.deliveryEstimateObservedAt : 0;
   const after = integer(incoming.deliveryEstimateObservedAt, 1) ? incoming.deliveryEstimateObservedAt : 0;
-  const same = previous.deliveryEstimate === incoming.deliveryEstimate;
-  if (before && (!after || (same ? before <= after :
-    !preferIncomingEstimate(previous.deliveryEstimate, before, incoming.deliveryEstimate, after)))) {
+  const previousSource = motoEstimateSource(previous), incomingSource = motoEstimateSource(incoming);
+  const same = previous.deliveryEstimate === incoming.deliveryEstimate && previousSource === incomingSource;
+  const keep = before && (!after || (same ? before <= after :
+    !preferIncomingEstimate(previous.deliveryEstimate, before, incoming.deliveryEstimate, after, { previousSource, incomingSource })));
+  if (keep) {
     merged.deliveryEstimate = previous.deliveryEstimate;
     merged.deliveryEstimateObservedAt = before;
   }
+  if (keep ? previousSource : incomingSource) merged.deliveryEstimateSource = "moto";
+  else delete merged.deliveryEstimateSource;
   return merged;
 }
 
@@ -362,6 +366,7 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
       const remoteTitleAt = remoteLifecycleMatches ? cloudTime(remotePayload?.productNameObservedAt, now) : 0;
       const remoteEstimate = includeEstimate && remoteLifecycleMatches ? normalizedEstimateForWire(cleanString(remotePayload?.deliveryEstimate)) : "";
       const remoteEstimateAt = remoteLifecycleMatches ? cloudTime(remotePayload?.deliveryEstimateObservedAt, now) : 0;
+      const previousSource = remoteLifecycleMatches && remotePayload ? motoEstimateSource(remotePayload) : undefined;
 
       const local = titleObservation(chosenTitle, chosenTitleObservedAt,
         canMarkEdit && Boolean(manualTitle && fields?.manualTitleEditedAtMs));
@@ -374,7 +379,8 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
       const shouldPushEstimate = Boolean(
         rawEstimate &&
         estimateObservedAt > 0 &&
-        rawEstimate !== remoteEstimate && preferIncomingEstimate(remoteEstimate, remoteEstimateAt, rawEstimate, estimateObservedAt),
+        (rawEstimate !== remoteEstimate || previousSource) &&
+        preferIncomingEstimate(remoteEstimate, remoteEstimateAt, rawEstimate, estimateObservedAt, { previousSource }),
       );
       const shouldPushOrder = jdOrderId && (!remoteLifecycleMatches ||
         (!remotePayload?.jdOrderConflict && jdOrderId !== remotePayload?.jdOrderId));
@@ -471,10 +477,12 @@ export function detailPayloadConverged(cloud: ParcelCloudEnvelope, type: ParcelC
   const localEstAt = cloudTime(payload.deliveryEstimateObservedAt, now);
   const remoteEst = normalizedEstimateForWire(cleanString(cp.deliveryEstimate));
   const remoteEstAt = cloudTime(cp.deliveryEstimateObservedAt, now);
+  const previousSource = motoEstimateSource(cp), incomingSource = motoEstimateSource(payload);
   const estimateConverged =
     !localEst ||
-    (remoteEst === localEst && remoteEstAt > 0) ||
-    (Boolean(remoteEst) && localEstAt > 0 && !preferIncomingEstimate(remoteEst, remoteEstAt, localEst, localEstAt));
+    (remoteEst === localEst && remoteEstAt > 0 && previousSource === incomingSource) ||
+    (Boolean(remoteEst) && localEstAt > 0 && !preferIncomingEstimate(remoteEst, remoteEstAt, localEst, localEstAt,
+      { previousSource, incomingSource }));
 
   const orderConverged = !payload.jdOrderId || cp.jdOrderId === payload.jdOrderId || cp.jdOrderConflict === true;
   const imageConverged = !payload.productImageUrl || payload.productImageUrl === cp.productImageUrl;
@@ -495,7 +503,10 @@ export function defaultLocalKeyForMutation(mutation: ParcelCloudMutation): strin
 export function cloudEstimateObservation(payload: Record<string, unknown>, now: number) {
   const deliveryEstimate = cleanString(payload.deliveryEstimate).replace(/。$/, "");
   const deliveryEstimateObservedAt = cloudTime(payload.deliveryEstimateObservedAt, now);
-  return deliveryEstimate && deliveryEstimateObservedAt ? { deliveryEstimate, deliveryEstimateObservedAt } : undefined;
+  const deliveryEstimateSource = motoEstimateSource(payload);
+  return deliveryEstimate && deliveryEstimateObservedAt ? {
+    deliveryEstimate, deliveryEstimateObservedAt, ...(deliveryEstimateSource ? { deliveryEstimateSource } : {}),
+  } : undefined;
 }
 
 export function applyInboundParcelMetadata(
