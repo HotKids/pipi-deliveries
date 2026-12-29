@@ -196,6 +196,13 @@ test("only valid carrier identifiers can conflict across pages, regardless of ro
 const arrival = { time: "2026-09-08 11:00:00", info: "Synthetic parcel out for delivery" };
 const pickup = { time: "2026-09-07 08:00:00", info: "Synthetic parcel collected" };
 const history = [arrival, pickup];
+const shippedHistory = [
+  { time: "2026-09-06 15:25:57", info: "Synthetic shipment dispatched" },
+  { time: "2026-09-06 15:25:54", info: "Synthetic shipment packed" },
+  { time: "2026-09-06 15:25:53", info: "Synthetic shipment checked" },
+  { time: "2026-09-06 14:25:32", info: "Synthetic order confirmed" },
+  { time: "2026-09-06 14:25:31", info: "Synthetic order submitted" },
+];
 
 async function enableSyntheticGateway(t: TestContext) {
   const { saveGatewayToken } = await import("../services/credentials");
@@ -209,21 +216,23 @@ async function enableSyntheticGateway(t: TestContext) {
 }
 
 async function importWithHistory(t: TestContext,
-  listed: typeof history, detail: typeof history, background = false, station: boolean | "offline" = false, signing = arrival,
+  listed: typeof history, detail: typeof history, background = false, station: boolean | "offline" | "shipped" = false, signing = arrival,
   onStationRead?: () => void) {
   const { seedRecognizedCarriers } = await import("./carrier-recognition-seed");
   const { refreshPlatformParcels, waitForPddImportContinuationsForTest } = await import("../services/platform-parcel-sync");
   const { emptyState, loadState, saveState } = await import("../services/storage");
-  const now = new Date(2026, 8, 8, 14).getTime();
+  let now = station === "shipped" ? Date.parse("2026-09-06T16:00:00+08:00") : new Date(2026, 8, 8, 14).getTime();
   t.mock.method(Date, "now", () => now);
   login();
   saveState(emptyState(), now);
   const item = { ...order(1), timeForecast: { timeForecastDesc: "预计明天送达" }, traces: listed };
+  if (station === "shipped") item.shippingTime = Date.parse(shippedHistory[0].time.replace(" ", "T") + "+08:00") / 1000;
   seedRecognizedCarriers({ [item.trackingNumber]: "YTO" }, now);
   const reads: string[] = [];
   const providers: string[] = [];
   if (station) await enableSyntheticGateway(t);
   let pending = false;
+  let collected = false;
   t.mock.method(globalThis, "fetch", async (url: string) => {
     const route = new URL(url);
     if (route.pathname === "/orders.html") {
@@ -239,6 +248,14 @@ async function importWithHistory(t: TestContext,
       providers.push(kind);
       const eventAtMs = Date.parse("2026-09-08T11:00:00+08:00");
       const status = { version: 1, scope: "SHIPMENT", structured: true, eventAtMs };
+      if (station === "shipped") {
+        if (kind !== "public" || !collected) return Response.json({}, { status: 503 });
+        return Response.json({ status: 0,
+          normalizedStatus: { ...status, eventAtMs: Date.parse(pickup.time.replace(" ", "T") + "+08:00"),
+            semantic: "PICKED", code: "ACCEPT", text: "已揽件", priority: 0 },
+          data: { cpCode: "YTO", logisticsStatus: "ACCEPT", logisticsStatusDesc: "已揽件",
+            fullTraceDetail: [{ time: pickup.time, desc: pickup.info }] } });
+      }
       if (kind === "source") return Response.json({ code: 200,
         normalizedStatus: { ...status, eventAtMs: Date.parse(signing.time.replace(" ", "T") + "+08:00"),
           semantic: "COMPLETED", code: "SIGN", text: "已签收", priority: 0 },
@@ -263,7 +280,163 @@ async function importWithHistory(t: TestContext,
   const row = saved.shipments[0]!;
   assert.equal(row.identity.manuallyAdded, true);
   assert.equal(row.pddImport?.orderId, item.orderSn);
-  return { reads, pending, row, detail, providers };
+  return { reads, pending, row, detail, providers, collect: () => {
+    collected = true;
+    now = Date.parse("2026-09-07T08:05:00+08:00");
+  } };
+}
+
+const dispatchAt = Date.parse("2026-09-06T15:25:57+08:00");
+
+async function dispatchSync() {
+  const cloud = await import("../services/parcel-cloud-sync");
+  const projection = await import("../services/parcel-cloud-pull-request");
+  const { mealCredentialScope } = await import("../services/meal/rules");
+  const scope = mealCredentialScope()!;
+  const read = () => cloud.readParcelCloudState(scope);
+  const seed = (snapshot: ReturnType<typeof read>) => memory.set("file:/group/pipi-deliveries/parcel-cloud-sync-v1.json",
+    JSON.stringify({ version: 1, scopes: { [scope]: snapshot } }));
+  const page = { ok: true, schemaVersion: 1, enabled: true, ownerId: "a".repeat(64),
+    endpointId: "scripting-parcel:" + "b".repeat(64), generation: 1,
+    epoch: randomUUID(), nextSequence: 1, pddDispatchSupported: true, mode: "snapshot", reset: true, cursor: 10 };
+  const session = projection.sessionFromParcelResponse(page);
+  const base = { schemaVersion: 1 as const, session, cursor: 9, remote: {}, synced: {}, edits: {} };
+  const ready = projection.upgradeParcelProjection(base);
+  const reconcile = () => {
+    cloud.reconcileParcelCloudRecordsWithLocal(scope, Date.now());
+    return Object.values(read().edits).find(edit => edit.type === "express");
+  };
+  return { cloud, projection, seed, read, base, page, ready, reconcile };
+}
+
+test("PDD dispatch upgrades after the legacy continuation and backfills only the shipping event", async t => {
+  const { row, collect } = await importWithHistory(t, shippedHistory, shippedHistory, false, "shipped");
+  const { cloud, projection, seed, read, base, page, reconcile } = await dispatchSync();
+  const old = { ...base, session: { ...base.session, pddDispatchSupported: undefined } };
+  seed(old);
+  const prior = reconcile()!;
+  assert.ok(prior);
+  assert.equal(prior.payload?.pddDispatchText, undefined);
+  const remote = { ...prior, revision: 10, changedAt: prior.editedAt, deleted: false };
+  const start = cloud.applyParcelPage(old, old, { ...page, records: [remote], hasMore: true, pageToken: "more" });
+  assert.equal(projection.upgradeParcelProjection(start), start);
+  assert.equal(cloud.parcelPullRequest(start).includePddDispatch, undefined);
+  const end = cloud.applyParcelPage(start, start, { ...page, records: [], hasMore: false });
+  const reset = projection.upgradeParcelProjection(end);
+  assert.equal(reset.cursor, null);
+  const pull = cloud.parcelPullRequest(reset);
+  assert.equal(pull.includePdd, true);
+  assert.equal(pull.includePddDispatch, true);
+  seed(cloud.applyParcelPage(reset, reset, { ...page, records: [remote], hasMore: false }));
+  assert.equal(projection.needsParcelProjectionUpgrade(read()), false);
+  const edit = reconcile()!;
+  assert.equal(edit?.recordId, prior.recordId);
+  assert.equal(edit.payload?.pddDispatchAt, dispatchAt);
+  assert.equal(edit.payload?.pddDispatchText, shippedHistory[0].info);
+  const queue = { ...read(), edits: { [edit.recordId]: edit } };
+  assert.equal(cloud.prepareParcelBatch({ ...queue, session: old.session }, randomUUID()).batch, undefined);
+  const batch = cloud.prepareParcelBatch(queue, randomUUID()).batch!;
+  assert.equal(batch.includePddDispatch, true);
+  for (const other of shippedHistory.slice(1)) assert.ok(!JSON.stringify(batch).includes(other.info));
+  seed(cloud.applyParcelReceipt({ ...queue, batch }, batch, { ...page, sequence: batch.sequence,
+    nextSequence: batch.sequence + 1, results: [{ mutationId: edit.mutationId, recordId: edit.recordId, revision: 11, deleted: false }] }, Date.now()));
+  assert.equal(reconcile(), undefined);
+  collect();
+  const { refreshShipmentById } = await import("../services/sync");
+  await refreshShipmentById(row.identity.id, { trigger: "detail_pull", includeKdniaoFallback: true });
+  const picked = reconcile();
+  assert.equal(picked?.payload?.status, "PICKED");
+  assert.equal(picked?.payload?.pddDispatchAt, dispatchAt);
+  assert.equal(picked?.payload?.pddDispatchText, shippedHistory[0].info);
+  const { selectShipmentDetailPresentation } = await import("../services/shipment-policy");
+  const { loadState } = await import("../services/storage");
+  assert.deepEqual(selectShipmentDetailPresentation(loadState().shipments[0]!).tracks.map(node => node.detail),
+    [pickup, ...shippedHistory].map(node => node.info));
+});
+
+for (const { scans, legacy } of [shippedHistory, []].flatMap(scans => [{ scans, legacy: true }, { scans, legacy: false }])) {
+  const receipt = legacy ? "updates a legacy cloud parcel" : "creates a cloud parcel";
+  test("PDD dispatch " + receipt + " and joins pickup with " + scans.length + " scans", async t => {
+    const { row, collect } = await importWithHistory(t, scans, scans, false, "shipped");
+    const { cloud, seed, read, ready, page, reconcile } = await dispatchSync();
+    const { saveCloudPddParcels, emptyState, loadState, saveState, visibleShipments } = await import("../services/storage");
+    const { parseCloudPddShipmentPage } = await import("../services/pdd-cloud-records");
+    const { selectShipmentDetailPresentation } = await import("../services/shipment-policy");
+    const { shipmentPresentationStatus } = await import("../services/status");
+    const { refreshShipmentById } = await import("../services/sync");
+    seed(cloud.applyParcelPage(ready, ready, { ...page, records: [], hasMore: false }));
+    const edit = reconcile()!;
+    assert.equal(edit.payload?.status, "SHIPPED");
+    assert.equal(edit.payload?.eventAt, dispatchAt);
+    const dispatch = scans.slice(0, 1);
+    assert.equal(edit.payload?.pddDispatchAt, dispatch.length ? dispatchAt : undefined);
+    assert.equal(edit.payload?.pddDispatchText, dispatch[0]?.info);
+    saveState(emptyState(), Date.now());
+    if (legacy) {
+      const old = parseCloudPddShipmentPage({ ok: true, nextAfter: null, parcels: [
+        { waybill: row.timeline.waybill, carrierCode: "YTO", anchorAt: edit.payload!.createdAt },
+      ] }, null, Date.now());
+      assert.ok(saveCloudPddParcels(old.parcels, loadState(), () => true).changed);
+    }
+    const remote = { ...edit, revision: 10, changedAt: edit.editedAt, deleted: false };
+    seed(cloud.applyParcelPage(ready, ready, { ...page, records: [remote], hasMore: false }));
+    assert.equal(reconcile(), undefined);
+    const received = visibleShipments(loadState());
+    assert.equal(received.length, 1);
+    assert.equal(shipmentPresentationStatus(received[0]).text, "已发货");
+    assert.equal(received[0].timeline.statusEventAtMs, dispatchAt);
+    assert.deepEqual(selectShipmentDetailPresentation(received[0]).tracks.map(node => [node.timeText, node.detail]),
+      dispatch.map(node => [node.time, node.info]));
+    assert.equal(received[0].identity.courierCode, row.identity.courierCode);
+    assert.equal(reconcile(), undefined);
+    assert.deepEqual(read().edits, {});
+    collect();
+    const { manualRefreshTasks } = await import("../services/sync/manual-chain-runner");
+    const reopened = loadState();
+    assert.deepEqual(manualRefreshTasks(reopened, reopened.activeSource, Date.now(), new Set(), false)
+      .map(task => task.id), [received[0].identity.id]);
+    await refreshShipmentById(received[0].identity.id, { trigger: "detail_pull", includeKdniaoFallback: true });
+    assert.equal(reconcile(), undefined);
+    const later = visibleShipments(loadState())[0];
+    assert.equal(shipmentPresentationStatus(later).semantic, "PICKED");
+    assert.deepEqual(selectShipmentDetailPresentation(later).tracks.map(node => node.detail), [pickup, ...dispatch].map(node => node.info));
+  });
+}
+
+for (const scans of [shippedHistory, []]) {
+  test("PDD shipped manual handoff preserves order history with " + scans.length + " scans", async t => {
+    const { selectShipmentDetailPresentation } = await import("../services/shipment-policy");
+    const { shipmentPresentationStatus, shipmentDetailPresentationStatus } = await import("../services/status");
+    const { loadState, recordShipmentDetailSelection, visibleShipments } = await import("../services/storage");
+    const { manualRefreshTasks } = await import("../services/sync/manual-chain-runner");
+    const { refreshShipmentById } = await import("../services/sync");
+    const { row, providers, collect, reads } = await importWithHistory(t, scans, scans, false, "shipped");
+    assert.ok(providers.includes("source"), "the manual lookup started before pickup");
+    assert.equal(reads.length, scans.length ? 0 : 1);
+    assert.equal(visibleShipments(loadState()).length, 1);
+    assert.equal(shipmentPresentationStatus(row).text, "已发货");
+    assert.equal(row.timeline.provider, "pdd_h5", "a shipped parcel is not a pending cloud lookup");
+    assert.equal(row.timeline.statusEventAtMs, Date.parse("2026-09-06T15:25:57+08:00"));
+    assert.deepEqual(row.manualTimelines?.map(value => [value.provider, value.semantic]),
+      scans.length ? [["pdd_h5", "UNKNOWN"]] : [], "the displayed status is not a carrier response");
+    const shown = selectShipmentDetailPresentation(row);
+    assert.equal(shipmentDetailPresentationStatus(row, shown).text, "已发货");
+    assert.deepEqual(shown.tracks.map(node => node.detail), scans.map(node => node.info));
+    recordShipmentDetailSelection(row.identity.id);
+    if (scans.length) assert.equal(loadState().shipments[0]!.detailSelection?.provider, "pdd_h5");
+    collect();
+    const reopened = loadState();
+    assert.deepEqual(manualRefreshTasks(reopened, reopened.activeSource, Date.now(), new Set(), false)
+      .map(task => task.id), [row.identity.id]);
+    await refreshShipmentById(row.identity.id, { trigger: "detail_pull", includeKdniaoFallback: true });
+    recordShipmentDetailSelection(row.identity.id);
+    const saved = loadState().shipments[0]!;
+    const after = selectShipmentDetailPresentation(saved);
+    assert.equal(shipmentPresentationStatus(saved).semantic, "PICKED");
+    assert.equal(shipmentDetailPresentationStatus(saved, after).semantic, "PICKED");
+    assert.equal(saved.timeline.tracks.length, 1, "the carrier package retains only the pickup");
+    assert.deepEqual(after.tracks.map(node => node.detail), [pickup, ...scans].map(node => node.info));
+  });
 }
 
 for (const [name, listed, background, requests] of [
@@ -284,10 +457,14 @@ test("the first PDD import retains the matched carrier without waiting for anoth
   assert.equal(row.timeline.rawCourierCode, "YTO");
 });
 
-for (const mode of ["manual", "background", "changed"] as const) {
-  test("PDD retries pending imports without duplicating or resurrecting parcels: " + mode, async t => {
+for (const [mode, legacy] of [
+  ["manual", true], ["background", true], ["changed", true], ["manual", false], ["background", false],
+] as const) {
+  const name = legacy ? "PDD retries pending imports without duplicating or resurrecting parcels: "
+    : "PDD shipped rows receive later H5 scans without another import: ";
+  test(name + mode, async t => {
     const { seedRecognizedCarriers } = await import("./carrier-recognition-seed");
-    const { refreshPlatformParcels } = await import("../services/platform-parcel-sync");
+    const { refreshPlatformParcels, waitForPddImportContinuationsForTest } = await import("../services/platform-parcel-sync");
     const { emptyState, loadState, saveState, visibleShipments, removePendingQuery, upsertPendingQuery } = await import("../services/storage");
     let now = new Date(2026, 8, 8, 12).getTime();
     t.mock.method(Date, "now", () => now);
@@ -295,39 +472,56 @@ for (const mode of ["manual", "background", "changed"] as const) {
     saveState(emptyState(), now);
     const items = [1, 2, 3].map(i => ({ ...order(i), shippingId: String(1024 + i) }));
     seedRecognizedCarriers(Object.fromEntries(items.map(item => [item.trackingNumber, "YTO"])), now);
+    // Pending rows saved before shipping-time publication still need to be completed in place.
+    const { SCRIPT_BINDING_SOURCE } = await import("../services/script-source");
+    if (legacy) for (const item of items) upsertPendingQuery({
+      id: SCRIPT_BINDING_SOURCE + ":" + item.trackingNumber, source: SCRIPT_BINDING_SOURCE,
+      waybill: item.trackingNumber, courierCode: "YTO", companyName: "圆通速递", phoneTail: "",
+      createdAtMs: now, lastAttemptAtMs: now, attempts: 1, route: null,
+    }, now);
     let round = 0;
     t.mock.method(globalThis, "fetch", async (url: string) => {
       if (new URL(url).pathname !== "/orders.html") return Response.json({}, { status: 503 });
       round++;
-      if (mode === "changed" && round === 2) {
+      if (mode === "changed" && round === 1) {
         const [deleted, replaced] = loadState().pendingQueries;
         removePendingQuery(deleted.id, now);
         upsertPendingQuery({ ...replaced, createdAtMs: now, lastAttemptAtMs: now }, now);
       }
       return new Response("window.rawData=" + JSON.stringify({ hasMore: false,
-        orders: items.map(item => ({ ...item, traces: round === 1 ? [] : history })) }));
+        orders: items.map(item => ({ ...item, traces: !legacy && round === 1 ? [] : history })) }));
     });
     const manual = () => refreshPlatformParcels(() => {}, "manual", "pinduoduo");
-    assert.equal((await manual()).added, 0);
-    const pending = loadState().pendingQueries;
-    assert.equal(pending.length, 3);
-    assert.equal(visibleShipments(loadState()).length, 0);
+    if (!legacy) {
+      assert.equal((await manual()).added, 3);
+      await waitForPddImportContinuationsForTest();
+    }
+    const first = loadState();
+    const pending = first.pendingQueries;
+    assert.equal(pending.length, legacy ? 3 : 0);
+    assert.equal(visibleShipments(first).length, legacy ? 0 : 3);
+    for (const row of first.shipments) {
+      assert.equal(row.timeline.semantic, "SHIPPED");
+      assert.equal(row.timeline.tracks.length, 0);
+    }
     now += 4 * 3_600_000 + 1;
     const retry = mode === "background" ? await refreshPlatformParcels(() => {}, "observe", "pinduoduo", undefined, {
       signal: new AbortController().signal, deadlineAtMs: now + 120_000, isCurrent: () => true,
     }) : await manual();
-    assert.equal(round, 2);
+    assert.equal(round, legacy ? 1 : 2);
     const state = loadState();
     if (mode === "changed") {
       assert.deepEqual(state.shipments.map(row => row.identity.sourceId), [pending[2].waybill]);
       assert.deepEqual(state.pendingQueries.map(row => [row.id, row.createdAtMs]), [[pending[1].id, now]]);
       return;
     }
-    assert.equal(retry.added, 3);
+    assert.equal(retry.added, legacy ? 3 : 0);
     assert.deepEqual(state.pendingQueries, []);
     assert.equal(visibleShipments(state).length, 3);
     for (const row of state.shipments) {
-      assert.equal(row.identity.createdAtMs, pending.find(item => item.waybill === row.identity.sourceId)?.createdAtMs);
+      const before = legacy ? pending.find(item => item.waybill === row.identity.sourceId)
+        : first.shipments.find(item => item.identity.id === row.identity.id)?.identity;
+      assert.equal(row.identity.createdAtMs, before?.createdAtMs);
       assert.deepEqual(row.timeline.tracks.map(track => track.detail), history.map(track => track.info));
     }
     assert.equal((await manual()).added, 0);
@@ -416,15 +610,23 @@ test("PDD manual import continues an incomplete preview and keeps its scan when 
 
 test("PDD manual detail retries a single scan with complete product fields and respects the read lease", async t => {
   const { refreshParcelDetailFields, needsParcelDetailFields } = await import("../services/parcel-detail-fields");
+  const { hasSinglePddDetailTrack } = await import("../services/shipment-policy");
   const { row, detail, reads, pending } = await importWithHistory(t, [arrival], [arrival], true);
   assert.equal(pending, false);
+  assert.equal(hasSinglePddDetailTrack(row), true);
   assert.equal(needsParcelDetailFields(row, true), true);
   assert.equal(needsParcelDetailFields({ ...row, forcedCompletedAtMs: Date.now() }, true), false);
-  assert.equal(needsParcelDetailFields({ ...row, identity: { ...row.identity, manuallyAdded: false } }, true), false);
+  const automatic = { ...row, identity: { ...row.identity, manuallyAdded: false } };
+  assert.equal(hasSinglePddDetailTrack(automatic), false);
+  assert.equal(needsParcelDetailFields(automatic), false);
+  // Dispatch is now known. Detail reads can refresh its ETA independently of a history repair.
+  assert.equal(needsParcelDetailFields(automatic, true), true);
   detail.push(pickup);
   const update = await refreshParcelDetailFields(row, () => true);
   assert.deepEqual(update?.shipment.timeline.tracks.map(node => node.detail), history.map(node => node.info));
-  assert.equal(needsParcelDetailFields(update!.shipment, true), false);
+  assert.equal(hasSinglePddDetailTrack(update!.shipment), false);
+  assert.equal(needsParcelDetailFields(update!.shipment), false);
+  assert.equal(needsParcelDetailFields(update!.shipment, true), true);
   assert.equal(await refreshParcelDetailFields(row, () => true), undefined);
   assert.deepEqual(reads, Array(2).fill(order(1).trackingNumber));
 });

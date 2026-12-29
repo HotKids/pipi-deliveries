@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { memory, NOW } from "./state-storage-mock";
 import type { Shipment } from "../models";
 import { clearPlatformLogin, platformSession, savePlatformLogin } from "../services/platform-accounts";
-import { displayedPlatformFields, keepPlatformFields } from "../services/platform-parcel-merge";
+import { displayedPlatformFields, enrichPlatformParcel, keepPlatformFields } from "../services/platform-parcel-merge";
 import { registerProjectionViewportHost } from "../services/projection-viewport";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
 import { resetJdEstimateCooldownsForTests } from "../services/platform-web-parcels";
@@ -486,6 +486,42 @@ test("JD order estimates are pulled once when upgrading from titles and keep bot
   assert.deepEqual(displayedPlatformFields(bound, NOW, undefined, cached), { title: "Example", estimate: "预计明天送达" });
 });
 
+test("JD order images are negotiated on pull and follow the unique account order through projection", async t => {
+  const { bound, binding } = boundShoppingOrder(t);
+  const { cloud, read, seed, session, subject } = await titleSyncFixture();
+  const previous = { ...session, jdOrderTitlesSupported: true, jdOrderEstimatesSupported: true };
+  seed({ ...read(), session: previous, jdOrderTitlesSnapshot: true, jdOrderEstimatesSnapshot: true });
+  const recordId = cloud.parcelDetailRecordId("parcel-metadata:", subject(order));
+  const productImageUrl = "https://img10.360buyimg.com/synthetic/order.jpg";
+  const requests: Record<string, unknown>[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.ok(url.endsWith("/pull"));
+    const body = JSON.parse(String(init.body));
+    requests.push(body);
+    const records = !body.epoch && body.includeJdOrderImages ? [{
+      recordId, type: "express_metadata", revision: 9, changedAt: NOW, editedAt: NOW,
+      lifecycle: "active", historyAt: 0, deleted: false,
+      payload: { orderSubject: subject(order), anchorAt: NOW - 10_000, productImageUrl },
+    }] : [];
+    return Response.json({ ...previous, ok: true, schemaVersion: 1, enabled: true, jdOrderImagesSupported: true,
+      mode: body.epoch ? "delta" : "snapshot", reset: !body.epoch, cursor: 9, hasMore: false, records });
+  });
+  await cloud.synchronizeParcelCloudRecords();
+  assert.equal(requests[0].includeJdOrderImages, undefined);
+  const upgrades = requests.filter(body => !body.epoch && body.includeJdOrderImages);
+  assert.equal(upgrades.length, 1);
+  for (const key of ["includeExpressMetadata", "includeExpressProductImage", "includeJdOrderTitles"]) {
+    assert.equal(upgrades[0][key], true);
+  }
+  const image = (row: Shipment, shipments = [row]) => displayedPlatformFields(row, NOW, undefined,
+    cloud.readCachedParcelCloudJdTitle(row, { bindings: [binding], shipments })).productImageURL;
+  assert.equal(image(bound), productImageUrl);
+  const parcel = { ...bound, identity: { ...bound.identity, projectedWaybill: waybill }, timeline: { ...bound.timeline, waybill } };
+  assert.equal(image(parcel), productImageUrl);
+  assert.equal(image(parcel, [parcel, bound]), undefined);
+  assert.deepEqual(read().edits, {});
+});
+
 test("JD order estimate support upgrades the title snapshot only after pending work", async t => {
   boundShoppingOrder(t);
   const { cloud, read, session } = await titleSyncFixture();
@@ -635,6 +671,86 @@ async function titleSyncFixture() {
   const read = () => cloud.readParcelCloudState(scope);
   return { cloud, scope, subject, session, ownerId, seed, read };
 }
+
+test("PDD image-only history backfills once, alongside independent name and estimate edits", async t => {
+  const { current } = prepare(t);
+  const { cloud, scope, seed, read, session } = await titleSyncFixture();
+  const row = current();
+  const pddImport = { ownerKey: "pdd-u1", orderId: "261126-0001", shippingId: "987654321" };
+  const productImageURL = "https://img.pddpic.com/synthetic/keyboard.jpg";
+  const pdd = enrichPlatformParcel({ ...row, pddImport, platformFields: undefined,
+    identity: { ...row.identity, manuallyAdded: true, sourceProvider: undefined, orderId: undefined } },
+    { source: "pinduoduo", waybill, productImageURL, shippingId: pddImport.shippingId }, NOW, undefined, pddImport.ownerKey);
+  saveState({ ...loadState(), shipments: [pdd] }, NOW);
+  const id = cloud.parcelDetailRecordId("parcel-metadata:", waybill);
+  const capable = { ...session, jdOrderTitlesSupported: true, jdOrderImagesSupported: true, manualProductNamesSupported: true };
+  seed({ ...read(), session: capable, jdOrderTitlesSnapshot: true, jdOrderImagesSnapshot: true, manualProductNamesSnapshot: true });
+  const reconcile = () => {
+    cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+    return read().edits[id];
+  };
+  const edit = reconcile();
+  assert.equal(edit?.payload?.productImageUrl, productImageURL);
+  assert.equal(edit.payload.productName, undefined);
+  assert.equal(edit.payload.deliveryEstimate, undefined);
+  const queue = { ...read(), edits: { [id]: edit } };
+  assert.equal(cloud.prepareParcelBatch({ ...queue, session: { ...queue.session!,
+    jdOrderImagesSupported: undefined } }, randomUUID()).batch, undefined);
+  const batch = cloud.prepareParcelBatch(queue, randomUUID()).batch!;
+  assert.equal(batch?.includeExpressProductImage, true);
+  assert.equal(batch.includeJdOrderImages, true);
+  assert.equal(batch.includeJdOrderTitles, true);
+  assert.equal(batch.includeExpressMetadata, true);
+  seed(cloud.applyParcelReceipt({ ...read(), batch }, batch, { ...capable, enabled: true, schemaVersion: 1, ok: true,
+    sequence: batch.sequence, nextSequence: batch.sequence + 1,
+    results: [{ mutationId: edit.mutationId, recordId: id, revision: 10, deleted: false }] }, NOW));
+  assert.equal(read().remote[id].payload?.productImageUrl, productImageURL);
+  assert.equal(reconcile(), undefined);
+  const saved = current();
+  saveState({ ...loadState(), shipments: [{ ...saved, platformFields: { ...saved.platformFields!,
+    title: { source: "pinduoduo", text: "Original" }, manualTitle: "Edited", manualTitleEditedAtMs: NOW,
+    estimate: { source: "pinduoduo", text: "预计明天送达", capturedAtMs: NOW } } }] }, NOW);
+  const update = reconcile();
+  assert.equal(update?.payload?.productName, "Edited");
+  assert.equal(update?.payload?.deliveryEstimate, "预计明天送达");
+  assert.equal(update?.payload?.productImageUrl, undefined);
+});
+
+test("Cainiao history replaces only a rejected cloud tile without reverting a manual name", async t => {
+  const { current } = prepare(t);
+  const { cloud, scope, seed, read, session } = await titleSyncFixture();
+  const cookie = { ...cookies[0], name: "cookie2", domain: ".taobao.com" };
+  savePlatformLogin("cainiao", "", { kind: "web", cookies: [cookie] }, "synthetic-cainiao-account");
+  const generation = platformSession("cainiao")!.generation;
+  t.after(() => clearPlatformLogin("cainiao", generation));
+  const rejectedURL = "https://img.alicdn.com/synthetic/tile.jpg";
+  const productImageURL = "https://img.alicdn.com/synthetic/goods.jpg";
+  const row = current();
+  const repaired = enrichPlatformParcel({ ...row, identity: { ...row.identity, sourceProvider: "cainiao" },
+    platformFields: { waybill, waybillGeneration: 0, cainiaoImage: { generation, url: "", rejectedURL } } },
+    { source: "cainiao", waybill, productImageURL }, NOW, generation);
+  saveState({ ...loadState(), shipments: [repaired] }, NOW);
+  const id = cloud.parcelDetailRecordId("parcel-metadata:", waybill);
+  const capable = { ...session, jdOrderTitlesSupported: true, jdOrderImagesSupported: true, manualProductNamesSupported: true };
+  const prior = { waybill, productName: "Edited", productNameObservedAt: NOW, productNameManual: true, anchorAt: NOW - 20_000 };
+  const reconcile = (productImageUrl?: string) => {
+    seed({ ...read(), session: capable, jdOrderTitlesSnapshot: true, jdOrderImagesSnapshot: true, manualProductNamesSnapshot: true,
+      remote: { [id]: { recordId: id, type: "express_metadata", lifecycle: "active", revision: 3, deleted: false,
+        payload: { ...prior, productImageUrl } } } });
+    cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+    return read().edits[id]?.payload;
+  };
+  assert.equal(displayedPlatformFields(current(), NOW, { ...prior, productImageURL: rejectedURL }).productImageURL, undefined);
+  assert.equal(reconcile()?.productImageUrl, productImageURL);
+  const correction = reconcile(rejectedURL);
+  assert.equal(correction?.productImageUrl, productImageURL);
+  assert.equal(correction?.productName, undefined);
+  const merged = cloud.mergeParcelCloudMetadata({ ...prior, productImageUrl: rejectedURL }, correction!);
+  assert.equal(merged.productName, "Edited");
+  assert.equal(merged.productImageUrl, productImageURL);
+  assert.equal(reconcile(productImageURL), undefined);
+  assert.equal(reconcile("https://img.alicdn.com/synthetic/already-verified.jpg"), undefined);
+});
 
 for (const [name, priorAt, currentAt, incoming, expectedAt, expected] of [
   ["tie correction", -4000, -4000, "Correction", -4000, "Correction"],

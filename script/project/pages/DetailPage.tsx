@@ -622,11 +622,12 @@ export function DetailPage(props: {
   const rawPlatformFields = displayedPlatformFields(shipment, Date.now(), cloudDetails?.metadata, jdOrderTitle);
   rawPlatformFields.title ||= jdCurrent?.productName;
   const platformFields = { ...rawPlatformFields, title: formatCjkSpacing(rawPlatformFields.title) };
-  const cloudImageProp = useMemo(
-    () => cloudCredential && platformFields.productImageURL
-      ? { url: platformFields.productImageURL, scope: cloudCredential.scope } : undefined,
-    [cloudCredential?.scope, platformFields.productImageURL],
-  );
+  const cloudImageProp = useMemo(() => {
+    // An order without a waybill uses its authenticated snapshot, never a waybill metadata request.
+    const credential = cloudCredential ?? (jdOrderTitle?.productImageURL ? gatewayCredentialForLocalCache() : null);
+    return credential && !credential.rejected && platformFields.productImageURL
+      ? { url: platformFields.productImageURL, scope: credential.scope } : undefined;
+  }, [cloudCredential?.scope, cloudCredential?.rejected, platformFields.productImageURL, jdOrderTitle?.productImageURL]);
   const imageDiagnostics = useMemo<DiagnosticDetails>(() => ({
     ...(unprojectedAccountOrder(shipment)
       ? { ownerFingerprint: diagnosticHandle("order", shipment.identity.sourceId) }

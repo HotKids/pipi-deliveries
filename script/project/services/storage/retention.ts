@@ -18,7 +18,7 @@ import {
   signedRetentionAtMs,
   timedTracks,
 } from "../status";
-import { applyAccountShipment, displayWaybill, unprojectedAccountOrder } from "../shipment-policy";
+import { applyAccountShipment, displayWaybill, pddDispatchTime, unprojectedAccountOrder } from "../shipment-policy";
 import { pendingManualPreviewExpired } from "../manual-preview";
 import { EXPRESS_POLICY } from "../../contracts/express-policy.generated";
 import { attachedShipmentIds } from "../waybill-ownership";
@@ -40,6 +40,7 @@ export function prunePending(
 }
 
 export function hasTimedShipmentAuthority(shipment: Shipment): boolean {
+  if (pddDispatchTime(shipment)) return true;
   return [
     shipment.timeline,
     ...(shipment.sourceTimeline ? [shipment.sourceTimeline] : []),

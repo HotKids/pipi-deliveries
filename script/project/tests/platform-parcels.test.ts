@@ -1747,8 +1747,7 @@ test("PDD order capture confirms the receipt tab before paging and retains parce
   const originalController = globalThis.WebViewController;
   const orderEndpoint = "https://mobile.yangkeduo.com/proxy/api/api/aristotle/order_list_v4";
   const extraBill = "YT000000008126";
-  const trackboxBill = "YT000000008127";
-  const trackBill = "YT000000008128";
+  const trackboxBill = "YT000000008127", trackBill = "YT000000008128";
   const receiptBill = "YT000000008130";
   let nextPage = false;
   let leftOrders = false;
@@ -1813,7 +1812,7 @@ test("PDD order capture confirms the receipt tab before paging and retains parce
           const selected = direct ? trackboxBill : new URL(url).pathname.endsWith("/express/shipping/track") ? trackBill
             : nextPage ? extraBill : active === "待收货" ? receiptBill : waybill;
           return { ok: true, url, clone: () => ({ text: async () => JSON.stringify({
-            result: [{ tracking_number: selected, shipping_time: (NOW - 60_000) / 1000 }],
+            result: [{ tracking_number: selected, [direct ? "shippingTime" : "shipping_time"]: (NOW - 60_000) / 1000 }],
           }) }) };
         },
       } as Record<string, unknown>;
@@ -1843,6 +1842,7 @@ test("PDD order capture confirms the receipt tab before paging and retains parce
     assert.equal(nextPage, true);
     assert.equal(trackbox, 1);
     assert.deepEqual(new Set(result.map(({ waybill }) => waybill)), new Set([waybill, receiptBill, extraBill, trackboxBill, trackBill]));
+    assert.ok(result.every(parcel => parcel.shippedAt === String((NOW - 60_000) / 1000)));
     nextPage = false;
     actions = [];
     paginationLabel = "查看更多";
@@ -3081,7 +3081,7 @@ test("background platform pages save only matched JD and PDD fields with the sce
   }
 });
 
-test("background platform discovery imports PDD traces even after another parcel needs foreground recovery", async t => {
+test("background platform discovery publishes both dispatched PDD parcels with and without scans", async t => {
   const { refreshAllShipments } = await import("../services/sync");
   const { seedRecognizedCarriers } = await import("./carrier-recognition-seed");
   const { setProjectionSceneActive } = await import("../services/projection-viewport");
@@ -3122,11 +3122,11 @@ test("background platform discovery imports PDD traces even after another parcel
   try {
     const { state } = await refreshAllShipments("interface5", { backgroundHostSafe: true, budgetMs: 120000 });
     assert.deepEqual(paid, []);
-    assert.equal(state.shipments.length, 1);
-    assert.equal(state.shipments[0].identity.sourceId, waybill);
-    assert.equal(state.shipments[0].pddImport?.orderId, "88000008222");
-    assert.equal(loadState().shipments[0].timeline.tracks.length, 2);
-    assert.equal(platformSession("pinduoduo")?.lastDiscoveryAtMs, undefined);
+    assert.equal(state.shipments.length, 2);
+    const rows = loadState().shipments.map(row => [row.identity.sourceId, row.pddImport?.orderId, row.timeline.tracks.length]);
+    assert.deepEqual(rows.sort(), [[pending, "88000008221", 0], [waybill, "88000008222", 2]].sort());
+    assert.equal(state.shipments.find(row => row.identity.sourceId === pending)?.timeline.semantic, "SHIPPED");
+    assert.equal(platformSession("pinduoduo")?.lastDiscoveryAtMs, clock);
   } finally {
     setProjectionSceneActive(true);
     Object.assign(globalThis, original);

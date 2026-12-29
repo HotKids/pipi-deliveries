@@ -2,6 +2,7 @@ import { AbortController, Button, Image, VStack, ZStack, useEffect, useState } f
 import { initialProductImage, isCainiaoPlaceholder, loadProductImage, warmCachedProductImage } from "../services/product-images";
 import { cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, currentCainiaoImageCacheKey,
   pddImageCacheKey, productImageCacheKey } from "../services/product-image-cache";
+import { cainiaoProductImageURL } from "../services/product-image-url";
 import { pddParcelProductImage } from "../services/platform-parcel-merge";
 import { onPlatformAccountsChanged } from "../services/platform-accounts";
 import { gatewayCredentialForLocalCache } from "../services/credentials";
@@ -73,6 +74,7 @@ export function ProductThumbnail(props: {
 }) {
   const [unavailableGeneration, setUnavailableGeneration] = useState("");
   const [slot, setSlot] = useState<"auto" | ThumbnailSlot>("auto");
+  const [missingSource, setMissingSource] = useState("");
   const cainiao = !props.cacheKey ? props.shipment.platformFields?.cainiaoImage : undefined;
   const deferDisk = props.deferDiskDecode === true;
   const postPaintReady = props.postPaintReady !== false;
@@ -80,7 +82,9 @@ export function ProductThumbnail(props: {
   const useCainiao = deferDisk ? Boolean(cainiao?.url && cainiao.generation !== unavailableGeneration) : cainiaoCurrent();
   const pdd = !props.cacheKey && !useCainiao && props.shipment.platformFields?.pddImage
     ? pddParcelProductImage(props.shipment) : "";
-  const cloud = !props.cacheKey && !useCainiao && !pdd ? props.cloudImage : undefined;
+  // Enhanced orders can have a source cache key before a source URL or bitmap exists.
+  const cloud = props.cloudImage && !useCainiao && !pdd &&
+    (!props.cacheKey || !props.imageURL && props.cacheKey === missingSource) ? props.cloudImage : undefined;
   const cloudCurrent = () => {
     const credential = gatewayCredentialForLocalCache();
     return !!cloud && credential?.scope === cloud.scope && !credential.rejected;
@@ -159,6 +163,7 @@ export function ProductThumbnail(props: {
           return;
         }
         if (image) setLoaded({ key: cacheKey, lifecycle, isRetained, verified: true, image });
+        else if (!imageURL && cacheKey === props.cacheKey) setMissingSource(cacheKey);
       }).catch(() => {});
       return () => controller.abort();
     }
@@ -198,14 +203,15 @@ export function ProductThumbnail(props: {
     }
   } catch { /* A failed authoritative read cannot expose an unverified lifecycle's image. */ }
 
-  const placeholder = Boolean(useCainiao && image && isCainiaoPlaceholder(image));
+  const placeholder = Boolean((useCainiao || cainiaoProductImageURL(cloud?.url)) &&
+    image && isCainiaoPlaceholder(image));
   if (placeholder) image = null;
   useEffect(() => {
-    if (!placeholder || !props.onCainiaoPlaceholder || props.allowDownload === false || !postPaintReady) return;
+    if (!useCainiao || !placeholder || !props.onCainiaoPlaceholder || props.allowDownload === false || !postPaintReady) return;
     const controller = new AbortController();
     props.onCainiaoPlaceholder(controller.signal);
     return () => controller.abort();
-  }, [placeholder, cacheKey, lifecycle, postPaintReady, props.allowDownload]);
+  }, [useCainiao, placeholder, cacheKey, lifecycle, postPaintReady, props.allowDownload]);
 
   const signPhoto = props.signPhoto ?? null;
   const availableSlots: ThumbnailSlot[] = ["carrier"];

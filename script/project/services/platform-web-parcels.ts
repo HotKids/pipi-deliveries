@@ -642,7 +642,7 @@ const capturePddOrders = (accountId: string) => `(() => {
       }
       const traces = extractTraces(value);
       const forecast = forecastValues(value);
-      const shippedAt = field(value, ['shipping_time']);
+      const shippedAt = field(value, ['shipping_time', 'shippingTime']);
       output.push({ waybill, orderId: order, shippingId: id, title, image, forecast, shippedAt, ...(traces ? { traces } : {}) });
     }
     Object.values(value).forEach(child => scan(child, order, inheritedShipping, inheritedWaybill, depth + 1));

@@ -248,6 +248,8 @@ test("Task A: parcel-cloud-sync bidirectional sync, pagination, tombstones, 409 
         platformFields: {
           waybill: localPddWaybill,
           waybillGeneration: 0,
+          pddImage: { url: "https://img.pddpic.com/synthetic/keyboard.jpg",
+            association: JSON.stringify(["pdd-u1", "261126-0001", "987654321"]) },
           manualTitle: "人体工学键盘",
           manualTitleEditedAtMs: clock - 600_000,
           estimate: { text: "预计11月28日送达", source: "pinduoduo", capturedAtMs: clock - 900_000 },
@@ -465,7 +467,7 @@ test("Task A: parcel-cloud-sync bidirectional sync, pagination, tombstones, 409 
     if (path.endsWith("/scripting-parcels/mutate")) {
       mutateTopKeys.push(Object.keys(body).sort());
       // Enforce Worker validateCloudMutations forbidden top-level keys!
-      for (const forbidden of ["includeEditTime", "includeExpressNotes", "includeParcelHandoffs", "includeExpressProductImage"]) {
+      for (const forbidden of ["includeEditTime", "includeExpressNotes", "includeParcelHandoffs", "includeExpressProductImage", "includeJdOrderImages"]) {
         assert.equal(Object.hasOwn(body, forbidden), false, `mutate must not send ${forbidden}`);
       }
       const [mutation] = body.mutations as Array<Record<string, unknown>>;
@@ -474,7 +476,7 @@ test("Task A: parcel-cloud-sync bidirectional sync, pagination, tombstones, 409 
         assert.equal(
           Object.hasOwn((mutation.payload as Record<string, unknown>) || {}, "productImageUrl"),
           false,
-          "Scripting must NEVER upload productImageUrl",
+          "A legacy Worker cannot accept image uploads from Scripting",
         );
       }
       receivedMutations.push(mutation);
@@ -606,7 +608,7 @@ test("Task A: parcel-cloud-sync bidirectional sync, pagination, tombstones, 409 
   assert.equal((pddLinkMutation.payload as Record<string, unknown>).privacyExtension, "0042");
   assert.equal((pddLinkMutation.payload as Record<string, unknown>).shippingId, "987654321");
 
-  // Outbound express_metadata (manualTitle + deliveryEstimate, NO productImageUrl)
+  // Legacy sessions still accept the name and estimate without the image.
   const metaMutation = (byType.get("express_metadata") || [])[0];
   assert.ok(metaMutation);
   assert.equal(metaMutation.recordId, workerUuidV5("parcel-metadata:", localPddWaybill));

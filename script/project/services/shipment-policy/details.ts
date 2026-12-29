@@ -1,4 +1,4 @@
-import { withAttachedOrderStage, withJingDongOwnerOrderStage } from "../order-stage-policy";
+import { withAttachedOrderStage, withJingDongOwnerOrderStage, withPddOrderStage } from "../order-stage-policy";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, TimelinePackage } from "../../models";
 import {
@@ -16,6 +16,7 @@ import {
 import { statusAlignmentTimes, refreshGateView } from "./refresh";
 import {
   sourceTimeline,
+  hasPddParcelSource,
   foreignPackageAnchorMs,
   isForeignManualPackage,
   selectedManualTimelines,
@@ -85,10 +86,12 @@ export function selectShipmentDetailPresentation(
   shipment: Shipment,
   attachedOrders: readonly Shipment[] = [],
 ): TimelinePackage {
+  const selected = selectShipmentDetailTimeline(shipment);
+  const pdd = shipment.identity.manuallyAdded && hasPddParcelSource(shipment);
   return withAttachedOrderStage(
     withJingDongOwnerOrderStage(
       shipment,
-      selectShipmentDetailTimeline(shipment),
+      pdd ? withPddOrderStage(shipment, selected) : selected,
       isJingDongSourceShipment(shipment),
       sourceTimeline,
     ),

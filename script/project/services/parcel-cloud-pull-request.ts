@@ -1,4 +1,4 @@
-import { integer, jdOrderEstimatesEnabled } from "./parcel-cloud-metadata";
+import { integer, jdOrderEstimatesEnabled, jdOrderImagesEnabled } from "./parcel-cloud-metadata";
 import { MEAL_UUID } from "./meal/records";
 import { asPlainObject, isPlainObject } from "./value-guards";
 import type { ParcelCloudSnapshot, ParcelCloudSession, ParcelCloudEnvelope, ParcelCloudRecordType } from "./parcel-cloud-sync";
@@ -27,16 +27,27 @@ export function parcelProjection(state: ParcelCloudSnapshot, session: ParcelClou
       ? { includeManualProductNames: true as const } : {}),
     ...(state.jdOrderTitlesSnapshot && session.jdOrderTitlesSupported ? { includeJdOrderTitles: true as const } : {}),
     ...(jdOrderEstimatesEnabled(state, session) ? { includeJdOrderEstimates: true as const } : {}),
+    ...(jdOrderImagesEnabled(state, session) ? { includeExpressProductImage: true as const, includeJdOrderImages: true as const } : {}),
     ...(session.expressTitleClockSupported ? { includeExpressTitleClock: true as const } : {}),
     includeExpressPddLink: true,
     includeParcelCodeNotes: true,
     includeParcelCodeLinks: true,
     includePdd: true,
+    ...(state.pddDispatchSnapshot && session.pddDispatchSupported ? { includePddDispatch: true as const } : {}),
     includeVivoDouyin: true,
     ...(session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true as const } : {}),
     ...(state.recordDetailsSnapshot && session.recordDetailsSupported ? { includeRecordDetails: true as const } : {}),
     ...(state.recordDetailsV2Snapshot && session.recordDetailsV2Supported ? { includeRecordDetailsV2: true as const } : {}),
   } as const;
+}
+
+export function parcelProjectionAccepts(projection: ReturnType<typeof parcelProjection>, payload: Record<string, unknown>): boolean {
+  if ((payload.pddDispatchAt !== undefined || payload.pddDispatchText !== undefined) && !projection.includePddDispatch) return false;
+  if (payload.jdOrderConflict !== undefined || (payload.productNameManual && !projection.includeManualProductNames) ||
+      (payload.productImageUrl !== undefined && !projection.includeExpressProductImage)) return false;
+  if (payload.orderSubject !== undefined && (!projection.includeJdOrderTitles ||
+      (payload.deliveryEstimate !== undefined && !projection.includeJdOrderEstimates))) return false;
+  return (payload.jdOrderId === undefined && payload.returnPlatform === undefined) || !!projection.includeRecordDetailsV2;
 }
 
 export function recoverInvalidPullState(
@@ -116,12 +127,15 @@ export function sessionFromParcelResponse(value: Record<string, unknown>): Parce
     generation: value.generation,
     epoch: value.epoch,
     nextSequence: value.nextSequence,
+    ...(value.pddDispatchSupported === true ? { pddDispatchSupported: true as const } : {}),
     ...(value.expressParcelDetailsSupported === true ? { expressParcelDetailsSupported: true as const } : {}),
     ...(value.manualProductNamesSupported === true && value.expressTitleClockSupported === true
       ? { manualProductNamesSupported: true as const } : {}),
     ...(value.jdOrderTitlesSupported === true ? { jdOrderTitlesSupported: true as const } : {}),
     ...(value.jdOrderTitlesSupported === true && value.jdOrderEstimatesSupported === true
       ? { jdOrderEstimatesSupported: true as const } : {}),
+    ...(value.jdOrderTitlesSupported === true && value.jdOrderImagesSupported === true
+      ? { jdOrderImagesSupported: true as const } : {}),
     ...(value.expressTitleClockSupported === true ? { expressTitleClockSupported: true as const } : {}),
     ...(value.expressWatchFeedbackSupported === true ? { expressWatchFeedbackSupported: true as const } : {}),
     ...(value.recordDetailsSupported === true ? { recordDetailsSupported: true as const } : {}),
@@ -185,11 +199,13 @@ export function parseEnvelope(raw: unknown): ParcelCloudEnvelope | null {
 export function needsParcelProjectionUpgrade(state: ParcelCloudSnapshot): boolean {
   const session = state.session;
   return Boolean(session && !state.batch && !state.snapshot && (
+    (session.pddDispatchSupported && !state.pddDispatchSnapshot) ||
     (session.recordDetailsSupported && !state.recordDetailsSnapshot) ||
     (session.recordDetailsV2Supported && !state.recordDetailsV2Snapshot) ||
     (session.manualProductNamesSupported && !state.manualProductNamesSnapshot) ||
     (session.jdOrderTitlesSupported && !state.jdOrderTitlesSnapshot) ||
-    (session.jdOrderEstimatesSupported && !state.jdOrderEstimatesSnapshot)));
+    (session.jdOrderEstimatesSupported && !state.jdOrderEstimatesSnapshot) ||
+    (session.jdOrderImagesSupported && !state.jdOrderImagesSnapshot)));
 }
 
 export function upgradeParcelProjection(state: ParcelCloudSnapshot): ParcelCloudSnapshot {
@@ -199,12 +215,15 @@ export function upgradeParcelProjection(state: ParcelCloudSnapshot): ParcelCloud
   const details = session.recordDetailsV2Supported && !state.recordDetailsV2Snapshot;
   const titles = session.jdOrderTitlesSupported && !state.jdOrderTitlesSnapshot;
   const estimates = session.jdOrderEstimatesSupported && !state.jdOrderEstimatesSnapshot;
+  const images = session.jdOrderImagesSupported && !state.jdOrderImagesSnapshot;
   const manual = session.manualProductNamesSupported && !state.manualProductNamesSnapshot;
   return {
     ...state, cursor: null,
+    ...(session.pddDispatchSupported ? { pddDispatchSnapshot: true } : {}),
     ...(manual ? { manualProductNamesSnapshot: true } : {}),
     ...(titles ? { jdOrderTitlesSnapshot: true } : {}),
     ...(estimates ? { jdOrderEstimatesSnapshot: true } : {}),
+    ...(images ? { jdOrderImagesSnapshot: true } : {}),
     ...(initial ? { recordDetailsSnapshot: true } : {}),
     ...(details ? { recordDetailsV2Snapshot: true,
       synced: Object.fromEntries(Object.entries(state.synced).map(([id, entry]) =>

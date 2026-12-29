@@ -103,9 +103,10 @@ function mount(files = new Map<string, FakeData>(), options: {
   const read = (file: string) => readFileSync(join(project, file), "utf8");
   const cache = evaluate(read("services/product-image-cache.ts"),
     "cachedProductImage, productImageCacheKey, productImageCacheFiles, productImageCachePath, rememberProductImage, PRODUCT_IMAGE_TIMEOUT_MS");
+  const imageURLs = evaluate(read("services/product-image-url.ts"), "allowedProductImageURL, cainiaoProductImageURL");
   const images = evaluate(read("services/product-images.ts"),
     "loadProductImage, initialProductImage: typeof initialProductImage === 'function' ? initialProductImage : undefined",
-    { ...cache, ...evaluate(read("services/product-image-url.ts"), "allowedProductImageURL"),
+    { ...cache, ...imageURLs,
       TIMEOUT_MS: cache.PRODUCT_IMAGE_TIMEOUT_MS });
   const thumbnailSource = read("components/ProductThumbnail.tsx");
   const stack = thumbnailSource.indexOf("  return (\n    <ZStack");
@@ -130,7 +131,7 @@ function mount(files = new Map<string, FakeData>(), options: {
     return { type: photo ? "Image" : "CourierIcon", props: { image: photo }, layers,
       tap: cycleSlot, ...accessibility };
   }`, "ProductThumbnail", {
-      ...cache, ...images, ...motion, ...evaluate(read("services/shipment-lifecycle.ts"), "shipmentLifecycleKey"),
+      ...cache, ...images, ...imageURLs, ...motion, ...evaluate(read("services/shipment-lifecycle.ts"), "shipmentLifecycleKey"),
       readAppStateSnapshot: () => { stateLoads++; return { state: { shipments: expired ? [] : shipments } }; },
       isStoredShipmentRetained: () => !expired, sharedData: () => {
         if (stateReadsUntilFailure != null && --stateReadsUntilFailure === 0) {

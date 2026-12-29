@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import "./state-storage-mock";
 import { shouldRequestDetailProductImage } from "../services/sync";
+import { cainiaoProductImageURL } from "../services/product-image-url";
 import { shipmentLifecycleKey } from "../services/shipment-lifecycle";
 import { accountStatus, onPlatformAccountsChanged, PLATFORM_SOURCES } from "../services/platform-accounts";
 
@@ -349,7 +350,7 @@ const thumbnail = mountHandlers(thumbnailSource.slice(0, thumbnailSource.indexOf
   cachedProductImage: () => null,
   initialProductImage: () => null,
   productImageCacheKey: (identity: any) => identity.id,
-  shipmentLifecycleKey, isStoredShipmentRetained: () => true,
+  shipmentLifecycleKey, cainiaoProductImageURL, isStoredShipmentRetained: () => true,
   sharedData: () => ({ stateRef: imageProps.cacheKey }),
   withSharedFileTransaction: (fn: () => unknown) => fn(),
   readAppStateSnapshot: () => ({ state: { shipments: [imageProps.shipment] } }),

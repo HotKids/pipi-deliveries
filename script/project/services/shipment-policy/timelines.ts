@@ -477,6 +477,18 @@ export function currentPddCloudOrigin(shipment: Shipment, origin: PddCloudOrigin
     origin.waybillGeneration === (shipment.waybillReuseAtMs ?? 0) ? origin : undefined;
 }
 
+export function pddDispatchTime(shipment: Shipment): number {
+  if (!shipment.identity.manuallyAdded) return 0;
+  return shipment.pddImport?.shippedAtMs || currentPddCloudOrigin(shipment, shipment.pddCloudOrigin)?.shippedAtMs || 0;
+}
+
+export function pddDispatchEvent(shipment: Shipment, waybill: string, shippedAtMs: number) {
+  if (!shippedAtMs) return;
+  const h5 = shipment.manualTimelines?.find(value =>
+    normalizeTimelineSlot(value.provider) === TIMELINE_SLOT.PDD_H5 && normalizeWaybill(value.waybill) === waybill);
+  return h5?.tracks.find(track => !!track.timeMs && Math.floor(track.timeMs / 1000) === Math.floor(shippedAtMs / 1000));
+}
+
 export function hasPddParcelSource(shipment: Shipment): boolean {
   return Boolean(shipment.pddImport || currentPddCloudOrigin(shipment, shipment.pddCloudOrigin));
 }

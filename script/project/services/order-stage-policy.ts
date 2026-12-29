@@ -3,6 +3,7 @@ import {
   isAccountUpdateSummary,
   isJingDongOrderCompletionNode,
   isNonEventDetail,
+  normalizeWaybill,
   timedTracks,
   timelineCapability,
 } from "./status";
@@ -46,6 +47,29 @@ function isRedundantOrderCompletionTrack(
 function isOwnerFeedTrack(track: TrackNode): boolean {
   const tagged = String(track.raw?._pipiStatusSource || "").trim().toLowerCase();
   return !tagged || timelineCapability(tagged) === "account";
+}
+
+function pddEventKey(track: TrackNode): string {
+  return `${Math.floor(track.timeMs! / 1000)}\u0000${track.detail.normalize("NFKC").replace(/\s+/g, "").toUpperCase()}`;
+}
+
+export function withPddOrderStage(shipment: Shipment, selected: TimelinePackage): TimelinePackage {
+  if (normalizeTimelineSlot(selected.provider) === TIMELINE_SLOT.PDD_H5) return selected;
+  const bill = normalizeWaybill(selected.waybill);
+  const pdd = bill && shipment.manualTimelines?.find(value =>
+    normalizeTimelineSlot(value.provider) === TIMELINE_SLOT.PDD_H5 && normalizeWaybill(value.waybill) === bill);
+  if (!pdd) return selected;
+  const carrier = timedTracks(selected.tracks);
+  if (!carrier.length) return selected;
+  const seen = new Set(carrier.map(pddEventKey));
+  const orderStage = timedTracks(pdd.tracks).filter(track => {
+    const key = pddEventKey(track);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return orderStage.length ? { ...selected, tracks: [...selected.tracks, ...orderStage]
+    .sort((left, right) => (right.timeMs || 0) - (left.timeMs || 0)) } : selected;
 }
 
 export function withAttachedOrderStage(

@@ -19,6 +19,7 @@ import { shipmentDetailComplete } from "./refresh";
 import {
   sourceTimeline,
   manualTimelines,
+  pddDispatchTime,
   isForeignManualPackage,
   withoutForeignManualPackages,
   isVerifiedKuaidi100Timeline,
@@ -187,7 +188,9 @@ function applyManualShipmentInner(
 ): Shipment {
   if (!current) {
     let manuals: TimelinePackage[] = [];
-    for (const timeline of timelines) {
+    // PDD previews already separate raw responses from the displayed dispatch status.
+    const imported = pddDispatchTime(incoming) ? incoming.manualTimelines : undefined;
+    for (const timeline of imported || timelines) {
       manuals = mergeTimelineAuthorities(manuals, timeline);
     }
     const keepsCainiaoRoute = String(incoming.identity.sourceProvider || "")
@@ -198,15 +201,15 @@ function applyManualShipmentInner(
       : keepsCainiaoRoute && incoming.route?.kind === "cainiao"
         ? incoming.route
         : null;
-    return {
+    const candidate = {
       ...incoming,
       route,
-      timeline: resolveStationDelivery({ ...incoming, manualTimelines: manuals },
-        selectTimelineAuthority(null, manuals) || incoming.timeline),
       sourceTimeline: null,
       manualTimelines: manuals,
       updatedAtMs: now,
     };
+    return { ...candidate, timeline: imported ? selectShipmentTimeline(candidate)
+      : resolveStationDelivery(candidate, selectTimelineAuthority(null, manuals) || incoming.timeline) };
   }
   const source = sourceTimeline(current);
   let manuals = withoutForeignManualPackages(current, manualTimelines(current));

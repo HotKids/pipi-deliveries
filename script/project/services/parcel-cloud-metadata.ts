@@ -6,7 +6,9 @@ import { cachedJdReceivingTitle } from "./jd-express-enhancement";
 import { internationalShipment } from "./international-records";
 import { changedCloudTitle, preferredProductName, titleObservation } from "./parcel-product-title";
 import { productTitle } from "./platform-parcel-data";
-import { deliveryEstimateApplies, type CloudParcelMetadata } from "./platform-parcel-merge";
+import { writeDiagnostic } from "./logger";
+import { platformFieldGeneration, readPlatformAccount } from "./platform-accounts";
+import { cainiaoParcelProductImage, deliveryEstimateApplies, pddParcelProductImage, type CloudParcelMetadata } from "./platform-parcel-merge";
 import { cloudProductImageURL } from "./product-image-url";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
@@ -291,11 +293,29 @@ export function jdOrderEstimatesEnabled(state: ParcelCloudSnapshot, session: Par
     state.jdOrderEstimatesSnapshot && session.jdOrderEstimatesSupported);
 }
 
+export function jdOrderImagesEnabled(state: ParcelCloudSnapshot, session: ParcelCloudSession): boolean {
+  return Boolean(state.jdOrderTitlesSnapshot && session.jdOrderTitlesSupported &&
+    state.jdOrderImagesSnapshot && session.jdOrderImagesSupported);
+}
+
+// Read the authoritative association once for the entire reconciliation, including retained history.
+export function parcelImageGeneration(app: AppState, state: ParcelCloudSnapshot, session: ParcelCloudSession): string {
+  if (!jdOrderImagesEnabled(state, session) || !app.shipments.some(row => row.platformFields?.cainiaoImage?.url)) return "";
+  try {
+    const account = readPlatformAccount("cainiao");
+    return account.state === "offline" ? "" : platformFieldGeneration(account);
+  } catch {
+    writeDiagnostic("cloud.sync.skipped", { domain: "parcel_cloud", sourceProvider: "cainiao", stage: "account_read", result: "unavailable" }, "warning");
+    return "";
+  }
+}
+
 export function enqueueParcelMetadata(shipment: Shipment, waybill: string, anchorAt: number, terminalAt: number,
   jdOrderId: string | null | undefined, cloudState: ParcelCloudSnapshot, session: ParcelCloudSession, now: number,
   nextEdits: Record<string, ParcelCloudEdit>,
   enqueueEdit: (id: string, type: "express_metadata", lifecycle: "active", historyAt: 0,
-    payload: Record<string, unknown>, editedAt: number) => void, orderSubject?: string): void {
+    payload: Record<string, unknown>, editedAt: number) => void,
+  { orderSubject, imageGeneration }: { orderSubject?: string; imageGeneration?: string } = {}): void {
   const fields = shipment.platformFields;
   const fieldsMatch = fields && fields.waybill === (orderSubject ? "" : displayWaybill(shipment)) && fields.waybillGeneration === (shipment.waybillReuseAtMs ?? 0);
   const manualTitle = fieldsMatch ? productTitle(fields.manualTitle) : "";
@@ -318,8 +338,11 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
     ? Math.min(now, Math.max(1, fields.estimate.capturedAtMs))
     : 0;
 
+  const cainiao = imageGeneration ? cainiaoParcelProductImage(shipment, imageGeneration) : "";
+  const imageURL = waybill && fieldsMatch && !internationalShipment(shipment) && jdOrderImagesEnabled(cloudState, session)
+    ? cloudProductImageURL(cainiao || pddParcelProductImage(shipment)) : "";
   const metaId = parcelDetailRecordId("parcel-metadata:", orderSubject || waybill);
-  if (jdOrderId || chosenTitle || (rawEstimate && estimateObservedAt > 0)) {
+  if (jdOrderId || chosenTitle || imageURL || (rawEstimate && estimateObservedAt > 0)) {
     const existingMeta = cloudState.remote[metaId];
     const remotePayload = !existingMeta?.deleted ? existingMeta?.payload : undefined;
     const remoteAnchor = remotePayload ? cloudTime(remotePayload.anchorAt, now) : 0;
@@ -330,6 +353,9 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
       const remoteLifecycleMatches = remotePayload
         ? matchesCloudShipmentLifecycle(shipment, remoteAnchor, remoteTerminal, now)
         : false;
+      const remoteImage = remoteLifecycleMatches ? cloudProductImageURL(remotePayload?.productImageUrl) : "";
+      const shouldPushImage = imageURL && imageURL !== remoteImage &&
+        (!remoteImage || cainiao && fields?.cainiaoImage?.rejectedURL === remoteImage);
       const remoteTitle = remoteLifecycleMatches ? productTitle(remotePayload?.productName) : "";
       const remoteTitleAt = remoteLifecycleMatches ? cloudTime(remotePayload?.productNameObservedAt, now) : 0;
       const remoteEstimate = includeEstimate && remoteLifecycleMatches ? normalizedEstimateForWire(cleanString(remotePayload?.deliveryEstimate)) : "";
@@ -350,20 +376,7 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
       );
       const shouldPushOrder = jdOrderId && (!remoteLifecycleMatches ||
         (!remotePayload?.jdOrderConflict && jdOrderId !== remotePayload?.jdOrderId));
-      if (shouldPushTitle || shouldPushEstimate || shouldPushOrder) {
-        const finalTitle = title.productName;
-        const finalTitleAt = title.productNameObservedAt ?? 0;
-        const localEstimateWins = Boolean(
-          rawEstimate &&
-          estimateObservedAt > 0 &&
-          (!remoteEstimate || rawEstimate === remoteEstimate || estimateObservedAt > remoteEstimateAt),
-        );
-        const finalEstimate = localEstimateWins ? rawEstimate : remoteEstimate;
-        const finalEstimateAt = localEstimateWins
-          ? (rawEstimate === remoteEstimate && remoteEstimateAt > 0
-              ? Math.min(remoteEstimateAt, estimateObservedAt)
-              : estimateObservedAt)
-          : remoteEstimateAt;
+      if (shouldPushTitle || shouldPushEstimate || shouldPushOrder || shouldPushImage) {
         const mergedAnchorAt = remoteLifecycleMatches && remoteAnchor > 0 ? Math.min(remoteAnchor, anchorAt) : anchorAt;
         const mergedTerminalAt = remoteLifecycleMatches ? Math.max(remoteTerminal, terminalAt) : terminalAt;
         const metaPayload: Record<string, unknown> = {
@@ -371,19 +384,20 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
           anchorAt: mergedAnchorAt,
           ...(shouldPushOrder ? { jdOrderId } : {}),
           ...(mergedTerminalAt > 0 ? { terminalAt: mergedTerminalAt } : {}),
-          ...(finalTitle
+          ...(shouldPushImage ? { productImageUrl: imageURL } : {}),
+          ...(shouldPushTitle
             ? {
-                productName: finalTitle,
+                productName: chosenTitle,
                 ...(canMarkEdit && title.productNameManual ? { productNameManual: true } : {}),
-                ...(session.expressTitleClockSupported && finalTitleAt > 0
-                  ? { productNameObservedAt: finalTitleAt }
+                ...(session.expressTitleClockSupported && chosenTitleObservedAt > 0
+                  ? { productNameObservedAt: chosenTitleObservedAt }
                   : {}),
               }
             : {}),
-          ...(finalEstimate && finalEstimateAt > 0
+          ...(shouldPushEstimate
             ? {
-                deliveryEstimate: finalEstimate,
-                deliveryEstimateObservedAt: finalEstimateAt,
+                deliveryEstimate: rawEstimate,
+                deliveryEstimateObservedAt: estimateObservedAt,
               }
             : {}),
         };
@@ -393,13 +407,14 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
           "active",
           0,
           metaPayload,
-          Math.max(finalTitleAt, finalEstimateAt, anchorAt),
+          Math.max(shouldPushTitle ? chosenTitleObservedAt : 0, shouldPushEstimate ? estimateObservedAt : 0, anchorAt),
         );
       } else {
         delete nextEdits[metaId];
       }
     }
-  } else if (orderSubject && nextEdits[metaId]?.payload?.deliveryEstimate && !deliveryEstimateApplies(shipment) &&
+  } else if ((nextEdits[metaId]?.payload?.productImageUrl ||
+      orderSubject && nextEdits[metaId]?.payload?.deliveryEstimate && !deliveryEstimateApplies(shipment)) &&
       cloudState.batch?.mutations[0]?.recordId !== metaId) {
     delete nextEdits[metaId];
   }
@@ -458,7 +473,8 @@ export function detailPayloadConverged(cloud: ParcelCloudEnvelope, type: ParcelC
     (Boolean(remoteEst) && localEstAt > 0 && remoteEstAt >= localEstAt);
 
   const orderConverged = !payload.jdOrderId || cp.jdOrderId === payload.jdOrderId || cp.jdOrderConflict === true;
-  return titleConverged && estimateConverged && orderConverged;
+  const imageConverged = !payload.productImageUrl || payload.productImageUrl === cp.productImageUrl;
+  return titleConverged && estimateConverged && orderConverged && imageConverged;
 }
 
 export function defaultLocalKeyForMutation(mutation: ParcelCloudMutation): string {

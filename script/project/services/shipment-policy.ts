@@ -74,6 +74,8 @@ export {
   isFrozenJingDongShipment,
   forcedCompletedAt,
   currentPddCloudOrigin,
+  pddDispatchTime,
+  pddDispatchEvent,
   hasPddParcelSource,
   displayWaybill,
   unprojectedAccountOrder,

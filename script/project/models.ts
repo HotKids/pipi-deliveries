@@ -239,10 +239,11 @@ export type PddParcelImport = Readonly<{
   ownerKey: string;
   orderId: string;
   shippingId?: string;
+  shippedAtMs?: number;
   privacyExtension?: string;
   details?: PddParcelDetails & { association: string };
 }>;
-export type PddCloudOrigin = Readonly<{ waybill: string; waybillGeneration: number }>;
+export type PddCloudOrigin = Readonly<{ waybill: string; waybillGeneration: number; shippedAtMs?: number }>;
 export type CloudExpressOrigin = Readonly<{ waybill: string; waybillGeneration: number }>;
 
 export type CloudPddParcelTombstone = Readonly<{

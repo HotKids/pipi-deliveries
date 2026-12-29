@@ -16,7 +16,8 @@ import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, C
 import {
   cainiaoBoundMobile, cainiaoHandoffId, cainiaoHandoffs, cainiaoPackageRows, cainiaoRecipientPageHasMore,
   cainiaoRecipientParcels, cainiaoStationArrivals,
-  cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces, recentPddDiscovery, oldPddDiscoveryAnchor,
+  cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces,
+  pddShippedAtMs, recentPddDiscovery, oldPddDiscoveryAnchor,
   type CainiaoStationArrival, type CainiaoStationSnapshot, type PddOrderPhones, type PlatformParcel,
 } from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening } from "./fengchao-account";
@@ -25,13 +26,14 @@ import {
 } from "./platform-web-parcels";
 import {
   eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder, samePddOrder,
+  withPddOrderEvidence,
 } from "./platform-parcel-merge";
 import { onProjectionSceneChange, projectionSceneActive } from "./projection-viewport";
 import { cachedPlatformFields, needsPlatformPickup, needsStationVisit, PlatformEstimateRound } from "./platform-refresh-needs";
 import { fillCainiaoGoods, goodsQueue, isCainiaoParcel } from "./cainiao-goods";
 import { needsParcelDetailFields } from "./parcel-detail-fields";
-import { displayWaybill, selectShipmentTimeline } from "./shipment-policy";
-import { mergeTimelineAuthorities, normalizeWaybill } from "./status";
+import { displayWaybill } from "./shipment-policy";
+import { normalizeWaybill } from "./status";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
 import { ShipmentLifecycleChangedError, shipmentLifecycleKey } from "./shipment-lifecycle";
 import { attachedProjectedOrders } from "./waybill-ownership";
@@ -547,8 +549,10 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       const pddTimeline = listTimeline ?? pddTimelineFromTraces(
         item.waybill, presentation.courierCode, presentation.companyName, detailParcel?.traces, now,
       );
+      const shippedAtMs = pddShippedAtMs(item, now);
+      const hasOrderEvidence = !!(pddTimeline || shippedAtMs);
       let preview: Awaited<ReturnType<typeof queryManualShipmentPreview>> | null = null;
-      if (queued && !pddTimeline) continue;
+      if (queued && !hasOrderEvidence) continue;
       // The picker sends only the waybill. Its supplied phone becomes the saved recipient.
       if (!queued) {
         preview = await queryManualShipmentPreview({
@@ -559,20 +563,20 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         }).catch(() => null);
       }
       if (!current()) break;
-      if (background && !preview?.hasTimedResult && !pddTimeline) {
+      if (background && !preview?.hasTimedResult && !hasOrderEvidence) {
         // Keep the other orders eligible even if this one needs a paid continuation in the app.
         deferred = true;
         continue;
       }
-      if (!preview?.shipment && !pddTimeline) continue;
-      if (!preview?.hasTimedResult && preview?.roundComplete !== false && !pddTimeline) continue;
+      if (!preview?.shipment && !hasOrderEvidence) continue;
+      if (!preview?.hasTimedResult && preview?.roundComplete !== false && !hasOrderEvidence) continue;
       const pddImport = {
         ownerKey: session.ownerKey,
         orderId: item.orderIds?.[0] || "",
         ...(phones.privacyExtension ? { privacyExtension: phones.privacyExtension } : {}),
         ...(item.shippingId && item.orderIds?.length === 1 ? { shippingId: item.shippingId } : {}),
       };
-      if (!preview && pddTimeline) {
+      if (!preview && hasOrderEvidence) {
         const pending = queued ?? {
           id: `${SCRIPT_BINDING_SOURCE}:${item.waybill}`,
           source: SCRIPT_BINDING_SOURCE,
@@ -586,7 +590,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
           route: null,
         };
         preview = {
-          shipment: { ...pendingManualPreviewShipment(pending), timeline: pddTimeline, updatedAtMs: now },
+          shipment: { ...pendingManualPreviewShipment(pending), updatedAtMs: now },
           pending: queued ? null : pending,
           routeUrl: "",
           commitBase: { shipment: null, pending: queued ?? null },
@@ -595,12 +599,8 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         };
       }
       if (!preview) continue;
-      let mergedShipment: Shipment | null = preview.shipment ? { ...preview.shipment, pddImport } : null;
-      if (mergedShipment && pddTimeline) {
-        const manualTimelines = mergeTimelineAuthorities(mergedShipment.manualTimelines || [], pddTimeline);
-        const withPdd: Shipment = { ...mergedShipment, manualTimelines };
-        mergedShipment = { ...withPdd, timeline: selectShipmentTimeline(withPdd) };
-      }
+      let mergedShipment = preview.shipment
+        ? withPddOrderEvidence({ ...preview.shipment, pddImport }, pddTimeline, shippedAtMs, now) : null;
       if (mergedShipment && (item.productImageURL || item.title || item.estimate || phones.recipientTail)) {
         mergedShipment = enrichPlatformParcel(mergedShipment, { source: item.source, waybill: item.waybill,
           title: item.title, estimate: item.estimate, productImageURL: item.productImageURL,
@@ -613,7 +613,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
       }
       // PDD contributes history. Only the ordinary manual preview can finish the foreground round.
       const continueRound = !background && preview.roundComplete === false && !!preview.pending;
-      const hasTimedResult = preview.hasTimedResult || Boolean(pddTimeline);
+      const hasTimedResult = preview.hasTimedResult || hasOrderEvidence;
       const lifecycle = continueRound && hasTimedResult && mergedShipment ? shipmentLifecycleKey(mergedShipment) : null;
       const tagged: ManualShipmentPreview = {
         ...preview,

@@ -6,7 +6,8 @@ import { internationalShipment } from "./international-records";
 import { writeDiagnostic } from "./logger";
 import { platformSession } from "./platform-accounts";
 import type { ParcelCloudSnapshot } from "./parcel-cloud-sync";
-import { cloudEstimateObservation, cloudTime, jdOrderEstimatesEnabled, matchesCloudShipmentLifecycle, parcelDetailRecordId } from "./parcel-cloud-metadata";
+import { cloudEstimateObservation, cloudTime, jdOrderEstimatesEnabled, jdOrderImagesEnabled, matchesCloudShipmentLifecycle, parcelDetailRecordId } from "./parcel-cloud-metadata";
+import { cloudProductImageURL } from "./product-image-url";
 import { productTitle } from "./platform-parcel-data";
 import { capturedJdOrder, jdShoppingOrder, samePlatformTarget, type CloudJdOrderMetadata } from "./platform-parcel-merge";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
@@ -132,7 +133,7 @@ export function cloudJdTitle(expected: Shipment, state: BoundShipments, cloud: P
   if (envelope?.recordId !== id || envelope.type !== "express_metadata" || envelope.lifecycle !== "active" ||
       envelope.deleted || payload?.orderSubject !== subject ||
       Object.keys(payload).some(key => !["anchorAt", "terminalAt", "orderSubject", "productName", "productNameObservedAt",
-        "productNameManual", "deliveryEstimate", "deliveryEstimateObservedAt"].includes(key))) return;
+        "productNameManual", "deliveryEstimate", "deliveryEstimateObservedAt", "productImageUrl"].includes(key))) return;
   const anchor = cloudRecordTime(payload.anchorAt, now);
   const terminal = cloudRecordTime(payload.terminalAt, now);
   if (!anchor || !Number.isSafeInteger(payload.anchorAt) || terminal === null || (terminal && terminal < anchor) ||
@@ -143,5 +144,7 @@ export function cloudJdTitle(expected: Shipment, state: BoundShipments, cloud: P
     cloud.manualProductNamesSnapshot && cloud.session.manualProductNamesSupported && payload.productNameManual);
   const estimate = !terminal && jdOrderEstimatesEnabled(cloud, cloud.session)
     ? cloudEstimateObservation(payload, now) : undefined;
-  return title.productName && (!hasWaybillTitle || title.productNameManual) ? { ...title, ...estimate } : estimate;
+  const image = jdOrderImagesEnabled(cloud, cloud.session) ? cloudProductImageURL(payload.productImageUrl) : "";
+  const selected = title.productName && (!hasWaybillTitle || title.productNameManual) ? { ...title, ...estimate } : estimate;
+  return image ? { ...selected, productImageURL: image } : selected;
 }

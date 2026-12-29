@@ -7,6 +7,7 @@ import * as productImages from "../services/product-images";
 import * as imageCache from "../services/product-image-cache";
 import type { Shipment } from "../models";
 import { emptyState, isStoredShipmentRetained, loadState, readAppStateSnapshot, removeShipment, saveState } from "../services/storage";
+import { cainiaoProductImageURL } from "../services/product-image-url";
 import { cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, pddImageCacheKey, productImageCacheKey,
   rememberProductImage } from "../services/product-image-cache";
 import { initialProductImage, loadProductImage } from "../services/product-images";
@@ -36,7 +37,7 @@ const thumbnailModule = stripTypeScriptTypes(thumbnail.slice(0, stack).replace(/
 }`, { mode: "transform" });
 
 const services = {
-  isCainiaoPlaceholder: productImages.isCainiaoPlaceholder,
+  cainiaoProductImageURL, isCainiaoPlaceholder: productImages.isCainiaoPlaceholder, warmCachedProductImage: productImages.warmCachedProductImage,
   cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, pddImageCacheKey, productImageCacheKey,
   initialProductImage, loadProductImage, pddParcelProductImage, onPlatformAccountsChanged,
   currentCainiaoImageCacheKey: imageCache.currentCainiaoImageCacheKey,
@@ -203,6 +204,32 @@ try {
   saveGatewayToken("SyntheticKey_308");
   const cloud = { scope: gatewayCredentialForLocalCache()!.scope, url: "https://img.alicdn.com/cloud.jpg" };
   const effects: Array<() => void | (() => void)> = [];
+  const cloudTile = loadThumbnails({ initialProductImage: () => unavailable, cachedProductImage: () => unavailable })(() => ({
+    shipment: withoutLocal, cacheKey: "", courierCode: "YTO", companyName: "YTO", size: 72, cloudImage: cloud,
+  }));
+  assert.equal(shown(cloudTile()), null, "the same Cainiao tile is not a product image when received from cloud");
+  const orderImage = { productImageURL: "https://img10.360buyimg.com/synthetic/order.jpg" };
+  const property = page.slice(page.indexOf("  const cloudImageProp ="), page.indexOf("  const imageDiagnostics ="));
+  const orderProp = Function("scope", `with(scope) { ${stripTypeScriptTypes(property)}; return cloudImageProp; }`)({
+    useMemo: (value: () => unknown) => value(), platformFields: orderImage, jdOrderTitle: orderImage,
+    gatewayCredentialForLocalCache, cloudCredential: null,
+  });
+  assert.deepEqual(orderProp, { url: orderImage.productImageURL, scope: cloud.scope });
+  const orderReads: string[] = [];
+  const orderView = loadThumbnails({ warmCachedProductImage: async () => null, cachedProductImage: () => null,
+    loadProductImage: async url => { orderReads.push(url); return image(url); } }, effects)(() => ({
+    shipment: jd, cacheKey: imageCache.sourceProductImageCacheKey(jd), deferDiskDecode: true, postPaintReady: true,
+    cloudImage: orderProp, courierCode: "JD", companyName: "JD", size: 72,
+  }));
+  orderView();
+  for (const effect of effects.splice(0)) effect();
+  await Promise.resolve();
+  orderView();
+  for (const effect of effects.splice(0)) effect();
+  await Promise.resolve();
+  assert.deepEqual(orderReads, [orderImage.productImageURL], "a missing local bitmap allows the verified order image");
+  assert.deepEqual(shown(orderView()), image(orderImage.productImageURL));
+  effects.length = 0;
   const deferred = loadThumbnails({}, effects);
   function checkDetail(shipment: Shipment, expected: string) {
     const scope = { ...imageCache, shipment, credential: cloud, metadata: { productImageURL: cloud.url } };

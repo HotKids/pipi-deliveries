@@ -509,16 +509,20 @@ function firstTime(row: JsonObject, fields: readonly string[]): number | undefin
 
 const PDD_DISCOVERY_WINDOW_MS = 14 * DAY;
 
-export function recentPddDiscovery(parcel: PlatformParcel, now: number): boolean {
+export function pddShippedAtMs(parcel: PlatformParcel, now: number): number {
   const shipped = timestamp(parcel.shippedAt) || 0;
+  return shipped > 0 && shipped <= now ? shipped : 0;
+}
+
+export function recentPddDiscovery(parcel: PlatformParcel, now: number): boolean {
+  const shipped = pddShippedAtMs(parcel, now);
   const latestTrack = Math.max(0, ...(parcel.traces ?? []).map((item) => timestamp(item.time) || 0));
   return [shipped, latestTrack].some((at) => at > 0 && at <= now && now - at <= PDD_DISCOVERY_WINDOW_MS);
 }
 
 // Recovery uses the start of this shipment. A recent scan alone still admits a first import.
 export function oldPddDiscoveryAnchor(parcel: PlatformParcel, now: number): number {
-  const shipped = timestamp(parcel.shippedAt) || 0;
-  let start = shipped > 0 && shipped <= now ? shipped : 0;
+  let start = pddShippedAtMs(parcel, now);
   if (!start) {
     for (const trace of parcel.traces ?? []) {
       const at = timestamp(trace.time) || 0;

@@ -1,14 +1,14 @@
 import { preferredProductName, retainedProductNames, savedCloudTitle, titleObservation, type ProductName } from "./parcel-product-title";
-import type { AppState, CloudPddParcelTombstone, ParcelPlatformFields, PddParcelImport, Shipment } from "../models";
+import type { AppState, CloudPddParcelTombstone, ParcelPlatformFields, PddParcelImport, Shipment, TimelinePackage } from "../models";
 import { jdOrderNumber } from "./account-app-links";
 import { projectedCarrierPresentation } from "./carrier-presentation";
 import { resolveCarrierQuery } from "./carrier-query";
 import { pendingManualPreviewExpired, pendingManualPreviewShipment } from "./manual-preview";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
-import { currentPddCloudOrigin, displayWaybill, hasPddParcelSource, selectShipmentDetailPresentation, selectShipmentTimeline, unprojectedAccountOrder } from "./shipment-policy";
+import { currentPddCloudOrigin, displayWaybill, hasPddParcelSource, pddDispatchEvent, pddDispatchTime, selectShipmentDetailPresentation, selectShipmentTimeline, unprojectedAccountOrder } from "./shipment-policy";
 import { mergeTimelineAuthorities, normalizeWaybill, shipmentDetailPhoneTail, shipmentDetailPresentationStatus, shipmentPresentationStatus } from "./status";
 import { matchesParcelMetadataLifecycle } from "./waybill-reuse";
-import { cainiaoTitleRank, displayDeliveryEstimate, pddParcelNativeAppURL, pddTimelineFromTraces, type PlatformParcel } from "./platform-parcel-data";
+import { cainiaoTitleRank, displayDeliveryEstimate, pddParcelNativeAppURL, pddShippedAtMs, pddTimelineFromTraces, type PlatformParcel } from "./platform-parcel-data";
 import { cainiaoProductImageURL, pddProductImageURL } from "./product-image-url";
 import { internationalShipment } from "./international-records";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
@@ -136,7 +136,9 @@ export function samePddOrder(a: PddParcelImport, b: PddParcelImport): boolean {
 function mergePddImport(preferred: Shipment["pddImport"], fallback: Shipment["pddImport"]) {
   if (!preferred || !fallback) return preferred || fallback;
   if (!samePddOrder(preferred, fallback)) return preferred;
-  if (!preferred.shippingId && fallback.shippingId) return fallback;
+  if (!preferred.shippedAtMs && fallback.shippedAtMs) preferred = { ...preferred, shippedAtMs: fallback.shippedAtMs };
+  if (!preferred.shippingId && fallback.shippingId) return preferred.shippedAtMs
+    ? { ...fallback, shippedAtMs: preferred.shippedAtMs } : fallback;
   if (!preferred.privacyExtension && fallback.shippingId && /^[0-9]{4}$/.test(fallback.privacyExtension || "")) {
     return { ...preferred, privacyExtension: fallback.privacyExtension };
   }
@@ -202,6 +204,7 @@ export type CloudPddParcel = Readonly<{
   terminalAt: number;
   carrierCode: string;
   phone4: string;
+  dispatch?: Readonly<{ shippedAtMs: number; text?: string }>;
   /** A Pipi automatic row's PDD link: marks an existing same-lifecycle row and never imports one (C-03). */
   markOnly?: boolean;
 }>;
@@ -405,6 +408,23 @@ export function matchingCloudPddTombstone(
   return matches.sort((left, right) => right.actedAtMs - left.actedAtMs)[0];
 }
 
+function withCloudPddDispatch(shipment: Shipment, parcel: CloudPddParcel, now: number): Shipment {
+  const dispatch = parcel.dispatch;
+  if (!dispatch || !shipment.identity.manuallyAdded || !hasPddParcelSource(shipment) ||
+      !matchesCloudPddParcel(shipment, parcel, now)) return shipment;
+  const clock = pddDispatchTime(shipment);
+  if (clock && Math.floor(clock / 1000) !== Math.floor(dispatch.shippedAtMs / 1000)) return shipment;
+  const { courierCode, companyName, rawCourierCode } = shipment.identity;
+  let timeline: TimelinePackage | null = null;
+  if (dispatch.text && !pddDispatchEvent(shipment, parcel.waybill, dispatch.shippedAtMs)) {
+    const time = new Date(dispatch.shippedAtMs + 8 * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
+    timeline = pddTimelineFromTraces(parcel.waybill, courierCode, companyName,
+      [{ time, info: dispatch.text }], dispatch.shippedAtMs, rawCourierCode);
+  }
+  // Reading another device's evidence is not a new local edit.
+  return withPddOrderEvidence(shipment, timeline, dispatch.shippedAtMs, shipment.updatedAtMs);
+}
+
 export function applyCloudPddParcels(state: AppState, parcels: readonly CloudPddParcel[], now: number): AppState {
   const incoming = new Map<string, CloudPddParcel | null>();
   for (const parcel of parcels) {
@@ -439,7 +459,7 @@ export function applyCloudPddParcels(state: AppState, parcels: readonly CloudPdd
     if (existing.length > 1) continue;
     const current = existing[0];
     if (current) {
-      let adopted = adoptCloudPddParcelSource(current, parcel, now);
+      let adopted = withCloudPddDispatch(adoptCloudPddParcelSource(current, parcel, now), parcel, now);
       if (tombstone?.action === "completed" && adopted.identity.manuallyAdded && !adopted.forcedCompletedAtMs && matchesCloudPddParcel(adopted, parcel, now)) {
         adopted = {
           ...adopted,
@@ -469,11 +489,11 @@ export function applyCloudPddParcels(state: AppState, parcels: readonly CloudPdd
           timeline: { ...baseShipment.timeline, semantic: "COMPLETED" as const, structuredStatus: true, statusEventAtMs: tombstone.actedAtMs },
         }
       : baseShipment;
-    changes.set(shipment.identity.id, {
+    changes.set(shipment.identity.id, withCloudPddDispatch({
       ...shipment,
       pddCloudOrigin: { waybill, waybillGeneration: 0 },
       cloudExpressOrigin: { waybill, waybillGeneration: 0 },
-    });
+    }, parcel, now));
   }
   for (const [waybill, mark] of marks) {
     if (!mark) continue;
@@ -502,7 +522,7 @@ export type CloudParcelMetadata = Readonly<{
   deliveryEstimateObservedAt?: number;
 }>;
 
-export type CloudJdOrderMetadata = ProductName & Pick<CloudParcelMetadata, "deliveryEstimate" | "deliveryEstimateObservedAt">;
+export type CloudJdOrderMetadata = ProductName & Pick<CloudParcelMetadata, "deliveryEstimate" | "deliveryEstimateObservedAt" | "productImageURL">;
 
 export type CloudParcelPddLink = CloudPddParcelIdentity & Readonly<{
   shippingId: string;
@@ -548,12 +568,31 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   const billTitle = cloudTitle.productNameManual ? undefined : cloudTitle.productName;
   const orderTitle = jdOrderTitle?.productNameManual ? undefined : jdOrderTitle?.productName;
   const remoteTitle = billTitle && cloudTitle.productNameObservedAt ? billTitle : orderTitle || billTitle;
+  const image = matchingCloud?.productImageURL || jdOrderTitle?.productImageURL;
   const title = remoteEditWins ? manual.productName : saved?.manualTitle || saved?.title?.text || remoteTitle;
   return {
     title: title || undefined,
     estimate: localEstimate || cloudEstimate || orderEstimate,
-    ...(matchingCloud?.productImageURL ? { productImageURL: matchingCloud.productImageURL } : {}),
+    ...(image && image !== saved?.cainiaoImage?.rejectedURL ? { productImageURL: image } : {}),
   };
+}
+
+export function withPddOrderEvidence(
+  shipment: Shipment, timeline: TimelinePackage | null, shippedAtMs: number, now: number,
+): Shipment {
+  const saved = shipment.pddImport;
+  const pddImport = saved && shipment.identity.manuallyAdded && !saved.shippedAtMs && shippedAtMs
+    ? { ...saved, shippedAtMs } : saved;
+  const origin = currentPddCloudOrigin(shipment, shipment.pddCloudOrigin);
+  const pddCloudOrigin = !saved && shipment.identity.manuallyAdded && origin && !origin.shippedAtMs && shippedAtMs
+    ? { ...origin, shippedAtMs } : shipment.pddCloudOrigin;
+  const unchanged = pddImport === saved && pddCloudOrigin === shipment.pddCloudOrigin;
+  if (!timeline && unchanged) return shipment;
+  const current = shipment.manualTimelines || [];
+  const manualTimelines = timeline ? mergeTimelineAuthorities(current, timeline) : current;
+  if (unchanged && JSON.stringify(manualTimelines) === JSON.stringify(current)) return shipment;
+  const result = { ...shipment, pddImport, pddCloudOrigin, manualTimelines, updatedAtMs: Math.max(shipment.updatedAtMs, now) };
+  return { ...result, timeline: selectShipmentTimeline(result) };
 }
 
 export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel, now: number,
@@ -581,7 +620,9 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
   const priorImage = next.platformFields && sameFields(next, next.platformFields) ? next.platformFields.cainiaoImage : undefined;
   const cainiaoImage = cainiaoURL && cainiaoGeneration &&
     !(priorImage?.generation === cainiaoGeneration && priorImage.rejectedURL === cainiaoURL)
-    ? { url: cainiaoURL, generation: cainiaoGeneration } : undefined;
+    ? { url: cainiaoURL, generation: cainiaoGeneration,
+      ...(priorImage?.generation === cainiaoGeneration && priorImage.rejectedURL ? { rejectedURL: priorImage.rejectedURL } : {}) }
+    : undefined;
   const pddURL = parcel.source === "pinduoduo" ? pddProductImageURL(parcel.productImageURL) : "";
   const association = pddURL ? pddProductAssociation(next.pddImport) : "";
   const saved = next.pddImport;
@@ -634,17 +675,11 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
       next = { ...next, identity: { ...next.identity, phoneTail: parcel.recipientTail } };
     }
   }
-  if (parcel.source === "pinduoduo" && parcel.traces?.length && waybill && !next.forcedCompletedAtMs) {
+  if (parcel.source === "pinduoduo" && waybill && !next.forcedCompletedAtMs) {
     const pddTimeline = pddTimelineFromTraces(
       waybill, next.identity.courierCode, next.identity.companyName, parcel.traces, now, next.identity.rawCourierCode,
     );
-    if (pddTimeline) {
-      const manualTimelines = mergeTimelineAuthorities(next.manualTimelines || [], pddTimeline);
-      if (JSON.stringify(manualTimelines) !== JSON.stringify(next.manualTimelines || [])) {
-        const withPdd: Shipment = { ...next, manualTimelines, updatedAtMs: Math.max(next.updatedAtMs, now) };
-        next = { ...withPdd, timeline: selectShipmentTimeline(withPdd) };
-      }
-    }
+    next = withPddOrderEvidence(next, pddTimeline, pddShippedAtMs(parcel, now), now);
   }
   if (!waybill || !eligiblePickup(next)) return next;
   const previous = next.pickup?.waybill === waybill && next.pickup.waybillGeneration === waybillGeneration

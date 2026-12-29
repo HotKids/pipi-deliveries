@@ -23,7 +23,8 @@ import {
 import { pendingManualPreviewShipment } from "./manual-preview";
 import { MEAL_UUID } from "./meal/records";
 import { mealCredentialScope } from "./meal/rules";
-import { applyInboundParcelMetadata, WAYBILL_PATTERN, defaultLocalKeyForMutation, detailPayloadConverged, enqueueParcelMetadata, normalizedEstimateForWire, parcelDetailRecordId, cloudTime, shipmentTerminalAtMs, shipmentAnchorAtMs, matchesCloudShipmentLifecycle, integer, mergeParcelCloudMetadata, mergeParcelCloudPddLink } from "./parcel-cloud-metadata";
+import { applyInboundParcelMetadata, WAYBILL_PATTERN, defaultLocalKeyForMutation, detailPayloadConverged, enqueueParcelMetadata, parcelImageGeneration, normalizedEstimateForWire, parcelDetailRecordId, cloudTime, shipmentTerminalAtMs, shipmentAnchorAtMs, matchesCloudShipmentLifecycle, integer, mergeParcelCloudMetadata, mergeParcelCloudPddLink } from "./parcel-cloud-metadata";
+import { cloudPddDispatch, pddExpressRecord } from "./parcel-cloud-pdd";
 import { cloudJdOrderForTap, cloudJdTitle, jdTitleSubjects, localJdOrders } from "./parcel-cloud-jd";
 import { localReturnPlatform, returnPlatform, sameHandoffCapture } from "./parcel-return-platform";
 import { parcelHandoffDeadline } from "./parcel-handoff-expiry";
@@ -42,9 +43,7 @@ import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import {
   normalizeWaybill,
-  shipmentDetailPhoneTail,
   shipmentPresentationStatus,
-  timelineLatestEventAt,
   timelineLatestTrackAt,
 } from "./status";
 import { loadState, saveState } from "./storage";
@@ -55,7 +54,7 @@ import {
 } from "./waybill-reuse";
 import { requestWidgetReload } from "./widgets";
 
-import { parcelProjection, needsParcelProjectionUpgrade, upgradeParcelProjection, sessionFromParcelResponse, sameEndpoint, parseEnvelope, isInvalidPullSnapshotError, mergeParcelCloudWatchFeedback, parcelPullRequest, recoverInvalidPullState } from "./parcel-cloud-pull-request";
+import { parcelProjection, parcelProjectionAccepts, needsParcelProjectionUpgrade, upgradeParcelProjection, sessionFromParcelResponse, sameEndpoint, parseEnvelope, isInvalidPullSnapshotError, mergeParcelCloudWatchFeedback, parcelPullRequest, recoverInvalidPullState } from "./parcel-cloud-pull-request";
 
 export { mergeParcelCloudMetadata, mergeParcelCloudPddLink, mergeParcelCloudWatchFeedback, parcelPullRequest };
 
@@ -106,6 +105,8 @@ export type ParcelCloudSession = Readonly<{
   manualProductNamesSupported?: true;
   jdOrderTitlesSupported?: true;
   jdOrderEstimatesSupported?: true;
+  jdOrderImagesSupported?: true;
+  pddDispatchSupported?: true;
   expressTitleClockSupported?: true;
   expressWatchFeedbackSupported?: true;
   recordDetailsSupported?: true;
@@ -203,6 +204,8 @@ export type ParcelCloudSnapshot = Readonly<{
   manualProductNamesSnapshot?: true;
   jdOrderTitlesSnapshot?: true;
   jdOrderEstimatesSnapshot?: true;
+  jdOrderImagesSnapshot?: true;
+  pddDispatchSnapshot?: true;
   recordDetailsV2Snapshot?: true;
   batch?: ParcelCloudBatch;
 }>;
@@ -326,6 +329,8 @@ export function readParcelCloudState(scope: string, now = Date.now()): ParcelClo
     ...(raw.manualProductNamesSnapshot === true ? { manualProductNamesSnapshot: true as const } : {}),
     ...(raw.jdOrderTitlesSnapshot === true ? { jdOrderTitlesSnapshot: true as const } : {}),
     ...(raw.jdOrderEstimatesSnapshot === true ? { jdOrderEstimatesSnapshot: true as const } : {}),
+    ...(raw.pddDispatchSnapshot === true ? { pddDispatchSnapshot: true as const } : {}),
+    ...(raw.jdOrderImagesSnapshot === true ? { jdOrderImagesSnapshot: true as const } : {}),
     ...(raw.recordDetailsV2Snapshot === true ? { recordDetailsV2Snapshot: true as const } : {}),
     ...(raw.batch ? { batch: raw.batch } : {}),
   };
@@ -614,13 +619,7 @@ export function prepareParcelBatch(
     const cloud = state.remote[edit.recordId];
     if (edit.deleted) {
       if (!cloud || cloud.deleted) continue;
-    } else if (!edit.payload || edit.payload.jdOrderConflict !== undefined ||
-        (edit.payload.productNameManual && !(state.manualProductNamesSnapshot && state.session.manualProductNamesSupported &&
-          state.session.expressTitleClockSupported)) ||
-        (edit.payload.orderSubject !== undefined && (!projection.includeJdOrderTitles ||
-          (edit.payload.deliveryEstimate !== undefined && !projection.includeJdOrderEstimates))) ||
-        ((edit.payload.jdOrderId !== undefined || edit.payload.returnPlatform !== undefined) &&
-          !(state.recordDetailsV2Snapshot && state.session.recordDetailsV2Supported))) continue;
+    } else if (!edit.payload || !parcelProjectionAccepts(projection, edit.payload)) continue;
     const operation = edit.deleted ? "delete" : cloud?.deleted ? "restore" : "put";
     const batch: ParcelCloudBatch = {
       schemaVersion: 1,
@@ -1202,6 +1201,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
     const pulledTitles: Array<{ parcel: string; requestedAt: number; title: CloudParcelMetadata }> = [];
 
     // 1. Inbound `express` & `express_pdd_link`
+    const includeDispatch = Boolean(cloudState.pddDispatchSnapshot && session.pddDispatchSupported);
     const pddParcels: CloudPddParcel[] = [];
     const pddExpressByWaybill = new Map<string, ParcelCloudEnvelope>();
     const nonPddExpress: Array<{ envelope: ParcelCloudEnvelope; waybill: string }> = [];
@@ -1248,6 +1248,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
               anchorAt,
               terminalAt,
               carrierCode: cleanString(payload.carrierCode),
+              ...(includeDispatch ? { dispatch: cloudPddDispatch(payload, now) } : {}),
               phone4: /^\d{4}$/.test(phone) ? phone : "",
             });
           }
@@ -1424,34 +1425,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
         const terminalAt = shipmentTerminalAtMs(shipment, anchorAt, now);
         const rawSemantic = shipmentPresentationStatus(shipment).semantic;
         const status: StatusSemantic = ALLOWED_STATUSES.has(rawSemantic) ? rawSemantic : "UNKNOWN";
-        const completed = status === "COMPLETED" || status === "CANCELLED" || Boolean(shipment.forcedCompletedAtMs);
-        const completedAt = completed ? (terminalAt || anchorAt) : 0;
-        const rawLatestEventAt = timelineLatestEventAt(shipment.timeline) || shipment.timeline.statusEventAtMs || 0;
-        const eventAt = Math.min(now, Math.max(anchorAt, rawLatestEventAt || anchorAt));
-        const createdAt = Math.min(now, shipment.identity.createdAtMs > 0 ? shipment.identity.createdAtMs : anchorAt);
-        const localUpdatedAt = Math.min(now, Math.max(createdAt, shipment.updatedAtMs || eventAt));
-        const pickupValid = Boolean(shipment.pickup && shipment.pickup.code.trim() && shipment.pickup.capturedAtMs > 0);
-        const localPayload: Record<string, unknown> = {
-          waybill,
-          carrierCode: (shipment.identity.courierCode || "").slice(0, 32),
-          phone4: /^\d{4}$/.test(shipmentDetailPhoneTail(shipment) || shipment.identity.phone || "")
-            ? (shipmentDetailPhoneTail(shipment) || shipment.identity.phone || "")
-            : "",
-          importOrigin: "pdd",
-          status,
-          eventAt,
-          createdAt,
-          updatedAt: localUpdatedAt,
-          ...(completedAt > 0 ? { completedAt } : {}),
-          ...(pickupValid
-            ? {
-                pickupCode: shipment.pickup!.code.trim().slice(0, 256),
-                ...(shipment.pickup!.locationName ? { pickupLocation: shipment.pickup!.locationName.slice(0, 512) } : {}),
-                pickupCapturedAt: Math.min(now, shipment.pickup!.capturedAtMs),
-              }
-            : {}),
-        };
-        const localLifecycle = completed && completedAt > 0 ? "history" : "active";
+        const { payload: localPayload, editedAt: localUpdatedAt, lifecycle: localLifecycle } =
+          pddExpressRecord(shipment, waybill, status, anchorAt, terminalAt, now);
         if (envelope.editedAt < localUpdatedAt) {
           delete nextSynced[envelope.recordId];
           return shipment;
@@ -2311,7 +2286,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       }
       const wholeRecordType = isWholeRecordType(type);
       if (cloud && !cloud.deleted && cloud.type === type) {
-        if (isCloudRecordSemanticallyConverged(cloud, type, lifecycle, payload, editedAt, now)) {
+        if (!(type === "express" && perFieldMergedRecordIds.has(recordId)) &&
+            isCloudRecordSemanticallyConverged(cloud, type, lifecycle, payload, editedAt, now)) {
           delete nextEdits[recordId];
           return;
         }
@@ -2397,6 +2373,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       }
     }
 
+    const imageGeneration = parcelImageGeneration(finalAppState, cloudState, session);
     // 6a. Outbound per-shipment projections (`express`, `express_pdd_link`, `express_metadata`, `express_note`, waybill `parcel_pickup`)
     for (const shipment of finalAppState.shipments) {
       const orderOnly = unprojectedAccountOrder(shipment);
@@ -2407,7 +2384,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       if (anchorAt <= 0) continue;
       const terminalAt = shipmentTerminalAtMs(shipment, anchorAt, now);
       if (subject) {
-        enqueueParcelMetadata(shipment, "", anchorAt, terminalAt, undefined, cloudState, session, now, nextEdits, enqueueEdit, subject);
+        enqueueParcelMetadata(shipment, "", anchorAt, terminalAt, undefined, cloudState, session, now, nextEdits, enqueueEdit, { orderSubject: subject });
         continue;
       }
       const rawSemantic = shipmentPresentationStatus(shipment).semantic;
@@ -2417,55 +2394,10 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
       if (shipment.pddImport && !internationalShipment(shipment)) {
         if (shipment.identity.manuallyAdded) {
           const existingExpress = remoteExpressByWaybill.get(waybill);
-          const remoteExpressPayload = existingExpress && !existingExpress.deleted ? existingExpress.payload : undefined;
           const recordId = existingExpress?.recordId ?? parcelDetailRecordId("parcel-express-pdd:", `${waybill}:${anchorAt}`);
-          const completed = status === "COMPLETED" || status === "CANCELLED" || Boolean(shipment.forcedCompletedAtMs);
-          const completedAt = completed ? (terminalAt || anchorAt) : 0;
-          const rawLatestEventAt = timelineLatestEventAt(shipment.timeline) || shipment.timeline.statusEventAtMs || 0;
-          const eventAt = Math.min(now, Math.max(anchorAt, rawLatestEventAt || anchorAt));
-          const createdAt = Math.min(now, shipment.identity.createdAtMs > 0 ? shipment.identity.createdAtMs : anchorAt);
-          const updatedAt = Math.min(now, Math.max(createdAt, shipment.updatedAtMs || eventAt));
-          const localCarrier = (shipment.identity.courierCode || "").slice(0, 32);
-          const carrierCode = localCarrier || cleanString(remoteExpressPayload?.carrierCode).slice(0, 32);
-          const tail = shipmentDetailPhoneTail(shipment) || shipment.identity.phone || "";
-          const remoteTail = cleanString(remoteExpressPayload?.phone4);
-          const phone4 = /^\d{4}$/.test(tail) ? tail : (/^\d{4}$/.test(remoteTail) ? remoteTail : "");
-          const pickupValid = Boolean(shipment.pickup && shipment.pickup.code.trim() && shipment.pickup.capturedAtMs > 0);
-          const remotePickupCode = cleanString(remoteExpressPayload?.pickupCode);
-          const remotePickupCapturedAt = cloudTime(remoteExpressPayload?.pickupCapturedAt, now);
-          const remotePickupLocation = cleanString(remoteExpressPayload?.pickupLocation);
-          const payload: Record<string, unknown> = {
-            waybill,
-            carrierCode,
-            phone4,
-            importOrigin: "pdd",
-            status,
-            eventAt,
-            createdAt,
-            updatedAt,
-            ...(completedAt > 0 ? { completedAt } : {}),
-            ...(pickupValid
-              ? {
-                  pickupCode: shipment.pickup!.code.trim().slice(0, 256),
-                  ...(shipment.pickup!.locationName ? { pickupLocation: shipment.pickup!.locationName.slice(0, 512) } : {}),
-                  pickupCapturedAt: Math.min(now, shipment.pickup!.capturedAtMs),
-                }
-              : remotePickupCode && remotePickupCapturedAt > 0
-                ? {
-                    pickupCode: remotePickupCode.slice(0, 256),
-                    ...(remotePickupLocation ? { pickupLocation: remotePickupLocation.slice(0, 512) } : {}),
-                    pickupCapturedAt: remotePickupCapturedAt,
-                  }
-                : {}),
-          };
-          enqueueEdit(
-            recordId,
-            "express",
-            completed && completedAt > 0 ? "history" : "active",
-            completed && completedAt > 0 ? completedAt : 0,
-            payload,
-            updatedAt,
-          );
+          const record = pddExpressRecord(shipment, waybill, status, anchorAt, terminalAt, now, includeDispatch, existingExpress);
+          if (record.backfill) perFieldMergedRecordIds.add(recordId);
+          enqueueEdit(recordId, "express", record.lifecycle, record.historyAt, record.payload, record.editedAt);
         }
         const shippingId = SHIPPING_ID_PATTERN.test(shipment.pddImport.shippingId || "")
           ? shipment.pddImport.shippingId!
@@ -2538,9 +2470,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
         }
       }
 
-      // Only local order evidence can supplement productName and deliveryEstimate. Never upload productImageUrl.
       const jdOrderId = shipment.identity.sourceProvider?.toLowerCase() === "jingdong" ? jdOrders?.get(waybill) : undefined;
-      enqueueParcelMetadata(shipment, waybill, anchorAt, terminalAt, jdOrderId, cloudState, session, now, nextEdits, enqueueEdit);
+      enqueueParcelMetadata(shipment, waybill, anchorAt, terminalAt, jdOrderId, cloudState, session, now, nextEdits, enqueueEdit, { imageGeneration });
 
       // `express_note`
       const localNote = (shipment.note || "").trim();
