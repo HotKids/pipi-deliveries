@@ -200,6 +200,22 @@ function candidates(rows: readonly [string, number, number?, number?][]) {
   assert.equal(mealFromModel({ ...order, brand: "M Stand", brandContext: "会员J股优惠" }, now, rules)?.payload.brandId, "mstand");
 }
 
+for (const label of ["「场」牌权益", "场牌权益"]) {
+  const brandContext = "本单已享以下" + label;
+  const order = { pickupCode: "P2041", merchantName: "示例广场店", productName: "斑斓椰子Dirty", productSpec: "200ml" }; // cjk-spacing-raw
+  const page = candidates([["下单成功", 40], ["已下单", 100], [order.pickupCode, 145],
+    ["制作中", 230], ["待取餐", 230, 580, 800], ["已完成", 230, 850, 1050], ["前方 6 杯 制作中", 300],
+    [brandContext, 400], [order.merchantName, 550], [order.productName, 650], ["¥36", 650, 920, 1040],
+    [order.productSpec, 705], ["共1件商品", 840]]);
+  assert.equal(contentBrand(rules.parsed, brandContext)?.id, "mstand");
+  for (const meal of [recognizeMealText(page, width, height, now, [], rules).meals[0],
+    mealFromModel({ ...order, brandContext }, now, rules)]) {
+    assert.equal(meal?.payload.brandId, "mstand");
+    assert.equal(meal?.payload.code, order.pickupCode);
+    assert.equal(meal?.artwork.artworkAsset, "aod_static_coffee_latte.webp");
+  }
+}
+
 const firstPage = candidates([
   ["瑞幸咖啡", 40], ["精心制作中", 90, 30, 250], ["取餐码", 90, 900, 1050],
   ["万丰海岸城2楼平台店 (NO.17221)", 260, 30, 620],

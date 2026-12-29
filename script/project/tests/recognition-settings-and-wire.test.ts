@@ -122,6 +122,7 @@ for (const outputFormat of ["json", "json_schema"] as const) {
     assert.match(fast.instructions, /品牌已确认.*括号内.*连写.*保留全名/u);
     assert.match(fast.instructions, /咖啡.*GC.*GRID Coffee.*M Stand.*Manner.*取餐门店.*Blue Bottle.*JPG Coffee/u); // cjk-spacing-raw
     assert.match(fast.instructions, /brandContext.*皮粉群/u); // cjk-spacing-raw
+    assert.ok(fast.instructions.includes("「场」牌权益或场牌权益"));
     assert.equal(fast.reasoning.effort, "none");
     assert.deepEqual(fast.text.format, body.text.format);
     assert.equal(fast.service_tier, undefined);
