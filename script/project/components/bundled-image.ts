@@ -20,7 +20,8 @@ export function bundledImage(path: string | undefined): UIImage | undefined {
   if (cached) {
     return rememberBundled(path, cached);
   }
-  if (Script.env === "widget" && !widgetArtworkAllowed()) return undefined;
+  // A widget needs at most three 156×156 courier icons to identify its shipments.
+  if (Script.env === "widget" && !/^couriers\/[^/]+\.png$/.test(path) && !widgetArtworkAllowed()) return undefined;
   const image = UIImage.fromFile(`${Script.directory}/assets/${path}`) ?? undefined;
   return image ? rememberBundled(path, image) : undefined;
 }

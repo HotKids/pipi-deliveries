@@ -70,6 +70,7 @@ const EVENT_TITLES: Record<string, string> = {
   "storage.state.failed": "本地状态保存失败",
   "detail.refresh.stage_succeeded": "详情刷新阶段完成",
   "detail.refresh.stage_failed": "详情刷新阶段失败",
+  "detail.refresh.stage_skipped": "已跳过详情刷新阶段",
   "detail.refresh.skipped": "详情无需刷新",
   "detail.refresh.committed": "详情已更新",
   "detail.refresh.failed": "详情刷新失败",

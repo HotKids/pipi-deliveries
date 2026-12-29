@@ -1535,6 +1535,7 @@ async function runShipmentRefreshFlow(
         stage: h5Stage,
         timelineProvider: h5Provider,
       });
+      const h5Cooldown = !h5Error && !h5Result && (webDiagnostics as WebTimelineDiagnostics | null)?.exitReason === "cooldown";
       if (h5Result) {
         querySucceeded = true;
         refreshed = primaryContestRequested
@@ -1553,21 +1554,16 @@ async function runShipmentRefreshFlow(
         });
       } else if (h5Kind !== "none") {
         queryFailureObserved ||= Boolean(h5Error);
-        emptyResponseObserved ||= !h5Error;
-        writeDiagnostic("detail.refresh.stage_failed", {
-          flowId,
-          source,
-          stage: h5Stage,
+        emptyResponseObserved ||= !h5Error && !h5Cooldown;
+        writeDiagnostic(h5Cooldown ? "detail.refresh.stage_skipped" : "detail.refresh.stage_failed", {
+          flowId, source, stage: h5Stage,
           ...shipmentDiagnosticDetails(refreshed, h5Provider),
           timelineProvider: h5Provider,
           durationMs: Date.now() - h5StartedAt,
           ...(webDiagnostics || {}),
-          ...(h5Error
-            ? diagnosticErrorDetails(h5Error)
-            : {
-                result: "no_timed_tracks",
-              }),
-        }, "warning");
+          ...(h5Cooldown ? { result: "skipped", skipReason: "cooldown" }
+            : h5Error ? diagnosticErrorDetails(h5Error) : { result: "no_timed_tracks" }),
+        }, h5Cooldown ? "info" : "warning");
       }
 
       kdniaoResult = rejectForeignManualResult(refreshed, kdniaoResult, {
@@ -1601,7 +1597,7 @@ async function runShipmentRefreshFlow(
           ...shipmentDiagnosticDetails(refreshed),
           v4QuerySupported: motoSupported,
           ...(motoSupported ? { v4QuerySucceeded: Boolean(motoResult) } : {}),
-          ...(h5Provider === TIMELINE_SLOT.JT_H5
+          ...(h5Cooldown ? {} : h5Provider === TIMELINE_SLOT.JT_H5
             ? { jtH5Succeeded: Boolean(h5Result) } : { k100H5Succeeded: Boolean(h5Result) }),
           primarySuccessCount,
           primaryReachedTimelineStart,

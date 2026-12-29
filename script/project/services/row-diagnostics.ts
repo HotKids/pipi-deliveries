@@ -14,12 +14,29 @@
  * Rows are identified by the waybill's last four characters only (D5, owner 2026-11-21 「保留尾号写成例外，订单指纹换句柄
  * （推荐）」); no row id, order number or phone number is written.
  */
-import type { Shipment, ShipmentNotificationEvent } from "../models";
-import { changedSinceLastLogged, diagnosticsEnabled, writeDiagnosticBatch, type DiagnosticDetails } from "./logger";
+import type { Shipment, ShipmentNotificationEvent, TimelinePackage } from "../models";
+import { changedSinceLastLogged, diagnosticProviderWord, diagnosticsEnabled, writeDiagnosticBatch, type DiagnosticDetails } from "./logger";
 import {
-  displayWaybill, selectShipmentDetailTimeline, shipmentSelectionEvidence, signedRefreshFrozen,
+  displayWaybill, selectShipmentDetailTimeline, shipmentDetailCandidateEvidence, shipmentSelectionEvidence, signedRefreshFrozen,
 } from "./shipment-policy";
-import { normalizeWaybill, shipmentPresentationStatus } from "./status";
+import { normalizeWaybill, shipmentPresentationStatus, timedTracks, timelineLatestTrackAt } from "./status";
+
+export function detailCandidateMap(
+  shipment: Shipment, detailTimeline: TimelinePackage, candidates: readonly TimelinePackage[],
+): string {
+  // D181: an expanded page can still lack pickup evidence. Report history quality independently of capture.
+  const selectedLatestAt = timelineLatestTrackAt(detailTimeline);
+  return candidates.slice(0, 16).map((candidate) => {
+    const count = timedTracks(candidate.tracks).length;
+    const evidence = shipmentDetailCandidateEvidence(shipment, candidate);
+    const latestAt = timelineLatestTrackAt(candidate);
+    const lagMinutes = latestAt > 0 && selectedLatestAt > 0 ? Math.round((latestAt - selectedLatestAt) / 60_000) : 0;
+    const state = candidate.provider === detailTimeline.provider ? "selected" : count > 0 ? "available" : "empty";
+    return [diagnosticProviderWord(candidate.provider), state, String(Math.min(count, 9999)),
+      evidence.detailComplete ? "full" : "part", evidence.gateReason || evidence.incompleteReason || "ok",
+      lagMinutes === 0 ? "0" : `${lagMinutes > 0 ? "a" : "b"}${Math.abs(lagMinutes)}`].join(":");
+  }).join(",");
+}
 
 export type NotificationDecision = Readonly<{
   shipment: Shipment;

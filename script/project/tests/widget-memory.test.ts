@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 import { Script } from "scripting";
 import { memory } from "./state-storage-mock";
 import { openFlows, setOpenFlows, type OpenFlowMarker } from "./open-flow-markers";
-import type { WidgetProgress } from "../services/widget-memory";
+import { widgetArtworkAllowed, type WidgetProgress } from "../services/widget-memory";
 import * as log from "../services/logger";
 import { bundledImage } from "../components/bundled-image";
 import { mediumWidgetPlacement } from "../widget/layout";
@@ -17,7 +17,7 @@ const MiB = 1_048_576;
 const root = new URL("../", import.meta.url);
 const source = (path: string) => readFileSync(new URL(path, root), "utf8");
 
-test("low headroom skips new widget decodes and preserves cached images and main app artwork", () => {
+test("low headroom allows uncached courier icons but skips decorative widget artwork", () => {
   let decodes = 0;
   const device = { availableMemory: 14_000_000 };
   Object.assign(globalThis, {
@@ -25,20 +25,27 @@ test("low headroom skips new widget decodes and preserves cached images and main
     UIImage: { fromFile: () => ({ id: ++decodes }) },
   });
   Object.assign(Script, { env: "widget" });
+  assert.ok(widgetArtworkAllowed());
   const cached = bundledImage("couriers/first.png");
   assert.ok(cached);
   device.availableMemory--;
   assert.equal(bundledImage("couriers/first.png"), cached);
-  assert.equal(bundledImage("couriers/second.png"), undefined);
+  const yto = bundledImage("couriers/yto.png");
+  assert.ok(yto);
+  assert.equal(bundledImage("couriers/yto.png"), yto);
+  assert.equal(widgetArtworkAllowed(), false);
+  const vehicle = "widget/empty-delivery-vehicle.png";
+  assert.equal(bundledImage(vehicle), undefined);
   device.availableMemory = 0;
-  assert.equal(bundledImage("widget/empty-delivery-vehicle.png"), undefined);
-  assert.equal(decodes, 1);
+  assert.equal(bundledImage(vehicle), undefined);
+  assert.equal(decodes, 2);
   Object.assign(Script, { env: "index" });
-  assert.ok(bundledImage("couriers/second.png"));
+  assert.ok(bundledImage(vehicle));
   Object.assign(Script, { env: "widget" });
   Object.assign(globalThis, { Device: { get availableMemory() { throw new Error("older host"); } } });
+  assert.ok(widgetArtworkAllowed());
   assert.ok(bundledImage("couriers/third.png"));
-  assert.equal(decodes, 3);
+  assert.equal(decodes, 4);
 });
 
 test("both widget sizes use bounded local artwork including both appearance variants", () => {
@@ -50,7 +57,10 @@ test("both widget sizes use bounded local artwork including both appearance vari
   ];
   for (const file of images) {
     const png = readFileSync(new URL(file, assets));
-    assert.ok(png.readUInt32BE(16) * png.readUInt32BE(20) <= 640_000, file);
+    const width = png.readUInt32BE(16);
+    const height = png.readUInt32BE(20);
+    if (file.startsWith("couriers/")) assert.deepEqual([width, height], [156, 156], file);
+    else assert.ok(width * height <= 640_000, file);
   }
   assert.equal(mediumWidgetPlacement(160, 10).rowCount, 3);
   for (const family of ["Small", "Medium"]) {

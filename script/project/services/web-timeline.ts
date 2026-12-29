@@ -7,6 +7,7 @@ import type { TimelinePackage, TrackNode } from "../models";
 import {
   OperationTimeoutError,
   remainingTimeoutMs,
+  waitForRefresh,
 } from "./deadline";
 import {
   packageSemantic,
@@ -96,6 +97,74 @@ export function trustedWebTimelineRoute(value: string): boolean {
   }
 }
 
+// Match Pipi's ExpressCarrierH5CaptureCore.kuaidi100CaptureScript before showList decorates the rows.
+function k100ResponseScript(waybill: string): string {
+  return `(() => {
+    if (location.origin !== "https://m.kuaidi100.com" || window.__pipiK100ResponseProbe) return;
+    const expected = ${JSON.stringify(waybill)};
+    const probe = window.__pipiK100ResponseProbe = { sequence: 0, pending: false, response: null };
+    function matches(input, body) {
+      try {
+        const url = new URL(input, location.href);
+        if (url.origin !== location.origin || url.pathname !== "/query") return false;
+        const values = url.searchParams.getAll("postid");
+        const form = typeof body === "string" ? new URLSearchParams(body) : body;
+        if (typeof form?.getAll === "function") values.push(...form.getAll("postid"));
+        return values.length === 1 && values[0] === expected;
+      } catch { return false; }
+    }
+    function begin() {
+      probe.pending = true;
+      probe.response = null;
+      return ++probe.sequence;
+    }
+    function finish(sequence, status, text) {
+      if (sequence !== probe.sequence) return;
+      probe.pending = false;
+      if (status < 200 || status >= 300 || typeof text !== "string" || text.length > 2097152) return;
+      try {
+        const r = JSON.parse(text);
+        const challenge = String(r.status) === "408";
+        if (r.nu != null && !(challenge && typeof r.nu === "string" && !r.nu.trim()) &&
+            String(r.nu).toUpperCase().replace(/[^A-Z0-9]/g, "") !== expected) {
+          probe.response = { foreign: true };
+        } else if (challenge) {
+          probe.response = { challenge: true };
+        } else if (String(r.status) === "200" && Array.isArray(r.data)) {
+          probe.response = { rows: r.data, nu: r.nu, com: r.com, state: r.state };
+        }
+      } catch { /* No packet to attribute to this query. */ }
+    }
+    if (window.XMLHttpRequest) {
+      const xhr = window.XMLHttpRequest.prototype;
+      const { open, send } = xhr;
+      xhr.open = function(method, url) {
+        this.__pipiK100Url = url;
+        this.__pipiK100Generation = (this.__pipiK100Generation || 0) + 1;
+        return open.apply(this, arguments);
+      };
+      xhr.send = function(body) {
+        if (matches(this.__pipiK100Url, body)) {
+          const sequence = begin(), generation = this.__pipiK100Generation;
+          this.addEventListener("loadend", () => {
+            if (this.__pipiK100Generation !== generation) return;
+            try { finish(sequence, this.status, this.responseText); } catch { finish(sequence); }
+          }, { once: true });
+        }
+        return send.apply(this, arguments);
+      };
+    }
+    const fetch = window.fetch;
+    if (fetch) window.fetch = function(input, options) {
+      const sequence = matches(typeof input === "string" ? input : input?.url, options?.body) ? begin() : 0;
+      const request = fetch.apply(this, arguments);
+      if (sequence) request.then(async response => finish(sequence, response.status, await response.clone().text()))
+        .catch(() => finish(sequence));
+      return request;
+    };
+  })();`;
+}
+
 // K100 leaves nu blank until showList. The phone challenge belongs to the current query.
 const k100IdentityCheck = `
   const conflicts = (value) => value != null && String(value).trim() !== "" &&
@@ -169,8 +238,13 @@ function extractionJavaScript(waybill: string, kuaidi100Com: string): string {
       const checkCode = vm && vm.checkCode;
       if (checkCode && typeof checkCode.show === "boolean") page.phoneChallengeVisible = checkCode.show;
       ${k100IdentityCheck}
-      if (foreignQuery || page.identityMismatch) return { tracks: [], page: { ...page, identityMismatch: true } };
-      if (page.phoneChallengeVisible || (vm && typeof vm.nu === "string" && !vm.nu.trim())) {
+      const probe = window.__pipiK100ResponseProbe;
+      const response = probe?.response;
+      if (foreignQuery || page.identityMismatch || response?.foreign) {
+        return { tracks: [], page: { ...page, identityMismatch: true } };
+      }
+      if (page.phoneChallengeVisible || probe?.pending || response?.challenge ||
+          (!response && vm && typeof vm.nu === "string" && !vm.nu.trim())) {
         return { tracks: [], page };
       }
       const timeKeys = ["time", "ftime", "timeText", "datetime", "date"];
@@ -189,15 +263,18 @@ function extractionJavaScript(waybill: string, kuaidi100Com: string): string {
         seenTrack.add(key);
         tracks.push({ timeText, detail });
       };
-      // showList assigns state, nu, com and alllists from one response (official result.js).
-      const packet = vm && vm.loading === false && page.locationNuMatches &&
-        (!vm.errors || vm.errors.type === "") && !(checkCode && checkCode.show === true) &&
-        vm.num === expectedWaybill && vm.lastnum === expectedWaybill && vm.nu === expectedWaybill &&
-        vm.com === ${JSON.stringify(kuaidi100Com)} && Array.isArray(vm.alllists) && vm.alllists.length &&
-        text(vm.state) ? { state: text(vm.state), waybill: expectedWaybill, com: vm.com } : null;
-      if (packet) for (const row of vm.alllists) if (row?.type !== "gift") append(row);
-      const queue = packet ? [] : [window.__INITIAL_STATE__, window.__NUXT__, window.__NEXT_DATA__];
-      for (const node of packet ? [] : document.querySelectorAll("body,#main,#app,.container")) {
+      // Keep state and rows from one answer. A previous Vue result cannot fill gaps in a new response.
+      const source = response || vm;
+      const packet = source && page.locationNuMatches && source.nu === expectedWaybill &&
+        source.com === ${JSON.stringify(kuaidi100Com)} && text(source.state) &&
+        (!vm || vm.loading !== true && (!vm.errors || vm.errors.type === "")) &&
+        (response || vm.loading === false && vm.num === expectedWaybill && vm.lastnum === expectedWaybill &&
+          Array.isArray(vm.alllists) && vm.alllists.length)
+        ? { state: text(source.state), waybill: expectedWaybill, com: source.com } : null;
+      const rows = response ? response.rows : packet ? vm.alllists : null;
+      if (rows) for (const row of rows) if (response || row?.type !== "gift") append(row);
+      const queue = rows ? [] : [window.__INITIAL_STATE__, window.__NUXT__, window.__NEXT_DATA__];
+      for (const node of rows ? [] : document.querySelectorAll("body,#main,#app,.container")) {
         if (node && node.__vue__) queue.push(node.__vue__);
       }
       const seen = new Set();
@@ -219,7 +296,7 @@ function extractionJavaScript(waybill: string, kuaidi100Com: string): string {
           if (child && typeof child === "object") queue.push(child);
         }
       }
-      if (!packet && !tracks.length) {
+      if (!rows && !tracks.length) {
         const selectors = [
           ".result-list li", ".result-list .item", ".result-list .row",
           ".trace-list li", ".timeline li", ".logistics li", "[class*=trace] li"
@@ -485,6 +562,19 @@ export async function scrapeWebTimeline(
     else if (!claimKuaidi100Capture(waybill, input.beforeQuery, Date.now(), tails)) {
       exitReason = "cooldown";
       return null;
+    }
+    if (!jt && typeof controller.addUserScript === "function") {
+      try {
+        await waitForRefresh(controller.addUserScript({
+          source: k100ResponseScript(waybill), injectionTime: "documentStart", forMainFrameOnly: true,
+        }), Math.min(deadlineAtMs, Date.now() + EVALUATION_TIMEOUT_MS), input.signal);
+      } catch {
+        // The page's existing showList result is still usable when document-start capture is unavailable.
+      }
+      if (input.signal?.aborted || Date.now() >= deadlineAtMs) {
+        releaseKuaidi100Capture(waybill, tails);
+        throw new OperationTimeoutError();
+      }
     }
     requestStarted = true;
     void controller.loadURL(routeUrl).then(

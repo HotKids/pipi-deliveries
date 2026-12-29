@@ -21,6 +21,7 @@ import {
   selectedManualTimelines,
   accountPresentationReference,
   displayedTimelinePresentation,
+  pddDispatchTime,
   isShunFengSourceShipment,
   isJingDongSourceShipment,
   cainiaoAutomaticNeedsH5Supplement,
@@ -242,6 +243,15 @@ export function detailManualRejectionReason(shipment: Shipment, timeline: Timeli
 
   const capability = timelineCapability(timeline.provider);
   const provider = normalizeTimelineSlot(timeline.provider);
+  if (provider === TIMELINE_SLOT.PDD_H5) {
+    // Once carrier scans exist, the order stage belongs in the detail presentation only.
+    const dispatched = pddDispatchTime(shipment);
+    if (dispatched && timelineLatestTrackAt(timeline) <= dispatched &&
+        selectedManualTimelines(shipment).some(other =>
+          normalizeTimelineSlot(other.provider) !== TIMELINE_SLOT.PDD_H5 &&
+          normalizeWaybill(other.waybill) === displayWaybill(shipment) &&
+          timelineLatestTrackAt(other) > dispatched)) return "order_stage_only";
+  }
   if (provider === TIMELINE_SLOT.V3_LIST) {
     if (!isCainiaoV5AutomaticShipment(shipment)) return "source_policy";
     if (!isCainiaoEnhancementActive(shipment)) return "enhancement_inactive";

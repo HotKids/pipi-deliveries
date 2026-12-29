@@ -26,7 +26,7 @@ export const DIAGNOSTIC_EVENTS: ReadonlySet<string> = new Set([
   "detail.pdd_source.save_failed", "detail.product_name.completed", "detail.product_name.prompt_failed",
   "detail.product_name.save_failed", "detail.refresh.carrier_repaired", "detail.refresh.committed",
   "detail.refresh.failed", "detail.refresh.fallback_failed", "detail.refresh.primary_contest.completed",
-  "detail.refresh.skipped", "detail.refresh.stage_failed", "detail.refresh.stage_succeeded",
+  "detail.refresh.skipped", "detail.refresh.stage_failed", "detail.refresh.stage_skipped", "detail.refresh.stage_succeeded",
   "detail.refresh.ui_failed", "detail.route_publish_failed", "detail.selection.record_failed",
   "detail.timeline.candidate", "detail.timeline.selected", "diagnostic.flow.unfinished", "diagnostics.log.cleared",
   "diagnostics.recording.started", "express.row.changed", "express.row.mismatch", "gateway.activation.failed",

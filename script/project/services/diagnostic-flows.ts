@@ -142,7 +142,7 @@ export const START_FAMILIES: Readonly<Record<DiagnosticStartEvent, StartFamily>>
   },
   "detail.refresh.stage_started": {
     family: "detail.refresh.stage",
-    ends: ["detail.refresh.stage_succeeded", "detail.refresh.stage_failed"],
+    ends: ["detail.refresh.stage_succeeded", "detail.refresh.stage_failed", "detail.refresh.stage_skipped"],
     keys: ["flowId", "stage", "waybillTail"],
   },
   "refresh.stage.started": {

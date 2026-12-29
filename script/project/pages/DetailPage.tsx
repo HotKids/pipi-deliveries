@@ -53,7 +53,6 @@ import {
 import {
   displayWaybill,
   jingDongOrderStagePrepended,
-  shipmentDetailCandidateEvidence,
   selectShipmentDetailPresentation,
   selectShipmentDetailTimeline,
   shipmentDetailIncompleteReason,
@@ -106,10 +105,10 @@ import {
   createDiagnosticFlowId,
   diagnosticErrorDetails,
   diagnosticHandle,
-  diagnosticProviderWord,
   writeDiagnostic,
   type DiagnosticDetails,
 } from "../services/logger";
+import { detailCandidateMap } from "../services/row-diagnostics";
 
 /** 手动加件的查询链还没跑完时，状态词与轨迹区都写这个（用户定 2026-09-08 方案 2）。 */
 const MANUAL_QUERY_IN_FLIGHT_TEXT = "查询中";
@@ -448,20 +447,7 @@ export function DetailPage(props: {
       ...(shipment.sourceTimeline ? [shipment.sourceTimeline] : []),
       ...(shipment.manualTimelines || []),
     ];
-    // D181 (D24, D139): the candidates are folded into the selection line as one compact map, one fragment per
-    // package: provider, selected / available / empty, effective node count, full / part, the gate reason (ok when
-    // eligible) and how far its newest node is ahead (a) of or behind (b) the selected package, in minutes.
-    const selectedLatestAt = timelineLatestTrackAt(detailTimeline);
-    const candidateMap = candidates.slice(0, 16).map((candidate) => {
-      const count = timedTracks(candidate.tracks).length;
-      const evidence = shipmentDetailCandidateEvidence(shipment, candidate);
-      const latestAt = timelineLatestTrackAt(candidate);
-      const lagMinutes = latestAt > 0 && selectedLatestAt > 0 ? Math.round((latestAt - selectedLatestAt) / 60_000) : 0;
-      const state = candidate.provider === detailTimeline.provider ? "selected" : count > 0 ? "available" : "empty";
-      return [diagnosticProviderWord(candidate.provider), state, String(Math.min(count, 9999)),
-        candidate.complete === true || evidence.detailComplete ? "full" : "part", evidence.gateReason || "ok",
-        lagMinutes === 0 ? "0" : `${lagMinutes > 0 ? "a" : "b"}${Math.abs(lagMinutes)}`].join(":");
-    }).join(",");
+    const candidateMap = detailCandidateMap(shipment, detailTimeline, candidates);
     writeDiagnostic("detail.timeline.selected", {
       ...identity,
       ...shipmentSelectionEvidence(shipment),
