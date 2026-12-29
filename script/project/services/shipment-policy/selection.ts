@@ -605,10 +605,12 @@ export function selectUnalignedShipmentTimeline(
   const dispatched = pddDispatchTime(shipment);
   if (dispatched && (statusResolved.semantic === "UNKNOWN" || statusResolved.semantic === "ORDERED")) {
     if (evidence) evidence.statusProvider = TIMELINE_SLOT.PDD_H5;
-    // "pending" is reserved for unresolved cloud lookups, which have their own retry path.
-    const provider = statusResolved.provider === "pending" ? TIMELINE_SLOT.PDD_H5 : statusResolved.provider;
-    statusResolved = { ...statusResolved, provider, semantic: "SHIPPED", structuredStatus: true,
+    statusResolved = { ...statusResolved, semantic: "SHIPPED", structuredStatus: true,
       statusEventAtMs: dispatched, normalizedStatus: undefined };
+  }
+  // Earlier versions labeled a dispatch clock alone as a PDD timeline.
+  if (dispatched && statusResolved.provider === TIMELINE_SLOT.PDD_H5 && !timedTracks(statusResolved.tracks).length) {
+    statusResolved = { ...statusResolved, provider: "pending" };
   }
   // 首页和详情页走的是同一个选包（selectShipmentDetailTimeline 就是本函数），这里只换表头两个字段，
   // 轨迹、状态不动；接口 5 的行上表头取自的正是上面选中的那个包。

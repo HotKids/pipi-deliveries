@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { memory, NOW } from "./state-storage-mock";
+import { evaluateShipmentRowHeader } from "./platform-refresh-fixture";
 import { platformSession, savePlatformLogin } from "../services/platform-accounts";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
 import { pddParcelDetails, PddDetailCapture } from "../services/pdd-parcel-details";
@@ -21,7 +22,16 @@ const waybill = "YT0000000000095";
 const shipping = { tracking_number: waybill, shipping_id: shippingId, order_sn: order,
   time_forecast: { time_forecast_desc: "预计明天送达" }, traces: [{ time: "10:20", info: "Synthetic scan" }] };
 
+const orderHistory = [
+  ["14:12:49", "商家已发货，正在通知中通快递取件"], ["14:12:33", "您的订单已打包完成"],
+  ["14:12:32", "您的订单已验货完成"], ["07:20:18", "您的订单开始拣货"],
+  ["07:20:17", "您的订单已打单完成"], ["00:16:20", "订单确认，已通知商家配货"],
+  ["00:14:57", "您已提交订单，请等待系统确认"],
+].map(([time, info]) => ({ time: "2026-09-07 " + time, info }));
+const dispatched = Date.parse("2026-09-07T14:12:49+08:00");
+
 function scenario(t: TestContext, options: {
+  orderHistory?: "none" | "single" | "direct";
   extra?: Record<string, unknown>; orderExtra?: Record<string, unknown>; split?: () => unknown;
   savedRow?: boolean; direct?: boolean; partial?: (fields: PlatformParcel) => void;
   billMs?: number; orderMs?: number; needsTraces?: boolean; wrongPackage?: Partial<typeof shipping>;
@@ -37,8 +47,20 @@ function scenario(t: TestContext, options: {
   const cookie = { domain: ".yangkeduo.com", path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: false };
   savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [
     { ...cookie, name: "PDDAccessToken", value: "synthetic" },
-    ...(options.direct ? [{ ...cookie, name: "pdd_user_id", value: "4242" }] : []),
+    ...(options.direct || options.orderHistory ? [{ ...cookie, name: "pdd_user_id", value: "4242" }] : []),
   ] }, "synthetic");
+  if (options.orderHistory) t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (new URL(url).pathname === "/orders.html") return new Response("window.rawData=" + JSON.stringify({
+      hasMore: false, orders: [{ ...shipping, traces: orderHistory.slice(0, 1), shipping_time: dispatched / 1000,
+        order_goods: [{ goods_name: "Synthetic parcel", thumb_url: "https://img.pddpic.com/direct.jpg" }] }],
+    }));
+    if (options.orderHistory === "direct" && new URL(url).searchParams.get("_t_module_name") === "assistant_waybill") {
+      return new Response("window.rawData=" + JSON.stringify({ store: { traceData: {
+        shipping: { ...shipping, traces: orderHistory.slice(0, 1) },
+      } } }));
+    }
+    return Response.json({}, { status: 503 });
+  });
   if (options.direct || options.split) t.mock.method(globalThis, "fetch", async (url: string) => {
     if (new URL(url).pathname === "/proxy/api/api/express/split/pack") {
       reads.push(url);
@@ -73,6 +95,7 @@ function scenario(t: TestContext, options: {
     async evaluateJavaScript(script: string) {
       const byOrder = this.page.searchParams.get("_t_module_name") === "goods_express";
       const data = { ...(byOrder ? options.orderExtra : options.extra), shipping: { ...shipping, ...options.wrongPackage,
+        ...(options.orderHistory ? { traces: byOrder ? orderHistory : options.orderHistory === "none" ? [] : orderHistory.slice(0, 1) } : {}),
         ...(options.imageOnly ? { thumb_url: "https://img.pddpic.com/synthetic.jpg" } : {}) } };
       class Request {
         status = 200;
@@ -112,6 +135,7 @@ function scenario(t: TestContext, options: {
     }
     dispose() {}
   } });
+  if (options.orderHistory) return { result: Promise.resolve(undefined), visits, reads, phones: Promise.resolve({}) };
   if (options.savedRow) {
     const timeMs = NOW - 1000;
     const timeText = "2026-09-08 13:59:59";
@@ -136,6 +160,44 @@ function scenario(t: TestContext, options: {
     !options.imageOnly, !!options.imageOnly || !!options.direct, () => true, controller.signal, options.needsTraces,
     undefined, order, options.partial);
   return { result, visits, reads, phones: Promise.resolve({}) };
+}
+
+for (const [existing, source] of [[false, "none"], [false, "single"], [true, "direct"]] as const) {
+  test("PDD order history replaces the list summary on " + (existing ? "an existing parcel" : "discovery") + ": " + source, async t => {
+    const { visits } = scenario(t, { orderHistory: source, needsTraces: true });
+    const { seedRecognizedCarriers } = await import("./carrier-recognition-seed");
+    const { refreshPlatformParcels, waitForPddImportContinuationsForTest } = await import("../services/platform-parcel-sync");
+    const { selectShipmentDetailPresentation } = await import("../services/shipment-policy");
+    const { pddExpressRecord } = await import("../services/parcel-cloud-pdd");
+    const { emptyState, visibleShipments } = await import("../services/storage");
+    const { pendingManualPreviewShipment } = await import("../services/manual-preview");
+    const { SCRIPT_BINDING_SOURCE } = await import("../services/script-source");
+    const { withPddOrderEvidence } = await import("../services/platform-parcel-merge");
+    const pending = pendingManualPreviewShipment({ id: SCRIPT_BINDING_SOURCE + ":" + waybill, source: SCRIPT_BINDING_SOURCE,
+      waybill, phoneTail: "", courierCode: "YTO", companyName: "YTO", createdAtMs: dispatched, lastAttemptAtMs: dispatched, attempts: 1 });
+    const pddImport = { ownerKey: platformSession("pinduoduo")!.ownerKey, orderId: order, shippingId };
+    saveState({ ...emptyState(), shipments: existing ? [withPddOrderEvidence({ ...pending, pddImport }, null, dispatched, NOW)] : [] }, NOW);
+    seedRecognizedCarriers({ [waybill]: "YTO" }, NOW);
+    const read = async () => {
+      const result = await refreshPlatformParcels(() => {}, "manual", "pinduoduo");
+      await waitForPddImportContinuationsForTest();
+      return result.added;
+    };
+    assert.equal(await read(), 1);
+    const rows = visibleShipments(loadState());
+    assert.equal(rows.length, 1);
+    const row = rows[0]!;
+    assert.equal(evaluateShipmentRowHeader(row).eventTime, "2026-09-07 14:12");
+    assert.deepEqual(selectShipmentDetailPresentation(row).tracks.map(node => node.detail), orderHistory.map(node => node.info));
+    assert.equal(row.timeline.semantic, "SHIPPED");
+    const outgoing = pddExpressRecord(row, waybill, row.timeline.semantic, dispatched, 0, NOW, true);
+    assert.equal(outgoing.payload.pddDispatchText, orderHistory[0].info);
+    assert.equal(outgoing.payload.pddDispatchAt, dispatched);
+    assert.equal(await read(), 0);
+    assert.equal(visits.filter(page => page === "goods_express").length, 1);
+    assert.equal(selectShipmentDetailPresentation(loadState().shipments[0]!).tracks.length, 7);
+    assert.equal(evaluateShipmentRowHeader(visibleShipments(loadState())[0]!).eventTime, "2026-09-07 14:12");
+  });
 }
 
 test("partial direct fields survive a failed page in persisted parcel details", async t => {

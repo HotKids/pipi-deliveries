@@ -90,7 +90,7 @@ test("cloud PDD adopts a matching manual waybill and queues a new one without lo
   const { state: imported, changed } = saveCloudPddParcels(records, before, () => true, NOW);
   assert.equal(changed, true);
   const adopted = imported.shipments.find(row => row.identity.id === current.identity.id)!;
-  assert.deepEqual(adopted.identity, current.identity);
+  assert.deepEqual(adopted.identity, { ...current.identity, phoneTail: cloud.phone4 });
   assert.deepEqual(adopted.timeline, current.timeline);
   assert.equal(adopted.note, current.note);
   assert.equal(hasPddParcelSource(adopted), true);
@@ -3081,7 +3081,7 @@ test("background platform pages save only matched JD and PDD fields with the sce
   }
 });
 
-test("background platform discovery publishes both dispatched PDD parcels with and without scans", async t => {
+test("background platform discovery keeps both PDD parcels but shows only the one with scans", async t => {
   const { refreshAllShipments } = await import("../services/sync");
   const { seedRecognizedCarriers } = await import("./carrier-recognition-seed");
   const { setProjectionSceneActive } = await import("../services/projection-viewport");
@@ -3122,7 +3122,7 @@ test("background platform discovery publishes both dispatched PDD parcels with a
   try {
     const { state } = await refreshAllShipments("interface5", { backgroundHostSafe: true, budgetMs: 120000 });
     assert.deepEqual(paid, []);
-    assert.equal(state.shipments.length, 2);
+    assert.deepEqual([state.shipments.length, ...visibleShipments(state).map(row => row.identity.sourceId)], [2, waybill]);
     const rows = loadState().shipments.map(row => [row.identity.sourceId, row.pddImport?.orderId, row.timeline.tracks.length]);
     assert.deepEqual(rows.sort(), [[pending, "88000008221", 0], [waybill, "88000008222", 2]].sort());
     assert.equal(state.shipments.find(row => row.identity.sourceId === pending)?.timeline.semantic, "SHIPPED");

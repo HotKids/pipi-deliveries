@@ -113,8 +113,10 @@ export function savePlatformParcelData(input: {
   return withSharedFileTransaction(() => {
     if (!input.current()) throw new ShipmentLifecycleChangedError();
     const state = loadState(now);
-    const before = visibleShipments(input.observed, now);
-    const visible = visibleShipments(state, now);
+    // An order refresh can supply the first real event for a pending PDD shipment.
+    const includePendingPdd = input.parcels.some(parcel => parcel.source === "pinduoduo");
+    const before = visibleShipments(input.observed, now, includePendingPdd);
+    const visible = visibleShipments(state, now, includePendingPdd);
     const updated = new Map<string, Shipment>();
     const records = new Map((state.pickupCodeRecords || []).map((record) => [record.id, record]));
     const cabinetCandidates: { id: string; separate: boolean; parcel: CabinetParcel }[] = [];

@@ -1,3 +1,9 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { formatCjkSpacing } from "../services/cjk-spacing";
+import { listHeadline, shipmentPresentationStatus, withShipmentNote } from "../services/status";
+import { formatListTime } from "../services/time-presentation";
 import type { Shipment } from "../models";
 
 // Periodic recovery and shared browser tests need an actual information gap.
@@ -12,4 +18,49 @@ export function platformShipment(now: number, sourceProvider = "jingdong", waybi
       successAtMs: now - 10000 },
     updatedAtMs: now,
   };
+}
+
+export function evaluateShipmentRowHeader(shipment: Shipment): {
+  statusLabel: string;
+  headline: ReturnType<typeof listHeadline>;
+  eventTime: string;
+} {
+  const source = readFileSync(new URL("../components/ShipmentRow.tsx", import.meta.url), "utf8");
+  const fnStart = source.indexOf("export function ShipmentRow(");
+  const returnStart = source.indexOf("  return (\n    <HStack", fnStart);
+  assert.ok(fnStart > 0 && returnStart > fnStart);
+  const strippedHead = stripTypeScriptTypes(
+    `${source.slice(fnStart, returnStart).replace(/^export\s+/, "")}\n` +
+      `  return { statusLabel: formatCjkSpacing(withShipmentNote(presentationStatus.text, item)), headline, eventTime };\n}`,
+  );
+  const runRow = new Function(
+    "useMemo",
+    "shipmentSwipeFeedback",
+    "shipmentPresentationStatus",
+    "listHeadline",
+    "formatListTime",
+    "withShipmentNote",
+    "formatCjkSpacing",
+    `${strippedHead}\nreturn ShipmentRow;`,
+  )(
+    <T>(compute: () => T) => compute(),
+    () => ({}),
+    shipmentPresentationStatus,
+    listHeadline,
+    formatListTime,
+    withShipmentNote,
+    formatCjkSpacing,
+  ) as (props: {
+    shipment: Shipment;
+    onOpen: () => void;
+    onDelete: () => void;
+    onComplete: () => void;
+  }) => { statusLabel: string; headline: ReturnType<typeof listHeadline>; eventTime: string };
+
+  return runRow({
+    shipment,
+    onOpen: () => {},
+    onDelete: () => {},
+    onComplete: () => {},
+  });
 }

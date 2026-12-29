@@ -72,9 +72,13 @@ export const pddCaptureRules = String.raw`
     }
     return details;
   }
-  function waybillTraces(shipping) {
-    if (!byBill || !matches(shipping) || String(shipping.shipping_id ?? shipping.shippingId) !== shippingId ||
-        !Array.isArray(shipping.traces) || shipping.traces.length > 100) return [];
+  function waybillTraces(shipping, container) {
+    if (byOrder) {
+      if (!pddDetailFields(shipping, container)) return [];
+    } else if (!byBill || !matches(shipping) || String(shipping.shipping_id ?? shipping.shippingId) !== shippingId) {
+      return [];
+    }
+    if (!Array.isArray(shipping.traces) || shipping.traces.length > 100) return [];
     const field = v => typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
     return shipping.traces.flatMap(row => {
       const time = field(row?.time), info = field(row?.info);

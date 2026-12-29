@@ -4,7 +4,7 @@ import { currentPlatformSession, platformFieldGeneration, platformSession, type 
 import { diagnosticErrorDetails, writeDiagnostic } from "./logger";
 import { goodsDue, isCainiaoParcel, readCainiaoDetail, rejectedCainiaoImage } from "./cainiao-goods";
 import { PddDetailCapture } from "./pdd-parcel-details";
-import type { PlatformParcel } from "./platform-parcel-data";
+import { hasSavedPddOrderHistory, pddOrderPageId, type PlatformParcel } from "./platform-parcel-data";
 import { deliveryEstimateApplies, displayedPlatformFields, hasLocalParcelTitle, jdOrderFor, jdShoppingOrder, matchPlatformParcel, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
 import { resolveParcelCodeCarrier } from "./carrier-query";
 import { parcelPrivacyExtension } from "./parcel-cloud-sync";
@@ -25,7 +25,7 @@ export function needsParcelDetailFields(shipment: Shipment, detailRead = false):
   if (shipment.pddImport?.orderId && shipment.pddImport.shippingId) {
     if (!shipment.identity.productImageURL && !pddParcelProductImage(shipment)) return true;
     return detailRead && (hasSinglePddDetailTrack(shipment) ||
-      (/^[0-9]{6}-[0-9]{8,24}$/.test(shipment.pddImport.orderId) &&
+      (!!pddOrderPageId(shipment.pddImport.orderId) &&
         (!shipment.forcedCompletedAtMs || !shipment.identity.sender && !shipmentDetailPhoneTail(shipment))));
   }
   if (!isCainiaoParcel(shipment) || shipment.identity.productImageURL) return false;
@@ -137,8 +137,10 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       const image = !owner.identity.productImageURL && !pddParcelProductImage(owner);
       await read("pinduoduo", pddSession, async (eligible, commit) => {
         const capture = new PddDetailCapture(pdd.orderId, waybill, shippingId);
+        const dispatch = pdd.shippedAtMs || 0;
         const base = await fetchPddParcelDetails(pddSession, shippingId, waybill, userPull || !hasLocalParcelTitle(owner), estimate, image,
-          eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId, commit, capture);
+          eligible, signal, !!owner.identity.manuallyAdded, undefined, pdd.orderId, commit, capture,
+          hasSavedPddOrderHistory(owner, waybill, dispatch) ? 0 : dispatch);
         const pddDetails = await capture.finish(owner, pddSession, eligible, signal);
         const parcel: PlatformParcel | undefined = pddDetails
           ? { source: "pinduoduo", waybill, shippingId, ...base, orderIds: [pdd.orderId], pddDetails } : base;

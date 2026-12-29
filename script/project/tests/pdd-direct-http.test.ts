@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { memory } from "./state-storage-mock";
+import { evaluateShipmentRowHeader } from "./platform-refresh-fixture";
 import { clearPddDirectCooldownForTest, extractWindowRawData, fetchPddOrdersDirect, fetchPddParcelDetailsDirect, pddOrdersFromRows } from "../services/pdd-direct-http";
 import { platformSession, savePlatformLogin } from "../services/platform-accounts";
 import { recentPddDiscovery } from "../services/platform-parcel-data";
@@ -275,7 +276,7 @@ async function importWithHistory(t: TestContext,
   } : undefined);
   await waitForPddImportContinuationsForTest();
   const saved = loadState();
-  assert.equal(result.added, 1);
+  assert.equal(result.added, station === "shipped" && !listed.length && !detail.length ? 0 : 1);
   assert.deepEqual(saved.pendingQueries, []);
   const row = saved.shipments[0]!;
   assert.equal(row.identity.manuallyAdded, true);
@@ -378,11 +379,19 @@ for (const { scans, legacy } of [shippedHistory, []].flatMap(scans => [{ scans, 
       ] }, null, Date.now());
       assert.ok(saveCloudPddParcels(old.parcels, loadState(), () => true).changed);
     }
-    const remote = { ...edit, revision: 10, changedAt: edit.editedAt, deleted: false };
+    const remote = { ...edit, payload: { ...edit.payload, phone4: "0069" }, revision: 10, changedAt: edit.editedAt, deleted: false };
     seed(cloud.applyParcelPage(ready, ready, { ...page, records: [remote], hasMore: false }));
     assert.equal(reconcile(), undefined);
-    const received = visibleShipments(loadState());
+    const received = loadState().shipments;
+    const { loadWidgetSnapshot } = await import("../services/storage");
+    const listed = visibleShipments(loadState());
+    assert.equal(listed.length, dispatch.length);
+    if (dispatch.length) assert.equal(evaluateShipmentRowHeader(listed[0]!).eventTime, "2026-09-06 15:25");
+    assert.equal(loadWidgetSnapshot().totalCount, dispatch.length);
+    if (!dispatch.length) assert.equal(received[0].timeline.provider, "pending");
     assert.equal(received.length, 1);
+    const { shipmentDetailPhoneTail } = await import("../services/status");
+    assert.equal(shipmentDetailPhoneTail(received[0]), "0069");
     assert.equal(shipmentPresentationStatus(received[0]).text, "已发货");
     assert.equal(received[0].timeline.statusEventAtMs, dispatchAt);
     assert.deepEqual(selectShipmentDetailPresentation(received[0]).tracks.map(node => [node.timeText, node.detail]),
@@ -395,10 +404,14 @@ for (const { scans, legacy } of [shippedHistory, []].flatMap(scans => [{ scans, 
     const reopened = loadState();
     assert.deepEqual(manualRefreshTasks(reopened, reopened.activeSource, Date.now(), new Set(), false)
       .map(task => task.id), [received[0].identity.id]);
-    await refreshShipmentById(received[0].identity.id, { trigger: "detail_pull", includeKdniaoFallback: true });
+    if (dispatch.length) await refreshShipmentById(received[0].identity.id, { trigger: "detail_pull", includeKdniaoFallback: true });
+    else await (await import("../services/sync")).enrichPendingCloudShipments(undefined, { backgroundHostSafe: true });
+    assert.equal(loadWidgetSnapshot().totalCount, 1);
     assert.equal(reconcile(), undefined);
     const later = visibleShipments(loadState())[0];
     assert.equal(shipmentPresentationStatus(later).semantic, "PICKED");
+    assert.equal(evaluateShipmentRowHeader(later).eventTime, "2026-09-07 08:00");
+    assert.equal(shipmentDetailPhoneTail(later), "0069");
     assert.deepEqual(selectShipmentDetailPresentation(later).tracks.map(node => node.detail), [pickup, ...dispatch].map(node => node.info));
   });
 }
@@ -413,26 +426,45 @@ for (const scans of [shippedHistory, []]) {
     const { row, providers, collect, reads } = await importWithHistory(t, scans, scans, false, "shipped");
     assert.ok(providers.includes("source"), "the manual lookup started before pickup");
     assert.equal(reads.length, scans.length ? 0 : 1);
-    assert.equal(visibleShipments(loadState()).length, 1);
+    const { loadWidgetSnapshot } = await import("../services/storage");
+    assert.equal(visibleShipments(loadState()).length, scans.length ? 1 : 0);
+    assert.equal(loadWidgetSnapshot().totalCount, scans.length ? 1 : 0);
     assert.equal(shipmentPresentationStatus(row).text, "已发货");
-    assert.equal(row.timeline.provider, "pdd_h5", "a shipped parcel is not a pending cloud lookup");
+    assert.equal(row.timeline.provider, scans.length ? "pdd_h5" : "pending");
+    if (!scans.length) {
+      const path = "file:/group/pipi-deliveries/widget-snapshot-v1.json";
+      const { buildWidgetSnapshot } = await import("../services/status");
+      const { normalizeShipmentAuthorities } = await import("../services/storage/migration");
+      const legacy = { ...row, timeline: { ...row.timeline, provider: "pdd_h5" } };
+      assert.equal(normalizeShipmentAuthorities(legacy, Date.now()).timeline.provider, "pending");
+      const written = JSON.parse(String(memory.get(path)));
+      memory.set(path, JSON.stringify({ ...written, version: 2, snapshot: buildWidgetSnapshot([legacy], Date.now()) }));
+      assert.equal(loadWidgetSnapshot().totalCount, 0, "the old widget projection counted status-only parcels");
+    }
     assert.equal(row.timeline.statusEventAtMs, Date.parse("2026-09-06T15:25:57+08:00"));
     assert.deepEqual(row.manualTimelines?.map(value => [value.provider, value.semantic]),
       scans.length ? [["pdd_h5", "UNKNOWN"]] : [], "the displayed status is not a carrier response");
     const shown = selectShipmentDetailPresentation(row);
     assert.equal(shipmentDetailPresentationStatus(row, shown).text, "已发货");
     assert.deepEqual(shown.tracks.map(node => node.detail), scans.map(node => node.info));
-    recordShipmentDetailSelection(row.identity.id);
-    if (scans.length) assert.equal(loadState().shipments[0]!.detailSelection?.provider, "pdd_h5");
+    if (scans.length) {
+      assert.equal(evaluateShipmentRowHeader(row).eventTime, "2026-09-06 15:25");
+      recordShipmentDetailSelection(row.identity.id);
+      assert.equal(loadState().shipments[0]!.detailSelection?.provider, "pdd_h5");
+    }
     collect();
     const reopened = loadState();
     assert.deepEqual(manualRefreshTasks(reopened, reopened.activeSource, Date.now(), new Set(), false)
       .map(task => task.id), [row.identity.id]);
-    await refreshShipmentById(row.identity.id, { trigger: "detail_pull", includeKdniaoFallback: true });
+    if (scans.length) await refreshShipmentById(row.identity.id, { trigger: "detail_pull", includeKdniaoFallback: true });
+    else await (await import("../services/sync")).enrichPendingCloudShipments(undefined, { backgroundHostSafe: true });
+    assert.equal(visibleShipments(loadState()).length, 1);
+    assert.equal(loadWidgetSnapshot().totalCount, 1);
     recordShipmentDetailSelection(row.identity.id);
     const saved = loadState().shipments[0]!;
     const after = selectShipmentDetailPresentation(saved);
     assert.equal(shipmentPresentationStatus(saved).semantic, "PICKED");
+    assert.equal(evaluateShipmentRowHeader(saved).eventTime, "2026-09-07 08:00");
     assert.equal(shipmentDetailPresentationStatus(saved, after).semantic, "PICKED");
     assert.equal(saved.timeline.tracks.length, 1, "the carrier package retains only the pickup");
     assert.deepEqual(after.tracks.map(node => node.detail), [pickup, ...scans].map(node => node.info));
@@ -493,15 +525,17 @@ for (const [mode, legacy] of [
     });
     const manual = () => refreshPlatformParcels(() => {}, "manual", "pinduoduo");
     if (!legacy) {
-      assert.equal((await manual()).added, 3);
+      assert.equal((await manual()).added, 0);
       await waitForPddImportContinuationsForTest();
     }
     const first = loadState();
     const pending = first.pendingQueries;
     assert.equal(pending.length, legacy ? 3 : 0);
-    assert.equal(visibleShipments(first).length, legacy ? 0 : 3);
+    assert.equal(visibleShipments(first).length, 0);
+    assert.equal(first.shipments.length, legacy ? 0 : 3);
     for (const row of first.shipments) {
       assert.equal(row.timeline.semantic, "SHIPPED");
+      assert.equal(row.timeline.provider, "pending");
       assert.equal(row.timeline.tracks.length, 0);
     }
     now += 4 * 3_600_000 + 1;
@@ -515,7 +549,7 @@ for (const [mode, legacy] of [
       assert.deepEqual(state.pendingQueries.map(row => [row.id, row.createdAtMs]), [[pending[1].id, now]]);
       return;
     }
-    assert.equal(retry.added, legacy ? 3 : 0);
+    assert.equal(retry.added, 3);
     assert.deepEqual(state.pendingQueries, []);
     assert.equal(visibleShipments(state).length, 3);
     for (const row of state.shipments) {

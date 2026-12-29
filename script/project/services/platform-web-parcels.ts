@@ -9,7 +9,7 @@ import {
   type PlatformSession, type WebPlatform,
 } from "./platform-accounts";
 import {
-  jsForecastMatchesFunction, normalizeParcelDeliveryEstimate, objectList, pddParcelDetailPath, productTitle, uniqueDeliveryForecast,
+  jsForecastMatchesFunction, normalizeParcelDeliveryEstimate, objectList, pddOrderHistoryComplete, pddOrderPageId, pddParcelDetailPath, pddTimelineFromTraces, productTitle, uniqueDeliveryForecast,
   type PddOrderPhones, type PlatformParcel,
 } from "./platform-parcel-data";
 import { jdParcelURL } from "./account-app-links";
@@ -23,7 +23,7 @@ import { pddProductImageURL } from "./product-image-url";
 import { fetchPddOrdersDirect, fetchPddParcelDetailsDirect, pddOrdersFromRows, sanitizePddTraces, type PddOrderRead } from "./pdd-direct-http";
 import { acquireProjectionViewport, projectionSceneActive, releaseProjectionViewport, type ProjectionViewportHost } from "./projection-viewport";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
-import { normalizeWaybill, shipmentPresentationStatus } from "./status";
+import { mergeTracks, normalizeWaybill, shipmentPresentationStatus } from "./status";
 import { runParcelWebRead } from "./sync";
 import { asPlainObject, cleanScalarText, isPlainObject } from "./value-guards";
 import { attachedProjectedOrders } from "./waybill-ownership";
@@ -1681,7 +1681,7 @@ export async function presentPddParcelH5(appURL: string, session: PlatformSessio
 // Shared with PddH5Client via tools/sync_pdd_capture.py.
 export function fetchPddOrderPhones(session: PlatformSession, order: string, waybill: string,
   eligible: () => boolean, signal?: AbortSignal, background?: PlatformBackgroundRun): Promise<PddOrderPhones> {
-  if (!/^[0-9]{6}-[0-9]{8,24}$/.test(order) || !/^[A-Z0-9]{6,64}$/.test(waybill) || !eligible()) return Promise.resolve({});
+  if (!pddOrderPageId(order) || !/^[A-Z0-9]{6,64}$/.test(waybill) || !eligible()) return Promise.resolve({});
   return withProviderPage("pinduoduo", session, async (web, deadline) => {
     if (!eligible()) return {};
     const result = asPlainObject(await pageResult("pinduoduo", session, web,
@@ -1702,20 +1702,30 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
   needsTitle: boolean, needsEstimate: boolean, needsImage: boolean,
   eligible: () => boolean, signal?: AbortSignal, needsTraces = false,
   background?: PlatformBackgroundRun, orderId?: string,
-  commitPartial?: (fields: PlatformParcel) => void, capture?: PddDetailCapture): Promise<PlatformParcel | undefined> {
+  commitPartial?: (fields: PlatformParcel) => void, capture?: PddDetailCapture, shippedAtMs = 0): Promise<PlatformParcel | undefined> {
   const detailPath = pddParcelDetailPath(shippingId, waybill);
   if (!detailPath || !eligible() || signal?.aborted) return undefined;
   const direct = await fetchPddParcelDetailsDirect(
     session, shippingId, waybill, needsTitle, needsEstimate, needsImage, needsTraces, signal, orderId, capture);
   if (!eligible() || signal?.aborted) return undefined;
+  const expectedOrder = pddOrderPageId(orderId);
+  const timeline = (traces: PlatformParcel["traces"]) => pddTimelineFromTraces(waybill, "", "", traces, Date.now());
+  const missingHistory = (traces: PlatformParcel["traces"]) => !traces?.length ||
+    !!(shippedAtMs && expectedOrder && !pddOrderHistoryComplete(timeline(traces), shippedAtMs));
+  const appendHistory = (prior: PlatformParcel["traces"], incoming: PlatformParcel["traces"]) => {
+    if (!prior?.length || !incoming?.length) return incoming ?? prior;
+    const earlier = timeline(prior), next = timeline(incoming);
+    if (!earlier || !next) return next ? incoming : prior;
+    return mergeTracks(earlier.tracks, next.tracks).map(track => ({ time: track.timeText, info: track.detail }));
+  };
   let orderOnly = false;
   if (direct) {
     needsTitle &&= !direct.title;
     needsEstimate &&= !direct.estimate;
     needsImage &&= !direct.productImageURL;
-    needsTraces &&= !direct.traces?.length;
-    if (!needsTitle && !needsEstimate && !needsImage && !needsTraces) {
-      if (!capture || capture.received || !orderId) return direct;
+    needsTraces &&= missingHistory(direct.traces);
+    if (!needsTitle && !needsEstimate && !needsImage && (!needsTraces || direct.traces?.length)) {
+      if (!needsTraces && (!capture || capture.received || !expectedOrder)) return direct;
       orderOnly = true;
     }
     commitPartial?.(direct);
@@ -1724,8 +1734,7 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
   // Discovery has no saved row yet. Keep its verified fields until the import can commit them together.
   const pending = commitPartial ? undefined : direct;
   const url = "https://mobile.yangkeduo.com" + detailPath;
-  const expectedOrder = orderId && /^[0-9]{6}-[0-9]{8,24}$/.test(orderId) ? orderId : "";
-  const order = needsEstimate || capture ? expectedOrder : "";
+  const order = needsEstimate || needsTraces || capture ? expectedOrder : "";
   const orderURL = "https://mobile.yangkeduo.com/psnl_goods_help.html?_t_module_name=goods_express&order_sn=" + order;
   const route = String.raw`
     const waybill = ${JSON.stringify(waybill)}, shippingId = ${JSON.stringify(shippingId)}, order = ${JSON.stringify(expectedOrder)};
@@ -1744,6 +1753,11 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
           const details = pddDetailFields(shipping, data);
           if (details) window.__pipiParcelDetails = details;
         }
+        if (${needsTraces}) {
+          const traces = waybillTraces(shipping, data);
+          if (traces.length >= (window.__pipiDeliveriesPddTraces?.length || 0))
+            window.__pipiDeliveriesPddTraces = traces;
+        }
         if (byOrder) {
           window.__pipiDeliveriesParcelForecast = forecastValues(shipping);
           return;
@@ -1753,11 +1767,6 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
         if (${needsImage} && typeof thumb === 'string' && thumb.trim() && thumb.length <= 2048)
           window.__pipiDeliveriesPddProductImage = thumb;
         if (${needsEstimate}) window.__pipiDeliveriesParcelForecast = forecastValues(shipping);
-        if (${needsTraces}) {
-          const traces = waybillTraces(shipping);
-          if (traces.length >= (window.__pipiDeliveriesPddTraces?.length || 0))
-            window.__pipiDeliveriesPddTraces = traces;
-        }
       }
       const fetchPage = window.fetch;
       window.fetch = function (...args) {
@@ -1779,7 +1788,7 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
     })();`, deadline, signal);
     if (!eligible()) return undefined;
     const end = Math.min(deadline, Date.now() + 8_000);
-    // Only the waybill page has title, image and traces. Reserve the last two seconds for the order estimate.
+    // Both pages share one deadline. The order can have dispatch history before carrier scans arrive.
     const waybillEnd = order ? Math.min(end, Date.now() + (needsTitle || needsImage || needsTraces ? 6_000 : 3_000)) : end;
     const readPage = async (orderPage: boolean) => asPlainObject(await pageResult("pinduoduo", session, web,
       orderPage ? orderURL : url, String.raw`
@@ -1792,8 +1801,12 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
       const details = ${!!capture} ? window.__pipiParcelDetails ?? pddDetailFields(initial, container) : undefined;
       const forecasts = !${needsEstimate} ? [] : window.__pipiDeliveriesParcelForecast?.length ? window.__pipiDeliveriesParcelForecast :
         matches(initial) ? forecastValues(initial) : [];
-      if (byOrder) return { state: forecasts.length || (details && !${needsEstimate}) ? 'complete' : 'pending',
-        waybill, shippingId, forecasts, details };
+      const embedded = ${needsTraces} ? waybillTraces(initial, container) : [];
+      const captured = window.__pipiDeliveriesPddTraces || [];
+      const traces = embedded.length > captured.length ? embedded : captured;
+      if (byOrder) return { state: (forecasts.length || (details || traces.length) && !${needsEstimate}) &&
+        (!${needsTraces} || traces.length) ? 'complete' : 'pending',
+        waybill, shippingId, forecasts, details, traces };
       const titles = !${needsTitle} ? [] : Array.from(document.querySelectorAll('.assistant-waybill .move-order-goods .goods-name'),
         node => (node.textContent || '').trim()).filter(Boolean);
       const title = titles.length ? titles[titles.length - 1] : '';
@@ -1802,11 +1815,9 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
         ? (initial?.thumb_url ?? initial?.thumbUrl) : '';
       const image = window.__pipiDeliveriesPddProductImage ||
         (typeof initialImage === 'string' && initialImage.trim() && initialImage.length <= 2048 ? initialImage.trim() : '');
-      const embedded = ${needsTraces} ? waybillTraces(initial) : [];
-      const captured = window.__pipiDeliveriesPddTraces || [];
-      const traces = embedded.length > captured.length ? embedded : captured;
       if (!details && !title && !forecasts.length && !image && !traces?.length && (!order || document.readyState !== 'complete')) return null;
-      const pending = (${needsTitle} && !title) || (${needsEstimate} && !forecasts?.length) || (${needsImage} && !image) || (${needsTraces} && !traces?.length);
+      const pending = (${needsTitle} && !title) || (${needsEstimate} && !forecasts?.length) || (${needsImage} && !image) ||
+        (${needsTraces} && !traces.length && !(order && window.__pipiDeliveriesPddTraces));
       return { state: pending ? 'pending' : 'complete', waybill, shippingId, title, forecasts, image, traces, details };
     `, orderPage ? end : waybillEnd, undefined, (value) => {
       const row = asPlainObject(value);
@@ -1829,11 +1840,13 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
       primaryTimeout = error;
     }
     let estimate = uniqueDeliveryForecast(Array.isArray(row.forecasts) ? row.forecasts : [], Date.now());
-    if (!orderOnly && canReadOrder() && (needsEstimate && !estimate || capture && !capture.received)) {
+    let traces: PlatformParcel["traces"] = needsTraces ? sanitizePddTraces(row.traces) : undefined;
+    if (!orderOnly && canReadOrder() && (needsTraces && missingHistory(traces) || needsEstimate && !estimate || capture && !capture.received)) {
       try {
         const other = await readPage(true);
         if (other.waybill === waybill && other.shippingId === shippingId && eligible()) {
           capture?.accept(other.details);
+          if (needsTraces) traces = appendHistory(traces, sanitizePddTraces(other.traces));
           estimate ||= uniqueDeliveryForecast(Array.isArray(other.forecasts) ? other.forecasts : [], Date.now());
         }
       } catch (error) {
@@ -1841,18 +1854,18 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
           error instanceof PlatformWireError && error.reason === "unavailable")) throw error;
       }
     }
-    if (primaryTimeout && !estimate && !capture?.received) throw primaryTimeout;
+    if (primaryTimeout && !estimate && !traces && !capture?.received) throw primaryTimeout;
     return { source: "pinduoduo", waybill, shippingId,
       ...(needsTitle ? { title: productTitle(row.title) } : {}),
       ...(needsEstimate ? { estimate } : {}),
       ...(needsImage ? { productImageURL: pddProductImageURL(row.image) } : {}),
-      ...(needsTraces ? { traces: sanitizePddTraces(row.traces) } : {}) };
+      ...(traces ? { traces } : {}) };
   }, signal, undefined, background).catch(error => {
     if ((!pending && !capture?.received) || !eligible() || signal?.aborted) throw error;
     return undefined;
   });
   if (!eligible() || signal?.aborted) return undefined;
-  return pending ? { ...pending, ...page } : page;
+  return pending && page ? { ...pending, ...page, traces: appendHistory(pending.traces, page.traces) } : pending ?? page;
 }
 
 export async function fetchPddOrders(session: PlatformSession, inspection?: PddOrderInspection,

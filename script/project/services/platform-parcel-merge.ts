@@ -408,12 +408,16 @@ export function matchingCloudPddTombstone(
   return matches.sort((left, right) => right.actedAtMs - left.actedAtMs)[0];
 }
 
-function withCloudPddDispatch(shipment: Shipment, parcel: CloudPddParcel, now: number): Shipment {
+function withCloudPddEvidence(shipment: Shipment, parcel: CloudPddParcel, now: number): Shipment {
   const dispatch = parcel.dispatch;
-  if (!dispatch || !shipment.identity.manuallyAdded || !hasPddParcelSource(shipment) ||
+  if (!hasPddParcelSource(shipment) ||
       !matchesCloudPddParcel(shipment, parcel, now)) return shipment;
   const clock = pddDispatchTime(shipment);
-  if (clock && Math.floor(clock / 1000) !== Math.floor(dispatch.shippedAtMs / 1000)) return shipment;
+  if (dispatch && clock && Math.floor(clock / 1000) !== Math.floor(dispatch.shippedAtMs / 1000)) return shipment;
+  if (!shipment.identity.sender && /^[0-9]{4}$/.test(parcel.phone4) && !shipmentDetailPhoneTail(shipment)) {
+    shipment = { ...shipment, identity: { ...shipment.identity, phoneTail: parcel.phone4 } };
+  }
+  if (!dispatch || !shipment.identity.manuallyAdded) return shipment;
   const { courierCode, companyName, rawCourierCode } = shipment.identity;
   let timeline: TimelinePackage | null = null;
   if (dispatch.text && !pddDispatchEvent(shipment, parcel.waybill, dispatch.shippedAtMs)) {
@@ -459,7 +463,7 @@ export function applyCloudPddParcels(state: AppState, parcels: readonly CloudPdd
     if (existing.length > 1) continue;
     const current = existing[0];
     if (current) {
-      let adopted = withCloudPddDispatch(adoptCloudPddParcelSource(current, parcel, now), parcel, now);
+      let adopted = withCloudPddEvidence(adoptCloudPddParcelSource(current, parcel, now), parcel, now);
       if (tombstone?.action === "completed" && adopted.identity.manuallyAdded && !adopted.forcedCompletedAtMs && matchesCloudPddParcel(adopted, parcel, now)) {
         adopted = {
           ...adopted,
@@ -489,7 +493,7 @@ export function applyCloudPddParcels(state: AppState, parcels: readonly CloudPdd
           timeline: { ...baseShipment.timeline, semantic: "COMPLETED" as const, structuredStatus: true, statusEventAtMs: tombstone.actedAtMs },
         }
       : baseShipment;
-    changes.set(shipment.identity.id, withCloudPddDispatch({
+    changes.set(shipment.identity.id, withCloudPddEvidence({
       ...shipment,
       pddCloudOrigin: { waybill, waybillGeneration: 0 },
       cloudExpressOrigin: { waybill, waybillGeneration: 0 },

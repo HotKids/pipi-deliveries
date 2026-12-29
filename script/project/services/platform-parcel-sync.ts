@@ -17,7 +17,7 @@ import {
   cainiaoBoundMobile, cainiaoHandoffId, cainiaoHandoffs, cainiaoPackageRows, cainiaoRecipientPageHasMore,
   cainiaoRecipientParcels, cainiaoStationArrivals,
   cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces,
-  pddShippedAtMs, recentPddDiscovery, oldPddDiscoveryAnchor,
+  hasSavedPddOrderHistory, pddOrderHistoryComplete, pddOrderPageId, pddShippedAtMs, recentPddDiscovery, oldPddDiscoveryAnchor,
   type CainiaoStationArrival, type CainiaoStationSnapshot, type PddOrderPhones, type PlatformParcel,
 } from "./platform-parcel-data";
 import { fetchFengchaoCabinets, requestCabinetOpening } from "./fengchao-account";
@@ -26,13 +26,13 @@ import {
 } from "./platform-web-parcels";
 import {
   eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder, samePddOrder,
-  withPddOrderEvidence,
+  acceptsPddParcelSource, matchPlatformParcel, samePlatformTarget, withPddOrderEvidence,
 } from "./platform-parcel-merge";
 import { onProjectionSceneChange, projectionSceneActive } from "./projection-viewport";
 import { cachedPlatformFields, needsPlatformPickup, needsStationVisit, PlatformEstimateRound } from "./platform-refresh-needs";
 import { fillCainiaoGoods, goodsQueue, isCainiaoParcel } from "./cainiao-goods";
 import { needsParcelDetailFields } from "./parcel-detail-fields";
-import { displayWaybill } from "./shipment-policy";
+import { displayWaybill, pddDispatchTime } from "./shipment-policy";
 import { normalizeWaybill } from "./status";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
 import { ShipmentLifecycleChangedError, shipmentLifecycleKey } from "./shipment-lifecycle";
@@ -477,8 +477,8 @@ export function waitForPddImportContinuationsForTest(): Promise<void> {
   return pddImportTail;
 }
 
-async function importPddParcels(session: PlatformSession, observations: readonly PlatformParcel[], before: AppState,
-  publish: (state: AppState) => void, background?: PlatformBackgroundRun): Promise<{ added: number; deferred: boolean; lifecycles: Set<string> }> {
+async function importPddParcels(session: PlatformSession, observations: PlatformParcel[], before: AppState,
+  publish: (state: AppState) => void, background?: PlatformBackgroundRun): Promise<{ deferred: boolean; lifecycles: Set<string> }> {
   const abort = new AbortController();
   const current = () => !abort.signal.aborted && (background ? background.isCurrent() : projectionSceneActive()) &&
     currentPlatformSession("pinduoduo", session.generation) != null;
@@ -487,16 +487,38 @@ async function importPddParcels(session: PlatformSession, observations: readonly
   const stopScene = background ? undefined : onProjectionSceneChange(active => { if (!active) cancel(); });
   background?.signal.addEventListener("abort", cancel);
   const unsubscribe = onPlatformAccountsChanged(() => { if (!current()) abort.abort(); });
-  let added = 0;
   let deferred = false;
   const imported = new Set<string>();
   const existing = new Set(before.shipments.map(displayWaybill));
+  const targets = visibleShipments(before, Date.now(), true);
   const waiting = new Map(before.pendingQueries.map(row => [normalizeWaybill(row.waybill), row]));
   let checkedBoundPhones = false;
   try {
-    for (const item of observations) {
+    for (const [index, item] of observations.entries()) {
       if (!current()) throw new PlatformWireError("changed");
-      if (existing.has(item.waybill)) continue;
+      const order = item.orderIds?.length === 1 ? item.orderIds[0] : "";
+      const orderPage = pddOrderPageId(order);
+      const shippedAtMs = pddShippedAtMs(item, Date.now());
+      const timelineFor = (traces: PlatformParcel["traces"], carrier: Pick<Shipment["identity"], "courierCode" | "companyName">) =>
+        pddTimelineFromTraces(item.waybill, carrier.courierCode, carrier.companyName, traces, Date.now());
+      if (existing.has(item.waybill)) {
+        const prior = matchPlatformParcel(targets, item, session.ownerKey);
+        if (!prior?.identity.manuallyAdded || !acceptsPddParcelSource(prior) || prior.forcedCompletedAtMs ||
+            !order || !item.shippingId) continue;
+        const dispatch = orderPage ? shippedAtMs || pddDispatchTime(prior) : 0;
+        if (pddOrderHistoryComplete(timelineFor(item.traces, prior.identity), dispatch) ||
+            hasSavedPddOrderHistory(prior, item.waybill, dispatch)) continue;
+        if (prior.pddImport && !samePddOrder(prior.pddImport,
+          { ownerKey: session.ownerKey, orderId: order, shippingId: item.shippingId })) continue;
+        const detail = await fetchPddParcelDetails(session, item.shippingId, item.waybill, false, false, false,
+          current, abort.signal, true, background, order, undefined, undefined, dispatch).catch(() => undefined);
+        if (!current()) throw new PlatformWireError("changed");
+        if (detail && timelineFor(detail.traces, prior.identity) &&
+            readAppStateSnapshot().state.shipments.some(row => samePlatformTarget(prior, row))) {
+          observations[index] = { ...item, traces: detail.traces };
+        }
+        continue;
+      }
       // A pending lookup is not an imported shipment. Its generation must still match
       // the one that existed before the order page was requested.
       const queued = waiting.get(item.waybill);
@@ -534,22 +556,19 @@ async function importPddParcels(session: PlatformSession, observations: readonly
           if (!current()) break;
         }
       }
-      const listTimeline = pddTimelineFromTraces(
-        item.waybill, presentation.courierCode, presentation.companyName, item.traces, Date.now(),
-      );
+      const listTimeline = timelineFor(item.traces, presentation);
       let detailParcel: PlatformParcel | undefined;
-      if (!listTimeline?.complete && item.shippingId && item.orderIds?.length === 1) {
+      if (!pddOrderHistoryComplete(listTimeline, orderPage ? shippedAtMs : 0) && item.shippingId && order) {
         detailParcel = await fetchPddParcelDetails(
           session, item.shippingId, item.waybill, !item.title, !item.estimate, !item.productImageURL, current,
-          abort.signal, true, background, item.orderIds[0],
+          abort.signal, true, background, order, undefined, undefined, shippedAtMs,
         ).catch(() => undefined);
       }
       if (!current()) break;
       const now = Date.now();
-      const pddTimeline = listTimeline ?? pddTimelineFromTraces(
-        item.waybill, presentation.courierCode, presentation.companyName, detailParcel?.traces, now,
-      );
-      const shippedAtMs = pddShippedAtMs(item, now);
+      const detailTimeline = timelineFor(detailParcel?.traces, presentation);
+      const pddTimeline = detailTimeline ?? listTimeline;
+      if (detailTimeline && detailParcel) observations[index] = { ...item, traces: detailParcel.traces };
       const hasOrderEvidence = !!(pddTimeline || shippedAtMs);
       let preview: Awaited<ReturnType<typeof queryManualShipmentPreview>> | null = null;
       if (queued && !hasOrderEvidence) continue;
@@ -607,9 +626,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
           shippingId: item.shippingId, orderIds: item.orderIds, recipientTail: phones.recipientTail }, now, undefined, session.ownerKey);
       }
       if (mergedShipment && detailParcel) {
-        // Without a list scan the detail packet already seeded this manual row.
-        const fields = listTimeline ? detailParcel : { ...detailParcel, traces: undefined };
-        mergedShipment = enrichPlatformParcel(mergedShipment, fields, now, undefined, session.ownerKey);
+        mergedShipment = enrichPlatformParcel(mergedShipment, { ...detailParcel, traces: undefined }, now, undefined, session.ownerKey);
       }
       // PDD contributes history. Only the ordinary manual preview can finish the foreground round.
       const continueRound = !background && preview.roundComplete === false && !!preview.pending;
@@ -649,11 +666,8 @@ async function importPddParcels(session: PlatformSession, observations: readonly
           }
         }
         const saved = final.shipments.find(row => displayWaybill(row) === item.waybill);
-        if (saved) {
-          added++;
-          if (saved.pddImport?.ownerKey === session.ownerKey && saved.pddImport.orderId === pddImport.orderId) {
-            imported.add(shipmentLifecycleKey(saved));
-          }
+        if (saved?.pddImport?.ownerKey === session.ownerKey && saved.pddImport.orderId === pddImport.orderId) {
+          imported.add(shipmentLifecycleKey(saved));
         }
       } catch (error) {
         if (!current()) throw new PlatformWireError("changed");
@@ -662,7 +676,7 @@ async function importPddParcels(session: PlatformSession, observations: readonly
         writeDiagnostic("platform.pdd.import.unavailable", {}, "warning");
       }
     }
-    return { added, deferred, lifecycles: imported };
+    return { deferred, lifecycles: imported };
   } finally {
     background?.signal.removeEventListener("abort", cancel);
     const release = () => { stopScene?.(); unsubscribe(); };
@@ -921,8 +935,11 @@ async function syncPlatform(
       const orders = captured.orders.filter((parcel) => recentPddDiscovery(parcel, observedAt));
       const discover = !background || scope.periodic;
       const imported = discover ? await importPddParcels(session, orders, before, publish, background) : undefined;
-      added = imported?.added ?? 0;
       const saved = persist({ parcels: orders }, readAppStateSnapshot().state).state;
+      const previouslyVisible = new Set(visible.map(displayWaybill));
+      const orderBills = new Set(orders.map(order => order.waybill));
+      added = visibleShipments(saved).filter(row => row.pddImport?.ownerKey === session.ownerKey &&
+        !previouslyVisible.has(displayWaybill(row)) && orderBills.has(displayWaybill(row))).length;
       if (!captured.partial) {
         scope.estimateRound.observeBatch(visible, orders);
         scope.estimateRound.commit();

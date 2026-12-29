@@ -18,7 +18,7 @@ import {
   signedRetentionAtMs,
   timedTracks,
 } from "../status";
-import { applyAccountShipment, displayWaybill, pddDispatchTime, unprojectedAccountOrder } from "../shipment-policy";
+import { applyAccountShipment, displayWaybill, hasPddParcelSource, pddDispatchTime, unprojectedAccountOrder } from "../shipment-policy";
 import { pendingManualPreviewExpired } from "../manual-preview";
 import { EXPRESS_POLICY } from "../../contracts/express-policy.generated";
 import { attachedShipmentIds } from "../waybill-ownership";
@@ -40,7 +40,6 @@ export function prunePending(
 }
 
 export function hasTimedShipmentAuthority(shipment: Shipment): boolean {
-  if (pddDispatchTime(shipment)) return true;
   return [
     shipment.timeline,
     ...(shipment.sourceTimeline ? [shipment.sourceTimeline] : []),
@@ -54,7 +53,7 @@ export function pruneExpiredManualPlaceholders(
 ): Shipment[] {
   return shipments.filter((shipment) => {
     if (shipment.emptyTimelineHiddenAtMs || !shipment.identity.manuallyAdded ||
-        hasTimedShipmentAuthority(shipment)) {
+        pddDispatchTime(shipment) || hasTimedShipmentAuthority(shipment)) {
       return true;
     }
     return !pendingManualPreviewExpired(Number(shipment.identity.createdAtMs), now);
@@ -308,8 +307,9 @@ export function upsertIgnoredCloudManualWaybillEntry(
 export function visibleShipments(
   state: AppState,
   now = Date.now(),
+  includePendingPdd = false,
 ): Shipment[] {
-  const candidates = storedShipmentsForProcessing(state, now).filter(
+  const candidates = storedShipmentsForProcessing(state, now, includePendingPdd).filter(
     (shipment) => !isHiddenCompletedOrderPlaceholder(shipment),
   );
   const occupiedAutomaticBills = new Set<string>();
@@ -328,7 +328,7 @@ export function visibleShipments(
 }
 
 /** Preserve projection and alignment work for display-only hidden order placeholders. */
-export function storedShipmentsForProcessing(state: AppState, now = Date.now()): Shipment[] {
+export function storedShipmentsForProcessing(state: AppState, now = Date.now(), includePendingPdd = false): Shipment[] {
   // 归属方案 T3（用户 2026-09-25）：同一运单号上挂靠在先占号那一行后面的行不进列表、小组件与搜索；行和它的数据都留着。
   const attached = attachedShipmentIds(state.shipments);
   const canReadWatches = Boolean(state.watchSource && state.watchSource.scope === activeWatchScope());
@@ -340,7 +340,8 @@ export function storedShipmentsForProcessing(state: AppState, now = Date.now()):
           shipment.identity.bindingSource == null ||
           shipment.identity.bindingSource === SCRIPT_BINDING_SOURCE
         ) &&
-        (!shipment.identity.manuallyAdded || hasTimedShipmentAuthority(shipment)) &&
+        (!shipment.identity.manuallyAdded || hasTimedShipmentAuthority(shipment) ||
+          includePendingPdd && hasPddParcelSource(shipment)) &&
         // 方案 B (user 2026-09-25): a confirmed no-item JD order is hidden like a retention-hidden
         // row. Only the lists skip it; retention below still sees it, so nothing is deleted early.
         !isConfirmedNoItemOrder(shipment) &&

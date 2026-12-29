@@ -151,10 +151,9 @@ export function sidecarOwnersShrank(
 
 const WIDGET_SNAPSHOT_SIDECAR_FILE = "widget-snapshot-v1.json";
 
-// Version 2: WidgetRow carries `sender` (the gray 寄 tag). A version 1 sidecar predates the flag and
-// is ignored, so the widget reads the shared state and rewrites the sidecar.
+// Version 2 cached PDD parcels with a dispatch clock but no actual history.
 export type WidgetSnapshotSidecar = {
-  version: 2;
+  version: 3;
   stateRevision: number;
   stateChecksum: string;
   createdAtMs: number;
@@ -240,7 +239,7 @@ export function writeWidgetSnapshotSidecar(
       precomputedSnapshot ?? buildWidgetSnapshot(visibleShipments(state, now), now);
     const emptyShellProjectionHashes = collectEmptyShellProjectionHashes(state);
     const payload: WidgetSnapshotSidecar = {
-      version: 2,
+      version: 3,
       stateRevision: state.revision,
       stateChecksum,
       createdAtMs: now,

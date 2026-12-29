@@ -175,7 +175,7 @@ function readValidWidgetSnapshotSidecar(now: number): WidgetSnapshot | null {
       FileManager.readAsStringSync(sidecarPath),
     ) as Partial<WidgetSnapshotSidecar>;
     if (
-      sidecar.version !== 2 ||
+      sidecar.version !== 3 ||
       typeof sidecar.stateRevision !== "number" ||
       typeof sidecar.stateChecksum !== "string" ||
       typeof sidecar.createdAtMs !== "number" ||

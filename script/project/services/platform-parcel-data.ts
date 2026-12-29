@@ -1,10 +1,10 @@
-import type { ParcelHandoffRecord, PddParcelImport, TimelinePackage, TrackNode } from "../models";
+import type { ParcelHandoffRecord, PddParcelImport, Shipment, TimelinePackage, TrackNode } from "../models";
 import { formatCjkSpacing } from "./cjk-spacing";
 import { platformPickupCode } from "./fengchao-account";
 import { trustedPlatformPage, type ExpressPlatform } from "./platform-accounts";
 import { sha256Hex } from "./scripting-data";
 import { isNonEventDetail, normalizeWaybill, packageSemantic, parseListEventTime, parseProviderTime, usableTimedTracks } from "./status";
-import { TIMELINE_SLOT } from "./timeline-slot";
+import { normalizeTimelineSlot, TIMELINE_SLOT } from "./timeline-slot";
 import { cainiaoProductImageURL, pddProductImageURL } from "./product-image-url";
 import { asPlainObject, cleanScalarText, firstCleanScalarText, isPlainObject, type JsonObject } from "./value-guards";
 
@@ -37,6 +37,23 @@ export type PlatformParcel = PddOrderPhones & Readonly<{
   productImageURL?: string;
   traces?: readonly PddTrace[];
 }>;
+
+export function pddOrderPageId(orderId?: string): string {
+  return orderId && /^[0-9]{6}-[0-9]{8,24}$/.test(orderId) ? orderId : "";
+}
+
+export function hasSavedPddOrderHistory(shipment: Shipment, waybill: string, shippedAtMs: number): boolean {
+  return !!shipment.manualTimelines?.some(row => normalizeTimelineSlot(row.provider) === TIMELINE_SLOT.PDD_H5 &&
+    normalizeWaybill(row.waybill) === waybill && pddOrderHistoryComplete(row, shippedAtMs));
+}
+
+// A carrier history can have many scans without including any of the order stages.
+export function pddOrderHistoryComplete(timeline: TimelinePackage | null | undefined, shippedAtMs: number): boolean {
+  if (!timeline || !shippedAtMs) return !!timeline?.complete;
+  const dispatch = Math.floor(shippedAtMs / 1000);
+  const times = usableTimedTracks(timeline.tracks).map(track => Math.floor(track.timeMs! / 1000));
+  return times.some(time => time > 0 && time < dispatch) && times.some(time => time >= dispatch);
+}
 
 export function pddTimelineFromTraces(
   waybill: string,

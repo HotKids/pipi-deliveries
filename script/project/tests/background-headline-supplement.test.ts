@@ -10,7 +10,7 @@ import { parseAccountSyncResult } from "../services/account-parser";
 import { parcelToShipment } from "../services/account-sync";
 import { backgroundRefreshOptions } from "../services/background-refresh";
 import { clearRememberedCainiaoH5BrandCodes, rememberCainiaoH5BrandCode, rememberedCainiaoH5BrandCode } from "../services/cainiao-h5";
-import { formatCjkSpacing } from "../services/cjk-spacing";
+import { evaluateShipmentRowHeader } from "./platform-refresh-fixture";
 import { saveGatewayToken } from "../services/credentials";
 import { setDiagnosticsEnabled } from "../services/logger";
 import {
@@ -38,7 +38,6 @@ import {
   shouldRefreshShipment,
   shipmentPresentationStatus,
   signedRetentionAtMs,
-  withShipmentNote,
 } from "../services/status";
 import { emptyState, forceCompleteShipment, loadState, removeShipmentWithCleanup, saveState } from "../services/storage";
 import { enrichPendingCloudShipments, planCainiaoFollowupIds, refreshAllShipments, refreshAllShipmentsForPull, refreshShipmentById } from "../services/sync";
@@ -119,51 +118,6 @@ function cainiaoListEntry(
     stateNum,
     details,
   };
-}
-
-function evaluateShipmentRowHeader(shipment: Shipment): {
-  statusLabel: string;
-  headline: ReturnType<typeof listHeadline>;
-  eventTime: string;
-} {
-  const source = readFileSync(new URL("../components/ShipmentRow.tsx", import.meta.url), "utf8");
-  const fnStart = source.indexOf("export function ShipmentRow(");
-  const returnStart = source.indexOf("  return (\n    <HStack", fnStart);
-  assert.ok(fnStart > 0 && returnStart > fnStart);
-  const strippedHead = stripTypeScriptTypes(
-    `${source.slice(fnStart, returnStart).replace(/^export\s+/, "")}\n` +
-      `  return { statusLabel: formatCjkSpacing(withShipmentNote(presentationStatus.text, item)), headline, eventTime };\n}`,
-  );
-  const runRow = new Function(
-    "useMemo",
-    "shipmentSwipeFeedback",
-    "shipmentPresentationStatus",
-    "listHeadline",
-    "formatListTime",
-    "withShipmentNote",
-    "formatCjkSpacing",
-    `${strippedHead}\nreturn ShipmentRow;`,
-  )(
-    <T>(compute: () => T) => compute(),
-    () => ({}),
-    shipmentPresentationStatus,
-    listHeadline,
-    formatListTime,
-    withShipmentNote,
-    formatCjkSpacing,
-  ) as (props: {
-    shipment: Shipment;
-    onOpen: () => void;
-    onDelete: () => void;
-    onComplete: () => void;
-  }) => { statusLabel: string; headline: ReturnType<typeof listHeadline>; eventTime: string };
-
-  return runRow({
-    shipment,
-    onOpen: () => {},
-    onDelete: () => {},
-    onComplete: () => {},
-  });
 }
 
 test("3.3 (I19-1 follow-up): first-time headline rejects earlier-stage nodes, accepts same-or-later stage nodes, and never pulls back signed retention clock", async () => {

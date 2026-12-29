@@ -23,10 +23,10 @@ const sender: Shipment = {
 };
 saveState({ ...emptyState(), shipments: [sender] }, NOW);
 const written = JSON.parse(String(memory.get(SIDECAR)));
-assert.equal(written.version, 2, "a sidecar written with the sender flag is version 2");
+assert.equal(written.version, 3, "status-only PDD rows are excluded from version 3");
 assert.equal(written.snapshot.rows[0].sender, true);
 
-// A version 2 sidecar matching the state is served as is.
+// A version 3 sidecar matching the state is served as is.
 memory.set(SIDECAR, JSON.stringify({ ...written,
   snapshot: { ...written.snapshot, rows: [{ ...written.snapshot.rows[0], latestDetail: "served from sidecar" }] } }));
 assert.equal(loadWidgetSnapshot(NOW + 1).rows[0].latestDetail, "served from sidecar");
@@ -38,6 +38,6 @@ const fallback = loadWidgetSnapshot(NOW + 2);
 assert.equal(fallback.rows[0].sender, true, "the normal path restores the 寄 tag");
 assert.equal(fallback.rows[0].latestDetail, "快件运输中");
 const rewritten = JSON.parse(String(memory.get(SIDECAR)));
-assert.equal(rewritten.version, 2, "the fallback rewrites the sidecar as version 2");
+assert.equal(rewritten.version, 3, "the fallback rewrites the sidecar as version 3");
 assert.equal(rewritten.snapshot.rows[0].sender, true);
-console.log("Widget sidecar version 2 carries the sender flag; version 1 sidecars are ignored");
+console.log("Widget sidecar version 3 carries the sender flag; version 1 sidecars are ignored");
