@@ -23,7 +23,7 @@ const action = new Function(
   "pddExternalAppURL", "samePlatformTarget", "pddParcelAppURL", "gatewayCredentialGeneration", "cloudGeneration",
   "ownsCloudWaybill", "cloudPddParcelAppURL", "cloudDetails",
   "platformSession", "presentPddParcelH5", "hasPddParcelSource",
-  "pddParcelDetails", "pddParcelNativeAppURL",
+  "pddParcelDetails", "pddParcelNativeAppURL", "localPddAppURL",
   `return (${stripTypeScriptTypes(page.slice(start, end)).trim()});`,
 );
 
@@ -78,7 +78,8 @@ function scenario(openResult: boolean | Error | (boolean | Error)[] = true, requ
     if (pddLogin === "unavailable") throw new Error("synthetic page unavailable");
     if (pddLogin === "expired") { pddLogin = undefined; return false; }
     return true;
-  }, hasPddParcelSource, () => ({ parts: options.parts }), pddParcelNativeAppURL) as (part?: PddParcelPart) => Promise<void>;
+  }, hasPddParcelSource, () => ({ parts: options.parts }), pddParcelNativeAppURL,
+  options.shipment ? pddParcelAppURL(options.shipment.pddImport, normalizeWaybill(displayWaybill(options.shipment))) : "") as (part?: PddParcelPart) => Promise<void>;
   return { run, usesOwnerSnapshot: () => ownerReader === readOwnerState, resolveRoute, resolveTargets, diagnostics, ref, busy, notices, opened, h5, requestCount: () => requests };
 }
 
@@ -196,8 +197,10 @@ for (const result of [true, false, new Error("synthetic native failure")]) {
   assert.ok(!JSON.stringify(test.diagnostics).includes("JD000000000162"));
 }
 
-const pdd = { ...manual, pddImport: { ownerKey: "synthetic-pdd-owner", orderId: "synthetic-order", shippingId: "73162" } };
+const pdd = { ...manual, pddImport: { ownerKey: "synthetic-pdd-owner", orderId: "261125-00000123456", shippingId: "73162" } };
 const pddURL = pddParcelAppURL(pdd.pddImport, displayWaybill(pdd));
+const waybillURL = pddParcelNativeAppURL(pdd.pddImport.shippingId, displayWaybill(pdd));
+assert.equal(pddURL, "pinduoduo://com.xunmeng.pinduoduo/psnl_goods_help.html?_t_module_name=goods_express&order_sn=261125-00000123456&fold=n");
 for (const [pddLogin, results, expected, opensWeb] of [
   [undefined, [true], [pddURL], false],
   [undefined, [false, true], [pddURL, manualUrl], false],
@@ -209,10 +212,11 @@ for (const [pddLogin, results, expected, opensWeb] of [
   await attempt.run();
   assert.match(pddURL, /^pinduoduo:\/\//);
   assert.deepEqual(attempt.opened, expected);
-  assert.deepEqual(attempt.h5, opensWeb ? [pddURL] : []);
+  assert.deepEqual(attempt.h5, opensWeb ? [waybillURL] : []);
   assert.equal(attempt.requestCount(), 0);
   assert.deepEqual(attempt.notices, pddLogin === "unavailable" ? ["无法打开拼多多，请稍后重试"] : []);
   assert.ok(!JSON.stringify(attempt.diagnostics).includes(pdd.pddImport.shippingId));
+  assert.ok(!JSON.stringify(attempt.diagnostics).includes(pdd.pddImport.orderId));
 }
 {
   const part = { shippingId: "901", waybill: "SYNTH00000921" };
@@ -255,9 +259,9 @@ const cloudPdd = { ...manual, timeline: { ...manual.timeline, statusEventAtMs: n
 const pddLink = { waybill: displayWaybill(cloudPdd), shippingId: pdd.pddImport.shippingId, anchorAt: now - 2000 };
 for (const credentialChanged of [false, true]) {
   const attempt = scenario(true, false, "拼多多", { shipment: cloudPdd, current: [cloudPdd], persisted: true,
-    pddURL, pddLink, credentialChanged });
+    pddURL: waybillURL, pddLink, credentialChanged });
   await attempt.run();
-  assert.deepEqual(attempt.opened, credentialChanged ? [] : [pddURL]);
+  assert.deepEqual(attempt.opened, credentialChanged ? [] : [waybillURL]);
   assert.equal(attempt.requestCount(), 0);
 }
 

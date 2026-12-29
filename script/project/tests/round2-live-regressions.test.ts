@@ -1151,7 +1151,7 @@ test("U9: PDD order sync attaches pddImport shippingId onto existing cloud-impor
     });
     assert.equal(
       pddParcelAppURL(updated.pddImport, sfBill),
-      `pinduoduo://com.xunmeng.pinduoduo/psnl_goods_help.html?_t_module_name=assistant_waybill&shipping_id=115&tracking_number=${sfBill}`,
+      "pinduoduo://com.xunmeng.pinduoduo/psnl_goods_help.html?_t_module_name=goods_express&order_sn=261125-00000123456&fold=n",
     );
   } finally {
     const gen = accountStatus("pinduoduo").generation;

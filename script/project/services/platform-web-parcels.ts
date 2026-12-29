@@ -9,7 +9,7 @@ import {
   type PlatformSession, type WebPlatform,
 } from "./platform-accounts";
 import {
-  jsForecastMatchesFunction, normalizeParcelDeliveryEstimate, objectList, pddOrderHistoryComplete, pddOrderPageId, pddParcelDetailPath, pddTimelineFromTraces, productTitle, uniqueDeliveryForecast,
+  jsForecastMatchesFunction, normalizeParcelDeliveryEstimate, objectList, pddOrderDetailPath, pddOrderHistoryComplete, pddOrderPageId, pddParcelDetailPath, pddTimelineFromTraces, productTitle, uniqueDeliveryForecast,
   type PddOrderPhones, type PlatformParcel,
 } from "./platform-parcel-data";
 import { jdParcelURL } from "./account-app-links";
@@ -1735,7 +1735,7 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
   const pending = commitPartial ? undefined : direct;
   const url = "https://mobile.yangkeduo.com" + detailPath;
   const order = needsEstimate || needsTraces || capture ? expectedOrder : "";
-  const orderURL = "https://mobile.yangkeduo.com/psnl_goods_help.html?_t_module_name=goods_express&order_sn=" + order;
+  const orderURL = "https://mobile.yangkeduo.com" + pddOrderDetailPath(order);
   const route = String.raw`
     const waybill = ${JSON.stringify(waybill)}, shippingId = ${JSON.stringify(shippingId)}, order = ${JSON.stringify(expectedOrder)};
     ${pddCaptureRules}

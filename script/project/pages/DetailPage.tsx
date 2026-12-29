@@ -1182,6 +1182,7 @@ export function DetailPage(props: {
       if (part) return current.pddImport?.details?.association === shipment.pddImport?.details?.association &&
         pddParcelDetails(current)?.parts?.some(row =>
           row.waybill === part.waybill && row.shippingId === part.shippingId) ? current : undefined;
+      if (current.pddImport?.shippingId !== shipment.pddImport?.shippingId) return;
       const localURL = pddParcelAppURL(current.pddImport, normalizeWaybill(displayWaybill(current)));
       const currentURL = localURL || (gatewayCredentialGeneration() === cloudGeneration && ownsCloudWaybill()
         ? cloudPddParcelAppURL(current, cloudDetails?.pddLink) : "");
@@ -1267,7 +1268,13 @@ export function DetailPage(props: {
             return;
           }
           const session = platformSession("pinduoduo");
-          if (session && await presentPddParcelH5(target.url, session, () => !!currentPddParcel(), controller.signal)) return;
+          if (session) {
+            // The in-script fallback validates the waybill even when the app opens by order.
+            const webURL = !part && localPddAppURL && shipment.pddImport?.shippingId
+              ? pddParcelNativeAppURL(shipment.pddImport.shippingId, normalizeWaybill(displayWaybill(shipment)))
+              : target.url;
+            if (await presentPddParcelH5(webURL, session, () => !!currentPddParcel(), controller.signal)) return;
+          }
           if (controller.signal.aborted) return;
           const current = currentPddParcel();
           if (!current) {

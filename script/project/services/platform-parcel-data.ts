@@ -109,14 +109,24 @@ export function pddParcelDetailPath(shippingId: string, waybill: string): string
     "&shipping_id=" + shippingId + "&tracking_number=" + waybill;
 }
 
+export function pddOrderDetailPath(orderId: string): string {
+  const order = pddOrderPageId(orderId);
+  return order ? "/psnl_goods_help.html?_t_module_name=goods_express&order_sn=" + order : "";
+}
+
+const PDD_APP_ORIGIN = "pinduoduo://com.xunmeng.pinduoduo";
+
 export function pddParcelAppURL(parcel: PddParcelImport | undefined, waybill: string): string {
+  // Imports retain the shipping ID only for a single associated order.
   if (!parcel?.ownerKey || !parcel.orderId || !parcel.shippingId) return "";
-  return pddParcelNativeAppURL(parcel.shippingId, waybill);
+  const byBill = pddParcelNativeAppURL(parcel.shippingId, waybill);
+  const byOrder = pddOrderDetailPath(parcel.orderId);
+  return byBill && byOrder ? PDD_APP_ORIGIN + byOrder + "&fold=n" : byBill;
 }
 
 export function pddParcelNativeAppURL(shippingId: string, waybill: string): string {
   const path = pddParcelDetailPath(shippingId, waybill);
-  return path ? "pinduoduo://com.xunmeng.pinduoduo" + path : "";
+  return path ? PDD_APP_ORIGIN + path : "";
 }
 
 export function objectList(value: unknown): JsonObject[] {
