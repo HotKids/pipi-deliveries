@@ -27,7 +27,7 @@ import {
 } from "./platform-web-parcels";
 import {
   eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder, samePddOrder,
-  acceptsPddParcelSource, deliveryEstimateApplies, matchPlatformParcel, samePlatformTarget, withPddOrderEvidence,
+  acceptsPddParcelSource, deliveryEstimateApplies, displayedPlatformFields, matchPlatformParcel, samePlatformTarget, withPddOrderEvidence,
 } from "./platform-parcel-merge";
 import { onProjectionSceneChange, projectionSceneActive } from "./projection-viewport";
 import { cachedPlatformFields, needsPlatformPickup, needsStationVisit, PlatformEstimateRound } from "./platform-refresh-needs";
@@ -428,7 +428,7 @@ function scopeFor(
     const estimate = estimateRound.due(shipment, now, order, Boolean(fields.estimate)) ||
       (manual && missingJdDeliveryEstimate(shipment, now)) ||
       (platform === "cainiao" && mode === "pull" && !shipment.identity.sender &&
-        isCainiaoProbability(fields.estimate) && deliveryEstimateApplies(shipment));
+        Boolean(fields.estimate) && deliveryEstimateApplies(shipment) && needsTaobaoMap(shipment, fields, now));
     if (platform === "jingdong") {
       const waybill = normalizeWaybill(displayWaybill(shipment));
       const detail = mode !== "observe" || shipmentKeys.some(key => !baseObservedKeys.has(key));
@@ -753,6 +753,13 @@ async function readCainiaoStations(
   };
 }
 
+function needsTaobaoMap(row: Shipment, fields: ReturnType<typeof displayedPlatformFields>, now: number): boolean {
+  if (fields.estimateSource === "moto") return false;
+  // Cloud promises stay visible while a manual refresh checks the local order.
+  const local = displayedPlatformFields(row, now).estimate;
+  return !local || isCainiaoProbability(local);
+}
+
 async function supplementTaobaoEstimates(recipients: PlatformParcel[], visible: readonly Shipment[],
   session: PlatformSession, now: number, fieldsFor: ReadScope["fieldsFor"], requestMap: boolean,
   current: () => boolean, signal?: AbortSignal) {
@@ -764,7 +771,7 @@ async function supplementTaobaoEstimates(recipients: PlatformParcel[], visible: 
     if (!row || row.identity.sender || !deliveryEstimateApplies(row)) continue;
     const fields = fieldsFor(row);
     if (fields.estimateSource === "moto") continue;
-    if (requestMap && (!fields.estimate || isCainiaoProbability(fields.estimate))) mapTargets.add(item.waybill);
+    if (requestMap && needsTaobaoMap(row, fields, now)) mapTargets.add(item.waybill);
     const prior = wanted.get(item.waybill);
     const resolved = item.estimate && !isCainiaoProbability(item.estimate);
     wanted.set(item.waybill, resolved || prior !== undefined && prior !== item.taobaoTradeId ? "" : item.taobaoTradeId);
