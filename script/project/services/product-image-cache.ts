@@ -101,7 +101,7 @@ export function sourceProductImageCacheKey(shipment: Shipment): string {
 export function cainiaoImageCacheKey(shipment: Shipment): string {
   const fields = shipment.platformFields;
   const image = fields?.cainiaoImage;
-  if (!fields || !image) return "";
+  if (!fields || !image?.url) return "";
   return productImageCacheKey(shipment.identity, ["cainiao", fields.waybill, fields.waybillGeneration, image.generation, image.url]);
 }
 

@@ -574,7 +574,7 @@ test("Cainiao details take the first valid product image from the exact parcel",
     goodsList: [{ itemPic: "//img.alicdn.com/synthetic-product.jpg" }] };
   const result = cainiaoParcelDetails({ result: [{ ...detail, mailNo: "YT000000007000" }, detail] }, waybill, NOW);
   assert.equal(result?.productImageURL, image);
-  assert.equal(cainiaoParcelDetails({ result: [detail, detail] }, waybill, NOW), undefined);
+  assert.equal(cainiaoParcelDetails({ result: [detail, detail] }, waybill, NOW)?.productImageURL, image);
   assert.equal(cainiaoParcelDetails({ result: { ...detail, goodsList: [
     { itemPic: "https://img.alicdn.com/first.jpg" }, { itemPic: "https://img.alicdn.com/second.jpg" },
   ] } }, waybill, NOW)?.productImageURL, "https://img.alicdn.com/first.jpg");

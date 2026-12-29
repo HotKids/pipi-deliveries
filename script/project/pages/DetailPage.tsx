@@ -27,6 +27,7 @@ import { accountKuaidi100URL, kuaidi100MiniProgramURL, shunfengKuaidi100Fallback
 import { trackPhoneText } from "../services/track-phone-links";
 import { internationalShipment } from "../services/international-records";
 import type { AccountBinding, AppState, PddParcelPart, Shipment, TrackNode } from "../models";
+import { repairCainiaoImage } from "../services/cainiao-goods";
 import { ProductThumbnail } from "../components/ProductThumbnail";
 import { animateSmooth } from "../components/motion";
 import { bundledImage } from "../components/bundled-image";
@@ -1368,6 +1369,13 @@ export function DetailPage(props: {
             postPaintReady={detailPostPaintReady}
             allowDownload={detailPostPaintReady}
             imageDiagnostics={imageDiagnostics}
+            onCainiaoPlaceholder={props.persistedShipment ? signal => {
+              void repairCainiaoImage(shipment, signal).then(result => {
+                if (!result || signal.aborted) return;
+                showShipment(result.shipment);
+                props.onStateChange?.(result.state, result.shipment);
+              }).catch(() => writeDiagnostic("platform.parcel_detail.unavailable", { sourceProvider: "cainiao" }, "warning"));
+            } : undefined}
             imageURL={shipment.identity.productImageURL}
             cloudImage={cloudImageProp}
             signPhoto={pddPreview?.thumbnail ?? jdSignPhoto}

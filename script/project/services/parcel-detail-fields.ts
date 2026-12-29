@@ -2,7 +2,7 @@ import type { AbortSignal } from "scripting";
 import type { Shipment } from "../models";
 import { currentPlatformSession, platformFieldGeneration, platformSession, type ExpressPlatform, type PlatformSession } from "./platform-accounts";
 import { diagnosticErrorDetails, writeDiagnostic } from "./logger";
-import { goodsDue, isCainiaoParcel, readCainiaoDetail } from "./cainiao-goods";
+import { goodsDue, isCainiaoParcel, readCainiaoDetail, rejectedCainiaoImage } from "./cainiao-goods";
 import { PddDetailCapture } from "./pdd-parcel-details";
 import type { PlatformParcel } from "./platform-parcel-data";
 import { deliveryEstimateApplies, displayedPlatformFields, hasLocalParcelTitle, jdOrderFor, jdShoppingOrder, matchPlatformParcel, pddParcelProductImage, samePlatformTarget } from "./platform-parcel-merge";
@@ -76,7 +76,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
   const reading = acquireDurableRefreshLease(key + ":reading", 90_000);
   if (!reading) return undefined;
   const reservation = acquireDurableRefreshLease(key, DETAIL_FIELDS_INTERVAL_MS);
-  if (!reservation && !userPull) {
+  if (!reservation && !userPull && !(cainiao && rejectedCainiaoImage(owner, cainiao))) {
     reading.release();
     return undefined;
   }

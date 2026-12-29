@@ -10,6 +10,42 @@ const MAX_IMAGE_PIXELS = 16 * 1024 * 1024;
 const MAX_REDIRECTS = 4;
 const THUMBNAIL_EDGE = 432;
 
+// Same 40 px reference tile and two-glyph comparison as Android ProductImageClient.
+const placeholderRows = [0x3fe3ff, 0x020241, 0x0202f9, 0x020351, 0x7ff221, 0x050251,
+  0x0503ad, 0x090211, 0x091261, 0x111211, 0x61f3ff];
+const checkedCainiaoImages = new WeakMap<UIImage, boolean>();
+
+export function isCainiaoPlaceholder(image: UIImage): boolean {
+  const known = checkedCainiaoImages.get(image);
+  if (known !== undefined) return known;
+  try {
+    const sample = image.preparingThumbnail({ width: 40, height: 40 })?.getPixelData();
+    const pixels = sample?.data.toUint8Array();
+    if (!sample || !pixels || !sample.width || !sample.height || pixels.length !== sample.width * sample.height * 4) return false;
+    const { width, height } = sample;
+    const ink = (x: number, y: number) => (placeholderRows[y - 15] >> (31 - x)) & 1;
+    function similarity(left: number, right: number, bytes: Uint8Array) {
+      let dot = 0, energy = 0, reference = 0;
+      for (let y = 4; y < 36; y++) {
+        for (let x = left; x < right; x++) {
+          const index = 4 * (Math.floor((y + 0.5) * height / 40) * width + Math.floor((x + 0.5) * width / 40));
+          const expected = 6 * ink(x, y) + ink(x - 1, y) + ink(x + 1, y) + ink(x, y - 1) + ink(x, y + 1);
+          for (let channel = 0; channel < 3; channel++) {
+            const value = Math.floor((255 - bytes[index + channel]) * bytes[index + 3] / 255);
+            dot += expected * value;
+            energy += value * value;
+          }
+          reference += 3 * expected * expected;
+        }
+      }
+      return energy ? dot / Math.sqrt(reference * energy) : 0;
+    }
+    const match = similarity(4, 36, pixels) >= 0.90 && similarity(4, 21, pixels) >= 0.87 && similarity(21, 36, pixels) >= 0.87;
+    checkedCainiaoImages.set(image, match);
+    return match;
+  } catch { return false; }
+}
+
 async function decode(data: Data, signal: AbortSignal, details: DiagnosticDetails): Promise<UIImage | null> {
   if (signal.aborted || data.size <= 0 || data.size > MAX_IMAGE_BYTES) return null;
   const decodeStartedAt = Date.now();

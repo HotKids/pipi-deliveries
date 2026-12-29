@@ -163,9 +163,14 @@ export function keepPlatformFields(previous: Shipment | undefined, current: Ship
   let platformFields: ParcelPlatformFields | undefined = current.platformFields ?? carried;
   if (platformFields && retained && !internationalShipment(current) && sameFields(current, platformFields)) {
     const { cainiaoImage, pddImage } = retained;
-    if (cainiaoImage && (!platformFields.cainiaoImage || platformFields.cainiaoImage.generation === cainiaoImage.generation) &&
-        cainiaoParcelProductImage(previous, cainiaoImage.generation)) {
-      platformFields = { ...platformFields, cainiaoImage };
+    const incoming = platformFields.cainiaoImage;
+    if (cainiaoImage && (!incoming || incoming.generation === cainiaoImage.generation)) {
+      // A decoded missing-image tile is the only exception to keeping the original URL.
+      const rejected = !incoming?.url && incoming?.rejectedURL === cainiaoImage.url;
+      if ((!rejected && cainiaoParcelProductImage(previous, cainiaoImage.generation)) ||
+          (cainiaoImage.rejectedURL && (!incoming?.url || incoming.url === cainiaoImage.rejectedURL))) {
+        platformFields = { ...platformFields, cainiaoImage };
+      }
     }
     if (changedOrder && !current.platformFields) {
       platformFields = { ...platformFields, pddImage: undefined,
@@ -573,7 +578,10 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
   // The URL belongs to the parcel even when the thumbnail file has been evicted.
   const cainiaoURL = parcel.source === "cainiao" && waybill && parcel.waybill === waybill && cainiaoGeneration &&
     !cainiaoParcelProductImage(next, cainiaoGeneration) ? cainiaoProductImageURL(parcel.productImageURL) : "";
-  const cainiaoImage = cainiaoURL && cainiaoGeneration ? { url: cainiaoURL, generation: cainiaoGeneration } : undefined;
+  const priorImage = next.platformFields && sameFields(next, next.platformFields) ? next.platformFields.cainiaoImage : undefined;
+  const cainiaoImage = cainiaoURL && cainiaoGeneration &&
+    !(priorImage?.generation === cainiaoGeneration && priorImage.rejectedURL === cainiaoURL)
+    ? { url: cainiaoURL, generation: cainiaoGeneration } : undefined;
   const pddURL = parcel.source === "pinduoduo" ? pddProductImageURL(parcel.productImageURL) : "";
   const association = pddURL ? pddProductAssociation(next.pddImport) : "";
   const saved = next.pddImport;

@@ -212,7 +212,7 @@ export type ParcelPlatformFields = Readonly<{
   cloudProductNameManual?: true;
   title?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo"; cainiaoTitleRank?: number };
   jdOrder?: { id: string; generation: string };
-  cainiaoImage?: { url: string; generation: string };
+  cainiaoImage?: { url: string; generation: string; rejectedURL?: string };
   pddImage?: { url: string; association: string };
   estimate?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo" | "lastscanned"; capturedAtMs: number };
 }>;

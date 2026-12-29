@@ -452,3 +452,37 @@ test("Cainiao detail carrier is rechecked when saving after the local carrier ch
     assert.equal(saved.state.shipments[0].platformFields, undefined);
   }
 });
+
+test("two detail rows can repair the rejected list image without changing other fields", async t => {
+  const session = setup(t, true);
+  const state = loadState();
+  const row = state.shipments[0];
+  const title = "Synthetic thermometer";
+  const before = saveState({ ...state, shipments: [{ ...row, platformFields: {
+    ...row.platformFields!, title: { text: title, source: "cainiao" },
+    estimate: { text: "预计明天送达", source: "cainiao", capturedAtMs: Date.now() },
+  } }] }).shipments[0];
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    const api = new URL(input).searchParams.get("api")!;
+    calls.push(api);
+    const source = { mailNo: bill, cpCode: "YTO" };
+    if (api.endsWith("queryalltrace")) return response([{ ...source, packageItems: [{ itemPic: first }] }]);
+    return response([
+      { ...source, packageItem: [{ itemTitle: title, itemPic: first }] },
+      { ...source, packageItem: [{ itemTitle: title }], goodsList: [{ itemPic: later }] },
+    ]);
+  });
+  const { repairCainiaoImage } = await import("../services/cainiao-goods");
+  await repairCainiaoImage(before, new AbortController().signal);
+  const after = loadState().shipments[0];
+  assert.equal(after.platformFields?.cainiaoImage?.url, later);
+  assert.deepEqual(after.platformFields?.title, before.platformFields?.title);
+  assert.deepEqual(after.platformFields?.estimate, before.platformFields?.estimate);
+  assert.equal(after.timeline.semantic, before.timeline.semantic);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].endsWith("queryalltrace") && calls[1].endsWith("mailNo.get"));
+  savePlatformParcelData({ observed: loadState(), owner: session.ownerKey, cainiaoGeneration: session.generation,
+    current: () => true, parcels: [{ source: "cainiao", waybill: bill, productImageURL: first }] });
+  assert.equal(loadState().shipments[0].platformFields?.cainiaoImage?.url, later);
+});

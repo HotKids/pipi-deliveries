@@ -1,7 +1,8 @@
 import type { AbortSignal } from "scripting";
+import type { JsonObject } from "./value-guards";
 import type { AppState, Shipment } from "../models";
 import { cachedPlatformFields } from "./platform-refresh-needs";
-import { currentPlatformSession, platformFieldGeneration, type PlatformSession } from "./platform-accounts";
+import { currentPlatformSession, platformFieldGeneration, platformSession, type PlatformSession } from "./platform-accounts";
 import { cainiaoAllTraceDetails, cainiaoCarrierCode, cainiaoImageConfirmedMissing, cainiaoParcelDetails, cainiaoTitleRank,
   type PlatformParcel } from "./platform-parcel-data";
 import { acceptsCainiaoCarrier, cainiaoParcelProductImage, eligiblePickup, matchPlatformParcel, samePlatformTarget } from "./platform-parcel-merge";
@@ -9,7 +10,8 @@ import { cainiaoReadPaused, PlatformNetworkError, PlatformWireError, readCainiao
 import { acquireDurableRefreshLease, durableRefreshLeaseRemainingMs } from "./refresh-runtime-state";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
-import { loadState, privateHash, savePlatformParcelData, visibleShipments } from "./storage";
+import { withSharedFileTransaction } from "./shared-file-transaction";
+import { loadState, privateHash, savePlatformParcelData, saveState, visibleShipments } from "./storage";
 import { pauseWhileActive } from "./deadline";
 import { writeDiagnostic } from "./logger";
 
@@ -26,6 +28,18 @@ function imageMissing(row: Shipment, session: PlatformSession): boolean {
   return !row.identity.productImageURL && !cainiaoParcelProductImage(row, platformFieldGeneration(session));
 }
 
+export function rejectedCainiaoImage(row: Shipment, session: PlatformSession) {
+  const fields = row.platformFields;
+  return fields?.cainiaoImage?.generation === platformFieldGeneration(session) &&
+    fields.waybill === displayWaybill(row) && fields.waybillGeneration === (row.waybillReuseAtMs ?? 0)
+    ? fields.cainiaoImage.rejectedURL || "" : "";
+}
+
+function parcelDetails(data: JsonObject, row: Shipment, session: PlatformSession) {
+  return cainiaoParcelDetails(data, displayWaybill(row), Date.now(), acceptsCainiaoCarrier(row),
+    row.platformFields?.title?.text, rejectedCainiaoImage(row, session));
+}
+
 function goodsKey(row: Shipment, session: PlatformSession) {
   return "cainiao-goods:" + privateHash(JSON.stringify([
     platformFieldGeneration(session), shipmentLifecycleKey(row), displayWaybill(row),
@@ -35,7 +49,8 @@ function goodsKey(row: Shipment, session: PlatformSession) {
 export function goodsDue(row: Shipment, session: PlatformSession) {
   if (!imageMissing(row, session)) return false;
   const key = goodsKey(row, session);
-  return !durableRefreshLeaseRemainingMs(key) && !durableRefreshLeaseRemainingMs(key + ":reading");
+  return !durableRefreshLeaseRemainingMs(key + ":reading") &&
+    (!!rejectedCainiaoImage(row, session) || !durableRefreshLeaseRemainingMs(key));
 }
 
 async function readGoods(row: Shipment, session: PlatformSession, eligible: () => boolean,
@@ -48,7 +63,8 @@ async function readGoods(row: Shipment, session: PlatformSession, eligible: () =
   const attempt = imageMissing(row, session) ? acquireDurableRefreshLease(key + ":reading", 90_000) : null;
   const current = () => active() && (!attempt || attempt.isCurrent());
   try {
-    const requestImage = !!attempt && !durableRefreshLeaseRemainingMs(key);
+    const rejected = rejectedCainiaoImage(row, session);
+    const requestImage = !!attempt && (!!rejected || !durableRefreshLeaseRemainingMs(key));
     if (!requestImage && !recoverNetwork) return primary;
     const accepts = acceptsCainiaoCarrier(row);
     let cpCode = "";
@@ -58,14 +74,28 @@ async function readGoods(row: Shipment, session: PlatformSession, eligible: () =
       cpCode = cainiaoCarrierCode(data, mailNo);
       if (!cpCode || !accepts({ carrierCode: cpCode })) throw new PlatformWireError("unavailable");
     }
+    const repair = !!rejected && !primary && !recoverNetwork;
     const result = await readCainiao(session, ALL_TRACE, {
       mailNo, appName: "GUOGUO", actor: "RECEIVER", isShowItem: requestImage,
       isStandard: true, isUnique: true, ignoreInvalidNode: true,
       ...(recoverNetwork ? { cpCode, isShowAllDetail: true, isShowConsignDetail: true } : {}),
-    }, signal);
+    }, signal).catch(error => {
+      if (repair && error instanceof PlatformWireError && error.reason === "unavailable") return {};
+      throw error;
+    });
     if (!current()) throw new PlatformWireError("changed");
-    const goods = cainiaoAllTraceDetails(result, mailNo, accepts);
-    const details = recoverNetwork ? cainiaoParcelDetails(result, mailNo, Date.now(), accepts) : primary;
+    const goods = cainiaoAllTraceDetails(result, mailNo, accepts, rejected);
+    if (repair) {
+      const candidate = goods?.productImageURL ? goods :
+        parcelDetails(await readCainiao(session, DETAIL, { mailNo }, signal), row, session);
+      if (!current() || !candidate?.productImageURL) return;
+      const photo: PlatformParcel = { source: "cainiao", waybill: mailNo, carrierCode: candidate.carrierCode,
+        carrierName: candidate.carrierName, productImageURL: candidate.productImageURL };
+      if (!commit) return photo;
+      commit(photo);
+      return;
+    }
+    const details = recoverNetwork ? parcelDetails(result, row, session) : primary;
     const product = details && goods && cainiaoTitleRank(goods) > cainiaoTitleRank(details) ? goods : details;
     const parcel = details && product ? {
       ...details,
@@ -84,12 +114,55 @@ async function readGoods(row: Shipment, session: PlatformSession, eligible: () =
   }
 }
 
+export async function repairCainiaoImage(expected: Shipment, signal: AbortSignal) {
+  const session = platformSession("cainiao");
+  const original = expected.platformFields?.cainiaoImage;
+  if (!original?.url || !session || platformFieldGeneration(session) !== original.generation || signal.aborted) return;
+  const match = { source: "cainiao" as const, waybill: displayWaybill(expected) };
+  const ownerIn = (state: AppState) => matchPlatformParcel(visibleShipments(state), match, session.ownerKey);
+  const active = () => !signal.aborted && !!currentPlatformSession("cainiao", session.generation);
+  // Persist the rejection before attempting recovery so a later open cannot restore the list tile.
+  const observed = withSharedFileTransaction(() => {
+    const state = loadState();
+    const row = ownerIn(state);
+    if (!row || !active() || !samePlatformTarget(expected, row) ||
+        cainiaoParcelProductImage(row, original.generation) !== original.url) return;
+    const now = Date.now();
+    const cainiaoImage = { generation: original.generation, url: "", rejectedURL: original.url };
+    const shipments = state.shipments.map(item => item.identity.id !== row.identity.id ? item : {
+      ...item, updatedAtMs: Math.max(now, item.updatedAtMs + 1), platformFields: { ...item.platformFields!, cainiaoImage },
+    });
+    return saveState({ ...state, shipments }, now, {}, state);
+  });
+  if (!observed) return;
+  const row = ownerIn(observed);
+  if (!row || rejectedCainiaoImage(row, session) !== original.url) return;
+  const eligible = () => {
+    if (!active()) return false;
+    const latest = ownerIn(loadState());
+    return !!latest && samePlatformTarget(row, latest) && rejectedCainiaoImage(latest, session) === original.url &&
+      imageMissing(latest, session);
+  };
+  try {
+    await readGoods(row, session, eligible, signal, photo => {
+      savePlatformParcelData({ observed, owner: session.ownerKey, detailTarget: row, current: eligible,
+        cainiaoGeneration: original.generation, parcels: [photo] });
+    });
+  } catch (error) {
+    if (active()) writeDiagnostic("platform.parcel_detail.unavailable", { sourceProvider: "cainiao" }, "warning");
+  }
+  if (!active()) return;
+  const state = loadState();
+  const shipment = ownerIn(state);
+  if (shipment && samePlatformTarget(expected, shipment)) return { state, shipment };
+}
+
 export async function readCainiaoDetail(row: Shipment, session: PlatformSession, eligible: () => boolean,
   signal?: AbortSignal, commit?: (parcel: PlatformParcel) => void) {
   const mailNo = displayWaybill(row);
   let primary;
   try {
-    primary = cainiaoParcelDetails(await readCainiao(session, DETAIL, { mailNo }, signal), mailNo, Date.now(), acceptsCainiaoCarrier(row));
+    primary = parcelDetails(await readCainiao(session, DETAIL, { mailNo }, signal), row, session);
   } catch (error) {
     if (!(error instanceof PlatformNetworkError) || signal?.aborted) throw error;
     return readGoods(row, session, eligible, signal, commit, undefined, true);

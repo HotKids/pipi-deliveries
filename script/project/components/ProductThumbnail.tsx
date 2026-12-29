@@ -1,5 +1,5 @@
 import { AbortController, Button, Image, VStack, ZStack, useEffect, useState } from "scripting";
-import { initialProductImage, loadProductImage, warmCachedProductImage } from "../services/product-images";
+import { initialProductImage, isCainiaoPlaceholder, loadProductImage, warmCachedProductImage } from "../services/product-images";
 import { cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, currentCainiaoImageCacheKey,
   pddImageCacheKey, productImageCacheKey } from "../services/product-image-cache";
 import { pddParcelProductImage } from "../services/platform-parcel-merge";
@@ -68,6 +68,7 @@ export function ProductThumbnail(props: {
   signPhoto?: UIImage | null;
   signCodeImage?: boolean;
   interactiveToggle?: boolean;
+  onCainiaoPlaceholder?: (signal: import("scripting").AbortSignal) => void;
   onInspectPhoto?: (kind: "product" | "sign", image: UIImage) => void;
 }) {
   const [unavailableGeneration, setUnavailableGeneration] = useState("");
@@ -196,6 +197,15 @@ export function ProductThumbnail(props: {
         ? loaded.image : syncFirstPaintImage();
     }
   } catch { /* A failed authoritative read cannot expose an unverified lifecycle's image. */ }
+
+  const placeholder = Boolean(useCainiao && image && isCainiaoPlaceholder(image));
+  if (placeholder) image = null;
+  useEffect(() => {
+    if (!placeholder || !props.onCainiaoPlaceholder || props.allowDownload === false || !postPaintReady) return;
+    const controller = new AbortController();
+    props.onCainiaoPlaceholder(controller.signal);
+    return () => controller.abort();
+  }, [placeholder, cacheKey, lifecycle, postPaintReady, props.allowDownload]);
 
   const signPhoto = props.signPhoto ?? null;
   const availableSlots: ThumbnailSlot[] = ["carrier"];

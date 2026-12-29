@@ -541,19 +541,19 @@ export function cainiaoTitleRank(parcel: Pick<PlatformParcel, "title" | "cainiao
   return parcel.title ? parcel.cainiaoTitleRank ?? 4 : 0;
 }
 
-function cainiaoItemImage(item: JsonObject) {
-  return cainiaoProductImageURL(item.itemPic) || cainiaoProductImageURL(item.item_pic) ||
-    cainiaoProductImageURL(item.allPicUrl);
+function cainiaoItemImage(item: JsonObject, rejected: string) {
+  return [item.itemPic, item.item_pic, item.allPicUrl].map(cainiaoProductImageURL)
+    .find(url => url && url !== rejected) || "";
 }
 
 function cainiaoItemName(item: JsonObject) {
   return productTitle(item.itemTitle) || productTitle(item.item_title) || productTitle(item.goodsName);
 }
 
-function cainiaoProducts(items: JsonObject[], feature: JsonObject = {}, goods: JsonObject[] = []) {
+function cainiaoProducts(items: JsonObject[], feature: JsonObject = {}, goods: JsonObject[] = [], rejected = "") {
   let title = "", rank = 0, matchingImage = "", firstImage = "";
   for (const item of items) {
-    const image = cainiaoItemImage(item);
+    const image = cainiaoItemImage(item, rejected);
     firstImage ||= image;
     const name = cainiaoItemName(item);
     const composed = productTitle(item.composeImageTitle);
@@ -570,13 +570,13 @@ function cainiaoProducts(items: JsonObject[], feature: JsonObject = {}, goods: J
   let goodsImage = "";
   for (const item of goods) {
     if (matchingImage) break;
-    const image = cainiaoItemImage(item);
+    const image = cainiaoItemImage(item, rejected);
     goodsImage ||= image;
     if (title && title === cainiaoItemName(item)) matchingImage = image;
   }
   const image = matchingImage || goodsImage || firstImage ||
-    cainiaoProductImageURL(feature.recommendPackagePic) || cainiaoProductImageURL(feature.recommend_package_pic) ||
-    cainiaoProductImageURL(feature.waybillItemPic) || cainiaoProductImageURL(feature.waybill_item_pic);
+    [feature.recommendPackagePic, feature.recommend_package_pic, feature.waybillItemPic, feature.waybill_item_pic]
+      .map(cainiaoProductImageURL).find(url => url && url !== rejected);
   return {
     title,
     ...(rank && rank < 4 ? { cainiaoTitleRank: rank } : {}),
@@ -584,13 +584,13 @@ function cainiaoProducts(items: JsonObject[], feature: JsonObject = {}, goods: J
   };
 }
 
-function cainiaoParcelFields(parcel: JsonObject, now: number, goods: JsonObject[] = []) {
+function cainiaoParcelFields(parcel: JsonObject, now: number, goods: JsonObject[] = [], rejected = "") {
   const dynamic = cainiaoDynamicObject(parcel.packageDyn);
   const info = cainiaoDynamicObject(dynamic.packageDynInfo);
   const estimates = [parcel, dynamic].flatMap(item => Object.entries(item)
     .filter(([name]) => CAINIAO_ESTIMATE_FIELD.test(name.replace(/_/g, ""))).map(([, value]) => value));
   return {
-    ...cainiaoProducts(objectList(parcel.packageItem), asPlainObject(parcel.feature), goods),
+    ...cainiaoProducts(objectList(parcel.packageItem), asPlainObject(parcel.feature), goods, rejected),
     estimate: CN_RECIPIENT_TERMINAL.test(firstCleanScalarText(parcel, "status", "statusDesc", "packageStatus")) ? "" :
       uniqueDeliveryForecast([...estimates, info.expectTimeDesc, info.expect_time_desc], now),
   };
@@ -637,17 +637,32 @@ export function cainiaoImageConfirmedMissing(data: JsonObject, waybill: string, 
     [item.itemPic, item.item_pic, item.allPicUrl].every(raw => raw == null || raw === ""));
 }
 
-export function cainiaoParcelDetails(data: JsonObject, waybill: string, now: number, accepts?: CainiaoCarrierCheck): PlatformParcel | undefined {
+export function cainiaoParcelDetails(data: JsonObject, waybill: string, now: number, accepts?: CainiaoCarrierCheck,
+  title = "", rejected = ""): PlatformParcel | undefined {
   const matches = cainiaoMatchingRows(data, waybill, accepts);
-  if (matches.length !== 1) return undefined;
-  const goods = matches[0].goodsList;
-  const items = Array.isArray(goods) ? objectList(goods) : [asPlainObject(goods)];
-  return { source: "cainiao", waybill, ...cainiaoDetailCarrier(matches), ...cainiaoParcelFields(matches[0], now, items) };
+  const goods = (row: JsonObject) => Array.isArray(row.goodsList) ? objectList(row.goodsList) : [asPlainObject(row.goodsList)];
+  if (matches.length === 1) {
+    return { source: "cainiao", waybill, ...cainiaoDetailCarrier(matches),
+      ...cainiaoParcelFields(matches[0], now, goods(matches[0]), rejected) };
+  }
+  // Repeated rows can agree on a photo without identifying a unique title or delivery estimate.
+  const images = new Map<string, JsonObject>();
+  const sameProduct = new Map<string, JsonObject>();
+  for (const row of matches) {
+    const item = cainiaoProducts(objectList(row.packageItem), asPlainObject(row.feature), goods(row), rejected);
+    if (!item.productImageURL) continue;
+    images.set(item.productImageURL, row);
+    if (title && item.title === title) sameProduct.set(item.productImageURL, row);
+  }
+  const selected = sameProduct.size ? sameProduct : images;
+  if (selected.size !== 1) return undefined;
+  const [productImageURL, row] = selected.entries().next().value!;
+  return { source: "cainiao", waybill, ...cainiaoCarrier(row), productImageURL };
 }
 
-export function cainiaoAllTraceDetails(data: JsonObject, waybill: string, accepts?: CainiaoCarrierCheck): PlatformParcel | undefined {
+export function cainiaoAllTraceDetails(data: JsonObject, waybill: string, accepts?: CainiaoCarrierCheck, rejected = ""): PlatformParcel | undefined {
   const rows = cainiaoMatchingRows(data, waybill, accepts);
-  const { title, ...product } = cainiaoProducts(rows.flatMap(row => objectList(row.packageItems)));
+  const { title, ...product } = cainiaoProducts(rows.flatMap(row => objectList(row.packageItems)), {}, [], rejected);
   if (!title && !product.productImageURL) return undefined;
   return { source: "cainiao", waybill, ...cainiaoDetailCarrier(rows), ...(title ? { title } : {}), ...product };
 }

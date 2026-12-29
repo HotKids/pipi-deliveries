@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import { memory, NOW } from "./state-storage-mock";
+import * as productImages from "../services/product-images";
 import * as imageCache from "../services/product-image-cache";
 import type { Shipment } from "../models";
 import { emptyState, isStoredShipmentRetained, loadState, readAppStateSnapshot, removeShipment, saveState } from "../services/storage";
@@ -21,7 +22,7 @@ type View = { type: "CourierIcon" } | { type: "Image"; image: UIImage };
 type Props = {
   shipment: Shipment; cacheKey: string; imageURL?: string; cloudImage?: { url: string; scope: string };
   courierCode: string; companyName: string; size: number; allowDownload?: boolean;
-  deferDiskDecode?: boolean; postPaintReady?: boolean;
+  deferDiskDecode?: boolean; postPaintReady?: boolean; onCainiaoPlaceholder?: (signal: AbortSignal) => void;
 };
 
 const DAY = 86_400_000;
@@ -35,6 +36,7 @@ const thumbnailModule = stripTypeScriptTypes(thumbnail.slice(0, stack).replace(/
 }`, { mode: "transform" });
 
 const services = {
+  isCainiaoPlaceholder: productImages.isCainiaoPlaceholder,
   cachedProductImage, cainiaoImageCacheKey, cloudProductImageCacheKey, pddImageCacheKey, productImageCacheKey,
   initialProductImage, loadProductImage, pddParcelProductImage, onPlatformAccountsChanged,
   currentCainiaoImageCacheKey: imageCache.currentCainiaoImageCacheKey,
@@ -139,6 +141,30 @@ try {
   await Promise.resolve();
   for (const render of cainiaoViews) assert.ok(shown(render()));
   assert.equal(accountReads, 2, "the next turn reads the saved account again");
+
+  // The same two-glyph tile used by the Android regression, sampled at its reference size.
+  const tile = [0x3fe3ff, 0x020241, 0x0202f9, 0x020351, 0x7ff221, 0x050251,
+    0x0503ad, 0x090211, 0x091261, 0x111211, 0x61f3ff];
+  const pixels = new Uint8Array(40 * 40 * 4).fill(255);
+  tile.forEach((bits, i) => {
+    for (let x = 9; x <= 31; x++) {
+      const offset = ((i + 15) * 40 + x) * 4;
+      if (bits & (1 << (31 - x))) pixels.fill(0, offset, offset + 3);
+    }
+  });
+  const unavailable = { preparingThumbnail() { return this; },
+    getPixelData: () => ({ width: 40, height: 40, data: { toUint8Array: () => pixels } }) } as unknown as UIImage;
+  const repairs: AbortSignal[] = [];
+  const repairEffects: Array<() => void | (() => void)> = [];
+  const renderTile = loadThumbnails({ initialProductImage: () => unavailable,
+    cachedProductImage: () => unavailable }, repairEffects)(() => ({
+    shipment: cainiaoRows[0], cacheKey: "", courierCode: "YTO", companyName: "YTO", size: 72,
+    onCainiaoPlaceholder: signal => repairs.push(signal),
+  }));
+  assert.equal(shown(renderTile()), null, "the missing-image tile must not replace carrier artwork");
+  for (const effect of repairEffects) effect()?.();
+  assert.equal(repairs.length, 1);
+  assert.equal(repairs[0].aborted, true);
 
   // Exercise both detail entry points with the same enhanced waybill and the real thumbnail hooks.
   const page = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
