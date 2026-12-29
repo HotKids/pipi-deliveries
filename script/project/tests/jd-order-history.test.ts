@@ -96,6 +96,21 @@ try {
     return new Response(JSON.stringify(response));
   };
   assert.equal(await load(), undefined);
+  let fallbacks = 0;
+  const fallback = async () => { fallbacks++; return tracks; };
+  const supplement = (row: Shipment) => refreshJdOrderHistory(row, selectShipmentDetailPresentation(row).tracks,
+    false, new AbortController().signal, () => current, fallback);
+  const concurrent = await Promise.all([supplement(shipment), supplement(shipment)]);
+  assert.deepEqual(concurrent, [tracks, tracks], "orders without JD login share one manual account request");
+  assert.deepEqual(await supplement(shipment), tracks);
+  assert.equal(await supplement(complete), undefined);
+  assert.equal(fallbacks, 1);
+  let weaker = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    assert.equal(await refreshJdOrderHistory(partial, local, false, new AbortController().signal,
+      () => current, async () => { weaker++; return [headline]; }), undefined);
+  }
+  assert.equal(weaker, 1, "do not retry the same incomplete multi-event history immediately");
   login();
   current = false;
   assert.equal(await load(), undefined);
@@ -103,6 +118,8 @@ try {
   current = true;
   const result = await load();
   assert.deepEqual(result, tracks);
+  assert.deepEqual(await supplement(shipment), tracks);
+  assert.equal(fallbacks, 1, "a matching JD response does not need a second source");
   assert.deepEqual(await load(true), tracks);
   assert.equal(calls, 1);
   tick += 60_000;
@@ -216,4 +233,82 @@ try {
 } finally {
   globalThis.fetch = previousFetch;
   Date.now = clock;
+}
+
+
+{
+  memory.clear();
+  const { createHmac } = await import("node:crypto");
+  const { saveGatewayToken } = await import("../services/credentials");
+  const { queryJdOrderSupplement } = await import("../services/account-sync");
+  const phone = "13800000001";
+  const row = { ...shipment, identity: { ...shipment.identity, phone, id: "interface5:account:" + order },
+    timeline: { ...shipment.timeline, semantic: "ORDERED" as const, structuredStatus: true } };
+  const review = "您的订单[Example]已完成，20京豆等您拿，完成评价即有机会获得，不要错过呦！";
+  const sample = { mailNo: order, cpCode: "JDKD", name: "京东商品快递", provider: "JingDong", stateNum: 107,
+    state: "评价赢京豆", details: [review, "Delivery complete", "Shipped", "预计明天送达"].map((desc, i) =>
+      ({ desc, time: "2026-01-01 16:3" + (6 - i) + ":39" })) };
+  const replies: any[] = [];
+  let extra = {};
+  let envelope = {};
+  Object.assign(Crypto, {
+    hmacSHA256: (value: string, key: string) => ({ toHexString: () => createHmac("sha256", key).update(value).digest("hex") }),
+    generateSymmetricKey: () => ({ toHexString: () => "0123456789abcdef0123456789abcdef" }),
+  });
+  saveGatewayToken("SyntheticKey_001");
+  try {
+    Date.now = () => now + 600_000;
+    globalThis.fetch = async (url, init) => {
+      assert.ok(String(url).endsWith("/api/express/timeline/source"));
+      replies.push(JSON.parse(String(init?.body)));
+      return Response.json({ code: 0, ...envelope, data: { ...sample, ...extra } });
+    };
+    const query = () => queryJdOrderSupplement(row, new AbortController().signal);
+    const first = await query();
+    assert.deepEqual(replies[0].record, { waybill: order, companyCode: "JDKD", provider: "JingDong",
+      name: "京东商品快递", stateNumber: 0, updateTime: "", phone: "", channel: 2 });
+    assert.equal(replies[0].mode, "detail");
+    assert.equal(replies[0].interface, "v5");
+    assert.deepEqual(first?.tracks.map(track => track.detail), ["Delivery complete", "Shipped", "预计明天送达"]);
+    assert.equal(first?.shipment.timeline.semantic, "COMPLETED");
+    assert.equal(first?.shipment.platformFields?.estimate, undefined);
+    extra = { stateNum: 104, state: "运输中", deliveryEstimate: "预计明天09:00-15:00送达" };
+    const transit = await query();
+    assert.equal(transit?.shipment.timeline.semantic, "TRANSIT");
+    assert.match(transit?.shipment.platformFields?.estimate?.text ?? "", /09:00-15:00/);
+    extra = { stateNum: 104, deliveryEstimate: "预计明天送达", deliveryEstimateObservedAt: now - 3600_000 };
+    assert.equal((await query())?.shipment.platformFields?.estimate?.capturedAtMs, now - 3600_000);
+    assert.equal((await queryJdOrderSupplement(transit!.shipment, new AbortController().signal))?.shipment.platformFields?.estimate?.text,
+      transit?.shipment.platformFields?.estimate?.text);
+    extra = { stateNum: 0, state: "", details: [{ desc: "您的快件已签收，预计明天送达", time: sample.details[1].time }] };
+    assert.equal((await query())?.shipment, row, "prose cannot set a status or an estimate");
+    const cancelled = new AbortController();
+    cancelled.abort();
+    const count = replies.length;
+    assert.equal(await queryJdOrderSupplement(row, cancelled.signal), undefined);
+    assert.equal(replies.length, count);
+    const conflicts = [{ mailNo: order + "1" }, { orderId: order + "1" }, { orderNo: order + "1" },
+      { orderCode: order + "1" }, { packages: [{}, {}] }];
+    extra = { details: [], stateNum: 104, state: "运输中", logisticsUpdateTime: sample.details[1].time,
+      deliveryEstimate: "预计明天09:00-15:00送达" };
+    envelope = { orderId: order, packages: [{}] };
+    const fieldsOnly = await query();
+    assert.equal(fieldsOnly?.tracks.length, 0);
+    assert.equal(fieldsOnly?.shipment.timeline.semantic, "TRANSIT");
+    assert.match(fieldsOnly?.shipment.platformFields?.estimate?.text ?? "", /09:00-15:00/);
+    const fields = extra;
+    for (const logisticsUpdateTime of [undefined, "2025-12-31 08:00:00", "2027-01-01 08:00:00"]) {
+      extra = { ...fields, logisticsUpdateTime };
+      assert.equal((await query())?.shipment.timeline.semantic, "ORDERED");
+    }
+    extra = fields;
+    for (envelope of conflicts) assert.equal(await query(), undefined, "mismatched envelope");
+    envelope = {};
+    for (extra of [...conflicts, { cpCode: "YTO" }, { provider: "Other" }, { phone: "13900000009" }]) {
+      assert.equal(await query(), undefined);
+    }
+  } finally {
+    globalThis.fetch = previousFetch;
+    Date.now = clock;
+  }
 }

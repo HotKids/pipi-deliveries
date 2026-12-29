@@ -574,7 +574,9 @@ console.log("full refresh timeout notification recovery tests passed");
 
 // A full round publishes the final observation once, and never notifies a row first seen in that round.
 {
-  const now = Date.now();
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
   const eventTime = (at: number) => new Date(at + 8 * 60 * 60_000).toISOString().slice(0, 19).replace("T", " ");
   const existingWaybill = "SFEXIST5901";
   const newWaybill = "SFNEW5902";
@@ -606,7 +608,7 @@ console.log("full refresh timeout notification recovery tests passed");
     }) });
   };
   try {
-    const summary = await refreshAllShipments("interface5", { budgetMs: 30_000, forceManualRefresh: true });
+    const summary = await refreshAllShipments("interface5", { budgetMs: 30_000 });
     assert.equal(pickerCalls, 2, "both the existing and newly discovered rows reached the later Picker checkpoint");
     assert.equal(summary.state.shipments.length, 2);
     assert.equal(notificationAttempts, 1, "only the pre-existing row gets one final notification for the round");
@@ -617,15 +619,17 @@ console.log("full refresh timeout notification recovery tests passed");
       "the returned snapshot includes durable notification acknowledgements from finalization");
     assert.deepEqual(summary.state.pendingNotifications, []);
 
+    now += 65 * 60_000;
     saveState(state([existing]), now);
     pickerReply = () => jsonResponse({ code: 10000 });
-    const partial = await refreshAllShipments("interface5", { budgetMs: 30_000, forceManualRefresh: true });
+    const partial = await refreshAllShipments("interface5", { budgetMs: 30_000 });
     assert.ok(partial.failed > 0, "Online failures remain in the refresh summary");
     assert.ok(partial.succeeded > 0);
     assert.equal(partial.accountListUpdated, true);
     assert.equal(loadState().shipments.length, 2, "the account list is durably saved despite Online failure");
     assert.equal(refreshSummaryToast(partial), "列表已更新");
 
+    now += 65 * 60_000;
     saveState(state([existing]), now);
     accountReply = null;
     accountListFailure = "timeout";
@@ -633,12 +637,20 @@ console.log("full refresh timeout notification recovery tests passed");
       nu: waybill, com: "SF", name: "顺丰速运", state: "3",
       time: eventTime(now), context: "Synthetic individual update after list failure",
     }) });
-    const failedList = await refreshAllShipments("interface5", { budgetMs: 30_000, forceManualRefresh: true });
+    const failedList = await refreshAllShipments("interface5", { budgetMs: 30_000 });
     assert.ok(failedList.failed > 0 && failedList.succeeded > 0);
     assert.equal(failedList.accountListUpdated, false);
     assert.equal(refreshSummaryToast(failedList), "列表已更新",
       "partial success uses the same toast even when only individual updates succeeded");
+    now += 65 * 60_000;
+    saveState(state([existing]), now);
+    let pullQueries = 0;
+    pickerReply = () => { pullQueries++; return jsonResponse({ code: 10000 }); };
+    const pull = await refreshAllShipments("interface5", { budgetMs: 30_000, forceManualRefresh: true });
+    assert.equal(pull.accountListUpdated, false);
+    assert.equal(pullQueries, 0, "a failed SF account list does not trigger an Online call on pull");
   } finally {
+    Date.now = realNow;
     unsubscribe();
     accountReply = null;
     pickerReply = null;

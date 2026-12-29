@@ -364,3 +364,37 @@ test("Cainiao recipient pull accepts a signed image alone without reviving picku
   assert.equal(current.platformFields?.estimate, undefined);
   assert.equal(current.pickup, undefined);
 });
+
+test("Cainiao carrier conflicts do not count as successful reads missing an estimate", async t => {
+  const item: Record<string, unknown> = { cpCode: "SF" };
+  const { row, save, pull, advance, count } = cainiaoList(t, item);
+  row.platformFields = { waybill: bill, waybillGeneration: 0, title: { text: "Item", source: "cainiao" } };
+  save();
+  await pull();
+  advance(10_000);
+  await pull();
+  advance(10_000);
+  Object.assign(item, { cpCode: "YTO", expectTimeDesc: "预计明天送达" });
+  await pull();
+  assert.equal(count(), 3);
+  assert.equal(loadState().shipments[0].platformFields?.estimate?.text, item.expectTimeDesc);
+});
+
+test("Cainiao pulls promote an item name and preserve it when a later estimate has only a waybill label", async t => {
+  const item: Record<string, unknown> = { feature: { recommendPackageTitle: "Suggestion" } };
+  const { save, pull, advance } = cainiaoList(t, item);
+  save();
+  await pull();
+  const fields = () => loadState().shipments[0].platformFields;
+  assert.equal(fields()?.title?.text, "Suggestion");
+  advance(10_000);
+  item.packageItem = [{ itemTitle: "Item" }];
+  await pull();
+  assert.equal(fields()?.title?.text, "Item");
+  advance(3_600_000);
+  delete item.packageItem;
+  Object.assign(item, { feature: { waybillItemName: "Waybill" }, expectTimeDesc: "预计明天送达" });
+  await pull();
+  assert.equal(fields()?.estimate?.text, item.expectTimeDesc);
+  assert.equal(fields()?.title?.text, "Item");
+});

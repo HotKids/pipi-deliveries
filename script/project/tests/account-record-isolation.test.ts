@@ -63,12 +63,13 @@ for (const differentStatus of [false, true]) {
         }
         throw new Error(`Unexpected synthetic route: ${path}`);
       }) as typeof fetch;
-      const refresh = () => refreshAllShipments("interface5", {
-        accountSourceFollowup: true, forceManualRefresh: true, accountOrderProjection: false,
+      const refresh = (forceManualRefresh = true) => refreshAllShipments("interface5", {
+        accountSourceFollowup: true, forceManualRefresh, accountOrderProjection: false,
       });
-      const first = await refresh();
+      const first = await refresh(false);
       assert.equal(first.failed, 0);
-      assert.equal(first.succeeded, 2, "Home only queries the newly observed Cainiao parcel");
+      assert.equal(first.succeeded, 2, "automatic refresh only queries the newly observed Cainiao parcel");
+      assert.deepEqual(records.map(record => record.provider), ["CaiNiao"]);
       const refreshJdDetail = () => runShipmentRefreshForTesting(
         loadState(clock).shipments.find(row => row.identity.sourceProvider === "JingDong")!.identity.id,
         { isCurrent: () => true }, { trigger: "detail_open" },
@@ -109,13 +110,22 @@ for (const differentStatus of [false, true]) {
       listAt = NOW + 60000;
       clock += 60000;
       records.length = 0;
-      assert.equal((await refresh()).failed, 0);
+      assert.equal((await refresh(false)).failed, 0);
       assert.equal(records.length, 1);
       assert.equal(records[0].provider, "CaiNiao", "new JD list evidence is applied without a query");
       assert.ok(records.every(record => record.updateTime === timeText(listAt)),
         "a changed list packet updates subsequent request parameters");
       assert.ok(loadState(clock).shipments.every(row => row.timeline.latestTimeText === timeText(listAt)),
         "new list evidence can take presentation back from the older query");
+      records.length = 0;
+      clock += 60000;
+      listAt += 60000;
+      const pull = await refresh();
+      assert.equal(pull.failed, 0);
+      assert.equal(pull.succeeded, 1);
+      assert.deepEqual(records, [], "explicit pull does not query either changed observed parcel");
+      assert.ok(loadState(clock).shipments.every(row => row.accountRecord?.updateTime === timeText(listAt)),
+        "the account record still advances on a pull");
     } finally {
       Date.now = realNow;
       globalThis.fetch = originalFetch;

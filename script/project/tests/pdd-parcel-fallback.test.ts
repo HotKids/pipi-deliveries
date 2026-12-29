@@ -425,6 +425,8 @@ test("PDD sparse updates retain the other local fields and a changed code drops 
   assert.equal(courier?.signCode, "0021");
   assert.equal(courier?.signImageUrl, codeImage);
   assert.equal(courier?.courierPhone, "");
+  const repeated = await refresh({ signCode: "0021" });
+  assert.equal(repeated?.signImageUrl, codeImage);
   const changed = await refresh({ signCode: "0022" });
   assert.equal(changed?.courierPhone, "13800000000");
   assert.equal(changed?.signImageUrl, "");

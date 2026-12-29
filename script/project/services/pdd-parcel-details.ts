@@ -134,12 +134,13 @@ export class PddDetailCapture {
     }
     if (!parts && !this.code && !this.image && !this.name && !this.phone) return;
     parts ??= previous?.parts;
-    // A fresh code invalidates the old image. A contact-only update does not.
+    // A partial reply for the same code can omit its image.
     const hasSigning = this.code || this.image;
+    const codeChanged = hasSigning && this.code !== previous?.signCode;
     const hasCourier = this.name || this.phone;
     return { association: association(owner, session),
       signCode: hasSigning ? this.code : previous?.signCode || "",
-      signImageUrl: hasSigning ? this.image : previous?.signImageUrl || "",
+      signImageUrl: this.image || (codeChanged ? "" : previous?.signImageUrl || ""),
       courierName: hasCourier ? this.name : previous?.courierName || "",
       courierPhone: hasCourier ? this.phone : previous?.courierPhone || "",
       ...(parts ? { parts } : {}) };

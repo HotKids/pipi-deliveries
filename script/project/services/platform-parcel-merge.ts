@@ -2,12 +2,13 @@ import { preferredProductName, retainedProductNames, savedCloudTitle, titleObser
 import type { AppState, CloudPddParcelTombstone, ParcelPlatformFields, PddParcelImport, Shipment } from "../models";
 import { jdOrderNumber } from "./account-app-links";
 import { projectedCarrierPresentation } from "./carrier-presentation";
+import { resolveCarrierQuery } from "./carrier-query";
 import { pendingManualPreviewExpired, pendingManualPreviewShipment } from "./manual-preview";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { currentPddCloudOrigin, displayWaybill, hasPddParcelSource, selectShipmentDetailPresentation, selectShipmentTimeline, unprojectedAccountOrder } from "./shipment-policy";
 import { mergeTimelineAuthorities, normalizeWaybill, shipmentDetailPhoneTail, shipmentDetailPresentationStatus, shipmentPresentationStatus } from "./status";
 import { matchesParcelMetadataLifecycle } from "./waybill-reuse";
-import { displayDeliveryEstimate, pddParcelNativeAppURL, pddTimelineFromTraces, type PlatformParcel } from "./platform-parcel-data";
+import { cainiaoTitleRank, displayDeliveryEstimate, pddParcelNativeAppURL, pddTimelineFromTraces, type PlatformParcel } from "./platform-parcel-data";
 import { cainiaoProductImageURL, pddProductImageURL } from "./product-image-url";
 import { internationalShipment } from "./international-records";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
@@ -35,15 +36,26 @@ function orderMatches(shipment: Shipment, parcel: PlatformParcel, owner: string)
     ids.includes(shipment.identity.orderId || shipment.identity.sourceId);
 }
 
+export function acceptsCainiaoCarrier(row: Shipment) {
+  return (parcel: Pick<PlatformParcel, "carrierCode" | "carrierName">) => {
+    if (unprojectedAccountOrder(row) || !(parcel.carrierCode || parcel.carrierName)) return true;
+    const carrier = (code = "", name = "") =>
+      resolveCarrierQuery(projectedCarrierPresentation(displayWaybill(row), code, name).courierCode)?.standardCode;
+    const expected = carrier(row.identity.courierCode, row.identity.companyName);
+    const reported = carrier(parcel.carrierCode, parcel.carrierName);
+    return !expected || !reported || expected === reported;
+  };
+}
+
 export function matchPlatformParcel(
   visible: readonly Shipment[], parcel: PlatformParcel, owner: string,
 ): Shipment | undefined {
   const waybillMatches = parcel.waybill ? visible.filter((shipment) =>
     !internationalShipment(shipment) && !unprojectedAccountOrder(shipment) && displayWaybill(shipment) === parcel.waybill) : [];
-  if (waybillMatches.length) return waybillMatches.length === 1 ? waybillMatches[0] : undefined;
-  const associated = visible.filter((shipment) => orderMatches(shipment, parcel, owner));
+  const associated = waybillMatches.length ? waybillMatches : visible.filter((shipment) => orderMatches(shipment, parcel, owner));
   if (associated.length !== 1) return undefined;
   const match = associated[0];
+  if (parcel.source === "cainiao" && parcel.waybill && !acceptsCainiaoCarrier(match)(parcel)) return undefined;
   if (parcel.waybill && !unprojectedAccountOrder(match) && parcel.waybill !== displayWaybill(match)) return undefined;
   return match;
 }
@@ -540,7 +552,7 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
 }
 
 export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel, now: number,
-  cainiaoGeneration?: string, platformOwner?: string): Shipment {
+  cainiaoGeneration?: string, platformOwner?: string, refreshTitle = false): Shipment {
   let next = shipment;
   if (unprojectedAccountOrder(next) && parcel.source === "cainiao" &&
     eligiblePickup(next) && parcel.waybill) {
@@ -577,9 +589,16 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
   if (parcel.source !== "fengchao" && (parcel.title || parcel.estimate || cainiaoImage || pddImage || jdOrder)) {
     const fields = next.platformFields && (sameFields(next, next.platformFields) || next !== shipment)
       ? next.platformFields : undefined;
-    const prefer = (source: string) => source === parcel.source || parcel.source === "cainiao";
-    const title = parcel.title && (!fields?.title || prefer(fields.title.source))
-      ? { text: parcel.title, source: parcel.source } : fields?.title;
+    const previous = fields?.title;
+    const rank = cainiaoTitleRank(parcel);
+    const priorRank = previous?.cainiaoTitleRank ?? 4;
+    const prefer = !previous || (parcel.source === "cainiao"
+      ? previous.source !== "cainiao" || rank > priorRank || (refreshTitle && rank === priorRank)
+      : previous.source === parcel.source);
+    const title = parcel.title && prefer
+      ? { text: parcel.title, source: parcel.source,
+        ...(parcel.cainiaoTitleRank ? { cainiaoTitleRank: parcel.cainiaoTitleRank } : {}) }
+      : previous;
     const estimate = parcel.estimate && (!fields?.estimate || now >= fields.estimate.capturedAtMs)
       ? {
         text: parcel.estimate, source: parcel.source,

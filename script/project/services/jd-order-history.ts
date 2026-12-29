@@ -8,7 +8,7 @@ import { jdShoppingOrder } from "./platform-parcel-merge";
 import { sha256Hex } from "./scripting-data";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { shipmentDetailComplete } from "./shipment-policy";
-import { isAccountUpdateSummary, isNonEventDetail, parseListEventTime, parseProviderTime, shipmentPresentationStatus } from "./status";
+import { isAccountUpdateSummary, isJingDongOrderCompletionText, isNonEventDetail, parseListEventTime, parseProviderTime, shipmentPresentationStatus } from "./status";
 
 const ENDPOINT = "https://api.m.jd.com/api?appid=order&functionId=orderTrackBusiness";
 const ORIGIN = "https://o.m.jd.com";
@@ -19,7 +19,8 @@ const MINUTE = 60_000;
 const cache = new Map<string, { at: number; tracks?: TrackNode[]; attemptedBase: string }>();
 
 function events(tracks: readonly TrackNode[]) {
-  return tracks.filter(row => row.detail.trim() && !isNonEventDetail(row.detail) && !isAccountUpdateSummary(row.detail));
+  return tracks.filter(row => row.detail.trim() && !isNonEventDetail(row.detail) && !isAccountUpdateSummary(row.detail) &&
+    !isJingDongOrderCompletionText(row.detail, ""));
 }
 
 export function jdOrderScope(row: Shipment, tracks: readonly TrackNode[]): string {
@@ -28,7 +29,7 @@ export function jdOrderScope(row: Shipment, tracks: readonly TrackNode[]): strin
 }
 
 function orderScope(row: Shipment, order = row.identity.sourceId): string {
-  return JSON.stringify([shipmentLifecycleKey(row), row.identity.sourceOwner, order]);
+  return JSON.stringify([shipmentLifecycleKey(row), row.identity.sourceOwner, row.identity.phone, order]);
 }
 
 function latest(rows: readonly TrackNode[]): number {
@@ -310,30 +311,48 @@ export async function checkJdOrderRoute(row: Shipment, order: string, signal: Ab
     upstreamCode: /^\d{1,8}$/.test(reply.code) ? Number(reply.code) : undefined };
 }
 
+type OrderSupplement = (active: () => boolean) => Promise<TrackNode[] | undefined>;
+const pendingHistory = new Map<string, { signal: AbortSignal; result: Promise<TrackNode[] | undefined> }>();
+
 export async function refreshJdOrderHistory(row: Shipment, base: readonly TrackNode[], forced: boolean,
-  signal: AbortSignal, current: () => boolean): Promise<TrackNode[] | undefined> {
+  signal: AbortSignal, current: () => boolean, supplement?: OrderSupplement): Promise<TrackNode[] | undefined> {
   const scope = jdOrderScope(row, base);
   if (!scope || signal.aborted || !current()) return;
+  const session = orderSession();
+  const key = JSON.stringify([session?.generation, scope]);
+  const pending = pendingHistory.get(key);
+  if (pending && !pending.signal.aborted) {
+    const result = await pending.result;
+    return !signal.aborted && current() ? result : undefined;
+  }
+  const result = readHistory(row, base, forced, signal, current, session, key, supplement);
+  pendingHistory.set(key, { signal, result });
+  try { return await result; }
+  finally { if (pendingHistory.get(key)?.result === result) pendingHistory.delete(key); }
+}
+
+async function readHistory(row: Shipment, base: readonly TrackNode[], forced: boolean, signal: AbortSignal,
+  current: () => boolean, session: ReturnType<typeof orderSession>, key: string, supplement?: OrderSupplement) {
   const usable = events(base);
   let reply: OrderReply | undefined;
+  let manual = false;
   function report(result: string, attempted: boolean, displayed = usable.length, returned = 0) {
-    const failure = result.startsWith("jd_") && result !== "jd_cooldown";
+    const failure = result === "unavailable" || result.startsWith("jd_") && result !== "jd_cooldown";
     writeDiagnostic(failure ? "platform.parcel_detail.unavailable" : "platform.parcel_detail.completed", {
       sourceProvider: "jingdong", stage: "jd_order_history", result, attempted: attempted ? 1 : 0,
-      ...reply?.observation, httpStatus: reply?.httpStatus,
+      ...(manual ? { requestProvider: "v5_query" } : reply?.observation), httpStatus: reply?.httpStatus,
       upstreamCode: reply && /^\d{1,8}$/.test(reply.code) ? Number(reply.code) : undefined,
       effectiveTrackCount: usable.length, returnedTrackCount: returned, displayedTrackCount: displayed,
       selected: result === "succeeded", trigger: forced ? "detail_pull" : "detail_open",
     }, failure ? "warning" : "info");
   }
-  const session = orderSession();
-  if (!session) {
+  if (!session && !supplement) {
     report("jd_login_missing", false);
     return;
   }
-  const { generation } = session;
-  const active = () => !signal.aborted && !!currentPlatformSession("jingdong", generation) && current();
-  const key = JSON.stringify([generation, scope]);
+  const generation = session?.generation;
+  const active = () => !signal.aborted && current() &&
+    (generation ? !!currentPlatformSession("jingdong", generation) : !orderSession());
   const hit = cache.get(key);
   const best = hit?.tracks && richerOrderTracks(base, hit.tracks) === hit.tracks ? hit.tracks : undefined;
   // Reopening the same incomplete multi-event timeline must not keep querying
@@ -346,14 +365,12 @@ export async function refreshJdOrderHistory(row: Shipment, base: readonly TrackN
     report("cached", false, best?.length);
     return best;
   }
-  const read = beginRoute(key);
-  reply = await queryOrder(session, row.identity.sourceId, signal, active, 8);
-  if (!active()) return;
-  if (reply.reason === "jd_cooldown") {
-    report(reply.reason, false, best?.length);
-    return best;
+  if (session) {
+    const read = beginRoute(key);
+    reply = await queryOrder(session, row.identity.sourceId, signal, active, 8);
+    if (!active()) return;
+    finishRoute(read, reply);
   }
-  finishRoute(read, reply);
   const finish = (result: string, returned: TrackNode[] = []) => {
     const selected = result === "succeeded" ? returned : undefined;
     const tracks = selected ?? best;
@@ -365,9 +382,22 @@ export async function refreshJdOrderHistory(row: Shipment, base: readonly TrackN
     report(result, true, tracks?.length, returned.length);
     return tracks;
   };
-  const tracks = reply.tracks;
-  if (!tracks.length) return finish(reply.reason || "jd_no_usable_messages");
-  if (richerOrderTracks(base, tracks) !== tracks || best &&
-      (tracks.length < best.length || latestMinute(tracks) < latestMinute(best))) return finish("rejected", tracks);
-  return finish("succeeded", tracks);
+  const better = (tracks: TrackNode[]) => richerOrderTracks(base, tracks) === tracks &&
+    (!best || tracks.length >= best.length && latestMinute(tracks) >= latestMinute(best));
+  if (reply && better(reply.tracks)) return finish("succeeded", reply.tracks);
+  if (supplement && active()) {
+    if (reply) report(reply.reason || "rejected", reply.reason !== "jd_cooldown", best?.length, reply.tracks.length);
+    reply = undefined;
+    manual = true;
+    let tracks: TrackNode[] | undefined;
+    try { tracks = await supplement(active); }
+    catch { return active() ? finish("unavailable") : undefined; }
+    if (!active()) return;
+    return tracks?.length ? finish(better(tracks) ? "succeeded" : "rejected", tracks) : finish("empty");
+  }
+  if (!reply || reply.reason === "jd_cooldown") {
+    report(reply?.reason || "jd_login_missing", false, best?.length);
+    return best;
+  }
+  return reply.tracks.length ? finish("rejected", reply.tracks) : finish(reply.reason || "jd_no_usable_messages");
 }

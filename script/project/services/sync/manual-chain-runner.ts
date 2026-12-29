@@ -112,6 +112,9 @@ export function manualRefreshTasks(
     if (accountSourceFollowup && isHomeAccountQuerySource(current)) {
       return homeFollowup(current);
     }
+    if (accountSourceFollowup && forceManualRefresh && !backgroundStatusAlignment && !current.identity.manuallyAdded) {
+      return false;
+    }
     if (backgroundStatusAlignment && Boolean(backgroundSfAlignmentTimes(current, now))) {
       return true;
     }

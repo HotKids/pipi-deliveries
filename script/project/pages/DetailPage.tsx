@@ -19,7 +19,7 @@ import {
   type AbortSignal,
   type ScrollPhase,
 } from "scripting";
-import { accountExternalAppName, fetchAccountExternalAppRoutes } from "../services/account-sync";
+import { accountExternalAppName, fetchAccountExternalAppRoutes, queryJdOrderSupplement } from "../services/account-sync";
 import { formatCjkSpacing } from "../services/cjk-spacing";
 import { isJdExpressParcel, jdSignCodeVisible, loadCachedJdSignPhoto, readCachedJdEnhancement, refreshJdEnhancement, type JdExpressEnhancement } from "../services/jd-express-enhancement";
 import { jdOrderScope, refreshJdOrderHistory, richerOrderTracks } from "../services/jd-order-history";
@@ -72,7 +72,7 @@ import {
   timelineLatestTrackAt,
   waybillSuffix,
 } from "../services/status";
-import { readAppStateSnapshot, recordShipmentDetailSelection, saveCloudPddParcelSource, setShipmentNote, setShipmentProductName, visibleShipments } from "../services/storage";
+import { commitTargetShipmentRefresh, readAppStateSnapshot, recordShipmentDetailSelection, saveCloudPddParcelSource, setShipmentNote, setShipmentProductName, visibleShipments } from "../services/storage";
 import { ShipmentLifecycleChangedError, shipmentLifecycleKey } from "../services/shipment-lifecycle";
 import { requestWidgetReload } from "../services/widgets";
 import { cloudPddParcelAppURL, displayedPlatformFields, hasPddParcelSource, samePlatformTarget } from "../services/platform-parcel-merge";
@@ -694,7 +694,26 @@ export function DetailPage(props: {
     void (async () => {
       await refreshInFlightRef.current;
       if (controller.signal.aborted) return;
-      const tracks = await refreshJdOrderHistory(shipment, detailPresentation.tracks, forced, controller.signal, current);
+      const base = readOwnerState();
+      const target = base.shipments.find(row => row.identity.id === shipment.identity.id);
+      if (!target || !current()) return;
+      const tracks = await refreshJdOrderHistory(target, selectShipmentDetailPresentation(target).tracks, forced, controller.signal, current, async active => {
+        const result = await queryJdOrderSupplement(target, controller.signal);
+        if (!result || !active()) return;
+        if (result.shipment !== target) {
+          const commit = commitTargetShipmentRefresh(base, result.shipment, Date.now());
+          if (!commit.applied) return;
+          const updated = commit.state.shipments.find(row => row.identity.id === target.identity.id);
+          if (!updated) return;
+          showShipment(updated);
+          props.onStateChange?.(commit.state, updated);
+          requestWidgetReload();
+          if (updated.platformFields?.estimate?.capturedAtMs !== target.platformFields?.estimate?.capturedAtMs) {
+            void synchronizeParcelCloudRecords().catch(() => undefined);
+          }
+        }
+        return result.tracks;
+      });
       if (tracks && !controller.signal.aborted) setJdOrderDetail({ scope: orderScope, tracks });
     })().catch(() => {
       if (!controller.signal.aborted) writeDiagnostic("detail.jd_order.unavailable", { result: "unavailable" }, "warning");

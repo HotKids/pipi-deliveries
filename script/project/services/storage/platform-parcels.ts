@@ -1,5 +1,3 @@
-import { projectedCarrierPresentation } from "../carrier-presentation";
-import { resolveCarrierQuery } from "../carrier-query";
 import { sameHandoffCapture } from "../parcel-return-platform";
 import { withSharedFileTransaction } from "../shared-file-transaction";
 import type { AppState, PickupCodeRecord, ParcelHandoffRecord, Shipment } from "../../models";
@@ -22,6 +20,7 @@ import {
 } from "../platform-parcel-merge";
 import {
   cainiaoStationParcelKey,
+  cainiaoTitleRank,
   cainiaoStationWaybillKey,
   type CainiaoStationArrival,
   type CainiaoStationSnapshot,
@@ -68,13 +67,34 @@ export function saveCloudPddParcelSource(expected: Shipment, link: CloudParcelPd
   });
 }
 
-function conflictingCainiaoCarrier(row: Shipment, parcel: PlatformParcel): boolean {
-  if (!parcel.waybill || unprojectedAccountOrder(row) || !(parcel.carrierCode || parcel.carrierName)) return false;
-  const carrier = (code = "", name = "") =>
-    resolveCarrierQuery(projectedCarrierPresentation(parcel.waybill, code, name).courierCode)?.standardCode;
-  const expected = carrier(row.identity.courierCode, row.identity.companyName);
-  const reported = carrier(parcel.carrierCode, parcel.carrierName);
-  return !!expected && !!reported && expected !== reported;
+// Pick product data before saving the first immutable image. Keep each arrival and estimate independent.
+function cainiaoProductRows(parcels: readonly PlatformParcel[], before: readonly Shipment[],
+  visible: readonly Shipment[], owner: string) {
+  const groups = new Map<string, PlatformParcel[]>();
+  for (const parcel of parcels) {
+    if (parcel.source !== "cainiao" || !parcel.waybill) continue;
+    const group = groups.get(parcel.waybill);
+    if (group) group.push(parcel);
+    else groups.set(parcel.waybill, [parcel]);
+  }
+  const omit = new Set<PlatformParcel>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const valid = group.filter(parcel => {
+      const target = matchPlatformParcel(visible, parcel, owner);
+      return target && samePlatformTarget(matchPlatformParcel(before, parcel, owner), target);
+    });
+    const active = valid.filter(parcel => !parcel.taken);
+    const pool = active.length ? active : valid;
+    if (!pool.length) continue;
+    const preferred = pool.reduce((best, row) => cainiaoTitleRank(row) > cainiaoTitleRank(best) ? row : best);
+    for (const row of valid) {
+      if (row !== preferred && (preferred.productImageURL || (active.length && row.taken) ||
+        (row.title && row.title !== preferred.title))) omit.add(row);
+    }
+  }
+  return parcels.map(parcel => omit.has(parcel)
+    ? { ...parcel, title: undefined, cainiaoTitleRank: undefined, productImageURL: undefined } : parcel);
 }
 
 export function savePlatformParcelData(input: {
@@ -99,7 +119,7 @@ export function savePlatformParcelData(input: {
     const records = new Map((state.pickupCodeRecords || []).map((record) => [record.id, record]));
     const cabinetCandidates: { id: string; separate: boolean; parcel: CabinetParcel }[] = [];
     let pickupChanged = false;
-    const parcels = [...input.parcels, ...(input.cainiaoStations?.parcels ?? [])];
+    const parcels = [...cainiaoProductRows(input.parcels, before, visible, input.owner), ...(input.cainiaoStations?.parcels ?? [])];
     const visit = (parcel: PlatformParcel) => parcel.source === "cainiao" && parcel.name && parcel.code && parcel.stationArrivedAtMs
       ? cainiaoStationParcelKey({ ...parcel, waybill: "" }) : "";
     const visitRows = new Map<string, PlatformParcel[]>();
@@ -260,15 +280,15 @@ export function savePlatformParcelData(input: {
       // Signed packages may fill product details, never a pickup code or an obsolete delivery time.
       if (observed.taken && (!observed.waybill || !(observed.title || observed.productImageURL))) continue;
       const parcel: PlatformParcel = observed.taken
-        ? { source: observed.source, waybill: observed.waybill, title: observed.title, productImageURL: observed.productImageURL }
+        ? { source: observed.source, waybill: observed.waybill, title: observed.title,
+          cainiaoTitleRank: observed.cainiaoTitleRank, productImageURL: observed.productImageURL }
         : observed;
       const station = "viaPhone" in parcel ? parcel as CainiaoStationArrival : undefined;
       if (station && stationDispatches.has(cainiaoStationParcelKey(station))) continue;
-      const target = matchPlatformParcel(visible, parcel, input.owner);
-      const expected = matchPlatformParcel(before, parcel, input.owner);
+      const target = matchPlatformParcel(visible, observed, input.owner);
+      const expected = matchPlatformParcel(before, observed, input.owner);
       if (target) {
         if (!samePlatformTarget(expected, target)) continue;
-        if (input.cainiaoGeneration && observed.source === "cainiao" && conflictingCainiaoCarrier(target, observed)) continue;
         const latest = updated.get(target.identity.id) || target;
         // Two provider parcels for one order cannot supply the missing waybill.
         if (parcel.waybill && unprojectedAccountOrder(target) &&
@@ -288,7 +308,9 @@ export function savePlatformParcelData(input: {
               parcel.source === "jingdong" && !parcel.waybill && !!jdShoppingOrder(latest));
           next = enrichPlatformParcel(latest, {
             source: parcel.source, waybill: parcel.waybill,
-            title: missingTitle || refreshTitle ? parcel.title : undefined,
+            title: missingTitle || refreshTitle || (parcel.source === "cainiao" &&
+              latest.platformFields?.title?.source === "cainiao") ? parcel.title : undefined,
+            cainiaoTitleRank: parcel.cainiaoTitleRank,
             estimate: deliveryEstimateApplies(latest) ? parcel.estimate : undefined,
             productImageURL: parcel.productImageURL,
             privacyExtension: parcel.privacyExtension, recipientTail: parcel.recipientTail,
@@ -299,7 +321,7 @@ export function savePlatformParcelData(input: {
             traces: parcel.source === "pinduoduo" && latest.identity.manuallyAdded &&
               saved?.ownerKey === input.owner && saved?.shippingId && saved.shippingId === parcel.shippingId &&
               parcel.waybill === displayWaybill(latest) ? parcel.traces : undefined,
-          }, now, input.cainiaoGeneration, input.owner);
+          }, now, input.cainiaoGeneration, input.owner, refreshTitle);
         } else {
           // The first verified image and its association must be part of the same save.
           if (parcel.source === "pinduoduo" && input.owner && parcel.waybill === displayWaybill(latest) &&

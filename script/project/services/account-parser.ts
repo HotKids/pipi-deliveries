@@ -591,6 +591,23 @@ export function parseAccountTimelineResponse(
     normalizedStatus: record.normalizedStatus ?? responseNormalizedStatus(input) }, defaults) : null;
 }
 
+export function parseJdOrderSupplement(input: unknown, order: string) {
+  const payload = unwrap("interface5", input);
+  const records: JsonObject[] = [];
+  collectTimelineRecords(payload, records);
+  const record = records[0];
+  if (records.length !== 1 || recordIdentity(record) !== order || !accountOrder(record) ||
+      first(record, "cpCode", "com").toUpperCase() !== JING_DONG_ACCOUNT_CP_CODE) return;
+  for (const part of new Set([object(decode(input)), object(payload), record])) {
+    if (Array.isArray(part.packages) && part.packages.length > 1) return;
+    if (["mailNo", "orderId", "orderNo", "orderCode"].some(key => text(part[key]) && text(part[key]) !== order)) return;
+  }
+  const parcel = parseParcel("interface5", { ...record,
+    normalizedStatus: record.normalizedStatus ?? responseNormalizedStatus(input) });
+  if (parcel) return { parcel, updateTime: first(record, "logisticsUpdateTime", "time"),
+    deliveryEstimate: text(record.deliveryEstimate), deliveryEstimateObservedAt: record.deliveryEstimateObservedAt };
+}
+
 /** App navigation uses only the matching source packet, never the projected carrier identity. */
 export function parseAccountExternalAppRoutes(
   input: unknown,

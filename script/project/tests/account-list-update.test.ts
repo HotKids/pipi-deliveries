@@ -128,7 +128,8 @@ saveState({ ...emptyState(),
 }, NOW);
 saveGatewayToken("AbCdEfGh_123-456");
 
-async function listRound(records: typeof initialRecords, outcome: "success" | "empty" | "failure" = "success") {
+async function listRound(records: typeof initialRecords, outcome: "success" | "empty" | "failure" = "success",
+  forceManualRefresh = false) {
   const queried: string[] = [];
   let listCalls = 0;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
@@ -154,7 +155,7 @@ async function listRound(records: typeof initialRecords, outcome: "success" | "e
     ] } });
   }) as typeof fetch;
   await refreshAllShipments("interface5", {
-    accountSourceFollowup: true, forceManualRefresh: true, accountOrderProjection: false,
+    accountSourceFollowup: true, forceManualRefresh, accountOrderProjection: false,
   });
   assert.equal(listCalls, 1);
   return queried.sort();
@@ -164,7 +165,7 @@ assert.deepEqual(await listRound(initialRecords), [], "identical list must not q
 const updatedRecords = initialRecords.map((record, i) => i ? record : {
   ...record, stateNum: 105, details: [{ time: FRESH_TIME, desc: GENERIC }],
 });
-assert.deepEqual(await listRound(updatedRecords), ["CNTEST0001"], "query only the changed parcel");
+assert.deepEqual(await listRound(updatedRecords), ["CNTEST0001"], "automatic sync queries only the changed parcel");
 let stored = loadState(NOW).shipments.find(row => row.identity.sourceId === "CNTEST0001")!;
 assert.equal(stored.sourceTimeline?.latestDetail, GENERIC, "raw update signal remains list-owned");
 assert.equal(stored.timeline.latestDetail, "Fresh real delivery event");
@@ -196,4 +197,13 @@ assert.deepEqual(await listRound(completed), ["CNTEST0001"], "new completion get
 assert.deepEqual(await listRound(completed), []);
 const discovered = [...completed, { ...initialRecords[1], mailNo: "CNTEST0003" }];
 assert.deepEqual(await listRound(discovered), ["CNTEST0003"], "new parcel is queried without touching existing rows");
+const pulled = discovered.map((record, i) => i === 1 ? { ...updatedRecords[0], mailNo: record.mailNo } : record);
+pulled.push({ ...updatedRecords[0], mailNo: "CNTEST0004" });
+assert.deepEqual(await listRound(pulled, "success", true), [], "a pull never re-queries new or changed observed rows");
+for (const bill of ["CNTEST0002", "CNTEST0004"]) {
+  const row = loadState(NOW).shipments.find(item => item.identity.sourceId === bill)!;
+  assert.equal(row.sourceTimeline?.latestDetail, GENERIC);
+  assert.equal(row.sourceTimeline?.statusEventAtMs, parseProviderTime(FRESH_TIME));
+  assert.equal(row.sourceTimeline?.semantic, "DELIVERY");
+}
 console.log("account-list-update tests passed");

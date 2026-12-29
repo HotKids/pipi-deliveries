@@ -14,7 +14,7 @@ import { acquireDurableRefreshLease } from "../services/refresh-runtime-state";
 import { saveOrderProjectionReferences } from "../services/routes";
 import { publishSharedData, sharedData, withSharedFileTransaction } from "../services/shared-file-transaction";
 import { applyAccountShipment } from "../services/shipment-policy";
-import { emptyState, saveState } from "../services/storage";
+import { emptyState, loadState, saveState } from "../services/storage";
 import { projectStoredAccountOrders, refreshAllShipments } from "../services/sync";
 
 // 用户 2026-09-28（日志类授权；预发布复查第 1、2 条）。The existing stage-cancellation tests call the inner functions with
@@ -156,7 +156,7 @@ function assertStageEndedBeforeTheFlow(lines: DiagnosticEntry[], event: string, 
   return ends[0]!;
 }
 
-async function cutOffPull(options: Parameters<typeof refreshAllShipments>[1], started: () => boolean) {
+async function cutOffRefresh(options: Parameters<typeof refreshAllShipments>[1], started: () => boolean) {
   const pull = refreshAllShipments("interface5", options);
   const outcome = pull.then(() => null, (error: unknown) => error);
   await until(started);
@@ -165,7 +165,7 @@ async function cutOffPull(options: Parameters<typeof refreshAllShipments>[1], st
   // D4 (owner 2026-11-21 「开始并入终态，卡住另记（推荐）」): the refresh writes no start line; its end line carries its
   // trigger.
   const flowId = readDiagnostics().find((entry) => entry.event === "refresh.failed" &&
-    entry.details.trigger === "list_pull")?.details.flowId;
+    entry.details.trigger === (options?.forceManualRefresh ? "list_pull" : "foreground"))?.details.flowId;
   assert.ok(flowId);
   return flowLines(flowId);
 }
@@ -174,32 +174,51 @@ const pull = { forceManualRefresh: true, accountOrderProjection: false } as cons
 
 test("a list request cut off by the coordinator ends its stage before the flow", async () => {
   seed([], "list");
-  const lines = await cutOffPull(pull, () => inFlight);
+  const lines = await cutOffRefresh(pull, () => inFlight);
   assertStageEndedBeforeTheFlow(lines, "account.sync.failed", "v5_list");
 });
 
-test("an Online refresh cut off by the coordinator ends its source and stage before the flow", async () => {
-  const sf = row("SF9990000000007", "ShunFeng", "SF", 104, OLD, "在途源事件");
-  seed([sf], "online");
-  const lines = await cutOffPull(pull, () => inFlight);
-  const stageEnd = assertStageEndedBeforeTheFlow(lines, "refresh.stage.failed", "manual_refresh");
-  const sourceEnds = lines.flatMap((entry, index) => entry.event === "manual.source.failed" ? [index] : []);
-  assert.equal(sourceEnds.length, 1, JSON.stringify(lines.map((entry) => [entry.event, entry.details.stage])));
-  assert.equal(lines[sourceEnds[0]!]!.details.errorCategory, "cancelled");
-  assert.ok(sourceEnds[0]! < stageEnd, "the source ends before its stage, as when the stage's own catch writes both");
-});
+for (const source of ["manual pull", "foreground account refresh"]) {
+  test("an Online query cancelled during a " + source + " ends its source and stage before the flow", async () => {
+    const sf = row("SF9990000000007", "ShunFeng", "SF", 104, OLD, "在途源事件");
+    const manual = source === "manual pull";
+    seed([sf], "online", manual ? [] : [sf]);
+    if (manual) {
+      const state = loadState(clock);
+      const pack = { ...state.shipments[0].timeline, provider: "v6_query" as const };
+      saveState({ ...state, shipments: [{
+        identity: { id: "interface5:manual:" + sf.mailNo, bindingSource: "interface5", sourceOwner: "manual",
+          sourceId: sf.mailNo, phoneTail: PHONE.slice(-4), courierCode: sf.cpCode, rawCourierCode: sf.cpCode,
+          companyName: sf.name, manuallyAdded: true, createdAtMs: NOW - 86400000 },
+        timeline: pack, manualTimelines: [pack], updatedAtMs: NOW - 3600000,
+      }] }, clock);
+    }
+    const lines = await cutOffRefresh(manual ? pull : { accountOrderProjection: false }, () => inFlight);
+    const stageEnd = assertStageEndedBeforeTheFlow(lines, "refresh.stage.failed", "manual_refresh");
+    const sourceEnds = lines.flatMap((entry, index) => entry.event === "manual.source.failed" ? [index] : []);
+    assert.equal(sourceEnds.length, 1, JSON.stringify(lines.map((entry) => [entry.event, entry.details.stage])));
+    assert.equal(lines[sourceEnds[0]!]!.details.errorCategory, "cancelled");
+    assert.ok(sourceEnds[0]! < stageEnd, "the source ends before its stage, as when the stage's own catch writes both");
+  });
+}
 
 test("a Home account query cut off by the coordinator ends its stage before the flow", async () => {
   const stored = row("YT9990000000007", "CaiNiao", "YTO", 104, OLD, "在途源事件");
   seed([stored], "account_detail", [row("YT9990000000007", "CaiNiao", "YTO", 105, NEW, "派送中")]);
-  const lines = await cutOffPull({ forceManualRefresh: true, accountSourceFollowup: true,
-    accountOrderProjection: false }, () => inFlight);
+  const lines = await cutOffRefresh({ accountOrderProjection: false }, () => inFlight);
+  assertStageEndedBeforeTheFlow(lines, "refresh.stage.failed", "v5_query");
+});
+
+test("an omitted Cainiao row queried by a pull ends its stage before the cancelled flow", async () => {
+  const stored = row("YT9990000000007", "CaiNiao", "YTO", 103, OLD, "快递状态已更新，点击查看>>");
+  seed([stored], "account_detail", []);
+  const lines = await cutOffRefresh(pull, () => inFlight);
   assertStageEndedBeforeTheFlow(lines, "refresh.stage.failed", "v5_query");
 });
 
 test("a union page cut off by the coordinator ends its projection stage before the flow", async () => {
   seed([], null, [jdOrder()]);
-  const lines = await cutOffPull({ forceManualRefresh: true }, () => pageOpened);
+  const lines = await cutOffRefresh({ forceManualRefresh: true }, () => pageOpened);
   assertStageEndedBeforeTheFlow(lines, "order.projection.failed", "webview");
 });
 

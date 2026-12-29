@@ -1,10 +1,13 @@
+import { cloudRecordTime } from "./value-guards";
 import type { AbortSignal } from "scripting";
 import { statusProjectionFields } from "./worker-status";
 import { enhancedJdAppTarget } from "./enhanced-account";
 import { checkJdOrderRoute } from "./jd-order-history";
 import { localJdOrders } from "./parcel-cloud-jd";
 import { platformSession } from "./platform-accounts";
-import { samePlatformTarget } from "./platform-parcel-merge";
+import { ACCOUNT_DETAIL_BUDGET_MS } from "./account-sync-policy";
+import { normalizeParcelDeliveryEstimate } from "./platform-parcel-data";
+import { displayedPlatformFields, deliveryEstimateApplies, enrichPlatformParcel, jdShoppingOrder, keepPlatformFields, samePlatformTarget } from "./platform-parcel-merge";
 import { jdOrderNumber, jdOrderTrackingTarget, type AccountAppTarget } from "./account-app-links";
 import { loadAccountAppRoutes, saveAccountAppRoutes } from "./routes";
 import { diagnosticErrorDetails, writeDiagnostic, type DiagnosticDetails } from "./logger";
@@ -30,11 +33,13 @@ import {
   matchBoundPhone,
   normalizePhoneEvidence,
   parseAccountSyncResult,
+  parseJdOrderSupplement,
   parseAccountTimelineResponse,
 } from "./account-parser";
 import { GatewayError, postGateway, transientGatewayFailure } from "./gateway";
 import {
   incomingStatusAdvances,
+  isJingDongOrderCompletionText,
   mergeTimelineAuthorities,
   mergeTimelinePackage,
   normalizeWaybill,
@@ -59,6 +64,8 @@ import {
 import { projectedCarrierPresentation } from "./carrier-presentation";
 import { accountOrderTextIdentity } from "./account-order-text-identity";
 import {
+  applyTargetedAccountShipment,
+  asAccountDetailObservation,
   displayWaybill,
   isCainiaoV5AutomaticShipment,
   selectShipmentTimeline,
@@ -595,6 +602,41 @@ export async function queryAccountManual(
     : null;
 }
 
+export async function queryJdOrderSupplement(row: Shipment, signal: AbortSignal) {
+  const order = jdShoppingOrder(row);
+  const phone = row.identity.phone || row.accountRecord?.phone;
+  if (!order || !phone || signal.aborted) return;
+  const api = accountApi(Date.now() + ACCOUNT_DETAIL_BUDGET_MS, signal);
+  const response = await api.timeline({
+    source: SCRIPT_BINDING_SOURCE, mode: "detail", identity: loadAccountIdentity(SCRIPT_BINDING_SOURCE),
+    record: { waybill: order, companyCode: JING_DONG_ACCOUNT_CP_CODE, provider: JING_DONG_ACCOUNT_PROVIDER,
+      name: JING_DONG_ACCOUNT_NAME, stateNumber: 0, updateTime: "", phone: "", channel: 2 },
+  });
+  if (signal.aborted) return;
+  const result = parseJdOrderSupplement(response, order);
+  if (!result) return;
+  const { parcel } = result;
+  const now = Date.now();
+  const details = parcel.tracks.filter(track => !isJingDongOrderCompletionText(track.detail, order));
+  // This manual query is tied to the order. A number in its text must not reassign the shipment.
+  const incoming = shipmentFromAccountParcel({ ...parcel, tracks: details,
+    latestDetail: details[0]?.detail ?? "", latestTimeText: details[0]?.timeText || result.updateTime }, [phone], now);
+  if (!incoming || incoming.identity.id !== row.identity.id || incoming.identity.sender) return;
+  const tracks = timedTracks(incoming.timeline.tracks);
+  const status = accountParcelStructuredSemantic(parcel);
+  let shipment = status && status !== "UNKNOWN"
+    ? keepPlatformFields(row, applyTargetedAccountShipment(row,
+        asAccountDetailObservation(row, { ...incoming, identity: row.identity }), now))
+    : row;
+  const at = result.deliveryEstimateObservedAt === undefined ? now : cloudRecordTime(result.deliveryEstimateObservedAt, now);
+  const estimate = at && normalizeParcelDeliveryEstimate(result.deliveryEstimate, at);
+  if (at && estimate && deliveryEstimateApplies(shipment) && (!displayedPlatformFields(shipment, now).estimate ||
+      result.deliveryEstimateObservedAt !== undefined && at > (shipment.platformFields?.estimate?.capturedAtMs ?? 0))) {
+    shipment = enrichPlatformParcel(shipment, { source: "jingdong", waybill: "", orderIds: [order], estimate }, at);
+  }
+  return { shipment, tracks };
+}
+
 export async function refreshAccountParcel(
   shipment: Shipment,
   deadlineAtMs?: number,
@@ -1016,7 +1058,10 @@ export function parcelToShipment(
   now = Date.now(),
 ): Shipment | null {
   // Identity extraction is independent of shipment status and history completeness.
-  parcel = withAccountOrderTextWaybill(parcel);
+  return shipmentFromAccountParcel(withAccountOrderTextWaybill(parcel), boundPhones, now);
+}
+
+function shipmentFromAccountParcel(parcel: AccountParcelDto, boundPhones: readonly string[], now: number): Shipment | null {
   const ownerId = normalizeWaybill(parcel.ownerId);
   const displayWaybill = normalizeWaybill(parcel.waybill);
   if (!ownerId || !displayWaybill) return null;

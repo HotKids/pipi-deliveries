@@ -744,7 +744,7 @@ export function splitJingDongH5Nodes(
  * The JD order-level completion / shopping-review sentence of order `orderId` (normalized): the
  * numbered 「您的订单<单号>已完成…期待您对本次购物进行评价」 or the 「您的订单[商品]已完成…京豆…」 review ad.
  */
-function isJingDongOrderCompletionText(detail: string, orderId: string): boolean {
+export function isJingDongOrderCompletionText(detail: string, orderId: string): boolean {
   const text = String(detail || "").replace(/\s+/g, "")
     .replace(/[，。！!]/g, (value) => value === "，" ? "," : value === "。" ? "." : "!");
   const numbered = text.match(/^您的订单(\d+)已完成,感谢您对京东的支持,欢迎再次光临\.期待您对本次购物进行评价\.?$/);

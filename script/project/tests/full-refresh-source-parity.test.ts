@@ -159,21 +159,24 @@ for (const [entry, options] of [
   ["background", { backgroundHostSafe: true, accountOrderProjection: true, budgetMs: 30_000 }],
   ["widget/intent", { backgroundHostSafe: true, accountOrderProjection: true, budgetMs: 120_000 }],
 ] as const) {
-  test(`${entry}: Cainiao detail eligibility, JD list-only, SF Online`, async () => {
+  test(`${entry}: Cainiao, JD and SF account query eligibility`, async () => {
     const original = [row("CNOLD001"), row("CNOLD002"), row("JDSYNTH001", "JingDong"), row("SFSYNTH001", "ShunFeng")];
     seed(original);
     const records = [row("CNOLD001", "CaiNiao", 105, NEW), original[1], original[2], original[3], row("CNNEW003")];
     const first = await round(records, options);
-    assert.deepEqual(first.query, ["CNNEW003", "CNOLD001", "CNOLD002"]);
-    assert.deepEqual(first.online, ["SFSYNTH001"]);
+    const pull = entry === "Home";
+    assert.deepEqual(first.query, pull ? [] : ["CNNEW003", "CNOLD001", "CNOLD002"]);
+    assert.deepEqual(first.online, pull ? [] : ["SFSYNTH001"]);
     assert.equal(first.summary.failed, 0);
+    assert.equal(first.summary.state.shipments.length, records.length);
     // D4: the stage writes no start line; its end line carries the flow's trigger.
     const accountStage = readDiagnostics().find(value => value.event.startsWith("refresh.stage.") &&
       value.details.requestProvider === "v5_query");
-    assert.equal(accountStage?.details.trigger, entry === "Home" ? "list_pull"
+    assert.equal(accountStage?.details.trigger, pull ? undefined
       : entry === "startup/resume" ? "foreground" : "background");
-    assert.equal(loadState(clock).shipments.find(value => value.identity.sourceId === "CNOLD001")?.timeline.latestDetail,
-      "query 实际物流事件");
+    const updated = loadState(clock).shipments.find(value => value.identity.sourceId === "CNOLD001")!;
+    if (pull) assert.equal(updated.sourceTimeline?.semantic, "DELIVERY");
+    else assert.equal(updated.timeline.latestDetail, "query 实际物流事件");
     const repeat = await round(records, options);
     assert.deepEqual(repeat.query, []);
     // Owner 2026-11-10 (item 1): a Home pull no longer bypasses the 30-second minimum or the Picker cooldown.
@@ -191,7 +194,7 @@ for (const [entry, options] of [
       }
     }
     const responses = readDiagnostics().filter(value => value.event === "manual.meizu.response");
-    assert.ok(responses.length);
+    assert.equal(responses.length > 0, !pull);
     assert.ok(responses.every(value => value.details.waybillTail === "H001" && value.details.carrierCode === "SF"));
   });
 }

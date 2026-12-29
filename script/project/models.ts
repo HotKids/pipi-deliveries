@@ -210,7 +210,7 @@ export type ParcelPlatformFields = Readonly<{
   cloudProductName?: string;
   cloudProductNameObservedAtMs?: number;
   cloudProductNameManual?: true;
-  title?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo" };
+  title?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo"; cainiaoTitleRank?: number };
   jdOrder?: { id: string; generation: string };
   cainiaoImage?: { url: string; generation: string };
   pddImage?: { url: string; association: string };

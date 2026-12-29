@@ -2,9 +2,9 @@ import type { AbortSignal } from "scripting";
 import type { AppState, Shipment } from "../models";
 import { cachedPlatformFields } from "./platform-refresh-needs";
 import { currentPlatformSession, platformFieldGeneration, type PlatformSession } from "./platform-accounts";
-import { cainiaoAllTraceDetails, cainiaoCarrierCode, cainiaoImageConfirmedMissing, cainiaoParcelDetails,
+import { cainiaoAllTraceDetails, cainiaoCarrierCode, cainiaoImageConfirmedMissing, cainiaoParcelDetails, cainiaoTitleRank,
   type PlatformParcel } from "./platform-parcel-data";
-import { cainiaoParcelProductImage, eligiblePickup, matchPlatformParcel, samePlatformTarget } from "./platform-parcel-merge";
+import { acceptsCainiaoCarrier, cainiaoParcelProductImage, eligiblePickup, matchPlatformParcel, samePlatformTarget } from "./platform-parcel-merge";
 import { cainiaoReadPaused, PlatformNetworkError, PlatformWireError, readCainiao } from "./platform-wire";
 import { acquireDurableRefreshLease, durableRefreshLeaseRemainingMs } from "./refresh-runtime-state";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
@@ -50,12 +50,13 @@ async function readGoods(row: Shipment, session: PlatformSession, eligible: () =
   try {
     const requestImage = !!attempt && !durableRefreshLeaseRemainingMs(key);
     if (!requestImage && !recoverNetwork) return primary;
+    const accepts = acceptsCainiaoCarrier(row);
     let cpCode = "";
     if (recoverNetwork) {
       const data = await readCainiao(session, CARRIER, { mailNo }, signal);
       if (!current()) throw new PlatformWireError("changed");
       cpCode = cainiaoCarrierCode(data, mailNo);
-      if (!cpCode) throw new PlatformWireError("unavailable");
+      if (!cpCode || !accepts({ carrierCode: cpCode })) throw new PlatformWireError("unavailable");
     }
     const result = await readCainiao(session, ALL_TRACE, {
       mailNo, appName: "GUOGUO", actor: "RECEIVER", isShowItem: requestImage,
@@ -63,12 +64,18 @@ async function readGoods(row: Shipment, session: PlatformSession, eligible: () =
       ...(recoverNetwork ? { cpCode, isShowAllDetail: true, isShowConsignDetail: true } : {}),
     }, signal);
     if (!current()) throw new PlatformWireError("changed");
-    const goods = cainiaoAllTraceDetails(result, mailNo);
-    const details = recoverNetwork ? cainiaoParcelDetails(result, mailNo, Date.now()) : primary;
-    const parcel = details ? { ...details, title: details.title || goods?.title,
-      productImageURL: details.productImageURL || goods?.productImageURL } : goods;
+    const goods = cainiaoAllTraceDetails(result, mailNo, accepts);
+    const details = recoverNetwork ? cainiaoParcelDetails(result, mailNo, Date.now(), accepts) : primary;
+    const product = details && goods && cainiaoTitleRank(goods) > cainiaoTitleRank(details) ? goods : details;
+    const parcel = details && product ? {
+      ...details,
+      carrierCode: details.carrierCode || goods?.carrierCode || cpCode,
+      carrierName: details.carrierName || goods?.carrierName,
+      title: product.title, cainiaoTitleRank: product.cainiaoTitleRank,
+      productImageURL: product.productImageURL || details.productImageURL || goods?.productImageURL,
+    } : goods;
     if (parcel && commit) commit(parcel);
-    if (requestImage && !parcel?.productImageURL && cainiaoImageConfirmedMissing(result, mailNo) && current()) {
+    if (requestImage && !parcel?.productImageURL && cainiaoImageConfirmedMissing(result, mailNo, accepts) && current()) {
       acquireDurableRefreshLease(key, RETRY_MS);
     }
     return commit ? undefined : parcel;
@@ -82,7 +89,7 @@ export async function readCainiaoDetail(row: Shipment, session: PlatformSession,
   const mailNo = displayWaybill(row);
   let primary;
   try {
-    primary = cainiaoParcelDetails(await readCainiao(session, DETAIL, { mailNo }, signal), mailNo, Date.now());
+    primary = cainiaoParcelDetails(await readCainiao(session, DETAIL, { mailNo }, signal), mailNo, Date.now(), acceptsCainiaoCarrier(row));
   } catch (error) {
     if (!(error instanceof PlatformNetworkError) || signal?.aborted) throw error;
     return readGoods(row, session, eligible, signal, commit, undefined, true);

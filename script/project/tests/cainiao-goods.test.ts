@@ -4,7 +4,7 @@ import test from "node:test";
 import { memory } from "./state-storage-mock";
 import type { Shipment } from "../models";
 import { platformSession, savePlatformLogin } from "../services/platform-accounts";
-import { cainiaoAllTraceDetails, cainiaoRecipientParcels } from "../services/platform-parcel-data";
+import { cainiaoAllTraceDetails, cainiaoParcelDetails, cainiaoRecipientParcels, cainiaoStationArrivals } from "../services/platform-parcel-data";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
 import { emptyState, loadState, saveState, savePlatformParcelData, visibleShipments } from "../services/storage";
 import { fillCainiaoGoods, goodsQueue } from "../services/cainiao-goods";
@@ -331,4 +331,124 @@ test("Cainiao recipient fields stay with the observed waybill, carrier and lifec
   }
   saveState({ ...observed, shipments: [{ ...observed.shipments[0], waybillReuseAtMs: now, updatedAtMs: now }] }, now);
   assert.equal(save(item), undefined);
+});
+
+test("Cainiao receipts only close the matching carrier's pickup from either feed", t => {
+  const session = setup(t);
+  const save = (packages: object[], stations: object[] = []) => {
+    const now = Date.now();
+    const snapshot = cainiaoStationArrivals({ stationPackageAssembleList: [{ packageList: stations }] }, false, now);
+    return savePlatformParcelData({
+      observed: loadState(), owner: session.ownerKey, cainiaoGeneration: session.generation, current: () => true,
+      parcels: cainiaoRecipientParcels({ packages }, now),
+      cainiaoStations: { parcels: snapshot?.parcels ?? [], accountComplete: !!snapshot?.complete, phoneComplete: false },
+    }, now).state.shipments[0].pickup;
+  };
+  assert.equal(save([{ mailNo: bill, packageStation: { authCode: "B1234" } }])?.code, "B1234");
+  const receipt = { mailNo: bill, status: "SIGNED", pickupCode: "B1234" };
+  assert.ok(!save([{ ...receipt, cpCode: "SF" }])?.completedAtMs);
+  assert.ok(!save([], [{ ...receipt, partnerCode: "SF" }])?.completedAtMs);
+  assert.ok(!save([], [{ ...receipt, mail_no: "YT000000008124" }])?.completedAtMs);
+  assert.ok(save([], [{ ...receipt, cpCode: "YTO" }])?.completedAtMs);
+});
+
+test("Cainiao rejects a conflicting detail or lookup before requesting a secondary image", async t => {
+  setup(t);
+  const calls = t.mock.method(globalThis, "fetch", async () => response([{
+    mailNo: bill, cpCode: "SF", packageItem: [{ itemTitle: "Wrong", itemPic: later }],
+  }]));
+  await open();
+  assert.equal(loadState().shipments[0].platformFields, undefined);
+  calls.mock.mockImplementation(async (url: string) => {
+    if (url.includes("mailNo.get")) throw Error("offline");
+    return response([{ mailNo: bill, tpCode: "SF" }]);
+  });
+  await open();
+  assert.equal(calls.mock.callCount(), 3);
+});
+
+test("Cainiao mismatches cannot claim the image cooldown or store unrelated goods", async t => {
+  const session = setup(t);
+  const item = { mailNo: bill, cpCode: "YTO", packageItems: [{ goodsName: "Item", itemPic: later }] };
+  const calls = t.mock.method(globalThis, "fetch", async () => response([item]));
+  const fill = () => fillCainiaoGoods(session, () => {}, () => true);
+  for (const mismatch of [{ cpCode: "SF" }, { mail_no: "YT000000008124" }]) {
+    calls.mock.mockImplementationOnce(async () => response([{ ...item, ...mismatch, packageItems: [] }]));
+    await fill();
+    calls.mock.mockImplementationOnce(async () => response([{ ...item, ...mismatch }]));
+    await fill();
+    assert.equal(loadState().shipments[0].platformFields, undefined);
+  }
+  await fill();
+  assert.equal(calls.mock.callCount(), 5);
+  assert.equal(loadState().shipments[0].platformFields?.cainiaoImage?.url, later);
+});
+
+test("Cainiao recipient and detail use the last named item's image before independent fallback images", () => {
+  const items = [{ itemTitle: "First", itemPic: first }, { item_title: "Last", item_pic: later }, { itemPic: first }];
+  const row = { mailNo: bill, packageItem: items, goodsList: [{ itemPic: first }] };
+  const list = cainiaoRecipientParcels({ packages: [row] }, Date.now())[0];
+  const detail = cainiaoParcelDetails({ result: [row] }, bill, Date.now());
+  for (const product of [list, detail]) assert.deepEqual([product?.title, product?.productImageURL], ["Last", later]);
+  assert.equal(cainiaoParcelDetails({ result: [{ ...row, mail_no: "YT000000008124" }] }, bill, Date.now()), undefined);
+  const missing = [{ itemPic: first }, { itemPic: later }, { itemTitle: "Last", goodsName: "Last" }];
+  assert.equal(cainiaoRecipientParcels({ packages: [{ mailNo: bill, packageItem: missing }] }, Date.now())[0].productImageURL, first);
+  assert.equal(cainiaoAllTraceDetails({ result: [{ mailNo: bill, packageItems: missing }] }, bill)?.productImageURL, first);
+});
+
+for (const variant of ["previous receipt", "fallback", "same rank"]) {
+  test("Cainiao duplicate product records prefer the active item and first matching image over " + variant, t => {
+    const session = setup(t);
+    const now = Date.now();
+    const item = { mailNo: bill, packageItem: [{ itemTitle: "Current", itemPic: first }] };
+    const alternate = { mailNo: bill, packageItem: [{ itemTitle: "Other", itemPic: later }] };
+    const packages = variant === "same rank" ? [item, alternate] : [
+      variant === "fallback" ? { mailNo: bill, feature: { recommendPackageTitle: "Other", recommendPackagePic: later } }
+        : { ...alternate, status: "SIGNED", statusTime: now - 86_400_000 }, item,
+    ];
+    const saved = savePlatformParcelData({
+      observed: loadState(), owner: session.ownerKey, cainiaoGeneration: session.generation, current: () => true,
+      parcels: cainiaoRecipientParcels({ packages }, now),
+    }, now).state.shipments[0].platformFields;
+    assert.deepEqual([saved?.title?.text, saved?.cainiaoImage?.url], ["Current", first]);
+  });
+}
+
+test("Cainiao detail goods match the selected title before using the first valid fallback", () => {
+  const row = { mailNo: bill, packageItem: [{ itemTitle: "Selected" }], goodsList: [
+    { goodsName: "Other", itemPic: first }, { goodsName: "Selected", itemPic: later },
+  ] };
+  assert.equal(cainiaoParcelDetails({ result: row }, bill, Date.now())?.productImageURL, later);
+  row.goodsList[1].itemPic = "https://example.invalid/image.jpg";
+  assert.equal(cainiaoParcelDetails({ result: row }, bill, Date.now())?.productImageURL, first);
+});
+
+test("Cainiao transport recovery keeps the stronger product and its image", async t => {
+  setup(t);
+  t.mock.method(globalThis, "fetch", async (input: string) => {
+    if (input.includes("mailNo.get")) throw Error("offline");
+    if (input.includes("queryCpByMailNo")) return response([{ mailNo: bill, tpCode: "YTO" }]);
+    return response([{ mailNo: bill, cpCode: "YTO", packageItems: [{ goodsName: "Selected", itemPic: later }],
+      feature: { recommendPackageTitle: "Fallback", recommendPackagePic: first } }]);
+  });
+  await open();
+  const fields = loadState().shipments[0].platformFields;
+  assert.deepEqual([fields?.title?.text, fields?.cainiaoImage?.url], ["Selected", later]);
+});
+
+test("Cainiao detail carrier is rechecked when saving after the local carrier changes", t => {
+  const session = setup(t);
+  const now = Date.now();
+  const observed = loadState();
+  const row = observed.shipments[0];
+  const item = { mailNo: bill, cpCode: "YTO", packageItem: [{ itemTitle: "Original", itemPic: first }] };
+  const detail = cainiaoParcelDetails({ result: [item] }, bill, now)!;
+  const goods = cainiaoAllTraceDetails({ result: [{ ...item, packageItems: [{ itemPic: first }] }] }, bill)!;
+  const identity = { ...row.identity, courierCode: "SF", companyName: "SF" };
+  saveState({ ...observed, shipments: [{ ...row, identity, updatedAtMs: now }] }, now);
+  for (const parcel of [detail, goods]) {
+    const saved = savePlatformParcelData({ observed, detailTarget: row, owner: session.ownerKey, parcels: [parcel],
+      cainiaoGeneration: session.generation, current: () => true }, now);
+    assert.equal(saved.state.shipments[0].platformFields, undefined);
+  }
 });

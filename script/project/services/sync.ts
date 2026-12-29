@@ -172,24 +172,25 @@ export function planCainiaoFollowupIds(input: {
     const observedInList = input.observedOwnerKeys.has(ownerKey);
     const shipmentPhone = String(shipment.identity.phone || "").replace(/\D/g, "");
     const phoneStillBound = !shipmentPhone || boundPhones.has(shipmentPhone);
-    const missingRealHeadline = !hasRealShipmentHeadline(shipment);
-    const needsSupplement = cainiaoHasTrajectoryGap(shipment, gapNow) || missingRealHeadline;
-    const samsungHandover = isCainiaoEnhancementActive(shipment) &&
-      resolveCainiaoStatusAuthority(shipment).owner === "samsung";
     const presentedSemantic = shipmentPresentationStatus(shipment).semantic;
     const cancelledParcel =
       shipment.timeline.semantic === "CANCELLED" ||
       presentedSemantic === "CANCELLED";
-    // Supplement observed rows whenever saved list status and real tracks still have an unaligned gap or lack a real headline;
-    // enhanced Samsung-owned rows whose detail lags also supplement even when omitted from Xiaomi's latest list;
-    // omitted Xiaomi parcels are supplemented strictly on explicit manual pull for bound non-cancelled rows unless frozen (§3.1).
+    // Only a successful list can establish that a bound parcel was omitted.
+    if (input.explicitHomePull) {
+      if (input.accountSucceeded > 0 && !observedInList && !cancelledParcel &&
+          phoneStillBound && canPlanUnobservedCainiaoDetail(shipment, gapNow)) {
+        followupIds.add(shipment.identity.id);
+      }
+      continue;
+    }
+    const missingRealHeadline = !hasRealShipmentHeadline(shipment);
+    const needsSupplement = cainiaoHasTrajectoryGap(shipment, gapNow) || missingRealHeadline;
+    const samsungHandover = isCainiaoEnhancementActive(shipment) &&
+      resolveCainiaoStatusAuthority(shipment).owner === "samsung";
     if ((input.accountSucceeded > 0 && observedInList && needsSupplement) ||
         (input.accountSucceeded > 0 && samsungHandover && !observedInList &&
           !cancelledParcel && phoneStillBound && !signedRefreshFrozen(shipment, gapNow) &&
-          needsSupplement) ||
-        (input.explicitHomePull && input.accountSucceeded > 0 && !observedInList &&
-          !cancelledParcel && phoneStillBound &&
-          canPlanUnobservedCainiaoDetail(shipment, gapNow) &&
           needsSupplement) ||
         (listUnavailable && phoneStillBound &&
           canPlanUnobservedCainiaoDetail(shipment, gapNow) && missingRealHeadline)) {
@@ -257,6 +258,7 @@ async function runFullRefresh(
   let enrichmentFailed = 0;
   let accountListUpdated = false;
   const cainiaoFollowupIds = new Set<string>();
+  const explicitHomePull = forceManualRefresh && !backgroundHostSafe;
   const cainiaoListUpdatedIds = new Set<string>();
   let summary: RefreshSummary | undefined;
   const promotedPendingShipmentIds: string[] = [];
@@ -410,7 +412,7 @@ async function runFullRefresh(
         lease.assertCurrent();
       }
       for (const shipment of account.state.shipments) {
-        if (cainiaoListHasUpdate(notificationContext.previousById.get(shipment.identity.id), shipment)) {
+        if (!explicitHomePull && cainiaoListHasUpdate(notificationContext.previousById.get(shipment.identity.id), shipment)) {
           const samsungAligned = isCainiaoEnhancementActive(shipment) &&
             resolveCainiaoStatusAuthority(shipment).owner === "samsung" &&
             !cainiaoHasTrajectoryGap(shipment, startedAt) &&
@@ -430,7 +432,7 @@ async function runFullRefresh(
         accountSucceeded: account.succeeded,
         accountFailed: account.failed,
         observedOwnerKeys: account.observedOwnerKeys,
-        explicitHomePull: forceManualRefresh && !backgroundHostSafe,
+        explicitHomePull,
       });
       for (const id of planned) cainiaoFollowupIds.add(id);
       if (currentState.bindings.some(binding => binding.source === source && binding.enhancedMode)) {

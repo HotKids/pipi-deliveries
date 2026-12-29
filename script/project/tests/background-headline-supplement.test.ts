@@ -26,6 +26,7 @@ import {
   shouldRefreshShipmentRow,
   signedRefreshFrozen,
   signedTripleReached,
+  automaticBindingIdentityOf,
   withFirstCainiaoDetailPolicy,
 } from "../services/shipment-policy";
 import {
@@ -591,6 +592,17 @@ test("§3.1: omitted Xiaomi Cainiao supplement runs on manual pull for bound non
     explicitHomePull: false,
     now: clock,
   });
+  for (const success of [true, false]) {
+    const ids = planCainiaoFollowupIds({
+      shipments: [missingHeadlineOmitted], bindings: loadState(clock).bindings, source: "interface5",
+      accountSucceeded: Number(success), accountFailed: Number(!success),
+      observedOwnerKeys: new Set(success ? [
+        `${missingHeadlineOmitted.identity.id}\u0000${automaticBindingIdentityOf(missingHeadlineOmitted)}`,
+      ] : []),
+      explicitHomePull: true, now: clock,
+    });
+    assert.equal(ids.size, 0, "neither observed rows nor a failed list imply an omission");
+  }
   assert.deepEqual(
     [...plannedOnListUnavailable],
     [missingHeadlineOmitted.identity.id],
@@ -1387,6 +1399,7 @@ test("§3.4: unified 3-source stage rule, UNKNOWN excluded, COMPLETED within <=5
   forceCompleteShipment(manualRejectedSeed.identity.id, manualSwipeAt);
   forceCompleteShipment(manualAcceptedSeed.identity.id, manualSwipeAt);
 
+  let observedQueries = 0;
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (url.endsWith("/api/express/accounts/sync")) {
@@ -1419,6 +1432,7 @@ test("§3.4: unified 3-source stage rule, UNKNOWN excluded, COMPLETED within <=5
         });
       }
       if (wb === waybillQueryAdvancesStatus) {
+        observedQueries++;
         // Packet advances status 103 -> 104 @ 18:50 while its only real track is an 18:10 PICKED node!
         return jsonResponse({
           code: 0,
@@ -1434,6 +1448,7 @@ test("§3.4: unified 3-source stage rule, UNKNOWN excluded, COMPLETED within <=5
 
   const manualPolicyPull = await refreshAllShipmentsForPull();
   await manualPolicyPull.completion;
+  assert.equal(observedQueries, 0, "a pull does not re-query a parcel returned by the list");
 
   const afterManualRejected = loadState(clock).shipments.find((s) => s.identity.id === manualRejectedSeed.identity.id)!;
   assert.equal(shipmentPresentationStatus(afterManualRejected).semantic, "COMPLETED", "manual-completed display stays COMPLETED");
@@ -1472,6 +1487,8 @@ test("§3.4: unified 3-source stage rule, UNKNOWN excluded, COMPLETED within <=5
   );
   assert.equal(isHiddenSignedShipment(afterManualAccepted, checkAt3DaysAfterSwipe), false);
 
+  await refreshAllShipments(undefined, backgroundRefreshOptions(15_000));
+  assert.equal(observedQueries, 1, "scheduled alignment still checks the missing headline");
   const afterQueryAdvances = loadState(clock).shipments.find((s) => s.identity.id === queryAdvancesSeed.identity.id)!;
   assert.equal(afterQueryAdvances.timeline.semantic, "TRANSIT", "query packet's newer TRANSIT status applied");
   assert.equal(afterQueryAdvances.timeline.latestDetail, "", "§6.2 #1: PICKED node compared against merged TRANSIT status and suppressed");

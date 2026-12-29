@@ -25,6 +25,7 @@ import {
   accountHeadlineReference,
   isShunFengManualTimeline,
   isShunFengSourceShipment,
+  isJingDongSourceShipment,
   isFrozenJingDongShipment,
   applyForcedCompletion,
   displayWaybill,
@@ -250,9 +251,15 @@ function resolveStructuredStatus(
   selected: TimelinePackage,
   selectionEvidence?: ShipmentSelectionEvidence,
 ): TimelinePackage {
-  if (unprojectedAccountOrder(shipment) &&
-      normalizeTimelineSlot(selected.provider) !== TIMELINE_SLOT.V5_QUERY) return selected;
   if (!shipment.identity.manuallyAdded && !isShunFengSourceShipment(shipment)) {
+    const candidates = accountPresentationCandidates(shipment);
+    // A JD order query can advance the status without supplying a replacement history.
+    if (unprojectedAccountOrder(shipment) &&
+        normalizeTimelineSlot(selected.provider) !== TIMELINE_SLOT.V5_QUERY &&
+        !(isJingDongSourceShipment(shipment) && candidates.some(candidate =>
+          normalizeTimelineSlot(candidate.provider) === TIMELINE_SLOT.V5_QUERY &&
+          candidate.structuredStatus && candidate.semantic !== "UNKNOWN" &&
+          isValidNonFutureStatusClock(candidate.statusEventAtMs)))) return selected;
     const source = sourceTimeline(shipment);
     const reference = accountHeadlineReference(shipment);
     // Other providers only fill absent account fields; they do not inherit v5 query authority.
@@ -262,7 +269,7 @@ function resolveStructuredStatus(
       if (selectionEvidence) selectionEvidence.headlineProvider = reference.provider;
     }
     let authority = source;
-    for (const candidate of accountPresentationCandidates(shipment)) {
+    for (const candidate of candidates) {
       if (candidate.structuredStatus !== true || candidate.semantic === "UNKNOWN" ||
           !(candidate.statusEventAtMs! > 0)) continue;
       const priorityDifference = authority?.semantic === candidate.semantic

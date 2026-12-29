@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createHmac } from "node:crypto";
 import { memory } from "./state-storage-mock";
 import { emptyState, loadState, saveState } from "../services/storage";
-import { refreshAllShipments, refreshAllShipmentsForPull } from "../services/sync";
+import { refreshAllShipments, refreshAllShipmentsForPull, refreshShipmentById } from "../services/sync";
 import { parseAccountSyncResult } from "../services/account-parser";
 import { parcelToShipment } from "../services/account-sync";
 import { applyAccountShipment, cainiaoHasTrajectoryGap } from "../services/shipment-policy";
@@ -36,7 +36,7 @@ const record = {
   mailNo: "YT9990000000011", provider: "CaiNiao", cpCode: "YTO", name: "Synthetic carrier", phone: PHONE,
   stateNum: 104, details: [{ time: OLD, desc: "快递状态已更新，点击查看>>" }],
 };
-// The list reports a change, so the refresh's enrichment queries this shipment's detail.
+// An explicit pull can use the changed row as returned and only queries a missing bound Cainiao row.
 const changed = { ...record, stateNum: 105, details: [{ time: NEW, desc: "快递状态已更新，点击查看>>" }] };
 
 function seed(...records: typeof record[]) {
@@ -51,11 +51,12 @@ function seed(...records: typeof record[]) {
   saveGatewayToken("AbCdEfGh_123-456");
 }
 
-test("the pull resolves after the account phase while per-shipment work is still running", async () => {
-  seed();
+test("the pull resolves after the account phase while an omitted Cainiao row is still being queried", async () => {
+  const absent = { ...record, mailNo: "YT9990000000022" };
+  seed(record, absent);
   let releaseDetail!: () => void;
   const detailHeld = new Promise<void>(resolve => { releaseDetail = resolve; });
-  let detailStarted = false;
+  const details: string[] = [];
   let lists = 0;
   globalThis.fetch = (async (url: string, init: RequestInit) => {
     const path = new URL(url).pathname;
@@ -68,9 +69,9 @@ test("the pull resolves after the account phase while per-shipment work is still
     assert.equal(path, "/api/express/timeline/source");
     const request = JSON.parse(String(init.body));
     assert.equal(request.interface, "v5");
-    detailStarted = true;
+    details.push(request.record.waybill);
     await detailHeld;
-    return json({ code: 0, data: { ...changed, details: [
+    return json({ code: 0, data: { ...absent, details: [
       { time: NEW, desc: "query 实际物流事件" }, { time: "2026-09-12 07:00:00", desc: "已揽收" },
     ] } });
   }) as typeof fetch;
@@ -79,11 +80,11 @@ test("the pull resolves after the account phase while per-shipment work is still
   let answered = false;
   const answer = pulled.then((value) => { answered = true; return value; });
   // Let the account phase run; the detail request it starts stays held.
-  for (let tick = 0; tick < 200 && !(answered && detailStarted); tick++) {
+  for (let tick = 0; tick < 200 && !(answered && details.length); tick++) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   try {
-    assert.equal(detailStarted, true, "the changed shipment's detail request is under way");
+    assert.deepEqual(details, [absent.mailNo], "only the omitted shipment needs a query");
     assert.equal(answered, true, "the pull must be answered before the held per-shipment request finishes");
     const { summary, completion } = await answer;
     assert.equal(lists, 1);
@@ -99,6 +100,7 @@ test("the pull resolves after the account phase while per-shipment work is still
     releaseDetail();
     const finished = await completion;
     assert.equal(finished.continuing, undefined, "the whole refresh reports its own counts");
+    assert.deepEqual(details, [absent.mailNo]);
     assert.ok(finished.attempted > summary.attempted, "the held request counts in the whole refresh");
   } finally {
     releaseDetail();
@@ -126,7 +128,7 @@ test("a pull with no per-shipment work left is answered once with the whole refr
   assert.equal(refreshSummaryToast(summary), "刷新完成");
 });
 
-test("a pull restores a missing Cainiao headline even when the list status and event time stay the same", async () => {
+test("a pull fills only the omitted Cainiao headline and detail refresh restores the unchanged listed row", async () => {
   const picked = { ...record, stateNum: 103 };
   const absent = { ...picked, mailNo: "YT9990000000022" };
   const headline = "快件已揽收";
@@ -153,11 +155,10 @@ test("a pull restores a missing Cainiao headline even when the list status and e
   }) as typeof fetch;
   const { completion } = await refreshAllShipmentsForPull("interface5", { accountOrderProjection: false });
   await completion;
-  assert.deepEqual(
-    queriedWaybills.sort(),
-    [picked.mailNo, absent.mailNo].sort(),
-    "4.1 #3 (AGENTS.md §9): both the observed row and the active omitted Cainiao row lacking a headline are supplemented",
-  );
+  assert.deepEqual(queriedWaybills, [absent.mailNo]);
+  assert.equal(loadState(NOW).shipments.find(row => row.identity.id === shipmentId)?.timeline.latestDetail, "");
+  await refreshShipmentById(shipmentId, { trigger: "detail_open" });
+  assert.deepEqual(queriedWaybills, [absent.mailNo, picked.mailNo]);
   const after = loadState(NOW).shipments.find(row => row.identity.id === shipmentId);
   assert.equal(after?.timeline.semantic, "PICKED");
   assert.equal(after?.timeline.latestDetail, headline);
@@ -187,7 +188,7 @@ test("a pull whose account phase failed is answered with that failure", async ()
   assert.equal(refreshSummaryToast(summary), EXPRESS_TOAST_COPY.refreshFailed);
 });
 
-test("a failed account list still lets a pull restore a cached bound shipment's missing headline", async () => {
+test("a failed account list leaves a cached bound shipment's missing headline for detail refresh", async () => {
   const picked = { ...record, stateNum: 103 };
   seed(picked);
   let queried = 0;
@@ -205,8 +206,13 @@ test("a failed account list still lets a pull restore a cached bound shipment's 
   assert.equal(summary.succeeded, 0);
   assert.equal(refreshSummaryToast(summary), EXPRESS_TOAST_COPY.refreshFailed);
   const finished = await completion;
+  assert.equal(queried, 0);
+  assert.equal(finished.succeeded, 0);
+  const cached = loadState(NOW).shipments[0];
+  assert.equal(cached.timeline.latestDetail, "");
+  const detail = await refreshShipmentById(cached.identity.id, { trigger: "detail_open" });
   assert.equal(queried, 1);
-  assert.equal(finished.succeeded, 1);
+  assert.equal(detail.refreshed, true);
   assert.equal(loadState(NOW).shipments[0].timeline.latestDetail, "快件已揽收");
 });
 
@@ -233,7 +239,7 @@ test("a scheduled refresh repairs missing bound Cainiao headlines after a recove
   assert.equal(reloaded?.timeline.latestTimeText, OLD);
 });
 
-test("a real same-state pickup observation fills a new row even when the feed summary clock is later", async () => {
+test("an automatic refresh fills a same-state pickup observation even when the feed summary clock is later", async () => {
   const summary = { ...record, stateNum: 103,
     details: [{ time: NEW, desc: "快递状态已更新，点击查看>>" }] };
   seed(summary);
@@ -248,8 +254,7 @@ test("a real same-state pickup observation fills a new row even when the feed su
     return json({ code: 0, data: { ...summary, details: [{ time: OLD, desc: "快件已揽收", statusCode: 103 }] } });
   }) as typeof fetch;
 
-  const { completion } = await refreshAllShipmentsForPull("interface5", { accountOrderProjection: false });
-  const result = await completion;
+  const result = await refreshAllShipments("interface5", { accountOrderProjection: false });
   assert.equal(queried, 1);
   assert.equal(result.failed, 1, "recovering an observed headline does not certify clock alignment");
   const reloaded = loadState(NOW).shipments[0];
@@ -280,8 +285,7 @@ for (const [nodeStatus, recovers] of [[103, true], [104, true], [undefined, true
       return json({ code: 0, data: { ...feed, stateNum: undefined, details: [event] } });
     }) as typeof fetch;
 
-    const { completion } = await refreshAllShipmentsForPull("interface5", { accountOrderProjection: false });
-    await completion;
+    await refreshAllShipments("interface5", { accountOrderProjection: false });
     assert.equal(queried, 1);
     const after = loadState(NOW).shipments[0];
     assert.equal(after.timeline.semantic, "PICKED");
