@@ -30,7 +30,7 @@ import type { AccountBinding, AppState, PddParcelPart, Shipment, TrackNode } fro
 import { repairCainiaoImage } from "../services/cainiao-goods";
 import { ProductThumbnail } from "../components/ProductThumbnail";
 import { animateSmooth } from "../components/motion";
-import { bundledImage } from "../components/bundled-image";
+import { shipmentSourceIcon } from "../components/CourierIcon";
 import { iconTileShape } from "../components/icon-tile";
 import {
   cachedProductImage,
@@ -90,7 +90,7 @@ import { GatewayError } from "../services/gateway";
 import { SCRIPT_BUILD_TRACK } from "../services/build-track";
 import { parcelActivityContent } from "../services/parcel-pickup";
 import { timelineTimeParts } from "../services/time-presentation";
-import { preferNewerShipment } from "../services/ui-state";
+import { preferNewerShipment, shipmentSourceKey, SHIPMENT_SOURCES } from "../services/ui-state";
 import { manualPreviewNeedsDetailRefresh } from "../services/manual-preview";
 import { needsManualPhoneTail } from "../services/jt-h5";
 import { copyText } from "../services/clipboard";
@@ -114,13 +114,6 @@ import {
 /** 手动加件的查询链还没跑完时，状态词与轨迹区都写这个（用户定 2026-09-08 方案 2）。 */
 const MANUAL_QUERY_IN_FLIGHT_TEXT = "查询中";
 const EMPTY_ATTACHED_ORDERS: readonly Shipment[] = [];
-const DETAIL_SOURCES: Readonly<Record<string, readonly [string, string] | undefined>> = {
-  kuaidi100: ["快递 100", "sources/kuaidi100.png"],
-  pinduoduo: ["拼多多", "platform-accounts/pinduoduo.png"],
-  cainiao: ["菜鸟", "platform-accounts/cainiao.png"],
-  jingdong: ["京东", "couriers/jdshopping.png"],
-  shunfeng: ["顺丰", "sources/sfexpress.png"],
-};
 type DetailCloudState = { scope: string; details?: CloudParcelDetails };
 const PREFETCH_DETAIL_TTL_MS = 15_000;
 const WARM_DETAIL_CLOUD_CACHE_LIMIT = 64;
@@ -607,10 +600,9 @@ export function DetailPage(props: {
     ? kuaidi100MiniProgramURL(displayWaybill(shipment)) : "";
   const externalAppName = syncedInternational ? "" : pddExternalAppURL || pddOrigin ? "拼多多" :
     manualExternalAppURL || accountExternalAppURL ? "快递 100" : accountExternalAppName(shipment);
-  const source = pddOrigin ? "pinduoduo" : shipment.identity.manuallyAdded ? "kuaidi100" :
-    String(shipment.identity.sourceProvider || "").toLowerCase();
-  const detailSource = syncedInternational ? undefined : DETAIL_SOURCES[source];
-  const detailSourceIcon = detailSource && bundledImage(detailSource[1]);
+  const source = shipmentSourceKey(shipment, pddOrigin);
+  const detailSource = syncedInternational ? undefined : SHIPMENT_SOURCES[source];
+  const detailSourceIcon = shipmentSourceIcon(detailSource);
   const jdScope = detailPostPaintReady && !syncedInternational && isJdExpressParcel(shipment) && waybill
     ? JSON.stringify([cloudLifecycle, waybill, shipment.timeline.semantic, shipment.forcedCompletedAtMs]) : "";
   const [jdDetail, setJdDetail] = useState<{ scope: string; signCode: string; productName?: string; photo: UIImage | null } | null>(null);
@@ -1554,10 +1546,7 @@ export function DetailPage(props: {
       <Section
         header={
           <HStack spacing={6}>
-            {detailSourceIcon ? (
-              <Image image={detailSourceIcon}
-                resizable scaleToFit frame={{ width: 16, height: 16 }} clipShape={iconTileShape(16)} />
-            ) : null}
+            {detailSourceIcon}
             <HStack spacing={0}>
               <Text>{detailSource ? "物流信息来自" : "物流信息"}</Text>
               {detailSource ? <Text fontWeight="bold">{detailSource[0]}</Text> : null}

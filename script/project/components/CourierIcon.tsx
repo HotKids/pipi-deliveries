@@ -3,6 +3,14 @@ import { courierIconName } from "../services/carrier-presentation";
 import { bundledImage } from "./bundled-image";
 import { iconTileShape } from "./icon-tile";
 
+export function shipmentSourceIcon(source: readonly [string, string] | undefined) {
+  const artwork = bundledImage(source?.[1]);
+  return artwork ? (
+    <Image image={artwork}
+      resizable scaleToFit frame={{ width: 16, height: 16 }} clipShape={iconTileShape(16)} />
+  ) : null;
+}
+
 export function CourierIcon(props: {
   courierCode: string;
   companyName: string;

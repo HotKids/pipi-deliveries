@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { seedRecognizedCarriers } from "./carrier-recognition-seed";
 import { savePlatformLogin } from "../services/platform-accounts";
 import { shipmentDetailPhoneTail } from "../services/status";
+import { sameShipmentRowPresentation, SHIPMENT_SOURCES, shipmentSource, shipmentSourceKey } from "../services/ui-state";
 import { setProjectionSceneActive } from "../services/projection-viewport";
 import { readParcelCloudState, reconcileParcelCloudRecordsWithLocal, applyParcelPage } from "../services/parcel-cloud-sync";
 
@@ -185,10 +186,10 @@ const page = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "
 const navigationStart = page.indexOf("  const externalAppName =");
 const navigationEnd = page.indexOf("\n  const detailSourceIcon =", navigationStart);
 assert.ok(navigationStart >= 0 && navigationEnd > navigationStart);
-const detailPresentation = new Function("shipment", "syncedInternational", "pddExternalAppURL", "pddOrigin",
-  "manualExternalAppURL", "accountExternalAppURL", "accountExternalAppName", "DETAIL_SOURCES",
-  `${page.slice(navigationStart, navigationEnd)}\nreturn { externalAppName, detailSource };`);
-const DETAIL_SOURCES = { pinduoduo: ["拼多多", "pinduoduo.png"], cainiao: ["菜鸟", "cainiao.png"] };
+const detailPresentation = new Function("shipmentSourceKey", "SHIPMENT_SOURCES",
+  "shipment", "syncedInternational", "pddExternalAppURL", "pddOrigin",
+  "manualExternalAppURL", "accountExternalAppURL", "accountExternalAppName",
+  `${page.slice(navigationStart, navigationEnd)}\nreturn { externalAppName, detailSource };`).bind(null, shipmentSourceKey, SHIPMENT_SOURCES);
 const accountApp = () => "菜鸟";
 
 {
@@ -254,8 +255,7 @@ const accountApp = () => "菜鸟";
   // The detail page names PDD and opens the exact PDD parcel page.
   const exactPage = pddParcelAppURL(account.pddImport, waybill);
   assert.match(exactPage, /^pinduoduo:\/\/.*shipping_id=73000001&tracking_number=YT8200000000001$/);
-  assert.deepEqual(detailPresentation(account, false, exactPage, hasPddParcelSource(account), "", "", accountApp,
-    DETAIL_SOURCES), { externalAppName: "拼多多", detailSource: DETAIL_SOURCES.pinduoduo });
+  assert.deepEqual(detailPresentation(account, false, exactPage, hasPddParcelSource(account), "", "", accountApp), { externalAppName: "拼多多", detailSource: SHIPMENT_SOURCES.pinduoduo });
 
   // Later list rounds keep it.
   await listRound([transit(waybill)], NOW + 60_000);
@@ -275,8 +275,8 @@ const accountApp = () => "菜鸟";
   assert.deepEqual(account.pddCloudOrigin, { waybill, waybillGeneration: 0 });
   assert.equal(account.pddImport, undefined, "nothing is invented");
   assert.equal(hasPddParcelSource(account), true);
-  assert.deepEqual(detailPresentation(account, false, "", hasPddParcelSource(account), "", "", accountApp, DETAIL_SOURCES),
-    { externalAppName: "拼多多", detailSource: DETAIL_SOURCES.pinduoduo });
+  assert.deepEqual(detailPresentation(account, false, "", hasPddParcelSource(account), "", "", accountApp),
+    { externalAppName: "拼多多", detailSource: SHIPMENT_SOURCES.pinduoduo });
 }
 
 // 3. The survivor's own product fields are never replaced: a stored Cainiao title stays, the PDD image joins it.
@@ -374,6 +374,19 @@ const accountApp = () => "菜鸟";
   assert.equal(projected.pddImport, undefined);
 }
 
+{
+  const sto = { cpCode: "STO", name: "申通快递" };
+  const cainiao = row(transit("770000000000001", "CaiNiao", sto));
+  const pdd = row(transit("770000000000002", "CaiNiao", sto));
+  const imported = { ...pdd, pddImport: pddImportFor(pdd.timeline.waybill) };
+  assert.equal(cainiao.identity.courierCode, imported.identity.courierCode);
+  for (const [item, icon] of [[cainiao, "cainiao"], [imported, "pinduoduo"]] as const) {
+    const source = shipmentSource(item);
+    assert.equal(source?.[1], `platform-accounts/${icon}.png`);
+    assert.equal(source, detailPresentation(item, false, "", hasPddParcelSource(item), "", "", accountApp).detailSource);
+  }
+}
+
 // 8. A cloud PDD record now also attaches to the unique same-lifecycle account row: from the import list and from the
 // detail link. The row keeps its identity, status and history; a replay changes nothing.
 {
@@ -381,7 +394,7 @@ const accountApp = () => "菜鸟";
   seed([row(transit(waybill))]);
   const before = loadState();
   const current = before.shipments[0]!;
-  assert.equal(detailPresentation(current, false, "", hasPddParcelSource(current), "", "", accountApp, DETAIL_SOURCES)
+  assert.equal(detailPresentation(current, false, "", hasPddParcelSource(current), "", "", accountApp)
     .externalAppName, "菜鸟", "fixture: without PDD evidence the account keeps its own source");
   const cloud = { waybill, anchorAt: NOW - DAY, terminalAt: 0, carrierCode: "YTO", phone4: "" };
   const { state, changed } = saveCloudPddParcels([cloud], before, () => true, NOW);
@@ -392,8 +405,10 @@ const accountApp = () => "菜鸟";
   assert.deepEqual(adopted.pddCloudOrigin, { waybill, waybillGeneration: 0 });
   assert.deepEqual(adopted.identity, current.identity);
   assert.deepEqual(adopted.timeline, current.timeline);
-  assert.deepEqual(detailPresentation(adopted, false, "", hasPddParcelSource(adopted), "", "", accountApp, DETAIL_SOURCES),
-    { externalAppName: "拼多多", detailSource: DETAIL_SOURCES.pinduoduo });
+  assert.equal(sameShipmentRowPresentation(current, adopted), false,
+    "a cloud source change updates the Home row even when the identity and timeline stay the same");
+  assert.deepEqual(detailPresentation(adopted, false, "", hasPddParcelSource(adopted), "", "", accountApp),
+    { externalAppName: "拼多多", detailSource: SHIPMENT_SOURCES.pinduoduo });
   const replay = saveCloudPddParcels([cloud], state, () => true, NOW);
   assert.equal(replay.changed, false);
   assert.equal(replay.state.revision, state.revision);

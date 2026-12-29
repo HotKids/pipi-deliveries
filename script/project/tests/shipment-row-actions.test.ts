@@ -27,14 +27,15 @@ assert.match(homeSource, /<Section listSectionMargins=\{0\}[^>]*>\s*<ForEach dat
 assert.match(rowSource, /import \{ ROOT_PAGE_MARGIN \} from "\.\/RootPageHeader"/);
 assert.match(rowSource, /<HStack\s+[^>]*?padding=\{\{[^}]*horizontal: Number\.parseInt\(Device\.systemVersion, 10\) >= 26 \? ROOT_PAGE_MARGIN : 0/,
   "the full row shares the header margin only where section margins can be cleared");
-assert.match(rowSource, /<Spacer \/>\s*\{eventTime \? \(\s*<Text[^>]*multilineTextAlignment="trailing"/,
-  "a wrapped timestamp keeps both lines against the trailing edge");
+assert.match(rowSource, /<Spacer \/>\s*<HStack alignment="center" spacing=\{6\}>\s*\{eventTime \? \(\s*<Text[^>]*multilineTextAlignment="trailing">\s*\{eventTime\}\s*<\/Text>\s*\) : null\}\s*\{shipmentSourceIcon\(shipmentSource\(item\)\)\}\s*<\/HStack>/,
+  "the platform icon follows the trailing timestamp by six points and remains visible without a time");
 assert.doesNotMatch(rowSource, /deferArtwork/, "the carrier logo is available on the row's first render");
 const courierIconSource = await read("components/CourierIcon.tsx");
 assert.match(courierIconSource, /artwork=\{bundledImage\(`couriers\/\$\{icon\}\.png`\)\}/);
 assert.doesNotMatch(courierIconSource, /useBundledImage|DeferredCourierIcon/);
-assert.doesNotMatch(rowSource, /<Image\b|listedShipmentSourceArt/,
-  "the Home rows only show a carrier icon");
+assert.match(courierIconSource, /<Image image=\{artwork\}\s+resizable scaleToFit frame=\{\{ width: 16, height: 16 \}\} clipShape=\{iconTileShape\(16\)\}/,
+  "the source artwork uses the 16 point detail tile");
+assert.match(detailSource, /shipmentSourceIcon\(detailSource\)/, "detail and list use the same source icon");
 assert.match(detailSource, /\{formatCjkSpacing\(statusText\)\}[\s\S]*?<\/HStack>\s*\{phoneTail \? \(\s*<HStack spacing=\{0\}>\s*<Text font="subheadline">手机尾号：<\/Text>\s*<Text font="subheadline" monospacedDigit>\{phoneTail\}<\/Text>\s*<\/HStack>\s*\) : null\}[\s\S]*?\{waybill\}/,
   "the phone suffix is between the status and waybill and uses the same type style");
 

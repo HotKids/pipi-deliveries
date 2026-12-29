@@ -5,6 +5,7 @@ import type { TrackNode } from "../models";
 import { formatCjkSpacing } from "../services/cjk-spacing";
 import { trackDisplayDetail } from "../services/status";
 import { trackPhoneText } from "../services/track-phone-links";
+import { SHIPMENT_SOURCES } from "../services/ui-state";
 
 const calls: string[] = [];
 const text = "快递员电话：17717262250。联系电话【+86 138-0013-8000】，网点 0755-12345678，客服400-123-4567、95338。\n运单SF5111792798482、1238138001380009；日期2026-09-09，地址35号。";
@@ -23,7 +24,8 @@ assert.match(page, /Safari.openURL\(`tel:\$\{phone\}`\)/);
 assert.match(page, /async function dialPhone\(phone: string\) \{[\s\S]*?Safari.openURL\(`tel:\$\{phone\}`\)/);
 assert.match(page, /物流信息来自/);
 assert.match(page, /<Text fontWeight="bold">\{detailSource\[0\]\}<\/Text>/);
-assert.match(page, /sources\/kuaidi100/);
+assert.match(page, /const detailSource = syncedInternational \? undefined : SHIPMENT_SOURCES\[source\]/);
+assert.equal(SHIPMENT_SOURCES.kuaidi100?.[1], "sources/kuaidi100.png");
 
 // Both Deliveries renderers recognize the same spans in the standalone distribution.
 const source = readFileSync(new URL("../services/track-phone-links.ts", import.meta.url), "utf8");

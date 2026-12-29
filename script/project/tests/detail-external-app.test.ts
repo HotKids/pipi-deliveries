@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
+import { SHIPMENT_SOURCES, shipmentSourceKey } from "../services/ui-state";
 import { displayWaybill } from "../services/shipment-policy";
 import { normalizeWaybill, waybillSuffix } from "../services/status";
 import { accountKuaidi100URL, kuaidi100MiniProgramURL, shunfengKuaidi100FallbackURL } from "../services/kuaidi100-app-link";
@@ -294,11 +295,12 @@ assert.equal(visibleManualURL({ persistedShipment: true }, {
 const navigationStart = page.indexOf("  const externalAppName =");
 const navigationEnd = page.indexOf("\n  const detailSourceIcon =", navigationStart);
 assert.ok(navigationStart >= 0 && navigationEnd > navigationStart);
-const presentation = new Function("shipment", "syncedInternational", "pddExternalAppURL", "pddOrigin",
-  "manualExternalAppURL", "accountExternalAppURL", "accountExternalAppName", "DETAIL_SOURCES",
-  `${page.slice(navigationStart, navigationEnd)}\nreturn { externalAppName, detailSource };`);
+const presentation = new Function("shipmentSourceKey", "SHIPMENT_SOURCES",
+  "shipment", "syncedInternational", "pddExternalAppURL", "pddOrigin",
+  "manualExternalAppURL", "accountExternalAppURL", "accountExternalAppName",
+  `${page.slice(navigationStart, navigationEnd)}\nreturn { externalAppName, detailSource };`).bind(null, shipmentSourceKey, SHIPMENT_SOURCES);
 assert.deepEqual(presentation(manual, true, "pinduoduo://fixture", true, manualUrl, "",
-  () => "菜鸟", { pinduoduo: ["拼多多", "fixture.png"] }), { externalAppName: "", detailSource: undefined });
+  () => "菜鸟"), { externalAppName: "", detailSource: undefined });
 
 const projectedManual = { ...manual, identity: { ...manual.identity,
   sourceId: "SYNTHETIC_OWNER", projectedWaybill: "JD000000000164" } };

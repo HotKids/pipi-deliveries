@@ -1,5 +1,5 @@
 import type { AppState, RefreshSummary, Shipment } from "../models";
-import { displayWaybill } from "./shipment-policy";
+import { displayWaybill, hasPddParcelSource } from "./shipment-policy";
 import { listHeadline, shipmentDetailPhoneTail, shipmentPresentationStatus, statusTextTint } from "./status";
 import type { ManualShipmentPreview } from "./sync";
 
@@ -173,6 +173,23 @@ export function selectForegroundPickupCardsProjection<T>(
   return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
 }
 
+export const SHIPMENT_SOURCES: Readonly<Record<string, readonly [string, string] | undefined>> = {
+  kuaidi100: ["快递 100", "sources/kuaidi100.png"],
+  pinduoduo: ["拼多多", "platform-accounts/pinduoduo.png"],
+  cainiao: ["菜鸟", "platform-accounts/cainiao.png"],
+  jingdong: ["京东", "couriers/jdshopping.png"],
+  shunfeng: ["顺丰", "sources/sfexpress.png"],
+};
+
+export function shipmentSourceKey(shipment: Shipment, pddOrigin = hasPddParcelSource(shipment)): string {
+  return pddOrigin ? "pinduoduo" : shipment.identity.manuallyAdded ? "kuaidi100" :
+    String(shipment.identity.sourceProvider || "").toLowerCase();
+}
+
+export function shipmentSource(shipment: Shipment) {
+  return SHIPMENT_SOURCES[shipmentSourceKey(shipment)];
+}
+
 export function sameShipmentRowPresentation(left: Shipment, right: Shipment): boolean {
   if (left === right) return true;
   const leftPresentation = shipmentPresentationStatus(left);
@@ -203,6 +220,7 @@ export function sameShipmentRowPresentation(left: Shipment, right: Shipment): bo
     left.identity.companyName === right.identity.companyName &&
     left.identity.courierCode === right.identity.courierCode &&
     left.identity.sender === right.identity.sender &&
+    shipmentSource(left) === shipmentSource(right) &&
     left.identity.accountOrder === right.identity.accountOrder &&
     left.identity.projectedWaybill === right.identity.projectedWaybill &&
     displayWaybill(left) === displayWaybill(right) &&

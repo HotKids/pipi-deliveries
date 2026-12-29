@@ -13,7 +13,8 @@ import {
   unprojectedAccountOrder,
 } from "../services/shipment-policy";
 import { formatListTime } from "../services/time-presentation";
-import { CourierIcon } from "./CourierIcon";
+import { CourierIcon, shipmentSourceIcon } from "./CourierIcon";
+import { shipmentSource } from "../services/ui-state";
 import { ROOT_PAGE_MARGIN } from "./RootPageHeader";
 import { carrierDisplayName } from "../services/carrier-presentation";
 import { formatCjkSpacing } from "../services/cjk-spacing";
@@ -176,11 +177,14 @@ export function ShipmentRow(props: {
             ) : null}
           </HStack>
           <Spacer />
-          {eventTime ? (
-            <Text font="caption" foregroundStyle="secondaryLabel" monospacedDigit multilineTextAlignment="trailing">
-              {eventTime}
-            </Text>
-          ) : null}
+          <HStack alignment="center" spacing={6}>
+            {eventTime ? (
+              <Text font="caption" foregroundStyle="secondaryLabel" monospacedDigit multilineTextAlignment="trailing">
+                {eventTime}
+              </Text>
+            ) : null}
+            {shipmentSourceIcon(shipmentSource(item))}
+          </HStack>
         </HStack>
         <HStack spacing={7}>
           <Text font="subheadline" fontWeight="medium" lineLimit={1}>
