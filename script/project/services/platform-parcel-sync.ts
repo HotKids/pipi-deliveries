@@ -10,12 +10,12 @@ import {
   currentPlatformSession, notePlatformSync, onPlatformAccountsChanged, platformFieldGeneration, platformSession, saveCainiaoNickname, savePddPhoneTails, PLATFORM_NAMES, PLATFORM_SOURCES,
   type ExpressPlatform, type PlatformSession,
 } from "./platform-accounts";
-import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, CAINIAO_STATION_PACKAGES,
+import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, CAINIAO_STATION_PACKAGES, TAOBAO_BOUGHT_LIST,
   fetchPddBoundPhoneTails, PlatformWireError, readCainiao, readCainiaoProfileNickname, readCainiaoSenderAppointments,
   readPdd, readPddCabinet, refreshPddNickname } from "./platform-wire";
 import {
   cainiaoBoundMobile, cainiaoHandoffId, cainiaoHandoffs, cainiaoPackageRows, cainiaoRecipientPageHasMore,
-  cainiaoRecipientParcels, cainiaoStationArrivals,
+  cainiaoRecipientParcels, cainiaoStationArrivals, isCainiaoProbability, taobaoOrderEstimates,
   cainiaoStationParcelKey, cainiaoStationWaybillKey, pddCabinetParcels, pddPickupParcels, pddTimelineFromTraces,
   hasSavedPddOrderHistory, pddOrderHistoryComplete, pddOrderPageId, pddShippedAtMs, recentPddDiscovery, oldPddDiscoveryAnchor,
   type CainiaoStationArrival, type CainiaoStationSnapshot, type PddOrderPhones, type PlatformParcel,
@@ -26,7 +26,7 @@ import {
 } from "./platform-web-parcels";
 import {
   eligiblePickup, hasLocalParcelTitle, jdOrderFor, enrichPlatformParcel, hasPddParcelSource, matchingCloudPddTombstone, mayDiscoverJdOrder, samePddOrder,
-  acceptsPddParcelSource, matchPlatformParcel, samePlatformTarget, withPddOrderEvidence,
+  acceptsPddParcelSource, deliveryEstimateApplies, matchPlatformParcel, samePlatformTarget, withPddOrderEvidence,
 } from "./platform-parcel-merge";
 import { onProjectionSceneChange, projectionSceneActive } from "./projection-viewport";
 import { cachedPlatformFields, needsPlatformPickup, needsStationVisit, PlatformEstimateRound } from "./platform-refresh-needs";
@@ -749,6 +749,37 @@ async function readCainiaoStations(
   };
 }
 
+async function supplementTaobaoEstimates(recipients: PlatformParcel[], visible: readonly Shipment[],
+  session: PlatformSession, now: number, signal?: AbortSignal) {
+  const wanted = new Map<string, string>();
+  for (const item of recipients) {
+    if (item.taken || !item.waybill || !item.taobaoTradeId) continue;
+    const row = matchPlatformParcel(visible, item, session.ownerKey);
+    if (!row || row.identity.sender || !deliveryEstimateApplies(row)) continue;
+    const prior = wanted.get(item.waybill);
+    const resolved = item.estimate && !isCainiaoProbability(item.estimate);
+    wanted.set(item.waybill, resolved || prior !== undefined && prior !== item.taobaoTradeId ? "" : item.taobaoTradeId);
+  }
+  const orders = new Set([...wanted.values()].filter(Boolean));
+  if (!orders.size || signal?.aborted) return;
+  let data;
+  try {
+    data = await readCainiao(session, TAOBAO_BOUGHT_LIST, {
+      page: 1, tabCode: "all", appVersion: "1.0", appName: "tborder",
+    }, signal);
+  } catch (error) {
+    if (!(error instanceof PlatformWireError) || error.reason === "changed" || signal?.aborted) throw error;
+    writeDiagnostic("platform.parcel_detail.unavailable", { sourceProvider: "cainiao", ...diagnosticErrorDetails(error) }, "warning");
+    return;
+  }
+  const promises = taobaoOrderEstimates(data, orders, now);
+  recipients.forEach((item, i) => {
+    if (item.taken || !item.taobaoTradeId || wanted.get(item.waybill) !== item.taobaoTradeId) return;
+    const estimate = promises.get(item.taobaoTradeId);
+    if (estimate) recipients[i] = { ...item, estimate };
+  });
+}
+
 async function syncPlatform(
   platform: ExpressPlatform, session: PlatformSession, scope: ReadScope, publish: (state: AppState) => void,
   before: AppState, visible: readonly Shipment[], onSenderStage: () => void,
@@ -814,6 +845,7 @@ async function syncPlatform(
               break;
             }
           }
+          if (recipients.length && current()) await supplementTaobaoEstimates(recipients, visible, session, now, signal);
           commitStarted = Date.now();
           progress.reading = false;
           if (recipients.length) persist({ parcels: recipients, cainiaoGeneration: platformFieldGeneration(session) });

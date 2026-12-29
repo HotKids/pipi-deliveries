@@ -5,11 +5,11 @@ import type { ParcelSyncedBaseline, ParcelCloudMutation, ParcelCloudEnvelope, Pa
 import { cachedJdReceivingTitle } from "./jd-express-enhancement";
 import { internationalShipment } from "./international-records";
 import { changedCloudTitle, preferredProductName, titleObservation } from "./parcel-product-title";
-import { productTitle } from "./platform-parcel-data";
+import { isCainiaoProbability, preferIncomingEstimate, productTitle } from "./platform-parcel-data";
 import { writeDiagnostic } from "./logger";
 import { platformFieldGeneration, readPlatformAccount } from "./platform-accounts";
 import { cainiaoParcelProductImage, deliveryEstimateApplies, pddParcelProductImage, type CloudParcelMetadata } from "./platform-parcel-merge";
-import { cloudProductImageURL } from "./product-image-url";
+import { cainiaoProductImageURL, cloudProductImageURL } from "./product-image-url";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
 import { matchesParcelMetadataLifecycle, shipmentReuseAnchorAtMs, WAYBILL_REUSE_MIN_GAP_MS } from "./waybill-reuse";
@@ -23,8 +23,9 @@ export function integer(value: unknown, minimum = 0): value is number {
 /** Matches the Worker merge in cloud_record_details.js. */
 export function mergeParcelCloudMetadata(
   previous: Record<string, unknown> | undefined,
-  incoming: Record<string, unknown>,
+  input: Record<string, unknown>,
 ): Record<string, unknown> {
+  const { replacesProductImageUrl, ...incoming } = input;
   if (!previous) return { ...incoming };
   if (previous.waybill !== incoming.waybill || previous.orderSubject !== incoming.orderSubject) {
     throw new Error("invalid_cloud_record_payload");
@@ -50,16 +51,10 @@ export function mergeParcelCloudMetadata(
     delete merged.jdOrderId;
     merged.jdOrderConflict = true;
   }
-  if (typeof previous.productImageUrl === "string") {
-    try {
-      const host = new URL(previous.productImageUrl).hostname.toLowerCase();
-      if (/^img(?:-[1-4])?\.pddpic\.com$/.test(host)) {
-        merged.productImageUrl = previous.productImageUrl;
-      }
-    } catch {
-      // Ignore malformed URLs.
-    }
-  }
+  const currentImage = cloudProductImageURL(previous.productImageUrl);
+  const correctingTile = currentImage && replacesProductImageUrl === currentImage && cainiaoProductImageURL(currentImage) &&
+    cainiaoProductImageURL(cloudProductImageURL(incoming.productImageUrl));
+  if (currentImage && !correctingTile) merged.productImageUrl = previous.productImageUrl;
   const title = preferredProductName(
     titleObservation(previous.productName, previous.productNameObservedAt, previous.productNameManual),
     titleObservation(incoming.productName, incoming.productNameObservedAt, incoming.productNameManual),
@@ -74,7 +69,8 @@ export function mergeParcelCloudMetadata(
   const before = integer(previous.deliveryEstimateObservedAt, 1) ? previous.deliveryEstimateObservedAt : 0;
   const after = integer(incoming.deliveryEstimateObservedAt, 1) ? incoming.deliveryEstimateObservedAt : 0;
   const same = previous.deliveryEstimate === incoming.deliveryEstimate;
-  if (before && (!after || (same ? before <= after : before >= after))) {
+  if (before && (!after || (same ? before <= after :
+    !preferIncomingEstimate(previous.deliveryEstimate, before, incoming.deliveryEstimate, after)))) {
     merged.deliveryEstimate = previous.deliveryEstimate;
     merged.deliveryEstimateObservedAt = before;
   }
@@ -283,7 +279,7 @@ const ESTIMATE_WIRE_PATTERN = /^预计[^\r\n。；;]+送达。?$/;
 export function normalizedEstimateForWire(text: string | undefined): string {
   const cleaned = cleanString(text);
   if (!cleaned) return "";
-  if (ESTIMATE_WIRE_PATTERN.test(cleaned)) {
+  if (isCainiaoProbability(cleaned) || ESTIMATE_WIRE_PATTERN.test(cleaned)) {
     return [...cleaned].length <= ESTIMATE_MAX_CHARS ? cleaned : "";
   }
   const candidate = cleaned.startsWith("预计") ? cleaned : `预计${cleaned}`;
@@ -333,7 +329,9 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
     : platformTitle
       ? Math.min(now, Math.max(1, shipment.identity.createdAtMs || anchorAt))
       : 0;
-  const includeEstimate = !orderSubject || jdOrderEstimatesEnabled(cloudState, session);
+  const includeEstimate = isCainiaoProbability(fields?.estimate?.text)
+    ? !orderSubject && cloudState.cainiaoEstimatesSnapshot && session.cainiaoEstimatesSupported
+    : !orderSubject || jdOrderEstimatesEnabled(cloudState, session);
   const rawEstimate = includeEstimate && fieldsMatch && !internationalShipment(shipment) && deliveryEstimateApplies(shipment)
     ? normalizedEstimateForWire(fields.estimate?.text)
     : "";
@@ -358,7 +356,8 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
         : false;
       const remoteImage = remoteLifecycleMatches ? cloudProductImageURL(remotePayload?.productImageUrl) : "";
       const shouldPushImage = imageURL && imageURL !== remoteImage &&
-        (!remoteImage || cainiao && fields?.cainiaoImage?.rejectedURL === remoteImage);
+        (!remoteImage || cloudState.cainiaoEstimatesSnapshot && session.cainiaoEstimatesSupported &&
+          cainiao && fields?.cainiaoImage?.rejectedURL === remoteImage);
       const remoteTitle = remoteLifecycleMatches ? productTitle(remotePayload?.productName) : "";
       const remoteTitleAt = remoteLifecycleMatches ? cloudTime(remotePayload?.productNameObservedAt, now) : 0;
       const remoteEstimate = includeEstimate && remoteLifecycleMatches ? normalizedEstimateForWire(cleanString(remotePayload?.deliveryEstimate)) : "";
@@ -375,7 +374,7 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
       const shouldPushEstimate = Boolean(
         rawEstimate &&
         estimateObservedAt > 0 &&
-        (!remoteEstimate ? true : rawEstimate !== remoteEstimate && estimateObservedAt > remoteEstimateAt),
+        rawEstimate !== remoteEstimate && preferIncomingEstimate(remoteEstimate, remoteEstimateAt, rawEstimate, estimateObservedAt),
       );
       const shouldPushOrder = jdOrderId && (!remoteLifecycleMatches ||
         (!remotePayload?.jdOrderConflict && jdOrderId !== remotePayload?.jdOrderId));
@@ -388,6 +387,7 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
           ...(shouldPushOrder ? { jdOrderId } : {}),
           ...(mergedTerminalAt > 0 ? { terminalAt: mergedTerminalAt } : {}),
           ...(shouldPushImage ? { productImageUrl: imageURL } : {}),
+          ...(shouldPushImage && remoteImage ? { replacesProductImageUrl: remoteImage } : {}),
           ...(shouldPushTitle
             ? {
                 productName: chosenTitle,
@@ -474,7 +474,7 @@ export function detailPayloadConverged(cloud: ParcelCloudEnvelope, type: ParcelC
   const estimateConverged =
     !localEst ||
     (remoteEst === localEst && remoteEstAt > 0) ||
-    (Boolean(remoteEst) && localEstAt > 0 && remoteEstAt >= localEstAt);
+    (Boolean(remoteEst) && localEstAt > 0 && !preferIncomingEstimate(remoteEst, remoteEstAt, localEst, localEstAt));
 
   const orderConverged = !payload.jdOrderId || cp.jdOrderId === payload.jdOrderId || cp.jdOrderConflict === true;
   const imageConverged = !payload.productImageUrl || payload.productImageUrl === cp.productImageUrl;

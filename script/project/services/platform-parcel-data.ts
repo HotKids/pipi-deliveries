@@ -19,6 +19,7 @@ export type PlatformParcel = PddOrderPhones & Readonly<{
   source: ExpressPlatform;
   waybill: string;
   orderIds?: readonly string[];
+  taobaoTradeId?: string;
   jdOrder?: { id: string; generation: string };
   shippingId?: string;
   title?: string;
@@ -362,6 +363,23 @@ function hasConditionalEstimateClause(text: string): boolean {
   return ESTIMATE_SPAN_DISQUALIFIER_RE.test(text);
 }
 
+export function isCainiaoProbability(text: unknown): boolean {
+  return typeof text === "string" && /^(?:100|[1-9]?[0-9])%[ \t]*概率[ \t]*(?:今天|明天|后天)[ \t]*到(?:代收点|菜鸟驿站)$/u.test(text);
+}
+
+// The pickup-point prediction is secondary to a delivery promise while that promise is current.
+export function preferIncomingEstimate(previous: unknown, before: number, incoming: unknown, after: number, acceptTie = false): boolean {
+  if (!after || !incoming) return false;
+  if (!before || !previous) return true;
+  const priorProbability = isCainiaoProbability(previous);
+  if (priorProbability !== isCainiaoProbability(incoming)) {
+    const promise = priorProbability ? incoming : previous;
+    const valid = typeof promise === "string" && displayDeliveryEstimate(promise, priorProbability ? after : before, Math.max(before, after));
+    return priorProbability ? Boolean(valid) : !valid;
+  }
+  return after > before || (acceptTie && before === after);
+}
+
 function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: number): string {
   const compoundMatch = PRIMARY_ESTIMATE_SINGLE_RE.test(text) ? null : COMPOUND_ESTIMATE_LATEST_RE.exec(text);
   const preComma = compoundMatch?.groups?.pre ?? "";
@@ -456,6 +474,14 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
 }
 
 export function displayDeliveryEstimate(rawText: string, capturedAt: number, now = Date.now()): string {
+  if (isCainiaoProbability(rawText)) {
+    if (capturedAt <= 0 || capturedAt > now) return "";
+    const day = Array.from(rawText.matchAll(ESTIMATE_DAY_RE))[0];
+    const target = day && resolveEstimateDay(day, chinaDay(capturedAt));
+    const today = chinaDay(now);
+    if (!target || target.arrivals[0]! < today) return "";
+    return rawText.replace(day[0], estimateTokenLabel(target, today));
+  }
   const text = rawText.replace(WRAP_BEFORE_DELIVERY_RE, "$1$2").replace(/。$/, "");
   if (
     capturedAt <= 0 ||
@@ -617,16 +643,76 @@ function cainiaoProducts(items: JsonObject[], feature: JsonObject = {}, goods: J
   };
 }
 
-function cainiaoParcelFields(parcel: JsonObject, now: number, goods: JsonObject[] = [], rejected = "") {
+function cainiaoEstimate(parcel: JsonObject, now: number): string {
   const dynamic = cainiaoDynamicObject(parcel.packageDyn);
   const info = cainiaoDynamicObject(dynamic.packageDynInfo);
   const estimates = [parcel, dynamic].flatMap(item => Object.entries(item)
     .filter(([name]) => CAINIAO_ESTIMATE_FIELD.test(name.replace(/_/g, ""))).map(([, value]) => value));
+  estimates.push(info.expectTimeDesc, info.expect_time_desc);
+  const probability = estimates.map(value => typeof value === "string" ? value.trim() : "").find(isCainiaoProbability);
+  return uniqueDeliveryForecast(estimates, now) || probability || "";
+}
+
+function cainiaoParcelFields(parcel: JsonObject, now: number, goods: JsonObject[] = [], rejected = "") {
+  const tradeId = cleanScalarText(parcel.tradeId);
   return {
     ...cainiaoProducts(objectList(parcel.packageItem), asPlainObject(parcel.feature), goods, rejected),
-    estimate: CN_RECIPIENT_TERMINAL.test(firstCleanScalarText(parcel, "status", "statusDesc", "packageStatus")) ? "" :
-      uniqueDeliveryForecast([...estimates, info.expectTimeDesc, info.expect_time_desc], now),
+    ...((parcel.pkgSource === "TAOBAO" || parcel.pkgSource === "TMALL") && /^[0-9]{10,}$/.test(tradeId)
+      ? { taobaoTradeId: tradeId } : {}),
+    estimate: CN_RECIPIENT_TERMINAL.test(firstCleanScalarText(parcel, "status", "statusDesc", "packageStatus"))
+      ? "" : cainiaoEstimate(parcel, now),
   };
+}
+
+const TAOBAO_ORDER_ID_FIELD = /^(?:mainOrderId|subOrderId|orderId|bizOrderId|tradeId|subTradeId)$/i;
+
+// Cainiao may issue a child order ID while Taobao displays the promise on a sibling cell of the main order.
+function matchingTradeIds(row: JsonObject, wanted: ReadonlySet<string>, matched: Set<string>) {
+  for (const [key, value] of Object.entries(row)) {
+    if (!TAOBAO_ORDER_ID_FIELD.test(key.replace(/_/g, ""))) continue;
+    const id = cleanScalarText(value);
+    if (wanted.has(id)) matched.add(id);
+  }
+}
+
+export function taobaoOrderEstimates(data: JsonObject, wanted: ReadonlySet<string>, now: number): Map<string, string> {
+  const results = new Map<string, string>();
+  const pending: unknown[] = [data];
+  while (pending.length) {
+    const node = pending.pop();
+    if (Array.isArray(node)) { pending.push(...node); continue; }
+    if (!isPlainObject(node)) continue;
+    for (const [key, value] of Object.entries(node)) {
+      if (!Array.isArray(value) || !value.some(item => isPlainObject(item) && Array.isArray(item.cellData))) {
+        if (typeof value === "object" && value) pending.push(value);
+        continue;
+      }
+      const fields: unknown[] = [...value];
+      const matched = new Set<string>();
+      const groupId = key.match(/[0-9]{10,}/)?.[0];
+      if (groupId && wanted.has(groupId)) matched.add(groupId);
+      const main = cleanScalarText(node.mainOrderId);
+      if (wanted.has(main)) matched.add(main);
+      const predictions: string[] = [];
+      while (fields.length) {
+        const field = fields.pop();
+        if (Array.isArray(field)) { fields.push(...field); continue; }
+        if (!isPlainObject(field)) continue;
+        matchingTradeIds(field, wanted, matched);
+        const forecast = cainiaoEstimate(field, now);
+        if (forecast && !isCainiaoProbability(forecast)) predictions.push(forecast);
+        const text = cleanScalarText(field.text);
+        if (text.startsWith("预计") && text.endsWith("送达")) predictions.push(text);
+        fields.push(field.cellData, field.fields, field.extra);
+      }
+      if (!matched.size) continue;
+      const forecast = uniqueDeliveryForecast(predictions, now);
+      if (forecast) {
+        for (const id of matched) if (!results.has(id)) results.set(id, forecast);
+      }
+    }
+  }
+  return results;
 }
 
 function cainiaoCarrier(row: JsonObject) {

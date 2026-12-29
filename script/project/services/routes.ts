@@ -101,12 +101,16 @@ function validatedAccountAppTargets(record: AccountDetailRecord, route: AccountA
 }
 
 export function saveAccountAppRoutes(inputs: readonly AccountAppRouteInput[], now = Date.now()): number {
-  const routes = readAccountAppRoutes();
+  const routes = readAccountAppRoutes(true);
   let saved = 0;
   for (const { record, route } of inputs) {
     const key = accountAppRouteKey(record);
     const targets = validatedAccountAppTargets(record, route);
     if (!key || !targets.length) continue;
+    // A link set belongs to one issuer. Only a capability upgrade can replace it in that association.
+    const prior = routes[key];
+    if (prior && prior.secretKey === route.secretKey && prior.updatedAtMs > 0 && prior.updatedAtMs <= now &&
+        validatedAccountAppTargets(record, prior).length >= targets.length) continue;
     routes[key] = { targets, secretKey: route.secretKey, updatedAtMs: now };
     saved++;
   }

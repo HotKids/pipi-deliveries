@@ -716,6 +716,32 @@ test("PDD image-only history backfills once, alongside independent name and esti
   assert.equal(update?.payload?.productImageUrl, undefined);
 });
 
+test("Cainiao pickup forecasts sync unchanged and yield to a live same-parcel Taobao estimate", async t => {
+  const { current } = prepare(t);
+  const { cloud, scope, seed, read, session } = await titleSyncFixture();
+  const { sessionFromParcelResponse, upgradeParcelProjection } = await import("../services/parcel-cloud-pull-request");
+  const text = "90%概率明天到代收点";
+  const row = enrichPlatformParcel({ ...current(), platformFields: undefined }, { source: "cainiao", waybill, estimate: text }, NOW);
+  saveState({ ...loadState(), shipments: [row] }, NOW);
+  const id = cloud.parcelDetailRecordId("parcel-metadata:", waybill);
+  const reconcile = () => {
+    cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+    return read().edits[id]?.payload;
+  };
+  assert.equal(reconcile()?.deliveryEstimate, undefined);
+  const capable = sessionFromParcelResponse({ ...session, ok: true, schemaVersion: 1, enabled: true, cainiaoEstimatesSupported: true });
+  const upgrade = upgradeParcelProjection({ ...read(), session: capable });
+  assert.equal(cloud.parcelPullRequest(upgrade).includeCainiaoEstimates, true);
+  seed(cloud.applyParcelPage(upgrade, upgrade, { ...capable, schemaVersion: 1, enabled: true, ok: true,
+    mode: "snapshot", reset: true, cursor: 10, records: [], hasMore: false }));
+  const incoming = reconcile()!;
+  assert.equal(incoming.deliveryEstimate, text);
+  assert.equal(cloud.prepareParcelBatch(read(), randomUUID()).batch?.includeCainiaoEstimates, true);
+  const precise = { waybill, anchorAt: NOW - 20_000, deliveryEstimate: "预计明天送达", deliveryEstimateObservedAt: NOW };
+  assert.equal(cloud.mergeParcelCloudMetadata(precise, incoming).deliveryEstimate, precise.deliveryEstimate);
+  assert.equal(cloud.mergeParcelCloudMetadata(incoming, precise).deliveryEstimate, precise.deliveryEstimate);
+});
+
 test("Cainiao history replaces only a rejected cloud tile without reverting a manual name", async t => {
   const { current } = prepare(t);
   const { cloud, scope, seed, read, session } = await titleSyncFixture();
@@ -734,7 +760,7 @@ test("Cainiao history replaces only a rejected cloud tile without reverting a ma
   const capable = { ...session, jdOrderTitlesSupported: true, jdOrderImagesSupported: true, manualProductNamesSupported: true };
   const prior = { waybill, productName: "Edited", productNameObservedAt: NOW, productNameManual: true, anchorAt: NOW - 20_000 };
   const reconcile = (productImageUrl?: string) => {
-    seed({ ...read(), session: capable, jdOrderTitlesSnapshot: true, jdOrderImagesSnapshot: true, manualProductNamesSnapshot: true,
+    seed({ ...read(), session: { ...capable, cainiaoEstimatesSupported: true }, cainiaoEstimatesSnapshot: true, jdOrderTitlesSnapshot: true, jdOrderImagesSnapshot: true, manualProductNamesSnapshot: true,
       remote: { [id]: { recordId: id, type: "express_metadata", lifecycle: "active", revision: 3, deleted: false,
         payload: { ...prior, productImageUrl } } } });
     cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
@@ -744,10 +770,14 @@ test("Cainiao history replaces only a rejected cloud tile without reverting a ma
   assert.equal(reconcile()?.productImageUrl, productImageURL);
   const correction = reconcile(rejectedURL);
   assert.equal(correction?.productImageUrl, productImageURL);
+  assert.equal(correction?.replacesProductImageUrl, rejectedURL);
   assert.equal(correction?.productName, undefined);
   const merged = cloud.mergeParcelCloudMetadata({ ...prior, productImageUrl: rejectedURL }, correction!);
   assert.equal(merged.productName, "Edited");
   assert.equal(merged.productImageUrl, productImageURL);
+  assert.ok(!("replacesProductImageUrl" in merged));
+  const verified = "https://img.alicdn.com/synthetic/already-verified.jpg";
+  assert.equal(cloud.mergeParcelCloudMetadata({ ...prior, productImageUrl: verified }, correction!).productImageUrl, verified);
   assert.equal(reconcile(productImageURL), undefined);
   assert.equal(reconcile("https://img.alicdn.com/synthetic/already-verified.jpg"), undefined);
 });

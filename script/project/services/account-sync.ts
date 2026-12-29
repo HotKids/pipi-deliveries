@@ -554,7 +554,7 @@ export function applyEnhancementMetadata(shipment: Shipment, parcel: AccountParc
   }
   if (!parcel.enhancedMode || !shipment.identity.accountOrder || shipment.identity.bindingSource !== parcel.source ||
       shipment.identity.sourceId !== parcel.ownerId || shipment.identity.phone !== fullPhone(parcel, [shipment.identity.phone || ""])) return shipment;
-  const image = parcel.productImageURL || shipment.identity.productImageURL;
+  const image = shipment.identity.productImageURL || parcel.productImageURL;
   const currentWaybill = normalizedProjectedWaybill(shipment.identity);
   const incomingWaybill = normalizeWaybill(parcel.waybill) !== normalizeWaybill(parcel.ownerId) ? parcel.waybill : "";
   const incoming = incomingWaybill && !currentWaybill ? parcelToShipment(parcel, [shipment.identity.phone!], now) : null;
@@ -864,7 +864,7 @@ export async function fetchAccountExternalAppRoutes(
     });
     if (route) {
       try {
-        saveAccountAppRoutes([{ record, route }]);
+        if (!saveAccountAppRoutes([{ record, route }])) return loadAccountAppRoutes(record);
       } catch (error) {
         writeDiagnostic("detail.external.cache_failed", { ...context, ...diagnosticErrorDetails(error) }, "warning");
       }
@@ -952,7 +952,7 @@ export function accountParcelWithExistingProjection(
   const projectedIdentity = projectedAuthority?.identity;
   const projectedWaybill = normalizedProjectedWaybill(projectedIdentity);
   const previousImage = authorities.find(({ identity }) => identity.productImageURL)?.identity.productImageURL;
-  if (parcel.enhancedMode && !parcel.productImageURL && previousImage) parcel = { ...parcel, productImageURL: previousImage };
+  if (parcel.enhancedMode && previousImage && previousImage !== parcel.productImageURL) parcel = { ...parcel, productImageURL: previousImage };
   // Feed text names only the waybill (跨端对齐裁决 #7, 2026-09-26): it no longer supplies or repairs a carrier.
   // A projection that already names its carrier without a code (a Kuaidi100 off-table name, or the raw code shown after
   // an exhausted recognition; 跨端对齐裁决 #29、32) keeps it: the order's own platform code (JDKD) is no carrier code for it.

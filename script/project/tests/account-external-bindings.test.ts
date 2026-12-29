@@ -98,12 +98,12 @@ try {
   assert.deepEqual(await openJd(), [tracking, { kind: "jd", url: jdLink }],
     "a missing JD login leaves the order page first and the source link available");
   const renewed = jdLink + "-renewed";
-  assert.equal(cacheFeed({ ...jdRow, jumpList: [{ type: "app", link: renewed }] }), 1);
-  assert.deepEqual(loadAccountAppRoutes(jd.accountRecord!), [{ kind: "jd", url: renewed }]);
+  assert.equal(cacheFeed({ ...jdRow, jumpList: [{ type: "app", link: renewed }] }), 0);
+  assert.deepEqual(loadAccountAppRoutes(jd.accountRecord!), [{ kind: "jd", url: jdLink }]);
   for (const conflict of [{ phone: other.phone }, { cpCode: "ZTO" }, { provider: "CaiNiao" },
     { mailNo: "9876543210987655" }, { jumpList: [] }, { jumpList: [{ type: "app", link: "https://example.invalid/" }] }]) {
     assert.equal(cacheFeed({ ...jdRow, ...conflict }), 0);
-    assert.deepEqual(await openJd(), [tracking, { kind: "jd", url: renewed }], "retain the latest valid original link");
+    assert.deepEqual(await openJd(), [tracking, { kind: "jd", url: jdLink }], "retain the first valid original link");
   }
   assert.equal(log()?.result, "jd_login_missing");
   Object.assign(globalThis, { UUID: { string: randomUUID } });
@@ -118,7 +118,7 @@ try {
   const empty = { code: "0", orderId: jdRow.mailNo, orderMessageList: [] };
   let response: unknown = empty;
   let beforeResponse = () => {};
-  const source = { kind: "jd", url: renewed };
+  const source = { kind: "jd", url: jdLink };
   try {
     Date.now = () => time;
     login();
@@ -240,7 +240,7 @@ try {
       if (reason === "jd_untimed_messages") assert.equal(log()?.candidateCount, 1);
     }
     time += 121_000;
-    const parcelRow = { ...jdRow, mailNo: "JDTESTPARCEL", jumpList: [{ type: "app", link: renewed }] };
+    const parcelRow = { ...jdRow, mailNo: "JDTESTPARCEL" };
     const parcel = parcelToShipment(parseAccountSyncResponse("interface5", feed([parcelRow]))[0], [owner.phone])!;
     const realParcel = { ...parcel, platformFields: { waybill: parcelRow.mailNo, waybillGeneration: 0,
       jdOrder: { id: jdRow.mailNo, generation: platformSession("jingdong")!.generation } } };
@@ -264,7 +264,7 @@ try {
     current = { bindings, shipments: [shipment, jd] };
     beforeResponse = () => {};
     const diagnostics = JSON.stringify(readDiagnostics().filter(entry => entry.event === "detail.external.routes"));
-    for (const secret of [jdRow.mailNo, owner.phone, "synthetic-1", renewed, "Private synthetic text"]) {
+    for (const secret of [jdRow.mailNo, owner.phone, "synthetic-1", jdLink, renewed, "Private synthetic text"]) {
       assert.ok(!diagnostics.includes(secret));
     }
     time += 121_000;
@@ -336,7 +336,7 @@ try {
       }
       globalThis.fetch = preflight;
       current = { bindings, shipments: [shipment, jd] };
-      assert.equal(cacheFeed({ ...jdRow, jumpList: [{ type: "app", link: renewed }] }), 1);
+      assert.equal(cacheFeed(jdRow), 1);
       time += 121_000;
     }
     response = { code: "601" };

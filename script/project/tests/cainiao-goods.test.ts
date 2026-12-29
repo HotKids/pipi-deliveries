@@ -5,11 +5,12 @@ import { memory } from "./state-storage-mock";
 import type { Shipment } from "../models";
 import { platformSession, savePlatformLogin } from "../services/platform-accounts";
 import { cainiaoAllTraceDetails, cainiaoParcelDetails, cainiaoRecipientParcels, cainiaoStationArrivals } from "../services/platform-parcel-data";
+import { displayedPlatformFields, enrichPlatformParcel } from "../services/platform-parcel-merge";
 import { refreshParcelDetailFields } from "../services/parcel-detail-fields";
 import { emptyState, loadState, saveState, savePlatformParcelData, visibleShipments } from "../services/storage";
 import { fillCainiaoGoods, goodsQueue } from "../services/cainiao-goods";
 import { presentCainiaoVerification } from "../services/platform-wire";
-import { cainiaoVerificationUrl } from "../services/platform-parcel-sync";
+import { cainiaoVerificationUrl, refreshPlatformParcels } from "../services/platform-parcel-sync";
 
 const bill = "YT000000008123";
 const first = "https://img.alicdn.com/first.jpg";
@@ -313,6 +314,70 @@ test("Cainiao recipient promises ignore scans, invalid fields and conflicting in
     { mailNo: bill, status: "SIGNED", expectTimeDesc: promised },
   ] }, Date.now());
   assert.deepEqual(rows.map(row => Boolean(row.estimate)), [true, true, true, true, false, false, false, false]);
+});
+
+test("Cainiao shows independent pickup-point forecasts verbatim and prefers the Taobao promise", t => {
+  const session = setup(t);
+  const now = Date.now();
+  const pickup = "90%概率明天到代收点";
+  const station = "70%概率明天到菜鸟驿站";
+  const promised = "预计明天送达";
+  const [yt, jt, sto] = cainiaoRecipientParcels({ packages: [
+    { mailNo: bill, expectTimeDesc: pickup },
+    { mailNo: "JT000000008124", packageDyn: { packageDynInfo: { expectTimeDesc: station } } },
+    { mailNo: "ST000000008125", lastLogisticDetail: "【上海市】预计12月31日到达" },
+  ] }, now);
+  assert.deepEqual([yt.estimate, jt.estimate, sto.estimate], [pickup, station, ""]);
+  saveState({ ...loadState(), shipments: [parcel(bill, "TRANSIT")] }, now);
+  savePlatformParcelData({ observed: loadState(), owner: session.ownerKey, cainiaoGeneration: session.generation,
+    current: () => true, parcels: [yt] }, now);
+  const local = loadState().shipments[0];
+  assert.equal(displayedPlatformFields(local, now).estimate, pickup);
+  const fromCloud = { waybill: bill, anchorAt: now - 20_000, deliveryEstimate: promised, deliveryEstimateObservedAt: now };
+  assert.equal(displayedPlatformFields(local, now, fromCloud).estimate, promised);
+  const precise = enrichPlatformParcel(local, { ...yt, estimate: promised }, now);
+  assert.equal(displayedPlatformFields(enrichPlatformParcel(precise, yt, now), now).estimate, promised);
+  assert.equal(displayedPlatformFields(enrichPlatformParcel(parcel(jt.waybill, "TRANSIT"), jt, now), now).estimate, station);
+});
+
+test("Cainiao recipient sync reads the matching Taobao delivery promise once per batch", async t => {
+  setup(t);
+  const jt = "JT000000008124";
+  const sto = "ST000000008125";
+  const now = Date.now();
+  saveState({ ...loadState(), shipments: [bill, jt, sto].map(id => parcel(id, "TRANSIT")) }, now);
+  const wrap = (data: object) => new Response(JSON.stringify({ ret: ["SUCCESS"], data }));
+  const requests: { url: URL; referer?: string }[] = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const url = new URL(String(input));
+    const api = url.searchParams.get("api");
+    if (api?.endsWith("queryPdsPackageDataList")) return wrap({ packages: [
+      { mailNo: bill, pkgSource: "TMALL", tradeId: "930000000001", expectTimeDesc: "90%概率明天到代收点" },
+      { mailNo: jt, pkgSource: "TMALL", tradeId: "930000000002", expectTimeDesc: "70%概率明天到菜鸟驿站" },
+      { mailNo: sto, pkgSource: "TMALL", tradeId: "930000000003", lastLogisticDetail: "【上海市】预计12月31日到达" },
+    ] });
+    if (api === "mtop.order.queryBoughtList") {
+      requests.push({ url, referer: (init?.headers as Record<string, string>)?.Referer });
+      return wrap({ data: [
+        { order_930000000001: [{ cellData: [{ fields: { text: "预计明天送达" } }] }] },
+        { order: [{ cellData: [{ fields: { mainOrderId: "930000000002", text: "预计明天送达" } }] }] },
+        { order: [{ cellData: [
+          { fields: { mainOrderId: "930000000004", subOrderId: "930000000003" } },
+          { fields: { text: "预计后天送达" } },
+        ] }] },
+      ] });
+    }
+    return wrap({ orderBriefList: [], allPkgSize: 0, stationPackageAssembleList: [] });
+  });
+  await refreshPlatformParcels(() => {}, "manual", "cainiao");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].referer, "https://main.m.taobao.com/");
+  assert.equal(requests[0].url.searchParams.get("v"), "4.0");
+  assert.deepEqual(JSON.parse(requests[0].url.searchParams.get("data")!),
+    { page: 1, tabCode: "all", appVersion: "1.0", appName: "tborder" });
+  const saved = loadState().shipments;
+  assert.deepEqual([bill, jt, sto].map(id => displayedPlatformFields(saved.find(item => item.identity.sourceId === id)!).estimate),
+    ["预计明天送达", "预计明天送达", "预计后天送达"]);
 });
 
 test("Cainiao recipient fields stay with the observed waybill, carrier and lifecycle", t => {

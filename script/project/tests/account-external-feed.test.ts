@@ -78,6 +78,16 @@ try {
   assert.deepEqual(await fetchAccountExternalAppRoutes(cnShipment, new AbortController().signal, origin,
     () => ({ bindings: [origin], shipments: [cnShipment] })),
     [{ kind: "cainiao", url: cnLink }], "a cached Cainiao source link must bypass the failing network");
+  const query = `from=xiaomi&showcard=true&insertPackage=true&cpCode=ZTO&mailNo=${cn.mailNo}`;
+  const alipay = "alipays://platformapi/startapp?appId=2021001141626787&query=" + encodeURIComponent(query);
+  const richer = parseAccountSyncResponse("interface5", { code: 0, data: { expressList: [
+    { ...cn, jumpList: [...cn.jumpList, { type: "app", link: alipay }] },
+  ] } })[0];
+  saveAccountAppRoutes([{ record: cnShipment.accountRecord!, route: richer.appRoute! }]);
+  const complete = [{ kind: "cainiao", url: cnLink }, { kind: "alipay", url: alipay }];
+  assert.deepEqual(loadAccountAppRoutes(cnShipment.accountRecord!), complete);
+  saveAccountAppRoutes([{ record: cnShipment.accountRecord!, route: cnParcel.appRoute! }]);
+  assert.deepEqual(loadAccountAppRoutes(cnShipment.accountRecord!), complete, "a later sparse valid response retains both targets");
 
   // Fold7 v5 evidence: ShunFeng returns app / hap / HTTPS entries. Only the original native App entry is eligible.
   const sfLink = "com.sf-express://order/detail?id=synthetic%2Bopaque";

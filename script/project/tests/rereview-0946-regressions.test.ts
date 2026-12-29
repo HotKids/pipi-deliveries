@@ -1469,7 +1469,7 @@ test("I-F: iOS merge helpers match live Worker cloud_records.js merge functions 
   const end = workerSrc.indexOf("function readOnlySubrouteInput(");
   assert.ok(start > 0 && end > start);
   const detailsSrc = readFileSync(detailsPath, "utf8");
-  const detailsStart = detailsSrc.indexOf("export function mergeExpressMetadata(");
+  const detailsStart = detailsSrc.indexOf("export function isCainiaoEstimate(");
   assert.ok(detailsStart >= 0);
   const detailsSlice = detailsSrc.slice(detailsStart).replace(/^export /gm, "");
   const slice = `${workerSrc.slice(start, end)}\n${detailsSlice}`;
@@ -1497,6 +1497,19 @@ test("I-F: iOS merge helpers match live Worker cloud_records.js merge functions 
   const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
   const metadataVectors: ReadonlyArray<readonly [Record<string, unknown> | undefined, Record<string, unknown>]> = [
+    [
+      { waybill: "SYNTHETICYTO", anchorAt: NOW - 30, deliveryEstimate: "预计明天送达", deliveryEstimateObservedAt: NOW - 10 },
+      { waybill: "SYNTHETICYTO", anchorAt: NOW - 30, deliveryEstimate: "90%概率明天到代收点", deliveryEstimateObservedAt: NOW },
+    ],
+    [
+      { waybill: "SYNTHETICJT", anchorAt: NOW - 30, deliveryEstimate: "70%概率明天到菜鸟驿站", deliveryEstimateObservedAt: NOW },
+      { waybill: "SYNTHETICJT", anchorAt: NOW - 30, deliveryEstimate: "预计明天送达", deliveryEstimateObservedAt: NOW - 10 },
+    ],
+    [
+      { waybill: "SYNTHETICJT", anchorAt: NOW - 30, productImageUrl: "https://img.alicdn.com/synthetic/tile.jpg" },
+      { waybill: "SYNTHETICJT", anchorAt: NOW - 30, productImageUrl: "https://img.alicdn.com/synthetic/goods.jpg",
+        replacesProductImageUrl: "https://img.alicdn.com/synthetic/tile.jpg" },
+    ],
     ...[true, false].flatMap(priorManual => [true, false].flatMap(nextManual =>
       [false, true].flatMap(same => [-1, 0, 1].map(offset => [
         { waybill: "SYNTHETICNAME", anchorAt: NOW - 30, productName: "First", productNameObservedAt: NOW,

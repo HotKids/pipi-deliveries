@@ -114,19 +114,18 @@ assert.equal(timelineCalls, 0);
 assert.equal(h5Calls, 0);
 
 const withOldImage = seed({ image: "https://img10.360buyimg.com/old.jpg" });
-const updatedImage = await runShipmentRefreshForTesting(withOldImage.identity.id, lease,
-  { trigger: "product_image", requestProductImage: true, revalidateProductImage: true }, runtime);
-assert.equal(requests, 1, "a pull revalidates an existing image");
-assert.equal(updatedImage.shipment.identity.productImageURL, IMAGE);
-assert.equal(loadState().shipments[0].identity.productImageURL, IMAGE);
+const pullImage = { trigger: "product_image", requestProductImage: true } as const;
+const updatedImage = await runShipmentRefreshForTesting(withOldImage.identity.id, lease, pullImage, runtime);
+assert.equal(requests, 0, "a pull reuses the verified image");
+assert.equal(updatedImage.shipment.identity.productImageURL, withOldImage.identity.productImageURL);
+assert.equal(loadState().shipments[0].identity.productImageURL, withOldImage.identity.productImageURL);
 assert.equal(timelineCalls + h5Calls, 0, "the image stage never repeats the tracking query");
 
 returnedImage = "";
-const emptyImage = await runShipmentRefreshForTesting(withOldImage.identity.id, lease,
-  { trigger: "product_image", requestProductImage: true, revalidateProductImage: true }, runtime);
-assert.equal(requests, 2);
-assert.equal(emptyImage.shipment.identity.productImageURL, IMAGE, "an empty reply keeps the current image");
-assert.equal(loadState().shipments[0].identity.productImageURL, IMAGE);
+const emptyImage = await runShipmentRefreshForTesting(withOldImage.identity.id, lease, pullImage, runtime);
+assert.equal(requests, 0);
+assert.equal(emptyImage.shipment.identity.productImageURL, withOldImage.identity.productImageURL, "repeat pulls reuse the same image");
+assert.equal(loadState().shipments[0].identity.productImageURL, withOldImage.identity.productImageURL);
 returnedImage = IMAGE;
 
 for (const options of [{ bound: false }, { enhanced: false }] as const) {

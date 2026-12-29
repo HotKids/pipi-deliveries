@@ -115,7 +115,8 @@ export async function readCloudParcelMetadata(waybill: string, signal: AbortSign
   // D188 (D29): the read is one cloud.sync line of the parcel_metadata domain.
   const finish = beginDiagnosticOperation("cloud.sync", { domain: "parcel_metadata", stage: "query" });
   try {
-    const result = await postGateway("/api/cloud-records/parcel-metadata", { schemaVersion: 1, waybill, includePddOrderId: true }, { signal });
+    const result = await postGateway("/api/cloud-records/parcel-metadata",
+      { schemaVersion: 1, waybill, includePddOrderId: true, includeCainiaoEstimates: true }, { signal });
     if (result.ok !== true || !Object.hasOwn(result, "metadata")) throw new GatewayError("服务响应异常");
     const details = parseCloudParcelDetails(result, waybill, Date.now());
     finish(details ? "succeeded" : "empty");

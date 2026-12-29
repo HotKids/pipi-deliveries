@@ -184,6 +184,10 @@ const [unattributedRefresh] = await enhanceAccountParcels([reference!], [binding
 const retainedAssociation = applyEnhancementMetadata(projected, unattributedRefresh, Date.now());
 assert.equal(retainedAssociation.identity.projectedWaybill, projected.identity.projectedWaybill);
 assert.equal(retainedAssociation.identity.productImageURL, "https://img10.360buyimg.com/unattributed-new.jpg");
+assert.equal(applyEnhancementMetadata(imageRefresh, unattributedRefresh, Date.now()).identity.productImageURL,
+  imageRefresh.identity.productImageURL, "a later metadata response cannot replace a confirmed image");
+assert.equal(accountParcelWithExistingProjection(unattributedRefresh, [imageRefresh]).productImageURL,
+  imageRefresh.identity.productImageURL, "batch projection retains the first image of this order");
 assert.strictEqual(retainedAssociation.timeline, projected.timeline);
 assert.strictEqual(retainedAssociation.sourceTimeline, projected.sourceTimeline);
 assert.equal(retainedAssociation.automaticOwnership?.observations[0].observedAtMs, 200);

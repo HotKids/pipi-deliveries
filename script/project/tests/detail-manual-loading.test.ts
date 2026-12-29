@@ -472,7 +472,7 @@ for (const fails of [false, true]) {
   const result = { shipment: page.state.shipment, state: {}, refreshed: true, querySucceeded: true };
   page.context.refreshShipmentById = async (_id: string, options: any) => {
     calls.push(options.trigger);
-    if (options.trigger === "product_image") assert.equal(options.revalidateProductImage, true);
+    if (options.trigger === "product_image") assert.equal(options.revalidateProductImage, undefined);
     return result;
   };
   page.context.refreshParcelDetailFields = async (_row: any, active: () => boolean, _load: any, _signal: any, force: boolean) => {
@@ -480,7 +480,10 @@ for (const fails of [false, true]) {
     calls.push("fields");
     return result;
   };
-  page.context.shouldRequestDetailProductImage = (_row: any, _bindings: any, force: boolean) => force;
+  page.context.shouldRequestDetailProductImage = (_row: any, _bindings: any, force?: boolean) => {
+    assert.equal(force, undefined, "a pull must use the same missing-image check as opening the page");
+    return true;
+  };
   const pull = page.refresh(true);
   assert.equal(page.refresh(true), pull);
   await pull;

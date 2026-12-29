@@ -280,7 +280,7 @@ test("real full refresh keeps an activated Cainiao history when list returns the
   assert.equal(shipmentDetailComplete(persisted), true);
 });
 
-test("Home refresh replaces a JD link even when the order and its timeline are unchanged", async () => {
+test("Home refresh retains the first JD link for the same order and timeline", async () => {
   const record = { ...row("9876543210987654", "JingDong"), cpCode: "JDKD" };
   seed([record]);
   const { shipments: [detail], bindings: [binding] } = loadState(clock);
@@ -290,13 +290,13 @@ test("Home refresh replaces a JD link even when the order and its timeline are u
   globalThis.fetch = async () => assert.fail("local navigation must not contact the gateway");
   const local = await open();
   assert.equal(local[0]?.kind, "jd");
-  for (const [issued, expected] of [[original, original], [renewed, renewed], ["", renewed]]) {
+  for (const issued of [original, renewed, ""]) {
     const packet = { ...record, jumpList: issued ? [{ type: "app", link: issued }] : [] };
     const { summary } = await round([packet], { forceManualRefresh: true, accountOrderProjection: false });
     assert.equal(summary.succeeded, 1);
     globalThis.fetch = async () => assert.fail("cached navigation must not contact the gateway");
-    assert.deepEqual(await open(), [local[0], { kind: "jd", url: expected }],
-      "keep the order page first and the latest source link available without a JD login");
+    assert.deepEqual(await open(), [local[0], { kind: "jd", url: original }],
+      "keep the order page first and the first source link available without a JD login");
     assert.ok(!JSON.stringify(loadState(clock)).includes("openapp.jdmobile"));
   }
 });

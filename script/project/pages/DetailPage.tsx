@@ -1063,19 +1063,18 @@ export function DetailPage(props: {
     } finally {
       if (refreshAbortRef.current === controller) refreshAbortRef.current = null;
     }
-    if (active()) await refreshProductImage(current, generation, true);
+    if (active()) await refreshProductImage(current, generation);
   }
 
-  function refreshProductImage(current: Shipment, generation: number, userPull = false): Promise<void> {
+  function refreshProductImage(current: Shipment, generation: number): Promise<void> {
     if (productImageRequestRef.current) return productImageRequestRef.current;
     const controller = new AbortController();
     const task = Promise.resolve().then(async () => {
       if (controller.signal.aborted || generation !== refreshGenerationRef.current ||
-          !shouldRequestDetailProductImage(current, () => readOwnerState().bindings, userPull)) return;
+          !shouldRequestDetailProductImage(current, () => readOwnerState().bindings)) return;
       refreshAbortRef.current = controller;
       const result = await refreshShipmentById(current.identity.id, {
         trigger: "product_image", requestProductImage: true, signal: controller.signal,
-        revalidateProductImage: userPull,
       });
       if (controller.signal.aborted || generation !== refreshGenerationRef.current) return;
       showShipment(result.shipment);

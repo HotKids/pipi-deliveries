@@ -1,4 +1,5 @@
 import { integer, jdOrderEstimatesEnabled, jdOrderImagesEnabled } from "./parcel-cloud-metadata";
+import { isCainiaoProbability } from "./platform-parcel-data";
 import { MEAL_UUID } from "./meal/records";
 import { asPlainObject, isPlainObject } from "./value-guards";
 import type { ParcelCloudSnapshot, ParcelCloudSession, ParcelCloudEnvelope, ParcelCloudRecordType } from "./parcel-cloud-sync";
@@ -35,6 +36,7 @@ export function parcelProjection(state: ParcelCloudSnapshot, session: ParcelClou
     includePdd: true,
     ...(state.pddDispatchSnapshot && session.pddDispatchSupported ? { includePddDispatch: true as const } : {}),
     ...(state.pddOrderIdSnapshot && session.pddOrderIdSupported ? { includePddOrderId: true as const } : {}),
+    ...(state.cainiaoEstimatesSnapshot && session.cainiaoEstimatesSupported ? { includeCainiaoEstimates: true as const } : {}),
     includeVivoDouyin: true,
     ...(session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true as const } : {}),
     ...(state.recordDetailsSnapshot && session.recordDetailsSupported ? { includeRecordDetails: true as const } : {}),
@@ -43,6 +45,8 @@ export function parcelProjection(state: ParcelCloudSnapshot, session: ParcelClou
 }
 
 export function parcelProjectionAccepts(projection: ReturnType<typeof parcelProjection>, payload: Record<string, unknown>): boolean {
+  if (!projection.includeCainiaoEstimates &&
+      (isCainiaoProbability(payload.deliveryEstimate) || payload.replacesProductImageUrl !== undefined)) return false;
   if (payload.pddOrderId !== undefined && !projection.includePddOrderId) return false;
   if ((payload.pddDispatchAt !== undefined || payload.pddDispatchText !== undefined) && !projection.includePddDispatch) return false;
   if (payload.jdOrderConflict !== undefined || (payload.productNameManual && !projection.includeManualProductNames) ||
@@ -131,6 +135,7 @@ export function sessionFromParcelResponse(value: Record<string, unknown>): Parce
     nextSequence: value.nextSequence,
     ...(value.pddDispatchSupported === true ? { pddDispatchSupported: true as const } : {}),
     ...(value.pddOrderIdSupported === true ? { pddOrderIdSupported: true as const } : {}),
+    ...(value.cainiaoEstimatesSupported === true ? { cainiaoEstimatesSupported: true as const } : {}),
     ...(value.expressParcelDetailsSupported === true ? { expressParcelDetailsSupported: true as const } : {}),
     ...(value.manualProductNamesSupported === true && value.expressTitleClockSupported === true
       ? { manualProductNamesSupported: true as const } : {}),
@@ -204,6 +209,7 @@ export function needsParcelProjectionUpgrade(state: ParcelCloudSnapshot): boolea
   return Boolean(session && !state.batch && !state.snapshot && (
     (session.pddDispatchSupported && !state.pddDispatchSnapshot) ||
     (session.pddOrderIdSupported && !state.pddOrderIdSnapshot) ||
+    (session.cainiaoEstimatesSupported && !state.cainiaoEstimatesSnapshot) ||
     (session.recordDetailsSupported && !state.recordDetailsSnapshot) ||
     (session.recordDetailsV2Supported && !state.recordDetailsV2Snapshot) ||
     (session.manualProductNamesSupported && !state.manualProductNamesSnapshot) ||
@@ -225,6 +231,7 @@ export function upgradeParcelProjection(state: ParcelCloudSnapshot): ParcelCloud
     ...state, cursor: null,
     ...(session.pddDispatchSupported ? { pddDispatchSnapshot: true } : {}),
     ...(session.pddOrderIdSupported ? { pddOrderIdSnapshot: true } : {}),
+    ...(session.cainiaoEstimatesSupported ? { cainiaoEstimatesSnapshot: true } : {}),
     ...(manual ? { manualProductNamesSnapshot: true } : {}),
     ...(titles ? { jdOrderTitlesSnapshot: true } : {}),
     ...(estimates ? { jdOrderEstimatesSnapshot: true } : {}),

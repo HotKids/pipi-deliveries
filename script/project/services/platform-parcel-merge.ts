@@ -8,7 +8,7 @@ import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { currentPddCloudOrigin, displayWaybill, hasPddParcelSource, pddDispatchEvent, pddDispatchTime, selectShipmentDetailPresentation, selectShipmentTimeline, unprojectedAccountOrder } from "./shipment-policy";
 import { mergeTimelineAuthorities, normalizeWaybill, shipmentDetailPhoneTail, shipmentDetailPresentationStatus, shipmentPresentationStatus } from "./status";
 import { matchesParcelMetadataLifecycle } from "./waybill-reuse";
-import { cainiaoTitleRank, displayDeliveryEstimate, pddParcelNativeAppURL, pddShippedAtMs, pddTimelineFromTraces, type PlatformParcel } from "./platform-parcel-data";
+import { cainiaoTitleRank, displayDeliveryEstimate, isCainiaoProbability, pddParcelNativeAppURL, pddShippedAtMs, pddTimelineFromTraces, preferIncomingEstimate, type PlatformParcel } from "./platform-parcel-data";
 import { cainiaoProductImageURL, pddProductImageURL } from "./product-image-url";
 import { internationalShipment } from "./international-records";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
@@ -577,7 +577,8 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   const title = remoteEditWins ? manual.productName : saved?.manualTitle || saved?.title?.text || remoteTitle;
   return {
     title: title || undefined,
-    estimate: localEstimate || cloudEstimate || orderEstimate,
+    estimate: [localEstimate, cloudEstimate, orderEstimate].find(text => text && !isCainiaoProbability(text)) ||
+      localEstimate || cloudEstimate || orderEstimate,
     ...(image && image !== saved?.cainiaoImage?.rejectedURL ? { productImageURL: image } : {}),
   };
 }
@@ -653,7 +654,8 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
       ? { text: parcel.title, source: parcel.source,
         ...(parcel.cainiaoTitleRank ? { cainiaoTitleRank: parcel.cainiaoTitleRank } : {}) }
       : previous;
-    const estimate = parcel.estimate && (!fields?.estimate || now >= fields.estimate.capturedAtMs)
+    const estimate = parcel.estimate && preferIncomingEstimate(fields?.estimate?.text, fields?.estimate?.capturedAtMs ?? 0,
+      parcel.estimate, now, true)
       ? {
         text: parcel.estimate, source: parcel.source,
         capturedAtMs: fields?.estimate?.text === parcel.estimate ? fields.estimate.capturedAtMs : now,

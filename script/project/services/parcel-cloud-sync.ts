@@ -86,13 +86,8 @@ const ALLOWED_STATUSES = new Set<StatusSemantic>([
 ]);
 
 export type ParcelCloudRecordType =
-  | "express"
-  | "express_metadata"
-  | "express_pdd_link"
-  | "express_note"
-  | "parcel_pickup"
-  | "parcel_handoff"
-  | "express_watch_feedback";
+  | "express" | "express_metadata" | "express_pdd_link" | "express_note"
+  | "parcel_pickup" | "parcel_handoff" | "express_watch_feedback";
 
 export type ParcelCloudSession = Readonly<{
   ownerId: string;
@@ -107,6 +102,7 @@ export type ParcelCloudSession = Readonly<{
   jdOrderImagesSupported?: true;
   pddDispatchSupported?: true;
   pddOrderIdSupported?: true;
+  cainiaoEstimatesSupported?: true;
   expressTitleClockSupported?: true;
   expressWatchFeedbackSupported?: true;
   recordDetailsSupported?: true;
@@ -207,6 +203,7 @@ export type ParcelCloudSnapshot = Readonly<{
   jdOrderImagesSnapshot?: true;
   pddDispatchSnapshot?: true;
   pddOrderIdSnapshot?: true;
+  cainiaoEstimatesSnapshot?: true;
   recordDetailsV2Snapshot?: true;
   batch?: ParcelCloudBatch;
 }>;
@@ -332,6 +329,7 @@ export function readParcelCloudState(scope: string, now = Date.now()): ParcelClo
     ...(raw.jdOrderEstimatesSnapshot === true ? { jdOrderEstimatesSnapshot: true as const } : {}),
     ...(raw.pddDispatchSnapshot === true ? { pddDispatchSnapshot: true as const } : {}),
     ...(raw.pddOrderIdSnapshot === true ? { pddOrderIdSnapshot: true as const } : {}),
+    ...(raw.cainiaoEstimatesSnapshot === true ? { cainiaoEstimatesSnapshot: true as const } : {}),
     ...(raw.jdOrderImagesSnapshot === true ? { jdOrderImagesSnapshot: true as const } : {}),
     ...(raw.recordDetailsV2Snapshot === true ? { recordDetailsV2Snapshot: true as const } : {}),
     ...(raw.batch ? { batch: raw.batch } : {}),
