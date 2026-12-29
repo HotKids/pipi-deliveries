@@ -73,7 +73,10 @@ function onlineMetadata(fields: Record<string, unknown>): Pick<MealPayload, "wai
 }
 
 function mealObservation(payload: MealPayload, rawRules: MealRules["raw"], product: string, evidenceText: string): MealObservation {
-  const artwork = resolvePickupVisualStyle(rawRules, { brandId: payload.brandId, productName: product, evidenceText });
+  const artwork = resolvePickupVisualStyle(rawRules, {
+    brandId: payload.brandId, brandName: payload.brandName, merchantName: payload.merchantName,
+    productName: product, evidenceText,
+  });
   return { payload: artwork.drinkTemperature ? { ...payload, drinkTemperature: artwork.drinkTemperature } : payload, artwork };
 }
 
@@ -247,7 +250,7 @@ export function mealFromModel(
     specEvidence,
   );
   const artwork = resolvePickupVisualStyle(rules.raw, {
-    brandId: payload.brandId,
+    brandId: payload.brandId, brandName: payload.brandName, merchantName: payload.merchantName,
     productName: strippedProduct || strippedSpec,
     evidenceText: "",
     category: onlineCat,

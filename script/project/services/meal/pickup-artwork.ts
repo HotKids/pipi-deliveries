@@ -1,4 +1,7 @@
 import { classifyMealCategory, type MealCategory } from "./pickup-parser"
+import { TEA_ARTWORK_PATTERN } from "./merchant-brand.generated.ts"
+
+const teaArtwork = new RegExp(TEA_ARTWORK_PATTERN)
 
 type JsonObject = Record<string, unknown>
 export type MealTemperature = "hot" | "cold"
@@ -20,10 +23,16 @@ export type PickupVisualStyle = {
 
 export type PickupVisualInput = {
   readonly brandId: string
+  readonly brandName?: string
+  readonly merchantName?: string
   readonly productName: string
   readonly evidenceText: string
   readonly category?: MealCategory
   readonly drinkTemperature?: MealTemperature
+}
+
+export function hasTeaArtworkCue(fields: Partial<Pick<PickupVisualInput, "brandName" | "merchantName" | "productName">>) {
+  return [fields.brandName, fields.merchantName, fields.productName].some(text => teaArtwork.test(text ?? ""))
 }
 
 type ResolvedArtwork = {
@@ -60,9 +69,8 @@ export function resolvePickupVisualStyle(
   const brand = brands.find((candidate) => clean(candidate.id) === brandId)
 
   const styleText = clean(input.productName) || clean(input.evidenceText)
-  const category = brand
-    ? clean(brand.category)
-    : (input.category ?? classifyMealCategory(runtime, styleText))
+  const baseCategory = brand ? clean(brand.category) : input.category ?? classifyMealCategory(runtime, styleText)
+  const category = !brand && baseCategory === "catering" && hasTeaArtworkCue(input) ? "tea" : baseCategory
   const temperature = input.drinkTemperature ?? resolveTemperature(runtime, input.productName, input.evidenceText)
   const fallbackTemperature = unknownCupTemperature(runtime, category, styleText)
   const artwork = resolveArtwork(runtime, unknown, brand, category, styleText, temperature)

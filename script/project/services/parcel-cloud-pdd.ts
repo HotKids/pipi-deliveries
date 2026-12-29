@@ -1,7 +1,9 @@
 import type { Shipment, StatusSemantic } from "../models";
-import type { ParcelCloudEnvelope } from "./parcel-cloud-sync";
-import type { CloudPddParcel } from "./platform-parcel-merge";
-import { cloudTime, matchesCloudShipmentLifecycle } from "./parcel-cloud-metadata";
+import type { ParcelCloudEdit, ParcelCloudEnvelope, ParcelCloudSnapshot } from "./parcel-cloud-sync";
+import { pddOrderPageId } from "./platform-parcel-data";
+import { pddExtension, type CloudPddParcel, type CloudParcelPddLink } from "./platform-parcel-merge";
+import { WAYBILL_REUSE_MIN_GAP_MS } from "./waybill-reuse";
+import { cloudTime, matchesCloudShipmentLifecycle, parcelDetailRecordId } from "./parcel-cloud-metadata";
 import { shipmentDetailPhoneTail, timelineLatestEventAt } from "./status";
 import { pddDispatchEvent, shipmentStageRank } from "./shipment-policy";
 import { cleanString } from "./value-guards";
@@ -83,4 +85,105 @@ export function pddExpressRecord(
         : {}),
   };
   return { lifecycle, historyAt, payload, editedAt, backfill };
+}
+
+const SHIPPING_ID_PATTERN = /^[1-9][0-9]{0,19}$/;
+
+function includesPddOrderId(state: ParcelCloudSnapshot) {
+  return state.pddOrderIdSnapshot && state.session?.pddOrderIdSupported;
+}
+
+export function cachedPddLink(payload: Record<string, unknown>, waybill: string, anchorAt: number,
+  terminalAt: number, state: ParcelCloudSnapshot): CloudParcelPddLink | undefined {
+  const shippingId = cleanString(payload.shippingId);
+  if (!SHIPPING_ID_PATTERN.test(shippingId)) return;
+  const extension = payload.privacyExtension;
+  const pddOrderId = includesPddOrderId(state) && pddOrderPageId(payload.pddOrderId);
+  return { waybill, anchorAt, terminalAt, shippingId,
+    ...(pddOrderId ? { pddOrderId } : {}),
+    ...(typeof extension === "string" && /^[0-9]{4}$/.test(extension) ? { privacyExtension: extension } : {}) };
+}
+
+export function enqueuePddLink(
+  shipment: Shipment, waybill: string, anchorAt: number, terminalAt: number,
+  cloudState: ParcelCloudSnapshot, now: number, nextEdits: Record<string, ParcelCloudEdit>,
+  enqueueEdit: (recordId: string, type: "express_pdd_link", lifecycle: "active", historyAt: number,
+    payload: Record<string, unknown>, editedAt: number) => void,
+) {
+  const local = shipment.pddImport;
+  if (!local) return;
+  const shippingId = local.shippingId && SHIPPING_ID_PATTERN.test(local.shippingId) ? local.shippingId : "";
+  const orderId = includesPddOrderId(cloudState) && shippingId && local.ownerKey && pddOrderPageId(local.orderId);
+  if (!shipment.identity.manuallyAdded || shippingId) {
+    const privacyExtension = pddExtension(shipment);
+    const linkRecordId = parcelDetailRecordId("parcel-pdd-link:", waybill);
+    const existingLink = cloudState.remote[linkRecordId];
+    const remoteLinkPayload = existingLink && !existingLink.deleted ? existingLink.payload : undefined;
+    const remoteAnchor = remoteLinkPayload ? cloudTime(remoteLinkPayload.anchorAt, now) : 0;
+    const remoteTerminal = remoteLinkPayload ? cloudTime(remoteLinkPayload.terminalAt, now) : 0;
+    const remoteObserved = remoteLinkPayload ? cloudTime(remoteLinkPayload.observedAt, now) : 0;
+    const rawExistingShippingId = cleanString(remoteLinkPayload?.shippingId);
+    const existingShippingId = SHIPPING_ID_PATTERN.test(rawExistingShippingId) ? rawExistingShippingId : "";
+    const sameLinkLifecycle = remoteLinkPayload
+      ? matchesCloudShipmentLifecycle(shipment, remoteAnchor, remoteTerminal, now)
+      : false;
+    // M-01 (`docs/PDD_MANUAL_FLOW_20261109.md:95-103`): mark-only automatic links without a shipping ID use `observedAt: 1`.
+    const localObservedAt = shippingId ? Math.min(now, Math.max(1, anchorAt)) : 1;
+    if (remoteLinkPayload && terminalAt > 0 && remoteAnchor >= terminalAt + WAYBILL_REUSE_MIN_GAP_MS) {
+      delete nextEdits[linkRecordId];
+    } else if (sameLinkLifecycle) {
+      const needShippingPush = Boolean(
+        shippingId &&
+        shippingId !== existingShippingId &&
+        ((!existingShippingId && remoteObserved <= 1) || localObservedAt > remoteObserved),
+      );
+      const needTerminalPush = Boolean(terminalAt > 0 && remoteTerminal < terminalAt);
+      const needExtensionPush = privacyExtension && shippingId === existingShippingId &&
+        !remoteLinkPayload?.privacyExtension;
+      const existingOrder = includesPddOrderId(cloudState) && pddOrderPageId(remoteLinkPayload?.pddOrderId);
+      const needOrderPush = orderId && shippingId === existingShippingId && !existingOrder;
+      if (!needShippingPush && !needTerminalPush && !needExtensionPush && !needOrderPush) {
+        delete nextEdits[linkRecordId];
+      } else {
+        const mergedAnchorAt = remoteAnchor > 0 ? Math.min(remoteAnchor, anchorAt) : anchorAt;
+        const mergedTerminalAt = Math.max(remoteTerminal, terminalAt);
+        const mergedShippingId = needShippingPush ? shippingId : existingShippingId;
+        const mergedObservedAt = needShippingPush
+          ? (remoteObserved <= 1
+              ? Math.min(now, Math.max(localObservedAt, remoteObserved + 1))
+              : localObservedAt)
+          : Math.max(1, remoteObserved);
+        const mergedOrder = (mergedShippingId === existingShippingId && existingOrder)
+          || (mergedShippingId === shippingId && orderId);
+        const mergedExtension = (mergedShippingId === existingShippingId ? cleanString(remoteLinkPayload?.privacyExtension) : "")
+          || (mergedShippingId === shippingId ? privacyExtension : "");
+        enqueueEdit(linkRecordId, "express_pdd_link", "active", 0, {
+          waybill,
+          anchorAt: mergedAnchorAt,
+          terminalAt: mergedTerminalAt,
+          shippingId: mergedShippingId,
+          ...(mergedOrder ? { pddOrderId: mergedOrder } : {}),
+          ...(mergedExtension ? { privacyExtension: mergedExtension } : {}),
+          observedAt: mergedObservedAt,
+        }, mergedObservedAt);
+      }
+    } else {
+      enqueueEdit(
+        linkRecordId,
+        "express_pdd_link",
+        "active",
+        0,
+        {
+          waybill,
+          anchorAt,
+          terminalAt,
+          shippingId,
+          observedAt: localObservedAt,
+          ...(orderId ? { pddOrderId: orderId } : {}),
+          ...(privacyExtension ? { privacyExtension } : {}),
+        },
+        Math.max(anchorAt, localObservedAt),
+      );
+    }
+  }
 }

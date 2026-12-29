@@ -310,6 +310,40 @@ async function dispatchSync() {
   return { cloud, projection, seed, read, base, page, ready, reconcile };
 }
 
+test("PDD order link backfills after the projection upgrade and reaches the cloud detail cache", async t => {
+  const { row } = await importWithHistory(t, shippedHistory, shippedHistory, false, "shipped");
+  const orderId = "261125-00000123456";
+  const { loadState, saveState } = await import("../services/storage");
+  saveState({ ...loadState(), shipments: [{ ...row, pddImport: { ...row.pddImport!, orderId } }] });
+  const { cloud, projection, seed, read, base, page, reconcile } = await dispatchSync();
+  const link = () => Object.values(read().edits).find(edit => edit.type === "express_pdd_link");
+  seed(base);
+  reconcile();
+  const prior = link()!;
+  assert.ok(prior.payload?.shippingId);
+  assert.equal(prior.payload.pddOrderId, undefined);
+  const previous = { ...prior, revision: 9, changedAt: prior.editedAt, deleted: false };
+  const upgraded = { ...page, pddOrderIdSupported: true };
+  const state = projection.upgradeParcelProjection({ ...base, pddDispatchSnapshot: true,
+    session: projection.sessionFromParcelResponse(upgraded) });
+  assert.equal(cloud.parcelPullRequest(state).includePddOrderId, true);
+  seed(cloud.applyParcelPage(state, state, { ...upgraded, records: [previous], hasMore: false }));
+  reconcile();
+  const backfill = link()!;
+  assert.equal(backfill?.payload?.pddOrderId, orderId);
+  assert.equal(backfill.recordId, prior.recordId);
+  const queue = { ...read(), edits: { [backfill.recordId]: backfill } };
+  assert.equal(cloud.prepareParcelBatch({ ...queue, session: base.session }, randomUUID()).batch, undefined);
+  const batch = cloud.prepareParcelBatch(queue, randomUUID()).batch!;
+  assert.equal(batch.includePddOrderId, true);
+  seed(cloud.applyParcelReceipt({ ...queue, batch }, batch, { ...upgraded, sequence: batch.sequence,
+    nextSequence: batch.sequence + 1, results: [{ mutationId: backfill.mutationId, recordId: backfill.recordId,
+      revision: 11, deleted: false }] }, Date.now()));
+  reconcile();
+  assert.equal(link(), undefined);
+  assert.equal(read().pddLinks?.[row.timeline.waybill]?.pddOrderId, orderId);
+});
+
 test("PDD dispatch upgrades after the legacy continuation and backfills only the shipping event", async t => {
   const { row, collect } = await importWithHistory(t, shippedHistory, shippedHistory, false, "shipped");
   const { cloud, projection, seed, read, base, page, reconcile } = await dispatchSync();

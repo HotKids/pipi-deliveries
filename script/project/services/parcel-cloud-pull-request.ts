@@ -34,6 +34,7 @@ export function parcelProjection(state: ParcelCloudSnapshot, session: ParcelClou
     includeParcelCodeLinks: true,
     includePdd: true,
     ...(state.pddDispatchSnapshot && session.pddDispatchSupported ? { includePddDispatch: true as const } : {}),
+    ...(state.pddOrderIdSnapshot && session.pddOrderIdSupported ? { includePddOrderId: true as const } : {}),
     includeVivoDouyin: true,
     ...(session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true as const } : {}),
     ...(state.recordDetailsSnapshot && session.recordDetailsSupported ? { includeRecordDetails: true as const } : {}),
@@ -42,6 +43,7 @@ export function parcelProjection(state: ParcelCloudSnapshot, session: ParcelClou
 }
 
 export function parcelProjectionAccepts(projection: ReturnType<typeof parcelProjection>, payload: Record<string, unknown>): boolean {
+  if (payload.pddOrderId !== undefined && !projection.includePddOrderId) return false;
   if ((payload.pddDispatchAt !== undefined || payload.pddDispatchText !== undefined) && !projection.includePddDispatch) return false;
   if (payload.jdOrderConflict !== undefined || (payload.productNameManual && !projection.includeManualProductNames) ||
       (payload.productImageUrl !== undefined && !projection.includeExpressProductImage)) return false;
@@ -128,6 +130,7 @@ export function sessionFromParcelResponse(value: Record<string, unknown>): Parce
     epoch: value.epoch,
     nextSequence: value.nextSequence,
     ...(value.pddDispatchSupported === true ? { pddDispatchSupported: true as const } : {}),
+    ...(value.pddOrderIdSupported === true ? { pddOrderIdSupported: true as const } : {}),
     ...(value.expressParcelDetailsSupported === true ? { expressParcelDetailsSupported: true as const } : {}),
     ...(value.manualProductNamesSupported === true && value.expressTitleClockSupported === true
       ? { manualProductNamesSupported: true as const } : {}),
@@ -200,6 +203,7 @@ export function needsParcelProjectionUpgrade(state: ParcelCloudSnapshot): boolea
   const session = state.session;
   return Boolean(session && !state.batch && !state.snapshot && (
     (session.pddDispatchSupported && !state.pddDispatchSnapshot) ||
+    (session.pddOrderIdSupported && !state.pddOrderIdSnapshot) ||
     (session.recordDetailsSupported && !state.recordDetailsSnapshot) ||
     (session.recordDetailsV2Supported && !state.recordDetailsV2Snapshot) ||
     (session.manualProductNamesSupported && !state.manualProductNamesSnapshot) ||
@@ -220,6 +224,7 @@ export function upgradeParcelProjection(state: ParcelCloudSnapshot): ParcelCloud
   return {
     ...state, cursor: null,
     ...(session.pddDispatchSupported ? { pddDispatchSnapshot: true } : {}),
+    ...(session.pddOrderIdSupported ? { pddOrderIdSnapshot: true } : {}),
     ...(manual ? { manualProductNamesSnapshot: true } : {}),
     ...(titles ? { jdOrderTitlesSnapshot: true } : {}),
     ...(estimates ? { jdOrderEstimatesSnapshot: true } : {}),

@@ -24,7 +24,7 @@ import { pendingManualPreviewShipment } from "./manual-preview";
 import { MEAL_UUID } from "./meal/records";
 import { mealCredentialScope } from "./meal/rules";
 import { applyInboundParcelMetadata, WAYBILL_PATTERN, defaultLocalKeyForMutation, detailPayloadConverged, enqueueParcelMetadata, parcelImageGeneration, normalizedEstimateForWire, parcelDetailRecordId, cloudTime, shipmentTerminalAtMs, shipmentAnchorAtMs, matchesCloudShipmentLifecycle, integer, mergeParcelCloudMetadata, mergeParcelCloudPddLink } from "./parcel-cloud-metadata";
-import { cloudPddDispatch, pddExpressRecord } from "./parcel-cloud-pdd";
+import { cloudPddDispatch, enqueuePddLink, pddExpressRecord, cachedPddLink } from "./parcel-cloud-pdd";
 import { cloudJdOrderForTap, cloudJdTitle, jdTitleSubjects, localJdOrders } from "./parcel-cloud-jd";
 import { localReturnPlatform, returnPlatform, sameHandoffCapture } from "./parcel-return-platform";
 import { parcelHandoffDeadline } from "./parcel-handoff-expiry";
@@ -71,7 +71,6 @@ export const PARCEL_CLOUD_QUARANTINE_TTL_MS = 24 * 60 * 60 * 1_000;
 export const PARCEL_CLOUD_QUARANTINE_MAX_REJECTIONS = 2;
 
 const WATCH_WAYBILL_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,63}$/;
-const SHIPPING_ID_PATTERN = /^[1-9][0-9]{0,19}$/;
 
 const ALLOWED_STATUSES = new Set<StatusSemantic>([
   "CANCELLED",
@@ -107,6 +106,7 @@ export type ParcelCloudSession = Readonly<{
   jdOrderEstimatesSupported?: true;
   jdOrderImagesSupported?: true;
   pddDispatchSupported?: true;
+  pddOrderIdSupported?: true;
   expressTitleClockSupported?: true;
   expressWatchFeedbackSupported?: true;
   recordDetailsSupported?: true;
@@ -206,6 +206,7 @@ export type ParcelCloudSnapshot = Readonly<{
   jdOrderEstimatesSnapshot?: true;
   jdOrderImagesSnapshot?: true;
   pddDispatchSnapshot?: true;
+  pddOrderIdSnapshot?: true;
   recordDetailsV2Snapshot?: true;
   batch?: ParcelCloudBatch;
 }>;
@@ -330,6 +331,7 @@ export function readParcelCloudState(scope: string, now = Date.now()): ParcelClo
     ...(raw.jdOrderTitlesSnapshot === true ? { jdOrderTitlesSnapshot: true as const } : {}),
     ...(raw.jdOrderEstimatesSnapshot === true ? { jdOrderEstimatesSnapshot: true as const } : {}),
     ...(raw.pddDispatchSnapshot === true ? { pddDispatchSnapshot: true as const } : {}),
+    ...(raw.pddOrderIdSnapshot === true ? { pddOrderIdSnapshot: true as const } : {}),
     ...(raw.jdOrderImagesSnapshot === true ? { jdOrderImagesSnapshot: true as const } : {}),
     ...(raw.recordDetailsV2Snapshot === true ? { recordDetailsV2Snapshot: true as const } : {}),
     ...(raw.batch ? { batch: raw.batch } : {}),
@@ -1267,7 +1269,6 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
         const waybill = normalizeWaybill(cleanString(payload.waybill));
         const anchorAt = cloudTime(payload.anchorAt, now);
         const terminalAt = cloudTime(payload.terminalAt, now);
-        const shippingId = cleanString(payload.shippingId);
         if (!WAYBILL_PATTERN.test(waybill) || anchorAt <= 0 || (terminalAt > 0 && terminalAt < anchorAt)) continue;
         pddParcels.push({
           waybill,
@@ -1277,11 +1278,8 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           phone4: "",
           markOnly: true,
         });
-        if (SHIPPING_ID_PATTERN.test(shippingId)) {
-          const extension = payload.privacyExtension;
-          nextPddLinks[waybill] = { waybill, anchorAt, terminalAt, shippingId,
-            ...(typeof extension === "string" && /^[0-9]{4}$/.test(extension) ? { privacyExtension: extension } : {}) };
-        }
+        const link = cachedPddLink(payload, waybill, anchorAt, terminalAt, cloudState);
+        if (link) nextPddLinks[waybill] = link;
         nextSynced[envelope.recordId] = {
           revision: envelope.revision,
           type: "express_pdd_link",
@@ -2399,75 +2397,7 @@ export function reconcileParcelCloudRecordsWithLocal(scope: string, now = Date.n
           if (record.backfill) perFieldMergedRecordIds.add(recordId);
           enqueueEdit(recordId, "express", record.lifecycle, record.historyAt, record.payload, record.editedAt);
         }
-        const shippingId = SHIPPING_ID_PATTERN.test(shipment.pddImport.shippingId || "")
-          ? shipment.pddImport.shippingId!
-          : "";
-        if (!shipment.identity.manuallyAdded || shippingId) {
-          const privacyExtension = pddExtension(shipment);
-          const linkRecordId = parcelDetailRecordId("parcel-pdd-link:", waybill);
-          const existingLink = cloudState.remote[linkRecordId];
-          const remoteLinkPayload = existingLink && !existingLink.deleted ? existingLink.payload : undefined;
-          const remoteAnchor = remoteLinkPayload ? cloudTime(remoteLinkPayload.anchorAt, now) : 0;
-          const remoteTerminal = remoteLinkPayload ? cloudTime(remoteLinkPayload.terminalAt, now) : 0;
-          const remoteObserved = remoteLinkPayload ? cloudTime(remoteLinkPayload.observedAt, now) : 0;
-          const rawExistingShippingId = cleanString(remoteLinkPayload?.shippingId);
-          const existingShippingId = SHIPPING_ID_PATTERN.test(rawExistingShippingId) ? rawExistingShippingId : "";
-          const sameLinkLifecycle = remoteLinkPayload
-            ? matchesCloudShipmentLifecycle(shipment, remoteAnchor, remoteTerminal, now)
-            : false;
-          // M-01 (`docs/PDD_MANUAL_FLOW_20261109.md:95-103`): mark-only automatic links without a shipping ID use `observedAt: 1`.
-          const localObservedAt = shippingId ? Math.min(now, Math.max(1, anchorAt)) : 1;
-          if (remoteLinkPayload && terminalAt > 0 && remoteAnchor >= terminalAt + WAYBILL_REUSE_MIN_GAP_MS) {
-            delete nextEdits[linkRecordId];
-          } else if (sameLinkLifecycle) {
-            const needShippingPush = Boolean(
-              shippingId &&
-              shippingId !== existingShippingId &&
-              ((!existingShippingId && remoteObserved <= 1) || localObservedAt > remoteObserved),
-            );
-            const needTerminalPush = Boolean(terminalAt > 0 && remoteTerminal < terminalAt);
-            const needExtensionPush = privacyExtension && shippingId === existingShippingId &&
-              !remoteLinkPayload?.privacyExtension;
-            if (!needShippingPush && !needTerminalPush && !needExtensionPush) {
-              delete nextEdits[linkRecordId];
-            } else {
-              const mergedAnchorAt = remoteAnchor > 0 ? Math.min(remoteAnchor, anchorAt) : anchorAt;
-              const mergedTerminalAt = Math.max(remoteTerminal, terminalAt);
-              const mergedShippingId = needShippingPush ? shippingId : existingShippingId;
-              const mergedObservedAt = needShippingPush
-                ? (remoteObserved <= 1
-                    ? Math.min(now, Math.max(localObservedAt, remoteObserved + 1))
-                    : localObservedAt)
-                : Math.max(1, remoteObserved);
-              const mergedExtension = (mergedShippingId === existingShippingId ? cleanString(remoteLinkPayload?.privacyExtension) : "")
-                || (mergedShippingId === shippingId ? privacyExtension : "");
-              enqueueEdit(linkRecordId, "express_pdd_link", "active", 0, {
-                waybill,
-                anchorAt: mergedAnchorAt,
-                terminalAt: mergedTerminalAt,
-                shippingId: mergedShippingId,
-                ...(mergedExtension ? { privacyExtension: mergedExtension } : {}),
-                observedAt: mergedObservedAt,
-              }, mergedObservedAt);
-            }
-          } else {
-            enqueueEdit(
-              linkRecordId,
-              "express_pdd_link",
-              "active",
-              0,
-              {
-                waybill,
-                anchorAt,
-                terminalAt,
-                shippingId,
-                observedAt: localObservedAt,
-                ...(privacyExtension ? { privacyExtension } : {}),
-              },
-              Math.max(anchorAt, localObservedAt),
-            );
-          }
-        }
+        enqueuePddLink(shipment, waybill, anchorAt, terminalAt, cloudState, now, nextEdits, enqueueEdit);
       }
 
       const jdOrderId = shipment.identity.sourceProvider?.toLowerCase() === "jingdong" ? jdOrders?.get(waybill) : undefined;

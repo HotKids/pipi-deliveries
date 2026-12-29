@@ -9,7 +9,7 @@ import { contentBrand, isUnmaskedHit, normalizePickupText, parsePickupCredential
 import { chineseParentheses, prepareOnlineMeal, mealFromModel, onlineMealRequiresQR, readLuckinPickupQR, recognizeMealImage, recognizeMealText }
   from "../services/meal/recognize";
 import { decodeMealQRs } from "../services/meal/qr";
-import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, refreshMealCode, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
+import { alternateMealArtwork, clampCapsuleBackgroundHex, computeLuminance, MAX_CAPSULE_LUMINANCE, hasTeaArtworkCue, refreshMealCode, resolvePickupVisualStyle } from "../services/meal/pickup-artwork";
 import { PARCEL_STATUS_CAPSULE_TONES } from "../services/status-tones.generated";
 import { completeMeal, currentLuckinDraft, currentMeal, putMealObservations, readMeals, stageLuckinDraft, updateMeals,
   type MealEnvelope, type MealSession } from "../services/meal/records";
@@ -610,7 +610,7 @@ const cardsFile = readFileSync(new URL("../services/meal/cards.ts", import.meta.
 const cardsService = stripTypeScriptTypes(cardsFile, {mode: "transform"})
   .replace(/^import[\s\S]*?;\n/gm, "").replace(/^export /gm, "");
 const cards = runInNewContext(cardsService + "\n;({ mealCard, mealRedemption, toggleMealCup });", {
-  currentMeal, readMeals, updateMeals, alternateMealArtwork, refreshMealCode, resolvePickupVisualStyle, mealCompactCode,
+  currentMeal, readMeals, updateMeals, alternateMealArtwork, hasTeaArtworkCue, refreshMealCode, resolvePickupVisualStyle, mealCompactCode,
   trimOnlineMealField,
   mealCredentialScope: () => localArtworkScope, cachedMealRules: () => rules,
 }) as typeof import("../services/meal/cards");
@@ -930,6 +930,22 @@ const savedArtworkCards = brandParityFixture.savedCardCases.map((entry, index) =
   payload: { brandId: entry.brandId || "pickup", brandName: entry.brandName, productName: entry.product,
     code: "SYN-A", createdAt: now, expiresAt: now + 60_000 },
 }));
+for (const [brandName, merchantName, productName] of [
+  ["苏米诺·手作酸奶", "苏米诺·手作酸奶（南京示例天地）", "示例糯米酸奶"],
+  ["椿田熟成茶行", "椿田熟成茶行南京示例广场店", "示例熟成薯丸"],
+]) {
+  const rows = ["订单详情", "取餐号", "0761", "已下单", "制作中", "待取餐", merchantName, productName, "¥20"];
+  const page = candidates(rows.map((line, i) => [line, 40 + i * 50]));
+  const local = recognizeMealText(page, width, height, now, [], rules).meals[0];
+  const online = mealFromModel({ brand: "", pickupCode: "0761", merchantName, productName }, now, rules, page)!;
+  for (const meal of [local, online]) {
+    assert.deepEqual([meal.payload.brandId, meal.payload.brandName, meal.payload.merchantName], ["pickup", brandName, merchantName]);
+    assert.match(meal.artwork.artworkAsset, /^aod_static_tea_common_/);
+  }
+  const sent = { ...savedArtworkCards[0], payload: online.payload };
+  const imported = applyMealPage(empty, empty, { ...initial, records: [sent] });
+  assert.match(cards.mealCard(scope, sent.recordId, imported, now)?.mealStyle?.artworkAsset ?? "", /^aod_static_tea_common_/);
+}
 const importedArtwork = applyMealPage(empty, empty, {
   ...response, mode: "delta", reset: false, cursor: 1, hasMore: false, records: savedArtworkCards,
 });

@@ -552,7 +552,9 @@ const capturePddOrders = (accountId: string) => `(() => {
     for (const item of raw.slice(0, 100)) {
       const time = field(item, ['time', 'ftime', 'accept_time', 'status_time']);
       const info = field(item, ['info', 'context', 'desc', 'status_desc', 'detail']);
-      if (time && info) out.push({ time: time.slice(0, 64), info: info.slice(0, 2000) });
+      const traceStatusTip = field(item, ['traceStatusTip', 'trace_status_tip']);
+      if (time && info) out.push({ time: time.slice(0, 64), info: info.slice(0, 2000),
+        ...(traceStatusTip ? { traceStatusTip } : {}) });
     }
     return out.length ? out : undefined;
   }
@@ -1716,7 +1718,10 @@ export async function fetchPddParcelDetails(session: PlatformSession, shippingId
     if (!prior?.length || !incoming?.length) return incoming ?? prior;
     const earlier = timeline(prior), next = timeline(incoming);
     if (!earlier || !next) return next ? incoming : prior;
-    return mergeTracks(earlier.tracks, next.tracks).map(track => ({ time: track.timeText, info: track.detail }));
+    return mergeTracks(earlier.tracks, next.tracks).map(track => ({
+      time: track.timeText, info: track.detail,
+      ...(typeof track.raw.traceStatusTip === "string" ? { traceStatusTip: track.raw.traceStatusTip } : {}),
+    }));
   };
   let orderOnly = false;
   if (direct) {

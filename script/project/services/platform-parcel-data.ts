@@ -3,12 +3,13 @@ import { formatCjkSpacing } from "./cjk-spacing";
 import { platformPickupCode } from "./fengchao-account";
 import { trustedPlatformPage, type ExpressPlatform } from "./platform-accounts";
 import { sha256Hex } from "./scripting-data";
-import { isNonEventDetail, normalizeWaybill, packageSemantic, parseListEventTime, parseProviderTime, usableTimedTracks } from "./status";
+import { isNonEventDetail, normalizeWaybill, parseListEventTime, parseProviderTime, usableTimedTracks } from "./status";
+import { exactStructuredSemantic } from "./status-labels";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "./timeline-slot";
 import { cainiaoProductImageURL, pddProductImageURL } from "./product-image-url";
 import { asPlainObject, cleanScalarText, firstCleanScalarText, isPlainObject, type JsonObject } from "./value-guards";
 
-export type PddTrace = Readonly<{ time: string; info: string }>;
+export type PddTrace = Readonly<{ time: string; info: string; traceStatusTip?: string }>;
 
 export type PddOrderPhones = Readonly<{ privacyExtension?: string; recipientTail?: string }>;
 
@@ -38,8 +39,8 @@ export type PlatformParcel = PddOrderPhones & Readonly<{
   traces?: readonly PddTrace[];
 }>;
 
-export function pddOrderPageId(orderId?: string): string {
-  return orderId && /^[0-9]{6}-[0-9]{8,24}$/.test(orderId) ? orderId : "";
+export function pddOrderPageId(orderId?: unknown): string {
+  return typeof orderId === "string" && /^[0-9]{6}-[0-9]{8,24}$/.test(orderId) ? orderId : "";
 }
 
 export function hasSavedPddOrderHistory(shipment: Shipment, waybill: string, shippedAtMs: number): boolean {
@@ -79,23 +80,24 @@ export function pddTimelineFromTraces(
       timeMs,
       detail,
       statusCode: "",
-      raw: { _pipiStatusSource: "pdd_h5" },
+      raw: { _pipiStatusSource: "pdd_h5", ...(item.traceStatusTip ? { traceStatusTip: item.traceStatusTip } : {}) },
     });
   }
   tracks.sort((left, right) => (right.timeMs || 0) - (left.timeMs || 0));
   const timed = usableTimedTracks(tracks);
   if (!timed.length) return null;
-  const status = packageSemantic("", tracks);
+  // Only the latest timed node owns the current title. Earlier headings describe past stages.
+  const semantic = exactStructuredSemantic(cleanScalarText(timed[0].raw.traceStatusTip)) || "UNKNOWN";
   return {
     provider: TIMELINE_SLOT.PDD_H5,
-    structuredStatus: false,
+    structuredStatus: semantic !== "UNKNOWN",
     complete: timed.length >= 2,
     waybill,
     ...(rawCourierCode ? { rawCourierCode } : {}),
     courierCode,
     companyName,
-    semantic: status.semantic,
-    statusEventAtMs: status.eventAtMs,
+    semantic,
+    statusEventAtMs: semantic === "UNKNOWN" ? null : timed[0].timeMs,
     latestTimeText: timed[0].timeText,
     latestDetail: timed[0].detail,
     tracks,
@@ -119,14 +121,14 @@ const PDD_APP_ORIGIN = "pinduoduo://com.xunmeng.pinduoduo";
 export function pddParcelAppURL(parcel: PddParcelImport | undefined, waybill: string): string {
   // Imports retain the shipping ID only for a single associated order.
   if (!parcel?.ownerKey || !parcel.orderId || !parcel.shippingId) return "";
-  const byBill = pddParcelNativeAppURL(parcel.shippingId, waybill);
-  const byOrder = pddOrderDetailPath(parcel.orderId);
-  return byBill && byOrder ? PDD_APP_ORIGIN + byOrder + "&fold=n" : byBill;
+  return pddParcelNativeAppURL(parcel.shippingId, waybill, parcel.orderId);
 }
 
-export function pddParcelNativeAppURL(shippingId: string, waybill: string): string {
-  const path = pddParcelDetailPath(shippingId, waybill);
-  return path ? PDD_APP_ORIGIN + path : "";
+export function pddParcelNativeAppURL(shippingId: string, waybill: string, orderId?: string): string {
+  const byBill = pddParcelDetailPath(shippingId, waybill);
+  if (!byBill) return "";
+  const byOrder = pddOrderDetailPath(orderId || "");
+  return PDD_APP_ORIGIN + (byOrder ? byOrder + "&fold=n" : byBill);
 }
 
 export function objectList(value: unknown): JsonObject[] {

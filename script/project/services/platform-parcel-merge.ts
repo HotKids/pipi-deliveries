@@ -529,6 +529,7 @@ export type CloudParcelMetadata = Readonly<{
 export type CloudJdOrderMetadata = ProductName & Pick<CloudParcelMetadata, "deliveryEstimate" | "deliveryEstimateObservedAt" | "productImageURL">;
 
 export type CloudParcelPddLink = CloudPddParcelIdentity & Readonly<{
+  pddOrderId?: string;
   shippingId: string;
   privacyExtension?: string;
 }>;
@@ -544,7 +545,7 @@ export function pddExtension(shipment: Shipment, link?: CloudParcelPddLink, now 
 
 export function cloudPddParcelAppURL(shipment: Shipment, link: CloudParcelPddLink | undefined, now = Date.now()): string {
   if (!link || !matchesCloudPddParcel(shipment, link, now)) return "";
-  return pddParcelNativeAppURL(link.shippingId, link.waybill);
+  return pddParcelNativeAppURL(link.shippingId, link.waybill, link.pddOrderId);
 }
 
 export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cloud?: CloudParcelMetadata,

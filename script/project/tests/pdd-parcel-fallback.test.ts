@@ -29,6 +29,11 @@ const orderHistory = [
   ["00:14:57", "您已提交订单，请等待系统确认"],
 ].map(([time, info]) => ({ time: "2026-09-07 " + time, info }));
 const dispatched = Date.parse("2026-09-07T14:12:49+08:00");
+const inTransit = [
+  { time: "2026-09-07 20:00:29", traceStatusTip: "运输中", info: "Synthetic departure" },
+  { time: "2026-09-07 19:55:15", info: "Synthetic arrival" },
+  { ...orderHistory[0], traceStatusTip: "已发货" }, ...orderHistory.slice(1),
+];
 
 function scenario(t: TestContext, options: {
   orderHistory?: "none" | "single" | "direct";
@@ -95,7 +100,7 @@ function scenario(t: TestContext, options: {
     async evaluateJavaScript(script: string) {
       const byOrder = this.page.searchParams.get("_t_module_name") === "goods_express";
       const data = { ...(byOrder ? options.orderExtra : options.extra), shipping: { ...shipping, ...options.wrongPackage,
-        ...(options.orderHistory ? { traces: byOrder ? orderHistory : options.orderHistory === "none" ? [] : orderHistory.slice(0, 1) } : {}),
+        ...(options.orderHistory ? { traces: byOrder ? options.orderHistory === "direct" ? inTransit : orderHistory : options.orderHistory === "none" ? [] : orderHistory.slice(0, 1) } : {}),
         ...(options.imageOnly ? { thumb_url: "https://img.pddpic.com/synthetic.jpg" } : {}) } };
       class Request {
         status = 200;
@@ -187,16 +192,22 @@ for (const [existing, source] of [[false, "none"], [false, "single"], [true, "di
     const rows = visibleShipments(loadState());
     assert.equal(rows.length, 1);
     const row = rows[0]!;
-    assert.equal(evaluateShipmentRowHeader(row).eventTime, "2026-09-07 14:12");
-    assert.deepEqual(selectShipmentDetailPresentation(row).tracks.map(node => node.detail), orderHistory.map(node => node.info));
-    assert.equal(row.timeline.semantic, "SHIPPED");
+    const history = existing ? inTransit : orderHistory;
+    const semantic = existing ? "TRANSIT" : "SHIPPED";
+    assert.equal(row.timeline.semantic, semantic);
+    assert.equal(row.timeline.structuredStatus, true);
+    assert.equal(row.timeline.statusEventAtMs, existing ? Date.parse("2026-09-07T20:00:29+08:00") : dispatched);
+    assert.equal(evaluateShipmentRowHeader(row).eventTime, history[0].time.slice(0, 16));
+    assert.deepEqual(selectShipmentDetailPresentation(row).tracks.map(node => node.detail), history.map(node => node.info));
     const outgoing = pddExpressRecord(row, waybill, row.timeline.semantic, dispatched, 0, NOW, true);
     assert.equal(outgoing.payload.pddDispatchText, orderHistory[0].info);
     assert.equal(outgoing.payload.pddDispatchAt, dispatched);
     assert.equal(await read(), 0);
     assert.equal(visits.filter(page => page === "goods_express").length, 1);
-    assert.equal(selectShipmentDetailPresentation(loadState().shipments[0]!).tracks.length, 7);
-    assert.equal(evaluateShipmentRowHeader(visibleShipments(loadState())[0]!).eventTime, "2026-09-07 14:12");
+    const reopened = visibleShipments(loadState())[0]!;
+    assert.equal(selectShipmentDetailPresentation(reopened).tracks.length, history.length);
+    assert.equal(reopened.timeline.semantic, semantic);
+    assert.equal(evaluateShipmentRowHeader(reopened).eventTime, history[0].time.slice(0, 16));
   });
 }
 

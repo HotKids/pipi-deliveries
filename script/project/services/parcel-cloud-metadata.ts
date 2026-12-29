@@ -104,6 +104,8 @@ export function mergeParcelCloudPddLink(
   const nextObserved = integer(incoming.observedAt, 1) ? incoming.observedAt : 0;
   const latest = nextObserved > prevObserved ? incoming : previous;
   const shippingId = prevObserved === nextObserved && previous.shippingId !== incoming.shippingId ? "" : latest.shippingId;
+  const pddOrderId = previous.shippingId === incoming.shippingId
+    ? previous.pddOrderId || incoming.pddOrderId : latest.pddOrderId;
   const privacyExtension = previous.shippingId === incoming.shippingId
     ? previous.privacyExtension || incoming.privacyExtension : latest.privacyExtension;
   return {
@@ -112,6 +114,7 @@ export function mergeParcelCloudPddLink(
     terminalAt: Math.max(prevTerminal, nextTerminal),
     observedAt: Math.max(prevObserved, nextObserved),
     shippingId,
+    ...(shippingId && pddOrderId ? { pddOrderId } : {}),
     ...(shippingId && privacyExtension ? { privacyExtension } : {}),
   };
 }
@@ -452,7 +455,8 @@ export function detailPayloadConverged(cloud: ParcelCloudEnvelope, type: ParcelC
     const terminalConverged = localTerminal === 0 || remoteTerminal >= localTerminal;
     const extensionConverged = !payload.privacyExtension || localShip !== remoteShip ||
       Boolean(cp.privacyExtension);
-    return shippingConverged && terminalConverged && extensionConverged;
+    const orderConverged = !payload.pddOrderId || localShip !== remoteShip || Boolean(cp.pddOrderId);
+    return shippingConverged && terminalConverged && extensionConverged && orderConverged;
   }
 
   const localName = productTitle(payload.productName);

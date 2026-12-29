@@ -1,7 +1,7 @@
 import { cachedMealRules } from "../carrier-authority";
 import { mealCompactCode, type ParcelActivityContent } from "../parcel-pickup";
 import { currentMeal, readMeals, updateMeals, type MealPayload, type MealSnapshot } from "./records";
-import { alternateMealArtwork, refreshMealCode, resolvePickupVisualStyle } from "./pickup-artwork";
+import { alternateMealArtwork, hasTeaArtworkCue, refreshMealCode, resolvePickupVisualStyle } from "./pickup-artwork";
 import { trimOnlineMealField } from "./pickup-parser";
 import { mealCredentialScope } from "./rules";
 
@@ -12,12 +12,17 @@ export function mealRedemption({ brandId, code, qrPayload }: MealPayload) {
 }
 
 function mealStyleFor(payload: MealPayload, stored: MealSnapshot["style"][string] | undefined) {
-  if (stored && (!payload.drinkTemperature || stored.drinkTemperature === payload.drinkTemperature)) return refreshMealCode(stored);
+  const reusable = stored && (!payload.drinkTemperature || stored.drinkTemperature === payload.drinkTemperature);
+  // Re-evaluate only the old generic food image, preserving dedicated and manually selected cups.
+  if (reusable && (stored.category !== "catering" || stored.artworkAsset !== "aod_static_takeout_common.webp"
+    || !hasTeaArtworkCue(payload))) return refreshMealCode(stored);
   const rules = cachedMealRules();
+  if (reusable && (!rules || (payload.brandId && payload.brandId !== rules.parsed.genericBrandId))) return refreshMealCode(stored);
   const category = (["coffee", "tea"] as const)
     .find(value => rules?.parsed.genericNameByCategory[value] === trimOnlineMealField(payload.brandName ?? ""));
   return rules ? resolvePickupVisualStyle(rules.raw, {
-    brandId: payload.brandId, productName: payload.productName ?? "", evidenceText: "",
+    brandId: payload.brandId, brandName: payload.brandName, merchantName: payload.merchantName,
+    productName: payload.productName ?? "", evidenceText: "",
     category, drinkTemperature: payload.drinkTemperature,
   }) : undefined;
 }

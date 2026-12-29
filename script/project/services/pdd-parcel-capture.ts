@@ -82,7 +82,9 @@ export const pddCaptureRules = String.raw`
     const field = v => typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
     return shipping.traces.flatMap(row => {
       const time = field(row?.time), info = field(row?.info);
-      return time && info && time.length <= 64 && info.length <= 2000 ? [{ time, info }] : [];
+      const traceStatusTip = byOrder ? field(row?.traceStatusTip ?? row?.trace_status_tip) : '';
+      return time && info && time.length <= 64 && info.length <= 2000
+        ? [{ time, info, ...(traceStatusTip ? { traceStatusTip } : {}) }] : [];
     });
   }
   function matchesRequest(rawUrl) {

@@ -105,7 +105,8 @@ export function sanitizePddTraces(value: unknown): PddTrace[] | undefined {
   for (const item of objectList(value).slice(0, 100)) {
     const time = cleanScalarText(item.time);
     const info = cleanScalarText(item.info);
-    if (time && info) out.push({ time, info });
+    const traceStatusTip = firstCleanScalarText(item, "traceStatusTip", "trace_status_tip");
+    if (time && info) out.push({ time, info, ...(traceStatusTip ? { traceStatusTip } : {}) });
   }
   return out.length ? out : undefined;
 }

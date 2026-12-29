@@ -268,6 +268,19 @@ for (const credentialChanged of [false, true]) {
 
 // Cloud-origin PDD row without a shippingId link yet: active PDD login shows PDD notice instead of jumping to K100.
 const cloudOriginOnly = { ...cloudPdd, pddCloudOrigin: { waybill: displayWaybill(cloudPdd), waybillGeneration: 0 } };
+{
+  const { parseCloudParcelDetails } = await import("../services/cloud-parcel-metadata");
+  const link = parseCloudParcelDetails({ ok: true, metadata: null,
+    pddLink: { ...pddLink, observedAt: now, pddOrderId: pdd.pddImport.orderId } }, pddLink.waybill, now)?.pddLink;
+  const url = cloudPddParcelAppURL(cloudOriginOnly, link, now);
+  assert.equal(url, pddURL);
+  const synced = scenario(true, false, "拼多多", { shipment: cloudOriginOnly, current: [cloudOriginOnly],
+    persisted: true, pddURL: url, pddLink: link });
+  await synced.run();
+  assert.deepEqual(synced.opened, [pddURL]);
+  assert.equal(synced.requestCount(), 0);
+  assert.ok(!JSON.stringify(synced.diagnostics).includes(pdd.pddImport.orderId));
+}
 const cloudOriginLoggedIn = scenario(true, false, "拼多多", {
   shipment: cloudOriginOnly, current: [cloudOriginOnly], persisted: true, pddURL: "", pddLogin: "active",
 });

@@ -1248,8 +1248,9 @@ export function DetailPage(props: {
           const session = platformSession("pinduoduo");
           if (session) {
             // The in-script fallback validates the waybill even when the app opens by order.
-            const webURL = !part && localPddAppURL && shipment.pddImport?.shippingId
-              ? pddParcelNativeAppURL(shipment.pddImport.shippingId, normalizeWaybill(displayWaybill(shipment)))
+            const shippingId = localPddAppURL ? shipment.pddImport?.shippingId : cloudDetails?.pddLink?.shippingId;
+            const webURL = !part && shippingId
+              ? pddParcelNativeAppURL(shippingId, normalizeWaybill(displayWaybill(shipment)))
               : target.url;
             if (await presentPddParcelH5(webURL, session, () => !!currentPddParcel(), controller.signal)) return;
           }
