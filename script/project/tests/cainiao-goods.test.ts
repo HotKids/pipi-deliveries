@@ -270,3 +270,65 @@ test("Cainiao keeps the explicit courier phone separate from saved recipient and
   assert.equal(state.shipments[0]!.identity.phoneTail, "");
   assert.ok(!JSON.stringify(state).includes(phone));
 });
+
+test("Cainiao recipient images prefer the first valid item then package and waybill images", () => {
+  const fields = { recommendPackagePic: later, waybillItemPic: first };
+  const rows = cainiaoRecipientParcels({ packages: [
+    { mailNo: bill, packageItem: [{ itemPic: "//img.alicdn.com/first.jpg" }, { itemPic: later }], feature: fields },
+    { mailNo: bill, status: "STA_DELIVERING", packageItem: [{ item_pic: first }] },
+    { mailNo: bill, packageItem: [{ itemPic: "https://example.invalid/x" }], feature: fields },
+    { mailNo: bill, feature: { recommend_package_pic: later } },
+    { mailNo: bill, feature: { waybillItemPic: first } },
+    { mailNo: bill, feature: { waybill_item_pic: first } },
+    { mailNo: bill, partnerLogoUrl: first, feature: { recommendPackagePic: [later] } },
+  ] }, Date.now());
+  assert.deepEqual(rows.map(row => row.productImageURL), [first, first, later, later, first, first, undefined]);
+});
+
+test("Cainiao recipient titles keep the last item ahead of composite and recommended names", () => {
+  const feature = { recommendPackageTitle: "Recommended", waybillItemName: "Waybill" };
+  const rows = cainiaoRecipientParcels({ packages: [
+    { mailNo: bill, packageItem: [{ itemTitle: "Original" }, { item_title: "Last" }, { composeImageTitle: "Bundle" }], feature },
+    { mailNo: bill, packageItem: [{ itemTitle: " ", composeImageTitle: "Bundle" }], feature },
+    { mailNo: bill, feature },
+    { mailNo: bill, feature: { recommend_package_title: "Alternate" } },
+    { mailNo: bill, feature: { recommendPackageTitle: {}, waybillItemName: "Waybill" } },
+    { mailNo: bill, feature: { waybill_item_name: "Alternate" } },
+    { mailNo: bill, userRemark: "Personal note", lastLogisticDetail: "Scan" },
+  ] }, Date.now());
+  assert.deepEqual(rows.map(row => row.title), ["Last", "Bundle", "Recommended", "Alternate", "Waybill", "Alternate", ""]);
+});
+
+test("Cainiao recipient promises ignore scans, invalid fields and conflicting independent dates", () => {
+  const promised = "预计明天送达";
+  const detail = { expectTimeDesc: promised, latestTrace: "预计后天送达" };
+  const rows = cainiaoRecipientParcels({ packages: [
+    { mailNo: bill, expectTimeDesc: promised },
+    { mailNo: bill, expect_time_desc: promised },
+    { mailNo: bill, packageDyn: { packageDynInfo: detail } },
+    { mailNo: bill, packageDyn: JSON.stringify({ packageDynInfo: detail }) },
+    { mailNo: bill, expectTimeDesc: "预计后天送达", packageDyn: { packageDynInfo: detail } },
+    { mailNo: bill, expectTimeDesc: [promised], packageDyn: "invalid", lastLogisticDetail: promised },
+    { mailNo: bill, packageDyn: { packageDynInfo: { latestTrace: promised } } },
+    { mailNo: bill, status: "SIGNED", expectTimeDesc: promised },
+  ] }, Date.now());
+  assert.deepEqual(rows.map(row => Boolean(row.estimate)), [true, true, true, true, false, false, false, false]);
+});
+
+test("Cainiao recipient fields stay with the observed waybill, carrier and lifecycle", t => {
+  const session = setup(t);
+  const observed = loadState();
+  const now = Date.now();
+  const item = { mailNo: bill, expectTimeDesc: "预计明天送达",
+    feature: { recommendPackageTitle: "Synthetic product", recommendPackagePic: first } };
+  const save = (data: typeof item & Record<string, string | object | undefined>) => savePlatformParcelData({
+    observed, owner: session.ownerKey, cainiaoGeneration: session.generation, current: () => true,
+    parcels: cainiaoRecipientParcels({ packages: [data] }, now),
+  }, now).state.shipments[0].platformFields;
+  assert.equal(save({ ...item, mail_no: "YT000000008124" }), undefined);
+  for (const status of ["TRANSIT", "STA_DELIVERING", "SIGNED"]) {
+    assert.equal(save({ ...item, status, cpCode: "SF", cpName: "顺丰速运" }), undefined);
+  }
+  saveState({ ...observed, shipments: [{ ...observed.shipments[0], waybillReuseAtMs: now, updatedAtMs: now }] }, now);
+  assert.equal(save(item), undefined);
+});

@@ -1,3 +1,5 @@
+import { projectedCarrierPresentation } from "../carrier-presentation";
+import { resolveCarrierQuery } from "../carrier-query";
 import { sameHandoffCapture } from "../parcel-return-platform";
 import { withSharedFileTransaction } from "../shared-file-transaction";
 import type { AppState, PickupCodeRecord, ParcelHandoffRecord, Shipment } from "../../models";
@@ -64,6 +66,15 @@ export function saveCloudPddParcelSource(expected: Shipment, link: CloudParcelPd
     if (adopted === current) return;
     return saveState({ ...state, shipments: state.shipments.map(row => row === current ? adopted : row) }, now, {}, state);
   });
+}
+
+function conflictingCainiaoCarrier(row: Shipment, parcel: PlatformParcel): boolean {
+  if (!parcel.waybill || unprojectedAccountOrder(row) || !(parcel.carrierCode || parcel.carrierName)) return false;
+  const carrier = (code = "", name = "") =>
+    resolveCarrierQuery(projectedCarrierPresentation(parcel.waybill, code, name).courierCode)?.standardCode;
+  const expected = carrier(row.identity.courierCode, row.identity.companyName);
+  const reported = carrier(parcel.carrierCode, parcel.carrierName);
+  return !!expected && !!reported && expected !== reported;
 }
 
 export function savePlatformParcelData(input: {
@@ -246,16 +257,18 @@ export function savePlatformParcelData(input: {
     const stationDispatches = new Set(input.cainiaoStations?.parcels.filter((item) => item.stationDispatch)
       .map(cainiaoStationParcelKey));
     for (const [observed, cabinet] of candidates) {
-      // Signed packages may fill the product name, never a pickup code or an obsolete delivery time.
-      if (observed.taken && (!observed.waybill || !observed.title)) continue;
+      // Signed packages may fill product details, never a pickup code or an obsolete delivery time.
+      if (observed.taken && (!observed.waybill || !(observed.title || observed.productImageURL))) continue;
       const parcel: PlatformParcel = observed.taken
-        ? { source: observed.source, waybill: observed.waybill, title: observed.title } : observed;
+        ? { source: observed.source, waybill: observed.waybill, title: observed.title, productImageURL: observed.productImageURL }
+        : observed;
       const station = "viaPhone" in parcel ? parcel as CainiaoStationArrival : undefined;
       if (station && stationDispatches.has(cainiaoStationParcelKey(station))) continue;
       const target = matchPlatformParcel(visible, parcel, input.owner);
       const expected = matchPlatformParcel(before, parcel, input.owner);
       if (target) {
         if (!samePlatformTarget(expected, target)) continue;
+        if (input.cainiaoGeneration && observed.source === "cainiao" && conflictingCainiaoCarrier(target, observed)) continue;
         const latest = updated.get(target.identity.id) || target;
         // Two provider parcels for one order cannot supply the missing waybill.
         if (parcel.waybill && unprojectedAccountOrder(target) &&
@@ -305,7 +318,7 @@ export function savePlatformParcelData(input: {
               next = { ...next, pddImport: { ...saved, orderId: parcel.orderIds[0], shippingId: parcel.shippingId } };
             }
           }
-          next = enrichPlatformParcel(next, parcel, now, undefined, input.owner);
+          next = enrichPlatformParcel(next, parcel, now, input.cainiaoGeneration, input.owner);
         }
         if (next !== latest) updated.set(target.identity.id, { ...next, updatedAtMs: Math.max(now, latest.updatedAtMs + 1) });
         if (parcel.source === "cainiao" && parcel.waybill && parcel.code && next.pickup?.code === parcel.code && !next.pickup.completedAtMs) {

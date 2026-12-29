@@ -528,19 +528,35 @@ export function oldPddDiscoveryAnchor(parcel: PlatformParcel, now: number): numb
 }
 
 // The same object can contain the last scan, which is not an independent delivery estimate.
-const CAINIAO_ESTIMATE_FIELD = /^(?:forecast(?:Time|Text)?|arriveTime|deliveryEstimate|deliveryForecast|eta|(?:estimated?|expected|predict(?:ed)?|promise(?:d)?)(?:Arrival|Arrive|Delivery|Deliver|Receive|Sign)?(?:Time|Date|Text)?)$/i;
+const CAINIAO_ESTIMATE_FIELD = /^(?:expectTimeDesc|forecast(?:Time|Text)?|arriveTime|deliveryEstimate|deliveryForecast|eta|(?:estimated?|expected|predict(?:ed)?|promise(?:d)?)(?:Arrival|Arrive|Delivery|Deliver|Receive|Sign)?(?:Time|Date|Text)?)$/i;
+
+function cainiaoDynamicObject(value: unknown): JsonObject {
+  if (typeof value !== "string") return asPlainObject(value);
+  try { return asPlainObject(JSON.parse(value)); } catch { return {}; }
+}
 
 function cainiaoParcelFields(parcel: JsonObject, now: number) {
-  let dynamic = asPlainObject(parcel.packageDyn);
-  if (typeof parcel.packageDyn === "string") {
-    try { dynamic = asPlainObject(JSON.parse(parcel.packageDyn)); } catch { /* Unknown provider field. */ }
+  const dynamic = cainiaoDynamicObject(parcel.packageDyn);
+  const info = cainiaoDynamicObject(dynamic.packageDynInfo);
+  const items = objectList(parcel.packageItem);
+  const feature = asPlainObject(parcel.feature);
+  let title = "", composed = "", image = "";
+  for (const item of items) {
+    title = productTitle(item.itemTitle) || productTitle(item.item_title) || title;
+    composed = productTitle(item.composeImageTitle) || composed;
+    image ||= cainiaoProductImageURL(item.itemPic) || cainiaoProductImageURL(item.item_pic);
   }
-  const itemTitles = objectList(parcel.packageItem).map((item) => productTitle(item.itemTitle)).filter(Boolean);
+  title ||= composed || productTitle(feature.recommendPackageTitle) || productTitle(feature.recommend_package_title) ||
+    productTitle(feature.waybillItemName) || productTitle(feature.waybill_item_name);
+  image ||= cainiaoProductImageURL(feature.recommendPackagePic) || cainiaoProductImageURL(feature.recommend_package_pic) ||
+    cainiaoProductImageURL(feature.waybillItemPic) || cainiaoProductImageURL(feature.waybill_item_pic);
+  const estimates = [parcel, dynamic].flatMap(item => Object.entries(item)
+    .filter(([name]) => CAINIAO_ESTIMATE_FIELD.test(name.replace(/_/g, ""))).map(([, value]) => value));
   return {
-    title: itemTitles.length ? itemTitles[itemTitles.length - 1]! : "",
+    title,
+    ...(image ? { productImageURL: image } : {}),
     estimate: CN_RECIPIENT_TERMINAL.test(firstCleanScalarText(parcel, "status", "statusDesc", "packageStatus")) ? "" :
-      uniqueDeliveryForecast([parcel, dynamic].flatMap(item => Object.entries(item)
-        .filter(([name]) => CAINIAO_ESTIMATE_FIELD.test(name.replace(/_/g, ""))).map(([, value]) => value)), now),
+      uniqueDeliveryForecast([...estimates, info.expectTimeDesc, info.expect_time_desc], now),
   };
 }
 
@@ -621,6 +637,12 @@ export function cainiaoRecipientParcels(data: JsonObject, now: number): Platform
     if (updateTime && updateTime < now - 14 * DAY) continue;
     const rawWaybill = firstCleanScalarText(pkg, "mailNo", "mail_no");
     const waybill = normalizeWaybill(rawWaybill);
+    const alias = normalizeWaybill(cleanScalarText(pkg.mail_no));
+    if (alias && alias !== waybill) continue;
+    const carrier = {
+      carrierCode: firstCleanScalarText(pkg, "cpCode", "cp_code"),
+      carrierName: firstCleanScalarText(pkg, "cpName", "cp_name", "companyName"),
+    };
     const feature = asPlainObject(pkg.feature);
     const items = objectList(pkg.packageItem);
     const orderIds = [...new Set([pkg, feature, items[0] || {}].flatMap((row) =>
@@ -639,25 +661,24 @@ export function cainiaoRecipientParcels(data: JsonObject, now: number): Platform
     if (taken) {
       const takenAtMs = firstTime(pkg, ["statusTime", "statusUpdateTime", "status_update_time"]);
       if (takenAtMs && (takenAtMs > now || takenAtMs < now - 14 * DAY)) continue;
-      const title = waybill && cainiaoParcelFields(pkg, now).title;
+      const fields = waybill ? cainiaoParcelFields(pkg, now) : undefined;
       output.push({ source: "cainiao", waybill, code, name, address, unnumbered: !rawWaybill, taken, takenAtMs,
-        ...(title ? { title } : {}), ...arrival });
+        ...carrier, ...(fields?.title ? { title: fields.title } : {}),
+        ...(fields?.productImageURL ? { productImageURL: fields.productImageURL } : {}), ...arrival });
       continue;
     }
     const postman = cleanScalarText(pkg.postmanMobile);
     const courier = waybill && /^1[0-9]{10}$/.test(postman) ? { courierPhone: postman } : {};
     if (cainiaoStationDispatch(statuses)) {
       if (waybill) output.push({
-        source: "cainiao", waybill, ...cainiaoParcelFields(pkg, now), ...courier, stationDispatch: true,
+        source: "cainiao", waybill, ...carrier, ...cainiaoParcelFields(pkg, now), ...courier, stationDispatch: true,
       });
       continue;
     }
     output.push({
       source: "cainiao", waybill, orderIds,
-      ...cainiaoParcelFields(pkg, now), ...courier,
+      ...carrier, ...cainiaoParcelFields(pkg, now), ...courier,
       code, name, address, unnumbered: !rawWaybill, ...arrival,
-      carrierCode: firstCleanScalarText(pkg, "cpCode", "cp_code"),
-      carrierName: firstCleanScalarText(pkg, "cpName", "cp_name", "companyName"),
     });
   }
   return output;

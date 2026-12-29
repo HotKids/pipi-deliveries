@@ -328,3 +328,39 @@ test("PDD mismatched shipment references cannot spend an estimate attempt", asyn
   assert.equal(data.lists, 3);
   assert.equal(loadState().shipments[0].platformFields?.estimate?.text, "预计明天送达");
 });
+
+test("Cainiao recipient pull saves the first image before scheduling goods and fills missing fields", async t => {
+  const first = "https://img.alicdn.com/recipient.jpg";
+  const item = { packageItem: [{ itemPic: first }], feature: { recommendPackageTitle: "Synthetic product" },
+    packageDyn: { packageDynInfo: { expectTimeDesc: "预计明天送达" } } };
+  const { row, save, pull, count } = cainiaoList(t, item);
+  row.identity = { ...row.identity, productImageURL: undefined };
+  save();
+  await pull();
+  await new Promise(resolve => setImmediate(resolve));
+  const fields = loadState().shipments[0].platformFields;
+  assert.equal(fields?.cainiaoImage?.url, first);
+  assert.equal(fields?.title?.text, "Synthetic product");
+  assert.match(fields?.estimate?.text ?? "", /明天/);
+  await pull();
+  assert.equal(count(), 1);
+  item.packageItem[0].itemPic = "https://img.alicdn.com/later.jpg";
+  await refreshPlatformParcels(() => {}, "manual", "cainiao");
+  assert.equal(loadState().shipments[0].platformFields?.cainiaoImage?.url, first);
+});
+
+test("Cainiao recipient pull accepts a signed image alone without reviving pickup or delivery promises", async t => {
+  const url = "https://img.alicdn.com/signed.jpg";
+  const { row, save, pull } = cainiaoList(t, {
+    status: "SIGNED", feature: { recommendPackagePic: url }, expectTimeDesc: "预计明天送达",
+    packageStation: { showPickupCode: "A1234" },
+  });
+  row.identity = { ...row.identity, productImageURL: undefined };
+  row.timeline = { ...row.timeline, semantic: "COMPLETED" };
+  save();
+  await pull();
+  const current = loadState().shipments[0];
+  assert.equal(current.platformFields?.cainiaoImage?.url, url);
+  assert.equal(current.platformFields?.estimate, undefined);
+  assert.equal(current.pickup, undefined);
+});

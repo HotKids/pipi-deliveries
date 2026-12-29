@@ -7,7 +7,7 @@ import { detectManualCarrier } from "./manual-query";
 import { pendingManualPreviewShipment } from "./manual-preview";
 import { pendingGenerationVersion } from "./sync/route-publications";
 import {
-  currentPlatformSession, notePlatformSync, onPlatformAccountsChanged, platformSession, saveCainiaoNickname, savePddPhoneTails, PLATFORM_NAMES, PLATFORM_SOURCES,
+  currentPlatformSession, notePlatformSync, onPlatformAccountsChanged, platformFieldGeneration, platformSession, saveCainiaoNickname, savePddPhoneTails, PLATFORM_NAMES, PLATFORM_SOURCES,
   type ExpressPlatform, type PlatformSession,
 } from "./platform-accounts";
 import { CAINIAO_LIST_PARAMETERS, CAINIAO_PICKUP_USER, CAINIAO_RECIPIENT_LIST, CAINIAO_STATION_PACKAGES,
@@ -802,7 +802,7 @@ async function syncPlatform(
           }
           commitStarted = Date.now();
           progress.reading = false;
-          if (recipients.length) persist({ parcels: recipients });
+          if (recipients.length) persist({ parcels: recipients, cainiaoGeneration: platformFieldGeneration(session) });
           if (!pageFailure) {
             scope.estimateRound.observeBatch(visible, recipients);
             scope.estimateRound.commit();
