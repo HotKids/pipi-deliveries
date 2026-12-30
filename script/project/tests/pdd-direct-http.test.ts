@@ -289,6 +289,49 @@ async function importWithHistory(t: TestContext,
 
 const dispatchAt = Date.parse("2026-09-06T15:25:57+08:00");
 
+test("cloud PDD dispatch stays visible while carrier enrichment retries only the free sources", async t => {
+  const { emptyState, loadState, saveState, saveCloudPddParcels, visibleShipments } = await import("../services/storage");
+  const { enrichPendingCloudShipments } = await import("../services/sync");
+  const { selectShipmentDetailPresentation } = await import("../services/shipment-policy");
+  memory.clear();
+  let now = Date.parse("2026-09-06T16:00:00+08:00");
+  t.mock.method(Date, "now", () => now);
+  await enableSyntheticGateway(t);
+  const waybill = order(1).trackingNumber;
+  const state = saveState(emptyState(), now);
+  const dispatch = { shippedAtMs: dispatchAt, text: shippedHistory[0].info };
+  assert.ok(saveCloudPddParcels([{ waybill, carrierCode: "YTO", phone4: "", anchorAt: dispatchAt,
+    terminalAt: 0, dispatch }], state, () => true).changed);
+  const visible = () => visibleShipments(loadState())[0]!;
+  assert.equal(visible().timeline.provider, "pdd_h5");
+  const calls: string[] = [];
+  let collected = false;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    const kind = new URL(url).pathname.split("/").pop()!;
+    calls.push(kind);
+    if (kind === "source") return Response.json({ code: 0, value: { mailNo: waybill, tracks: [] } });
+    if (kind === "public") return Response.json({ status: 0, data: { cpCode: "YTO",
+      fullTraceDetail: collected ? [{ time: pickup.time, desc: pickup.info }] : [] } });
+    return Response.json({}, { status: 503 });
+  });
+  await enrichPendingCloudShipments();
+  assert.deepEqual(calls.splice(0), ["source", "public", "fallback"]);
+  assert.ok(visible().pendingKdniaoAttemptAtMs);
+  assert.equal(visible().timeline.latestDetail, dispatch.text);
+  now += 30 * 60_000;
+  await enrichPendingCloudShipments();
+  assert.deepEqual(calls.splice(0), ["source", "public"]);
+  collected = true;
+  now = Date.parse("2026-09-07T08:05:00+08:00");
+  await enrichPendingCloudShipments();
+  assert.deepEqual(calls.splice(0), ["source", "public"]);
+  assert.deepEqual(selectShipmentDetailPresentation(visible()).tracks.map(node => node.detail),
+    [pickup.info, dispatch.text]);
+  now += 30 * 60_000;
+  await enrichPendingCloudShipments();
+  assert.deepEqual(calls, []);
+});
+
 async function dispatchSync() {
   const cloud = await import("../services/parcel-cloud-sync");
   const projection = await import("../services/parcel-cloud-pull-request");

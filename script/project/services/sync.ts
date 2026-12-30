@@ -77,6 +77,7 @@ import {
   type StoredOrderProjectionResult,
 } from "./sync/jd-order-projection";
 import {
+  awaitingCarrierTimeline,
   continueManualShipmentPreview as continueManualShipmentPreviewWithRuntime,
   type ManualShipmentPreview,
 } from "./sync/manual-chain-runner";
@@ -1236,11 +1237,8 @@ export function runShipmentEnrichmentForTesting(
 const enrichingPendingCloudShipmentIds = new Set<string>();
 
 /**
- * Supplements cloud-imported manual shipments still lacking any tracks (`timeline.provider === "pending"`, including
- * `pddCloudOrigin` from `express` / `express_pdd_link` and ordinary cloud manual `express`) via the non-WebView manual
- * chain (`pdd_h5` when a PDD session is active in foreground + `phone4` + `v6_query -> v4_query -> kdniao`). Such
- * cloud-imported parcels remain hidden until they receive tracks; widget hosts pass `allowPaidCarrierRecognition: false`
- * and `allowKdniao: false` so short widget budgets never consume lifetime paid recognition or paid Kdniao attempts.
+ * A cloud PDD dispatch can already be visible while the carrier lookup remains pending.
+ * Widget hosts disable paid recognition and Kdniao so a short budget cannot spend lifetime attempts.
  */
 export async function enrichPendingCloudShipments(
   publish?: (state: AppState) => void,
@@ -1261,8 +1259,7 @@ export async function enrichPendingCloudShipments(
   const baseState = loadState();
   const targetRows = baseState.shipments.filter(
     (row) =>
-      row.identity.manuallyAdded &&
-      row.timeline.provider === "pending" &&
+      awaitingCarrierTimeline(row) &&
       !row.forcedCompletedAtMs &&
       !enrichingPendingCloudShipmentIds.has(row.identity.id),
   );

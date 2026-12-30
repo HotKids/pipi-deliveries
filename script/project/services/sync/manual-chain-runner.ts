@@ -6,9 +6,9 @@ import type { AppState, BindingSource, PendingManualQuery, RefreshSummary, Shipm
 import { manualProviderSchedule, queryManualForSource, type ManualCarrierDetection, type ManualQueryOutcome, type ManualSourceDependencies } from "../manual-query";
 import { committedPendingPromotionShipmentId } from "../pending-promotion";
 import { loadShipmentRoute, saveShipmentRoute } from "../routes";
-import { applyManualShipment, beginManualRefreshAttempt, displayWaybill, MANUAL_REFRESH_MIN_INTERVAL_MS, forcedCompletedAt, hasPickerTimelineStart, hasTimelineStartBeforeKdniao, isShunFengSourceShipment, isHomeAccountQuerySource, ownsManualRefreshLease, releaseManualRefreshLease, selectShipmentTimeline, shipmentSelectionEvidence, shipmentHeadlineMatchesStatus, shipmentDetailComplete, shouldRefreshShipmentRow, shouldScheduleManualRefresh, manualPullHistoryIncomplete, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, type StatusAlignmentTimes, unprojectedAccountOrder, withoutStaleStatusClock } from "../shipment-policy";
+import { applyManualShipment, beginManualRefreshAttempt, currentPddCloudOrigin, displayWaybill, MANUAL_REFRESH_MIN_INTERVAL_MS, forcedCompletedAt, hasPickerTimelineStart, hasTimelineStartBeforeKdniao, isShunFengSourceShipment, isHomeAccountQuerySource, ownsManualRefreshLease, releaseManualRefreshLease, selectShipmentTimeline, shipmentSelectionEvidence, shipmentHeadlineMatchesStatus, shipmentDetailComplete, shouldRefreshShipmentRow, shouldScheduleManualRefresh, manualPullHistoryIncomplete, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, type StatusAlignmentTimes, unprojectedAccountOrder, withoutStaleStatusClock } from "../shipment-policy";
 import { bindingsForSource, commitRefreshState, commitRoutePointers, commitTargetShipmentRefresh, loadState, pruneRoutesForState as safelyPruneRoutes, saveState } from "../storage";
-import { normalizeWaybill, shipmentPresentationStatus, sortShipments, timedTracks } from "../status";
+import { normalizeWaybill, shipmentPresentationStatus, sortShipments, timedTracks, timelineLatestTrackAt } from "../status";
 import { acquireRenewingDurableRefreshLease, beginRuntimeManualRefreshAttempt, ownsRuntimeManualRefreshAttempt, refreshProviderDue, refreshProviderCooldownDetails, releaseRuntimeManualRefreshAttempt } from "../refresh-runtime-state";
 import { ShipmentLifecycleChangedError } from "../shipment-lifecycle";
 import { requestWidgetReload } from "../widgets";
@@ -269,6 +269,18 @@ export async function refreshBackgroundSfAlignment(
   } finally { lease.release(); }
 }
 
+/** The visible cloud dispatch is order evidence until the first carrier scan arrives. */
+export function awaitingCarrierTimeline(row: Shipment): boolean {
+  if (!row.identity.manuallyAdded) return false;
+  if (row.timeline.provider === "pending") return !timedTracks(selectShipmentTimeline(row).tracks).length;
+  if (row.timeline.provider !== TIMELINE_SLOT.PDD_H5) return false;
+  const dispatched = currentPddCloudOrigin(row, row.pddCloudOrigin)?.shippedAtMs;
+  if (!dispatched) return false;
+  const selected = selectShipmentTimeline(row);
+  return selected.provider === TIMELINE_SLOT.PDD_H5 && selected.semantic === "SHIPPED" &&
+    timelineLatestTrackAt(selected) <= dispatched;
+}
+
 async function fallbackPendingCloudPddShipment(input: {
   reserved: Shipment;
   currentState: AppState;
@@ -302,7 +314,7 @@ async function fallbackPendingCloudPddShipment(input: {
     primaryOutcome,
     reservePendingKdniaoAttempt,
   } = input;
-  if (!reserved.identity.manuallyAdded || reserved.timeline.provider !== "pending" || moto || paid ||
+  if (!awaitingCarrierTimeline(reserved) || moto || paid ||
       primaryOutcome?.skipReason === "cooldown" ||
       Boolean(primaryOutcome?.shipment && timedTracks(primaryOutcome.shipment.timeline.tracks).length) ||
       deadlineExpired(taskDeadline)) {
@@ -546,12 +558,11 @@ export async function refreshOnlineShipment(
         const row = latest.shipments.find(item => item.identity.id === task.id);
         // A batch can commit while dropping this row. Only the winner may spend its paid attempt.
         if (!row || !alignmentOwnerCurrent(currentState, target, latest) ||
-            row.timeline.provider !== "pending" || displayWaybill(row) !== displayWaybill(target) ||
+            !awaitingCarrierTimeline(row) || displayWaybill(row) !== displayWaybill(target) ||
             row.identity.phoneTail !== target.identity.phoneTail ||
             row.identity.rawCourierCode !== target.identity.rawCourierCode ||
             row.identity.courierCode !== target.identity.courierCode ||
             row.forcedCompletedAtMs || row.emptyTimelineHiddenAtMs ||
-            timedTracks(selectShipmentTimeline(row).tracks).length ||
             (row.pendingKdniaoAttemptAtMs ?? 0) >= Math.max(1, row.waybillReuseAtMs ?? 0) ||
             !(checkpoint.transientManualLease ? ownsRuntimeManualRefreshAttempt(task.id, attemptId, now)
               : ownsManualRefreshLease(row, attemptId)) ||
