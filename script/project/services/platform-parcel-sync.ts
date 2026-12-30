@@ -658,7 +658,7 @@ async function importPddParcels(session: PlatformSession, observations: Platform
         publish(committed);
         let final = committed;
         if (continueRound && current()) {
-          const finish = () => continueManualShipmentPreview(tagged, { signal: abort.signal });
+          const finish = () => continueManualShipmentPreview(tagged, { signal: abort.signal, pddTimeline: pddTimeline ?? null });
           if (tagged.publishedImport) {
             continuations.push(async () => {
               const result = await finish();
@@ -811,7 +811,7 @@ async function supplementTaobaoEstimates(recipients: PlatformParcel[], visible: 
   recipients.forEach((item, i) => {
     if (item.taken || !item.taobaoTradeId || wanted.get(item.waybill) !== item.taobaoTradeId) return;
     const estimate = estimates.get(item.waybill);
-    if (estimate) recipients[i] = { ...item, estimate };
+    if (estimate) recipients[i] = { ...item, estimate, estimateOrigin: "tb" };
   });
 }
 

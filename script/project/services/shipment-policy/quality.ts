@@ -1,5 +1,5 @@
 import { timelineNormalizedStatus } from "../worker-status";
-import { isValidNonFutureStatusClock } from "../terminal-clock-policy";
+import { isValidNonFutureStatusClock, preservesDeliveryProgress } from "../terminal-clock-policy";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, StatusSemantic, TimelinePackage, TrackNode } from "../../models";
 import {
@@ -94,6 +94,13 @@ export function queryProgress(shipment: Shipment, packet: TimelinePackage) {
     : null;
 }
 
+/** A stored selection may outlive its provider cache. Never borrow its status for another packet. */
+export function retainedDeliveryPacket(
+  shipment: Shipment, previous: TimelinePackage | null, selected: TimelinePackage,
+): TimelinePackage | null {
+  return previous && preservesDeliveryProgress(previous, selected) && queryProgress(shipment, previous) ? previous : null;
+}
+
 type QueryProgress = NonNullable<ReturnType<typeof queryProgress>>;
 
 export function stationDelivery(timeline: TimelinePackage): boolean {
@@ -115,7 +122,7 @@ export function preferredQuerySubtype(left: QueryProgress, right: QueryProgress)
 export function canReplaceQuery(previous: QueryProgress, candidate: QueryProgress): boolean {
   const from = previous.packet.semantic;
   const to = candidate.packet.semantic;
-  if (preferredQuerySubtype(previous, candidate)) return false;
+  if (preservesDeliveryProgress(previous.packet, candidate.packet) || preferredQuerySubtype(previous, candidate)) return false;
   if (preferredQuerySubtype(candidate, previous)) return true;
   if (candidate.latest < previous.latest || candidate.statusAt < previous.statusAt) return false;
   if (from === "DELIVERY" && to === "WAITING_PICKUP" || from === "WAITING_PICKUP" && to === "DELIVERY") {

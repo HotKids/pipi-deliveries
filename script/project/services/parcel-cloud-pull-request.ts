@@ -1,5 +1,5 @@
-import { integer, jdOrderEstimatesEnabled, jdOrderImagesEnabled } from "./parcel-cloud-metadata";
-import { isCainiaoProbability } from "./platform-parcel-data";
+import { estimateOriginsEnabled, integer, jdOrderEstimatesEnabled, jdOrderImagesEnabled } from "./parcel-cloud-metadata";
+import { deliveryEstimateOrigin, isCainiaoProbability } from "./platform-parcel-data";
 import { MEAL_UUID } from "./meal/records";
 import { asPlainObject, isPlainObject } from "./value-guards";
 import type { ParcelCloudSnapshot, ParcelCloudSession, ParcelCloudEnvelope, ParcelCloudRecordType } from "./parcel-cloud-sync";
@@ -32,6 +32,7 @@ export function storedParcelProjection(raw: ParcelCloudSnapshot) {
     ...(raw.pddOrderIdSnapshot === true ? { pddOrderIdSnapshot: true as const } : {}),
     ...(raw.cainiaoEstimatesSnapshot === true ? { cainiaoEstimatesSnapshot: true as const } : {}),
     ...(raw.motoEstimatesSnapshot === true ? { motoEstimatesSnapshot: true as const } : {}),
+    ...(raw.estimateOriginsSnapshot === true ? { estimateOriginsSnapshot: true as const } : {}),
     ...(raw.jdOrderImagesSnapshot === true ? { jdOrderImagesSnapshot: true as const } : {}),
     ...(raw.recordDetailsV2Snapshot === true ? { recordDetailsV2Snapshot: true as const } : {}),
   };
@@ -54,6 +55,7 @@ export function parcelProjection(state: ParcelCloudSnapshot, session: ParcelClou
     ...(state.pddOrderIdSnapshot && session.pddOrderIdSupported ? { includePddOrderId: true as const } : {}),
     ...(state.cainiaoEstimatesSnapshot && session.cainiaoEstimatesSupported ? { includeCainiaoEstimates: true as const } : {}),
     ...(state.motoEstimatesSnapshot && session.motoEstimatesSupported ? { includeMotoEstimates: true as const } : {}),
+    ...(estimateOriginsEnabled(state, session) ? { includeEstimateOrigins: true as const } : {}),
     includeVivoDouyin: true,
     ...(session.expressWatchFeedbackSupported ? { includeExpressWatchFeedback: true as const } : {}),
     ...(state.recordDetailsSnapshot && session.recordDetailsSupported ? { includeRecordDetails: true as const } : {}),
@@ -62,7 +64,11 @@ export function parcelProjection(state: ParcelCloudSnapshot, session: ParcelClou
 }
 
 export function parcelProjectionAccepts(projection: ReturnType<typeof parcelProjection>, payload: Record<string, unknown>): boolean {
-  if (payload.deliveryEstimateSource !== undefined && !projection.includeMotoEstimates) return false;
+  if (payload.deliveryEstimateSource !== undefined) {
+    const origin = deliveryEstimateOrigin(payload);
+    if (!origin || !integer(payload.deliveryEstimateObservedAt, 1) ||
+        !(origin === "moto" ? projection.includeMotoEstimates : projection.includeEstimateOrigins)) return false;
+  }
   if (!projection.includeCainiaoEstimates &&
       (isCainiaoProbability(payload.deliveryEstimate) || payload.replacesProductImageUrl !== undefined)) return false;
   if (payload.pddOrderId !== undefined && !projection.includePddOrderId) return false;
@@ -155,6 +161,7 @@ export function sessionFromParcelResponse(value: Record<string, unknown>): Parce
     ...(value.pddOrderIdSupported === true ? { pddOrderIdSupported: true as const } : {}),
     ...(value.cainiaoEstimatesSupported === true ? { cainiaoEstimatesSupported: true as const } : {}),
     ...(value.motoEstimatesSupported === true ? { motoEstimatesSupported: true as const } : {}),
+    ...(value.estimateOriginsSupported === true ? { estimateOriginsSupported: true as const } : {}),
     ...(value.expressParcelDetailsSupported === true ? { expressParcelDetailsSupported: true as const } : {}),
     ...(value.manualProductNamesSupported === true && value.expressTitleClockSupported === true
       ? { manualProductNamesSupported: true as const } : {}),
@@ -230,6 +237,7 @@ export function needsParcelProjectionUpgrade(state: ParcelCloudSnapshot): boolea
     (session.pddOrderIdSupported && !state.pddOrderIdSnapshot) ||
     (session.cainiaoEstimatesSupported && !state.cainiaoEstimatesSnapshot) ||
     (session.motoEstimatesSupported && !state.motoEstimatesSnapshot) ||
+    (session.estimateOriginsSupported && !state.estimateOriginsSnapshot) ||
     (session.recordDetailsSupported && !state.recordDetailsSnapshot) ||
     (session.recordDetailsV2Supported && !state.recordDetailsV2Snapshot) ||
     (session.manualProductNamesSupported && !state.manualProductNamesSnapshot) ||
@@ -253,6 +261,7 @@ export function upgradeParcelProjection(state: ParcelCloudSnapshot): ParcelCloud
     ...(session.pddOrderIdSupported ? { pddOrderIdSnapshot: true } : {}),
     ...(session.cainiaoEstimatesSupported ? { cainiaoEstimatesSnapshot: true } : {}),
     ...(session.motoEstimatesSupported ? { motoEstimatesSnapshot: true } : {}),
+    ...(session.estimateOriginsSupported ? { estimateOriginsSnapshot: true } : {}),
     ...(manual ? { manualProductNamesSnapshot: true } : {}),
     ...(titles ? { jdOrderTitlesSnapshot: true } : {}),
     ...(estimates ? { jdOrderEstimatesSnapshot: true } : {}),

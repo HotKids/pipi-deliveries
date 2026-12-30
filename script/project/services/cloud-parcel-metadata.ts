@@ -1,8 +1,11 @@
 import type { AbortSignal } from "scripting";
 import type { Shipment } from "../models";
+import { mealCredentialScope } from "./meal/rules";
+import { estimateOriginsEnabled } from "./parcel-cloud-metadata";
+import { readParcelCloudState } from "./parcel-cloud-sync";
 import { GatewayError, postGateway } from "./gateway";
 import { beginDiagnosticOperation, diagnosticErrorDetails } from "./logger";
-import { motoEstimateSource, pddOrderPageId, productTitle } from "./platform-parcel-data";
+import { deliveryEstimateOrigin, pddOrderPageId, productTitle } from "./platform-parcel-data";
 import type { CloudParcelMetadata, CloudParcelPddLink } from "./platform-parcel-merge";
 import { cloudProductImageURL } from "./product-image-url";
 import { publishSharedData, sharedData, withSharedFileTransaction } from "./shared-file-transaction";
@@ -91,7 +94,7 @@ export function parseCloudParcelDetails(result: JsonObject, waybill: string, now
   const productImageURL = cloudProductImageURL(value.productImageUrl);
   const deliveryEstimate = cleanString(value.deliveryEstimate).replace(/。$/, "");
   const deliveryEstimateObservedAt = cloudTime(value.deliveryEstimateObservedAt, now);
-  const deliveryEstimateSource = deliveryEstimateObservedAt && motoEstimateSource(value);
+  const deliveryEstimateSource = deliveryEstimateObservedAt && deliveryEstimateOrigin(value);
   const metadata = identity && (productName || productImageURL || deliveryEstimate && deliveryEstimateObservedAt)
     ? {
         ...identity,
@@ -117,8 +120,12 @@ export async function readCloudParcelMetadata(waybill: string, signal: AbortSign
   // D188 (D29): the read is one cloud.sync line of the parcel_metadata domain.
   const finish = beginDiagnosticOperation("cloud.sync", { domain: "parcel_metadata", stage: "query" });
   try {
+    const scope = mealCredentialScope();
+    const state = scope ? readParcelCloudState(scope) : undefined;
+    const origins = state && estimateOriginsEnabled(state);
     const result = await postGateway("/api/cloud-records/parcel-metadata",
-      { schemaVersion: 1, waybill, includePddOrderId: true, includeCainiaoEstimates: true, includeMotoEstimates: true }, { signal });
+      { schemaVersion: 1, waybill, includePddOrderId: true, includeCainiaoEstimates: true, includeMotoEstimates: true,
+        ...(origins ? { includeEstimateOrigins: true } : {}) }, { signal });
     if (result.ok !== true || !Object.hasOwn(result, "metadata")) throw new GatewayError("服务响应异常");
     const details = parseCloudParcelDetails(result, waybill, Date.now());
     finish(details ? "succeeded" : "empty");

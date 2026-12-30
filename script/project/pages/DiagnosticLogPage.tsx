@@ -127,6 +127,7 @@ const EVENT_TITLES: Record<string, string> = {
   "carrier.authority.failed": "承运商表更新失败",
   "carrier.recognition.completed": "承运商识别完成",
   "detail.refresh.carrier_repaired": "详情刷新已修正承运商",
+  "detail.metadata.selected": "详情信息来源",
   "detail.timeline.selected": "详情显示轨迹",
   "detail.timeline.candidate": "详情候选轨迹",
   "detail.selection.record_failed": "详情选包记录失败",
@@ -1311,6 +1312,10 @@ function detailsText(item: DiagnosticEntry): string {
     ...recognitionParts(item),
     hasSource ? "统一通道" : null,
     details.waybillTail ? `运单尾号 ${details.waybillTail}` : null,
+    details.etaSource ? `预计送达 ${details.etaSource}` : null,
+    details.titleSource ? `商品名 ${details.titleSource}` : null,
+    details.imageSource ? `商品图 ${details.imageSource}` : null,
+    details.linkSource ? `外链 ${details.linkSource}` : null,
     details.sourceProvider
       ? `自动来源 ${details.sourceProvider}`
       : null,

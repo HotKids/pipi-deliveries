@@ -147,6 +147,7 @@ export type DetailEntryObservation = Readonly<{
   gaveTimeline: boolean;
 }>;
 export type ShipmentRefreshOptions = {
+  onPddDetailRead?: () => void;
   /** Only the visible detail page may request product-image metadata. */
   requestProductImage?: boolean;
   forceAccountOrderProjection?: boolean;

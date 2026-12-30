@@ -102,7 +102,7 @@ await first;
 assert.deepEqual(repeated.opened, [uri]);
 assert.deepEqual(repeated.busy, [true, false]);
 assert.deepEqual(repeated.diagnostics, [{ event: "detail.external.open", details: {
-  stage: "cainiao", attempted: 1, result: "opened", waybillTail: "0162",
+  stage: "cainiao", linkSource: "cn_link", attempted: 1, result: "opened", waybillTail: "0162",
   carrierCode: "HTKY", sourceProvider: "CaiNiao",
 } }]);
 
@@ -216,6 +216,7 @@ for (const [pddLogin, results, expected, opensWeb] of [
   assert.deepEqual(attempt.h5, opensWeb ? [waybillURL] : []);
   assert.equal(attempt.requestCount(), 0);
   assert.deepEqual(attempt.notices, pddLogin === "unavailable" ? ["无法打开拼多多，请稍后重试"] : []);
+  assert.match(JSON.stringify(attempt.diagnostics), /"linkSource":"pdd_link"/);
   assert.ok(!JSON.stringify(attempt.diagnostics).includes(pdd.pddImport.shippingId));
   assert.ok(!JSON.stringify(attempt.diagnostics).includes(pdd.pddImport.orderId));
 }
@@ -279,6 +280,7 @@ const cloudOriginOnly = { ...cloudPdd, pddCloudOrigin: { waybill: displayWaybill
   await synced.run();
   assert.deepEqual(synced.opened, [pddURL]);
   assert.equal(synced.requestCount(), 0);
+  assert.match(JSON.stringify(synced.diagnostics), /"linkSource":"pdd_link_cloud"/);
   assert.ok(!JSON.stringify(synced.diagnostics).includes(pdd.pddImport.orderId));
 }
 const cloudOriginLoggedIn = scenario(true, false, "拼多多", {

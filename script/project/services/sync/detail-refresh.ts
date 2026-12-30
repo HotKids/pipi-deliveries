@@ -30,7 +30,7 @@ import { resolveCarrierCpCode } from "../carrier-query";
 import { GatewayError } from "../gateway";
 import { trustedCainiaoH5Route, type CainiaoH5Diagnostics } from "../cainiao-h5";
 import { K100_VERIFICATION_BUDGET_MS, type WebTimelineDiagnostics } from "../web-timeline";
-import { needsManualPhoneTail, primaryH5Provider } from "../jt-h5";
+import { needsManualPhoneTail } from "../jt-h5";
 import { runManualDetailSourceContest } from "../manual-detail-refresh";
 import { projectionSceneActive } from "../projection-viewport";
 import { recordSignedRelease } from "../row-ledger";
@@ -63,7 +63,7 @@ import {
 import { deferIncomingRoute, publishDeferredRoutes } from "./route-publications";
 import {
   refreshCainiaoH5,
-  refreshWebTimeline,
+  manualH5Step, refreshWebTimeline,
   storedCainiaoRoute,
   storedJingDongProjectionRoute,
 } from "./h5-capture";
@@ -152,7 +152,7 @@ async function runShipmentRefreshFlow(
       onAttempted?: (authorized: boolean) => void,
       tails?: readonly string[],
       before?: () => void,
-    ) => refreshWebTimeline(shipment, deadline, observe, sig, onAttempted, tails, before, runtimeState),
+    ) => refreshWebTimeline(shipment, deadline, observe, sig, onAttempted, tails, before, runtimeState, options),
     refreshCainiaoH5: (
       shipment: Shipment,
       routeUrl: string,
@@ -1371,14 +1371,12 @@ async function runShipmentRefreshFlow(
         (enrichmentBase.identity.manuallyAdded || provider === "cainiao") &&
         normalizedCarrier !== "SF";
       const primaryContestRequested = historyContest || motoSupported;
-      const h5Provider = primaryH5Provider(enrichmentBase.identity.courierCode);
-      const h5Stage = h5Provider === "jt_h5" ? "jt_h5" : "kuaidi100_query";
+      let { h5Provider, h5Stage } = manualH5Step(enrichmentBase, historyContest);
       const h5StartedAt = Date.now();
       const h5DeadlineAtMs = accountChildDeadline(
         deadlineAtMs,
         h5Provider === "jt_h5" ? ACCOUNT_H5_BUDGET_MS : K100_VERIFICATION_BUDGET_MS,
-        0,
-        h5StartedAt,
+        0, h5StartedAt,
       );
       if (h5Kind !== "none") {
         beginDiagnosticFlow("detail.refresh.stage_started", {
@@ -1527,6 +1525,8 @@ async function runShipmentRefreshFlow(
           h5Error = error;
         }
       }
+      if (h5Provider === TIMELINE_SLOT.PDD_H5 && (webDiagnostics || h5Result && h5Result.timeline.provider !== TIMELINE_SLOT.PDD_H5))
+        ({ h5Provider, h5Stage } = manualH5Step(enrichmentBase, false));
       h5Result = rejectForeignManualResult(refreshed, h5Result, {
         flowId,
         source,
@@ -1595,7 +1595,7 @@ async function runShipmentRefreshFlow(
           ...shipmentDiagnosticDetails(refreshed),
           v4QuerySupported: motoSupported,
           ...(motoSupported ? { v4QuerySucceeded: Boolean(motoResult) } : {}),
-          ...(h5Kind === "none" || h5Cooldown ? {} : h5Provider === TIMELINE_SLOT.JT_H5
+          ...(h5Kind === "none" || h5Cooldown || h5Provider === TIMELINE_SLOT.PDD_H5 ? {} : h5Provider === TIMELINE_SLOT.JT_H5
             ? { jtH5Succeeded: Boolean(h5Result) } : { k100H5Succeeded: Boolean(h5Result) }),
           primarySuccessCount,
           primaryReachedTimelineStart,

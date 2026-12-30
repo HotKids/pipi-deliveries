@@ -927,3 +927,74 @@ test("manual title synchronization preserves intent and stops once the peer edit
   assert.equal(displayedPlatformFields(provider, NOW + 1).title, "Current source");
   assert.equal(displayedPlatformFields(cleared, NOW + 1).title, undefined);
 });
+
+test("estimate origins are negotiated independently from Moto and round-trip with the selected observation", async t => {
+  const { current } = prepare(t);
+  const { cloud, scope, seed, read, session } = await titleSyncFixture();
+  const { sessionFromParcelResponse, upgradeParcelProjection, parcelProjectionAccepts, parcelProjection } =
+    await import("../services/parcel-cloud-pull-request");
+  const { parseCloudParcelDetails } = await import("../services/cloud-parcel-metadata");
+  const { detailPayloadConverged } = await import("../services/parcel-cloud-metadata");
+  const original = { ...current(), platformFields: undefined };
+  const forecast = "90%概率明天到代收点";
+  const row = enrichPlatformParcel(original, { source: "cainiao", waybill, estimate: forecast }, NOW);
+  saveState({ ...loadState(), shipments: [row] }, NOW);
+  const id = cloud.parcelDetailRecordId("parcel-metadata:", waybill);
+  const capable = sessionFromParcelResponse({ ...session, ok: true, schemaVersion: 1, enabled: true,
+    cainiaoEstimatesSupported: true, estimateOriginsSupported: true });
+  const unpinned = { ...read(), session: capable };
+  assert.equal(cloud.parcelPullRequest(unpinned).includeEstimateOrigins, undefined);
+  const upgraded = upgradeParcelProjection(unpinned);
+  const request = cloud.parcelPullRequest(upgraded);
+  assert.equal(request.includeEstimateOrigins, true);
+  assert.equal(request.includeMotoEstimates, undefined);
+  const previous = { waybill, anchorAt: NOW - 20_000, deliveryEstimate: forecast, deliveryEstimateObservedAt: NOW };
+  const envelope = { recordId: id, type: "express_metadata", lifecycle: "active", revision: 1, deleted: false,
+    historyAt: 0, changedAt: NOW, editedAt: NOW, payload: previous } as const;
+  seed(cloud.applyParcelPage(upgraded, upgraded, { ...capable, schemaVersion: 1, enabled: true, ok: true,
+    mode: "snapshot", reset: true, cursor: 10, records: [envelope], hasMore: false }));
+  cloud.reconcileParcelCloudRecordsWithLocal(scope, NOW);
+  const batch = cloud.prepareParcelBatch(read(), randomUUID()).batch;
+  assert.equal(batch?.includeEstimateOrigins, true);
+  const payload = batch!.mutations[0].payload!;
+  assert.equal(payload.deliveryEstimateSource, "cn");
+  assert.equal(payload.deliveryEstimateObservedAt, NOW);
+  assert.equal(detailPayloadConverged(envelope, "express_metadata", previous, payload, NOW), false);
+  const merged = cloud.mergeParcelCloudMetadata(previous, payload);
+  assert.equal(merged.deliveryEstimateSource, "cn");
+  assert.equal(detailPayloadConverged(envelope, "express_metadata", merged, payload, NOW), true);
+  const negotiated = parcelProjection(upgraded, capable);
+  assert.equal(parcelProjectionAccepts(negotiated, payload), true);
+  assert.equal(parcelProjectionAccepts(negotiated, { ...payload, deliveryEstimateSource: "tb" }), false);
+  const metadata = parseCloudParcelDetails({ ok: true, metadata: merged }, waybill, NOW)?.metadata;
+  assert.equal(displayedPlatformFields(original, NOW, metadata, undefined, true).etaSource, "cn_eta_cloud");
+  assert.equal(displayedPlatformFields(current(), NOW, metadata, undefined, true).etaSource, "cn_eta");
+});
+
+test("parcel diagnostics use the selected field, not the platform owning the shipment or a guess for old estimates", async t => {
+  const { current } = prepare(t);
+  const { parseCloudParcelDetails } = await import("../services/cloud-parcel-metadata");
+  const original = { ...current(), platformFields: undefined };
+  const forecast = "预计明天送达";
+  const remote = { waybill, anchorAt: NOW - 20_000, deliveryEstimate: forecast, deliveryEstimateObservedAt: NOW,
+    productName: "Example product", productNameObservedAt: NOW };
+  const cloud = (deliveryEstimateSource?: string) =>
+    parseCloudParcelDetails({ ok: true, metadata: { ...remote, deliveryEstimateSource } }, waybill, NOW)?.metadata;
+  const legacy = { ...original, platformFields: { waybill, waybillGeneration: 0,
+    estimate: { text: forecast, source: "cainiao" as const, capturedAtMs: NOW } } };
+  assert.equal(displayedPlatformFields(legacy, NOW, undefined, undefined, true).etaSource, "eta");
+  for (const provider of [undefined, "tb", "cn", "jd", "pdd", "moto"]) {
+    const selected = displayedPlatformFields(original, NOW, cloud(provider), undefined, true);
+    assert.equal(selected.etaSource, provider === "moto" ? "v4_eta_cloud" : provider ? provider + "_eta_cloud" : "eta_cloud");
+    assert.equal(selected.titleSource, "title_cloud");
+  }
+  for (const [source, label] of [["jingdong", "jd"], ["pinduoduo", "pdd"], ["cainiao", "cn"]] as const) {
+    const local = enrichPlatformParcel(original, { source, waybill, title: "Example product", estimate: forecast }, NOW);
+    const chosen = displayedPlatformFields(local, NOW, cloud("tb"), undefined, true);
+    assert.equal(chosen.etaSource, label + "_eta");
+    assert.equal(chosen.titleSource, label + "_title");
+  }
+  const local = enrichPlatformParcel(original, { source: "cainiao", waybill, estimate: "70%概率明天到菜鸟驿站" }, NOW);
+  assert.equal(displayedPlatformFields(local, NOW, cloud("tb"), undefined, true).etaSource, "tb_eta_cloud");
+  assert.equal(displayedPlatformFields(local, NOW, cloud("moto"), undefined, true).etaSource, "v4_eta_cloud");
+});

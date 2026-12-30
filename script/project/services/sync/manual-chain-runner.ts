@@ -974,6 +974,7 @@ export async function continueManualShipmentPreview(
   preview: ManualShipmentPreview,
   options: Readonly<{
     signal?: AbortSignal;
+    pddTimeline?: Shipment["timeline"] | null;
     backgroundHostSafe?: boolean;
     deadlineAtMs?: number;
     lookup?: ParcelLookup;
@@ -1058,6 +1059,7 @@ export async function continueManualShipmentPreview(
       bindings.map(binding => binding.phone.slice(-4)),
       undefined,
       runtimeState,
+      { pddTimeline: options.pddTimeline },
     ));
   const queryKdniao = dependencies.queryKdniao || (async () => {
     const outcome = await queryManualForSource({

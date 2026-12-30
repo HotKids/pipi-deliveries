@@ -390,6 +390,9 @@ test("Cainiao recipient sync reads the matching Taobao delivery promise once per
   assert.deepEqual(JSON.parse(requests[0].url.searchParams.get("data")!),
     { page: 1, tabCode: "all", appVersion: "1.0", appName: "tborder" });
   const saved = loadState().shipments;
+  assert.deepEqual([bill, jt, sto].map(id =>
+    displayedPlatformFields(saved.find(item => item.identity.sourceId === id)!, Date.now(), undefined, undefined, true).etaSource),
+    ["tb_eta", "tb_eta", "tb_eta"]);
   assert.deepEqual([bill, jt, sto].map(id => displayedPlatformFields(saved.find(item => item.identity.sourceId === id)!).estimate),
     ["预计明天送达", "预计明天送达", "预计后天送达"]);
 });
@@ -429,6 +432,7 @@ test("list pull replaces the Cainiao station probability with the same Taobao pa
   await refreshPlatformParcels(state => { published = state.shipments[0].platformFields?.estimate?.text; }, "pull");
   const updated = loadState().shipments[0];
   assert.equal(published, "预计明天送达");
+  assert.equal(displayedPlatformFields(updated, Date.now(), undefined, undefined, true).etaSource, "tb_eta");
   assert.equal(displayedPlatformFields(updated).estimate, published);
   const edits: Record<string, unknown>[] = [];
   enqueueParcelMetadata(updated, mailNo, updated.identity.createdAtMs, 0, undefined,

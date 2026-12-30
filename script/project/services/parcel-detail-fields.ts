@@ -38,7 +38,8 @@ export function needsParcelDetailFields(shipment: Shipment, detailRead = false):
 }
 
 export async function refreshParcelDetailFields(expected: Shipment, active: () => boolean,
-  readState = loadState, signal?: AbortSignal, userPull = false) {
+  readState = loadState, signal?: AbortSignal, userPull = false,
+  pddStep?: "already_read" | { start: () => void; observe: (parcel: PlatformParcel) => void }) {
   const shoppingOrder = jdShoppingOrder(expected);
   const waybill = unprojectedAccountOrder(expected) ? "" : normalizeWaybill(displayWaybill(expected));
   if (!projectionSceneActive() || !active() || (!shoppingOrder && !/^[A-Z0-9]{6,64}$/.test(waybill)) ||
@@ -61,10 +62,14 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
   const owner = ownerIn(observed);
   if (!owner || !userPull && !needsParcelDetailFields(owner, true)) return undefined;
   const nativeSource = owner.identity.sourceProvider?.trim().toLowerCase();
-  const pdd = shoppingOrder ? undefined : owner.pddImport;
-  const cainiao = !shoppingOrder && isCainiaoParcel(owner) ? platformSession("cainiao") : null;
+  const pddOnly = typeof pddStep === "object" ? pddStep : undefined;
+  if (pddOnly && (owner.pddImport?.ownerKey !== expected.pddImport?.ownerKey ||
+      owner.pddImport?.shippingId !== expected.pddImport?.shippingId ||
+      owner.pddImport?.orderId !== expected.pddImport?.orderId)) return undefined;
+  const pdd = shoppingOrder || pddStep === "already_read" ? undefined : owner.pddImport;
+  const cainiao = !pddOnly && !shoppingOrder && isCainiaoParcel(owner) ? platformSession("cainiao") : null;
   const pddSession = pdd?.orderId && /^[1-9][0-9]{0,19}$/.test(pdd.shippingId || "") ? platformSession("pinduoduo") : null;
-  const jdAccount = platformSession("jingdong");
+  const jdAccount = pddOnly ? null : platformSession("jingdong");
   const jdOrder = jdOrderFor(owner, attachedProjectedOrders(observed.shipments, owner), jdAccount?.generation);
   const jd = jdOrder && (!shoppingOrder || shoppingOrder === jdOrder) ? jdAccount : null;
   if (!cainiao && !(pddSession && pddSession.ownerKey === pdd?.ownerKey) && !jd) return undefined;
@@ -104,6 +109,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
     const commit = (parcel: PlatformParcel) => {
       if (parcel.waybill !== waybill || !(parcel.title || parcel.estimate || parcel.productImageURL ||
           parcel.traces?.length || parcel.privacyExtension || parcel.recipientTail || parcel.pddDetails) || !eligible()) return;
+      if (platform === "pinduoduo" && parcel.traces?.length) pddOnly?.observe(parcel);
       const saved = savePlatformParcelData({ observed, owner: session.ownerKey, detailTarget: owner, userPull,
         cainiaoGeneration: platform === "cainiao" ? platformFieldGeneration(session) : undefined, parcels: [parcel], current: eligible }).state;
       settledRead = true;
@@ -113,6 +119,7 @@ export async function refreshParcelDetailFields(expected: Shipment, active: () =
       } else result ??= "unchanged";
       observed = saved;
     };
+    if (pddOnly && eligible()) pddOnly.start();
     try {
       if (!eligible()) return;
       const parcel = await fetch(eligible, commit);

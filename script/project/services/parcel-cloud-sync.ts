@@ -103,7 +103,7 @@ export type ParcelCloudSession = Readonly<{
   pddDispatchSupported?: true;
   pddOrderIdSupported?: true;
   cainiaoEstimatesSupported?: true;
-  motoEstimatesSupported?: true;
+  motoEstimatesSupported?: true; estimateOriginsSupported?: true;
   expressTitleClockSupported?: true;
   expressWatchFeedbackSupported?: true;
   recordDetailsSupported?: true;
@@ -205,7 +205,7 @@ export type ParcelCloudSnapshot = Readonly<{
   pddDispatchSnapshot?: true;
   pddOrderIdSnapshot?: true;
   cainiaoEstimatesSnapshot?: true;
-  motoEstimatesSnapshot?: true;
+  motoEstimatesSnapshot?: true; estimateOriginsSnapshot?: true;
   recordDetailsV2Snapshot?: true;
   batch?: ParcelCloudBatch;
 }>;

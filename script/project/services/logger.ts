@@ -8,7 +8,7 @@ import { SCRIPT_BINDING_SOURCE } from "./script-source";
 import { SCRIPT_BUILD_TRACK, SCRIPT_CLIENT_BUILD, SCRIPT_VERSION } from "./build-track";
 import { sha256Hex } from "./scripting-data";
 import { OperationTimeoutError, type RequestTimeoutDetails, type WaitTimeoutDetails } from "./deadline";
-import { DIAGNOSTIC_EVENTS } from "./diagnostic-events";
+import { DIAGNOSTIC_EVENTS, PARCEL_FIELD_SOURCES } from "./diagnostic-events";
 import { GENERATED_STATUS_LABEL_TABLE } from "./status-label-table.generated";
 import {
   MAX_RECORDS, MAX_AGE_MS, SAFE_TEXT, validEntry,
@@ -219,7 +219,7 @@ export type DiagnosticDetails = WidgetProgress & RecognitionDetails & WebTimelin
   routableOrders?: number;
   ownerFingerprint?: string;
   waybillTail?: string;
-  sourceProvider?: string;
+  sourceProvider?: string; etaSource?: string; titleSource?: string; imageSource?: string; linkSource?: string;
   carrierCode?: string;
   /** The raw platform code the source sent (JD/JDKD…), before recognition. */
   rawCarrierCode?: string;
@@ -489,7 +489,7 @@ const DETAIL_KEYS = new Set<keyof DiagnosticDetails>([
   "cainiaoSamsungCount", "cainiaoXiaomiFallbackCount", "cainiaoDetailBehindForcedCount", "cainiaoOtherFollowupCount",
   "enhancedMode", "productImagePresent",
   "routableOrders", "ownerFingerprint", "waybillTail",
-  "sourceProvider", "carrierCode", "rawCarrierCode",
+  "sourceProvider", "carrierCode", "rawCarrierCode", "etaSource", "titleSource", "imageSource", "linkSource",
   "statusSemantic", "structuredStatus", "detailStatusSemantic", "latestTrackSemantic",
   "k100State", "k100StatusSemantic", "k100Selected",
   "missingStatusRefresh",
@@ -1240,7 +1240,7 @@ const CODE_WORD = /^[A-Za-z][A-Za-z0-9_]{0,23}$/;
 const STATUS_SEMANTIC_WORDS = new Set(["UNKNOWN", "ORDERED", "SHIPPED", "PICKED", "TRANSIT", "DELIVERY",
   "WAITING_PICKUP", "COMPLETED", "CANCELLED", "DANGER"]);
 export const CLOSED_TEXT_VALUES: Readonly<Partial<Record<keyof DiagnosticDetails, ReadonlySet<string>>>> = {
-  statusSemantic: STATUS_SEMANTIC_WORDS,
+  ...PARCEL_FIELD_SOURCES, statusSemantic: STATUS_SEMANTIC_WORDS,
   k100StatusSemantic: STATUS_SEMANTIC_WORDS,
   k100State: new Set(["missing", ...Object.values(GENERATED_STATUS_LABEL_TABLE.statusRules.k100).flat()]),
   detailStatusSemantic: STATUS_SEMANTIC_WORDS,

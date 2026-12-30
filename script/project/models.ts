@@ -202,6 +202,8 @@ export type ParcelPickup = Readonly<{
   completedAtMs?: number;
 }>;
 
+export type DeliveryEstimateOrigin = "moto" | "tb" | "cn" | "jd" | "pdd";
+
 export type ParcelPlatformFields = Readonly<{
   waybill: string;
   waybillGeneration: number;
@@ -214,7 +216,7 @@ export type ParcelPlatformFields = Readonly<{
   jdOrder?: { id: string; generation: string };
   cainiaoImage?: { url: string; generation: string; rejectedURL?: string };
   pddImage?: { url: string; association: string };
-  estimate?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo" | "lastscanned"; capturedAtMs: number };
+  estimate?: { text: string; source: "cainiao" | "jingdong" | "pinduoduo" | "lastscanned"; origin?: DeliveryEstimateOrigin; capturedAtMs: number };
 }>;
 
 export type PddParcelPart = Readonly<{

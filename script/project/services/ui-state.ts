@@ -144,7 +144,10 @@ export function sameForegroundShipmentProjection(left: Shipment, right: Shipment
     left.platformFields?.cloudProductNameManual === right.platformFields?.cloudProductNameManual &&
     left.platformFields?.manualTitleEditedAtMs === right.platformFields?.manualTitleEditedAtMs &&
     left.platformFields?.title?.text === right.platformFields?.title?.text &&
+    left.platformFields?.title?.source === right.platformFields?.title?.source &&
     left.platformFields?.estimate?.text === right.platformFields?.estimate?.text &&
+    left.platformFields?.estimate?.origin === right.platformFields?.estimate?.origin &&
+    left.platformFields?.estimate?.capturedAtMs === right.platformFields?.estimate?.capturedAtMs &&
     left.platformFields?.cainiaoImage?.url === right.platformFields?.cainiaoImage?.url &&
     left.platformFields?.pddImage?.url === right.platformFields?.pddImage?.url &&
     (left.pickup === right.pickup || JSON.stringify(left.pickup) === JSON.stringify(right.pickup))

@@ -1,5 +1,5 @@
-import type { TimelinePackage } from "../models";
-import { statusProjectionFields } from "./worker-status";
+import type { StatusSemantic, TimelinePackage } from "../models";
+import { statusProjectionFields, timelineNormalizedStatus } from "./worker-status";
 
 /**
  * 同终态（`COMPLETED`）时钟保护与未来时钟纠偏策略（Review 29，四端统一口径）：
@@ -15,6 +15,35 @@ export function isValidNonFutureStatusClock(
     Number.isFinite(eventAtMs) &&
     eventAtMs > 0 &&
     eventAtMs <= nowMs;
+}
+
+const SAME_EVENT_PROGRESS: readonly StatusSemantic[] = [
+  "ORDERED",
+  "SHIPPED",
+  "PICKED",
+  "TRANSIT",
+  "DELIVERY",
+  "WAITING_PICKUP",
+  "COMPLETED",
+];
+
+export function rejectsSameEventRegression(
+  current: StatusSemantic,
+  incoming: StatusSemantic,
+): boolean {
+  if (current === incoming) return false;
+  if (current === "CANCELLED" || current === "DANGER") return true;
+  if (incoming === "CANCELLED" || incoming === "DANGER") return false;
+  const currentRank = SAME_EVENT_PROGRESS.indexOf(current);
+  const incomingRank = SAME_EVENT_PROGRESS.indexOf(incoming);
+  return currentRank >= 0 && incomingRank >= 0 && incomingRank < currentRank;
+}
+
+/** A later event clock cannot roll a confirmed delivery back to an earlier shipping stage. */
+export function preservesDeliveryProgress(previous: TimelinePackage, incoming: TimelinePackage): boolean {
+  return previous.semantic === "DELIVERY" && previous.structuredStatus === true &&
+    isValidNonFutureStatusClock(previous.statusEventAtMs) && timelineNormalizedStatus(previous)?.scope !== "ORDER" &&
+    rejectsSameEventRegression(previous.semantic, incoming.semantic);
 }
 
 export function preservesTerminalStatus(

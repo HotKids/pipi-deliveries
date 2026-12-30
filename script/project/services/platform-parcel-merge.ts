@@ -1,5 +1,5 @@
 import { preferredProductName, retainedProductNames, savedCloudTitle, titleObservation, type ProductName } from "./parcel-product-title";
-import type { AppState, CloudPddParcelTombstone, ParcelPlatformFields, PddParcelImport, Shipment, TimelinePackage } from "../models";
+import type { AppState, DeliveryEstimateOrigin, CloudPddParcelTombstone, ParcelPlatformFields, PddParcelImport, Shipment, TimelinePackage } from "../models";
 import { jdOrderNumber } from "./account-app-links";
 import { projectedCarrierPresentation } from "./carrier-presentation";
 import { resolveCarrierQuery } from "./carrier-query";
@@ -524,10 +524,10 @@ export type CloudParcelMetadata = Readonly<{
   productImageURL?: string;
   deliveryEstimate?: string;
   deliveryEstimateObservedAt?: number;
-  deliveryEstimateSource?: "moto";
+  deliveryEstimateSource?: DeliveryEstimateOrigin;
 }>;
 
-export type CloudJdOrderMetadata = ProductName & Pick<CloudParcelMetadata, "deliveryEstimate" | "deliveryEstimateObservedAt" | "productImageURL">;
+export type CloudJdOrderMetadata = ProductName & Pick<CloudParcelMetadata, "deliveryEstimate" | "deliveryEstimateObservedAt" | "deliveryEstimateSource" | "productImageURL">;
 
 export type CloudParcelPddLink = CloudPddParcelIdentity & Readonly<{
   pddOrderId?: string;
@@ -549,8 +549,11 @@ export function cloudPddParcelAppURL(shipment: Shipment, link: CloudParcelPddLin
   return pddParcelNativeAppURL(link.shippingId, link.waybill, link.pddOrderId);
 }
 
+const platformPrefixes = { cainiao: "cn", jingdong: "jd", pinduoduo: "pdd" } as const;
+
 export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cloud?: CloudParcelMetadata,
-  jdOrderTitle?: CloudJdOrderMetadata): {
+  jdOrderTitle?: CloudJdOrderMetadata, diagnostics = false): {
+  titleSource?: string; etaSource?: string;
   title?: string; estimate?: string; estimateSource?: "moto"; productImageURL?: string;
 } {
   const saved = shipment.platformFields && sameFields(shipment, shipment.platformFields) ? shipment.platformFields : undefined;
@@ -566,6 +569,12 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   const moto = cloudEstimate && matchingCloud?.deliveryEstimateSource === "moto" && (!localEstimate || estimate?.source === "cainiao");
   const orderEstimate = inTransit && jdOrderTitle?.deliveryEstimate && !matchingCloud?.terminalAt
     ? displayDeliveryEstimate(jdOrderTitle.deliveryEstimate, jdOrderTitle.deliveryEstimateObservedAt ?? 0, now) : "";
+  const local = { text: localEstimate, origin: estimate?.origin, cloud: false };
+  const remote = { text: cloudEstimate, origin: matchingCloud?.deliveryEstimateSource, cloud: true };
+  const order = { text: orderEstimate, origin: jdOrderTitle?.deliveryEstimateSource, cloud: true };
+  const candidates = [local, remote, order];
+  const selected = moto ? remote : candidates.find(item => item.text && !isCainiaoProbability(item.text)) ||
+    candidates.find(item => item.text);
   const cloudTitle = preferredProductName(savedCloudTitle(saved),
     titleObservation(matchingCloud?.productName, matchingCloud?.productNameObservedAt, matchingCloud?.productNameManual));
   const manual = preferredProductName(cloudTitle.productNameManual ? cloudTitle : {},
@@ -577,11 +586,16 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   const remoteTitle = billTitle && cloudTitle.productNameObservedAt ? billTitle : orderTitle || billTitle;
   const image = matchingCloud?.productImageURL || jdOrderTitle?.productImageURL;
   const title = remoteEditWins ? manual.productName : saved?.manualTitle || saved?.title?.text || remoteTitle;
+  const origin = selected?.origin === "moto" ? "v4" : selected?.origin;
+  const titleSource = remoteEditWins ? "title_cloud" : saved?.manualTitle ? "title" :
+    saved?.title?.text ? platformPrefixes[saved.title.source] + "_title" :
+    orderTitle && !(billTitle && cloudTitle.productNameObservedAt) ? "jd_title_cloud" : "title_cloud";
   return {
     title: title || undefined,
     ...(moto ? { estimateSource: "moto" as const } : {}),
-    estimate: moto ? cloudEstimate : [localEstimate, cloudEstimate, orderEstimate].find(text => text && !isCainiaoProbability(text)) ||
-      localEstimate || cloudEstimate || orderEstimate,
+    ...(diagnostics && title ? { titleSource } : {}),
+    ...(diagnostics && selected ? { etaSource: (origin ? origin + "_" : "") + "eta" + (selected.cloud ? "_cloud" : "") } : {}),
+    estimate: selected?.text ?? "",
     ...(image && image !== saved?.cainiaoImage?.rejectedURL ? { productImageURL: image } : {}),
   };
 }
@@ -657,11 +671,12 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
       ? { text: parcel.title, source: parcel.source,
         ...(parcel.cainiaoTitleRank ? { cainiaoTitleRank: parcel.cainiaoTitleRank } : {}) }
       : previous;
-    const estimate = parcel.estimate && preferIncomingEstimate(fields?.estimate?.text, fields?.estimate?.capturedAtMs ?? 0,
+    const estimate = parcel.estimate && fields?.estimate?.text !== parcel.estimate && preferIncomingEstimate(fields?.estimate?.text, fields?.estimate?.capturedAtMs ?? 0,
       parcel.estimate, now, { acceptTie: true })
       ? {
         text: parcel.estimate, source: parcel.source,
-        capturedAtMs: fields?.estimate?.text === parcel.estimate ? fields.estimate.capturedAtMs : now,
+        origin: parcel.estimateOrigin ?? platformPrefixes[parcel.source],
+        capturedAtMs: now,
       } : fields?.estimate;
     const image = cainiaoImage || fields?.cainiaoImage;
     const platformFields = { ...fields, waybill, waybillGeneration, title, estimate,

@@ -1,5 +1,5 @@
 import { nodeNormalizedStatus, timelineNormalizedStatus, statusProjectionFields } from "../worker-status";
-import { preservesTerminalStatus } from "../terminal-clock-policy";
+import { preservesDeliveryProgress, preservesTerminalStatus } from "../terminal-clock-policy";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, StatusSemantic, TimelinePackage, TrackNode } from "../../models";
 import {
@@ -71,7 +71,7 @@ import {
   staleStatusClockApplies,
   sameStateHeadline,
 } from "./alignment";
-import { withoutTemporaryReviews, withoutKeptReviewNodes, detailManualRejectionReason } from "./quality";
+import { withoutTemporaryReviews, withoutKeptReviewNodes, detailManualRejectionReason, retainedDeliveryPacket } from "./quality";
 
 export type CainiaoStatusAuthority = Readonly<{
   owner: "samsung" | "xiaomi" | "none";
@@ -184,7 +184,8 @@ export function resolveCainiaoStatusAuthority(
     (projection ? projection.structured && projection.semantic !== "UNKNOWN" : true);
   const S3 = samsungStructured ? (Number(projection?.eventAtMs ?? samsung.statusEventAtMs) || 0) : 0;
   const retainsStation = stationDelivery(xiaomiAligned) && samsung.semantic === "DELIVERY" && !stationDelivery(samsung);
-  const takesOver = !retainsStation && Boolean(samsungHeadlineTrack) && samsungStructured && S3 > 0 && (
+  const takesOver = !retainsStation && !preservesDeliveryProgress(xiaomiAligned, samsung) &&
+    Boolean(samsungHeadlineTrack) && samsungStructured && S3 > 0 && (
     S5 <= 0 ||
     S3 >= S5 ||
     (S3 >= S5 - STATUS_ALIGNMENT_MS && samsung.semantic === xiaomiSemantic)
@@ -293,9 +294,10 @@ export function selectShipmentTimeline(
   // 「不变」一节）；它若仍落后于状态，只由状态对齐强刷去追。三星菜鸟接管时同样已按时间取最新有效头条，不再被旧包换回。
   const candidate = selection.jingDongDetailHeadline || selection.cainiaoSamsungHandover ? unaligned
     : withStatusPackageHeadline(shipment, unaligned, selectedEvidence.headlineProvider, selectedEvidence);
-  const retained = isCainiaoV5AutomaticShipment(shipment) && !forcedCompletedAt(shipment) && !selection.cainiaoSamsungHandover
-    ? retainedAlignedCainiaoBaseline(shipment) : null;
-  const retainsAlignedBaseline = Boolean(retained &&
+  const delivery = retainedDeliveryPacket(shipment, shipment.timeline, candidate);
+  const retained = delivery ?? (isCainiaoV5AutomaticShipment(shipment) && !forcedCompletedAt(shipment) && !selection.cainiaoSamsungHandover
+    ? retainedAlignedCainiaoBaseline(shipment) : null);
+  const retainsAlignedBaseline = Boolean(delivery || retained &&
     !cainiaoTimelineMatchesStatus(shipment, candidate, selectedEvidence.headlineProvider, retained));
   if (retainsAlignedBaseline && retained) {
     const retainedHeadlineProvider = retained.headlineDisplay?.provider || retained.provider || "none";

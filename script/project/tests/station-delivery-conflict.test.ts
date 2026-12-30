@@ -65,6 +65,47 @@ test("a disputed manual signing yields the whole packet and cannot freeze", () =
 });
 
 for (const primary of ["interface5", "v6_query"]) {
+  for (const provider of [primary, "v4_query"]) {
+    test(`${primary} keeps the delivery packet over newer earlier stages from ${provider}`, () => {
+      const delivery = packet(primary, "DELIVERY", "DELIVERING");
+      for (const [stage, code] of [["TRANSIT", "TRANSPORT"], ["PICKED", "ACCEPT"], ["SHIPPED", "SHIPPED"],
+        ["ORDERED", "ORDERED"]] as const) {
+        memory.clear();
+        const later = packet(provider, stage, code, at + 60_000);
+        later.tracks.push(...packet(provider, "PICKED", "ACCEPT", at - 60_000).tracks);
+        const current = row(delivery);
+        const queried = provider === "interface5" ? current : applyManualShipment(current, row(later), now);
+        const refreshed = provider === "interface5"
+          ? mergeAccountShipmentPackage(current, row(later), now)
+          : applySameSourceTimeline(current, later, now);
+        saveState({ ...emptyState(), shipments: [refreshed] }, now);
+        const reopened = loadState(now).shipments[0]!;
+        for (const value of [queried.timeline, refreshed.timeline, reopened.timeline, selectShipmentTimeline(reopened), selectShipmentDetailTimeline(reopened)]) {
+          assert.equal(value.semantic, "DELIVERY", stage);
+          assert.equal(value.provider, primary);
+          assert.equal(value.statusEventAtMs, delivery.statusEventAtMs);
+          assert.deepEqual(value.tracks, delivery.tracks);
+        }
+      }
+    });
+  }
+
+
+  test(`${primary} keeps the selected delivery packet on a later source refresh`, () => {
+    const delivery = packet(station.provider, "DELIVERY", "DELIVERING");
+    const earlier = packet(primary, "TRANSIT", "TRANSPORT", at - 60_000);
+    const current = row(earlier, delivery);
+    const displayed = { ...current, timeline: selectShipmentTimeline(current) };
+    assert.equal(displayed.timeline.provider, delivery.provider);
+    const later = packet(primary, "TRANSIT", "TRANSPORT", at + 60_000);
+    later.tracks.push(...earlier.tracks);
+    const updated = current.identity.manuallyAdded
+      ? applyManualShipment(displayed, row(later), now)
+      : mergeAccountShipmentPackage(displayed, row(later), now);
+    assert.equal(updated.timeline.provider, delivery.provider);
+    assert.deepEqual(selectShipmentDetailTimeline(updated).tracks, delivery.tracks);
+  });
+
   test(`${primary} follows the confirmed station scan through a later ordinary delivery and reload`, () => {
     memory.clear();
     const nine = Date.UTC(2026, 7, 10, 1);

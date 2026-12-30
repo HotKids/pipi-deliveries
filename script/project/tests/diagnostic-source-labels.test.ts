@@ -15,3 +15,15 @@ for (const [sourceProvider, expected] of [
   assert.equal(identity.sourceProvider, sourceProvider, "log naming never rewrites business identity");
 }
 console.log("Automatic diagnostic source labels tests passed");
+
+memory.clear();
+setDiagnosticsEnabled(false);
+const origins = { etaSource: "tb_eta_cloud", titleSource: "cn_title", imageSource: "image_cloud", linkSource: "pdd_link_cloud" };
+writeDiagnostic("detail.metadata.selected", origins);
+assert.ok(!diagnosticText().includes("tb_eta_cloud"));
+setDiagnosticsEnabled(true);
+writeDiagnostic("detail.metadata.selected", origins);
+for (const [key, value] of Object.entries(origins)) assert.ok(diagnosticText().includes(key + "=" + value));
+writeDiagnostic("detail.metadata.selected", { etaSource: "unknown_eta", titleSource: "synthetic", imageSource: "unknown_image_cloud",
+  linkSource: "https://invalid.example/" });
+assert.doesNotMatch(diagnosticText(), /unknown_eta|synthetic|unknown_image|invalid\.example/);

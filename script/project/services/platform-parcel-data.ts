@@ -1,4 +1,4 @@
-import type { ParcelHandoffRecord, PddParcelImport, Shipment, TimelinePackage, TrackNode } from "../models";
+import type { DeliveryEstimateOrigin, ParcelHandoffRecord, PddParcelImport, Shipment, TimelinePackage, TrackNode } from "../models";
 import { formatCjkSpacing } from "./cjk-spacing";
 import { platformPickupCode } from "./fengchao-account";
 import { trustedPlatformPage, type ExpressPlatform } from "./platform-accounts";
@@ -25,6 +25,7 @@ export type PlatformParcel = PddOrderPhones & Readonly<{
   title?: string;
   cainiaoTitleRank?: number;
   estimate?: string;
+  estimateOrigin?: "tb";
   shippedAt?: string;
   code?: string;
   name?: string;
@@ -367,15 +368,17 @@ export function isCainiaoProbability(text: unknown): boolean {
   return typeof text === "string" && /^(?:100|[1-9]?[0-9])%[ \t]*概率[ \t]*(?:今天|明天|后天)[ \t]*到(?:代收点|菜鸟驿站)$/u.test(text);
 }
 
-export function motoEstimateSource(payload: JsonObject): "moto" | undefined {
-  return !payload.orderSubject && payload.deliveryEstimateSource === "moto" &&
-    typeof payload.deliveryEstimate === "string" && payload.deliveryEstimate && !isCainiaoProbability(payload.deliveryEstimate)
-    ? "moto" : undefined;
+export function deliveryEstimateOrigin(payload: JsonObject): DeliveryEstimateOrigin | undefined {
+  const origin = payload.deliveryEstimateSource;
+  if (origin !== "moto" && origin !== "tb" && origin !== "cn" && origin !== "jd" && origin !== "pdd") return;
+  if (typeof payload.deliveryEstimate !== "string" || !payload.deliveryEstimate.trim() ||
+      (payload.orderSubject && origin !== "jd") || (isCainiaoProbability(payload.deliveryEstimate) && origin !== "cn")) return;
+  return origin;
 }
 
 // Compare the priority at the later observation, without moving the selected forecast's clock.
 export function preferIncomingEstimate(previous: unknown, before: number, incoming: unknown, after: number,
-  options: { previousSource?: "moto"; incomingSource?: "moto"; acceptTie?: boolean } = {}): boolean {
+  options: { previousSource?: DeliveryEstimateOrigin; incomingSource?: DeliveryEstimateOrigin; acceptTie?: boolean } = {}): boolean {
   if (!after || !incoming) return false;
   if (!before || !previous) return true;
   const priorRank = isCainiaoProbability(previous) ? 0 : options.previousSource === "moto" ? 2 : 1;

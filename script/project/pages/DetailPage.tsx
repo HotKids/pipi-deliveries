@@ -598,8 +598,11 @@ export function DetailPage(props: {
     canReadSyncLocalCache && props.persistedShipment && source === "jingdong" && SCRIPT_BUILD_TRACK === "formal"
       ? readCachedParcelCloudJdTitle(shipment, readOwnerState()) : undefined,
     [canReadSyncLocalCache, props.persistedShipment, source, shipment, cloudGeneration, cloudDetails]);
-  const rawPlatformFields = displayedPlatformFields(shipment, Date.now(), cloudDetails?.metadata, jdOrderTitle);
-  rawPlatformFields.title ||= jdCurrent?.productName;
+  const rawPlatformFields = displayedPlatformFields(shipment, Date.now(), cloudDetails?.metadata, jdOrderTitle, true);
+  if (!rawPlatformFields.title && jdCurrent?.productName) {
+    rawPlatformFields.title = jdCurrent.productName;
+    rawPlatformFields.titleSource = "jd_title";
+  }
   const platformFields = { ...rawPlatformFields, title: formatCjkSpacing(rawPlatformFields.title) };
   const cloudImageProp = useMemo(() => {
     // An order without a waybill uses its authenticated snapshot, never a waybill metadata request.
@@ -614,6 +617,12 @@ export function DetailPage(props: {
     ...(shipment.identity.courierCode ? { carrierCode: shipment.identity.courierCode.trim().toUpperCase() } : {}),
     ...(shipment.identity.sourceProvider ? { sourceProvider: shipment.identity.sourceProvider.trim().toLowerCase() } : {}),
   }), [shipment, waybill]);
+  useEffect(() => {
+    if (!detailPostPaintReady || !(platformFields.etaSource || platformFields.titleSource)) return;
+    writeDiagnostic("detail.metadata.selected", {
+      ...imageDiagnostics, etaSource: platformFields.etaSource, titleSource: platformFields.titleSource,
+    });
+  }, [detailPostPaintReady, cloudLifecycle, waybill, platformFields.etaSource, platformFields.titleSource]);
   const [jdPull, setJdPull] = useState(0);
   const [jdAccount, setJdAccount] = useState(0);
   const [pddAccount, setPddAccount] = useState(0);
@@ -940,6 +949,7 @@ export function DetailPage(props: {
     productImageRequestRef.current = null;
     const controller = new AbortController();
     refreshAbortRef.current = controller;
+    let pddRead = false;
     const task = (async () => {
       setNotice("");
       try {
@@ -958,6 +968,7 @@ export function DetailPage(props: {
             })
           : await refreshShipmentById(props.shipment.identity.id, {
             requestProductImage: false,
+            onPddDetailRead: () => { pddRead = true; },
             forceAccountOrderProjection:
               forceManualRefresh || props.refreshOnAppear === "identity_projection",
             forceManualRefresh,
@@ -1040,18 +1051,18 @@ export function DetailPage(props: {
       if (!current || !(forceManualRefresh || joinedJdPullRef.current) || syncedInternational ||
           generation !== refreshGenerationRef.current || shipmentLifecycleKey(current) !== cloudLifecycle) return;
       if (props.persistedShipment && unprojectedAccountOrder(current)) setJdPull(n => n + 1);
-      if (props.persistedShipment) void refreshPullFields(current, generation, controller);
+      if (props.persistedShipment) void refreshPullFields(current, generation, controller, pddRead);
       else if (imageDownloadScope === imageScope) void refreshProductImage(current, generation);
     });
     return task;
   }
 
   // Metadata must not keep the history operation open or consume the next gesture.
-  async function refreshPullFields(current: Shipment, generation: number, controller: AbortController) {
+  async function refreshPullFields(current: Shipment, generation: number, controller: AbortController, pddRead: boolean) {
     const active = () => !controller.signal.aborted && generation === refreshGenerationRef.current;
     refreshAbortRef.current = controller;
     try {
-      const fields = await refreshParcelDetailFields(current, active, readOwnerState, controller.signal, true);
+      const fields = await refreshParcelDetailFields(current, active, readOwnerState, controller.signal, true, pddRead ? "already_read" : undefined);
       if (fields && active()) {
         current = fields.shipment;
         showShipment(current);
@@ -1207,12 +1218,15 @@ export function DetailPage(props: {
         }
       }
       let canRetryJd = () => true;
+      let cloudJdOrder = false;
       const targets = [...(directURL
         ? [{ kind: directKind, url: directURL }]
         : await fetchAccountExternalAppRoutes(shipment, controller.signal, accountBindingRef.current, readOwnerState, () => {
           if (!props.persistedShipment || !cloudCredential || gatewayCredentialGeneration() !== cloudGeneration) return "";
           const current = readOwnerState();
-          return ownsCloudWaybill(visibleShipments(current)) ? readCachedParcelCloudJdOrder(cloudCredential.scope, shipment, current) : "";
+          const order = ownsCloudWaybill(visibleShipments(current)) ? readCachedParcelCloudJdOrder(cloudCredential.scope, shipment, current) : "";
+          cloudJdOrder = Boolean(order);
+          return order;
         }, current => { canRetryJd = current; }))];
       if (controller.signal.aborted) return;
       if (!targets.length) {
@@ -1233,7 +1247,11 @@ export function DetailPage(props: {
         } catch {
           result = "open_failed";
         }
+        const provider = ({ cainiao: "cn", taobao: "cn", pinduoduo: "pdd", kuaidi100: "k100",
+          jd: "jd", sf: "sf", alipay: "cn" } as Record<string, string>)[target.kind];
+        const synced = target.kind === "pinduoduo" ? !part && !localPddAppURL : target.kind === "jd" && !index && cloudJdOrder;
         writeDiagnostic("detail.external.open", {
+          linkSource: (provider ? provider + "_" : "") + "link" + (synced ? "_cloud" : ""),
           stage: target.kind, attempted: index + 1, result,
           waybillTail: waybillSuffix(part?.waybill ?? displayWaybill(shipment)),
           carrierCode: part ? undefined : shipment.identity.courierCode,
@@ -1293,7 +1311,7 @@ export function DetailPage(props: {
           result = "open_failed";
         }
         writeDiagnostic("detail.external.open", {
-          stage: "kuaidi100", attempted: targets.length + 1, result,
+          stage: "kuaidi100", linkSource: "k100_link", attempted: targets.length + 1, result,
           waybillTail: waybillSuffix(displayWaybill(current)),
           carrierCode: current.identity.courierCode,
           sourceProvider: current.identity.sourceProvider,

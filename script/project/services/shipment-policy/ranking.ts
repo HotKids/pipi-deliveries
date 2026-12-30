@@ -1,5 +1,6 @@
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, TimelinePackage } from "../../models";
+import { preservesDeliveryProgress } from "../terminal-clock-policy";
 import {
   containsTimelinePickupTrack,
   terminalEvidenceAtMs,
@@ -204,7 +205,11 @@ function rankDetailPackages(
   if (!shipment.forcedCompletedAtMs && !orderHistory && readings.some(value => value.packet !== source)) {
     const previous = ranked.find(packet => packet.provider.trim().toLowerCase() === preferredProvider);
     const baseline = previous || (source && candidates.includes(source) ? source : ranked[0]);
-    const current = readings.find(value => value.packet === baseline);
+    // A provider preference can predate the delivery packet actually displayed.
+    const displayed = preservesDeliveryProgress(shipment.timeline, baseline) && readings.find(value =>
+      value.packet.semantic === "DELIVERY" && value.statusAt === shipment.timeline.statusEventAtMs &&
+      normalizeTimelineSlot(value.packet.provider) === normalizeTimelineSlot(shipment.timeline.provider));
+    const current = displayed || readings.find(value => value.packet === baseline);
     // A history without a shipment status can be replaced only by a current packet.
     const comparable = current && readings.length > 1
       ? readings.filter(value => canReplaceQuery(current, value))

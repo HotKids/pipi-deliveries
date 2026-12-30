@@ -133,7 +133,7 @@ export function cloudJdTitle(expected: Shipment, state: BoundShipments, cloud: P
   if (envelope?.recordId !== id || envelope.type !== "express_metadata" || envelope.lifecycle !== "active" ||
       envelope.deleted || payload?.orderSubject !== subject ||
       Object.keys(payload).some(key => !["anchorAt", "terminalAt", "orderSubject", "productName", "productNameObservedAt",
-        "productNameManual", "deliveryEstimate", "deliveryEstimateObservedAt", "productImageUrl"].includes(key))) return;
+        "productNameManual", "deliveryEstimate", "deliveryEstimateObservedAt", "deliveryEstimateSource", "productImageUrl"].includes(key))) return;
   const anchor = cloudRecordTime(payload.anchorAt, now);
   const terminal = cloudRecordTime(payload.terminalAt, now);
   if (!anchor || !Number.isSafeInteger(payload.anchorAt) || terminal === null || (terminal && terminal < anchor) ||

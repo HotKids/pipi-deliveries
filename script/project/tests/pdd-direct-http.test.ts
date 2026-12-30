@@ -281,7 +281,7 @@ async function importWithHistory(t: TestContext,
   const row = saved.shipments[0]!;
   assert.equal(row.identity.manuallyAdded, true);
   assert.equal(row.pddImport?.orderId, item.orderSn);
-  return { reads, pending, row, detail, providers, collect: () => {
+  return { reads, pending, row, detail, providers, advanceTo: (when: number) => { now = when; }, collect: () => {
     collected = true;
     now = Date.parse("2026-09-07T08:05:00+08:00");
   } };
@@ -835,9 +835,84 @@ test("a failed free lookup leaves the signed scan for the matching PDD detail re
   assert.deepEqual(providers, ["source", "public"]);
   assert.equal(cached.timeline.tracks.length, 1);
   assert.equal(needsParcelDetailFields(cached, true), true);
+  assert.equal(reads.length, 2);
+  assert.equal(await refreshParcelDetailFields(cached, () => true), undefined);
   detail.push(pickup);
-  const update = await refreshParcelDetailFields(cached, () => true);
+  const update = await refreshParcelDetailFields(cached, () => true, loadState, undefined, true);
   assert.equal(update?.shipment.manualTimelines?.find(timeline => timeline.provider === "pdd_h5")?.tracks.length, 2);
   assert.equal(await refreshParcelDetailFields(cached, () => true), undefined);
-  assert.equal(reads.length, 2);
+  assert.equal(reads.length, 3);
+});
+
+function carrierWebReads(t: TestContext, reads: string[], before: number) {
+  const attempts: number[] = [];
+  const priorController = globalThis.WebViewController;
+  t.after(() => { globalThis.WebViewController = priorController; });
+  globalThis.WebViewController = class {
+    async setCookie() {}
+    async addUserScript() { return "fixture"; }
+    async loadURL(url: string) {
+      if (url.includes("/app/query/")) attempts.push(reads.length - before);
+      return false;
+    }
+    dispose() {}
+  } as unknown as typeof WebViewController;
+  return attempts;
+}
+
+test("a fresh complete timeline from the linked PDD session satisfies the manual H5 step", async t => {
+  const { refreshShipmentById } = await import("../services/sync");
+  const { loadState } = await import("../services/storage");
+  const { row, detail, reads, advanceTo, providers } = await importWithHistory(t, shippedHistory, [...shippedHistory], false, "shipped");
+  providers.length = 0;
+  const before = reads.length;
+  advanceTo(Date.parse("2026-09-08T16:00:00+08:00"));
+  detail.splice(0, detail.length,
+    { time: "2026-09-08 15:00:00", info: arrival.info, traceStatusTip: "派送中" },
+    { time: "2026-09-08 14:30:00", info: "快件已揽收", traceStatusTip: "已揽收" });
+  const attempts = carrierWebReads(t, reads, before);
+  let started = 0;
+  await refreshShipmentById(row.identity.id, { trigger: "detail_pull", forceManualRefresh: true,
+    includeKdniaoFallback: true, onPddDetailRead: () => { started++; } });
+  const refreshed = loadState().shipments[0];
+  assert.equal(started, 1);
+  assert.deepEqual(providers, ["public"]);
+  assert.deepEqual(reads.slice(before), [order(1).trackingNumber]);
+  assert.equal(refreshed?.timeline.provider, "pdd_h5");
+  assert.equal(refreshed?.timeline.semantic, "DELIVERY");
+  assert.deepEqual(refreshed?.timeline.tracks.slice(0, 2).map(track => track.timeText), detail.map(track => track.time));
+  assert.deepEqual(attempts, []);
+});
+
+test("PDD order stages alone continue to the carrier H5, as does a missing PDD login", async t => {
+  const { refreshWebTimeline } = await import("../services/sync/h5-capture");
+  const { clearPlatformLogin } = await import("../services/platform-accounts");
+  const { row, reads, detail, advanceTo } = await importWithHistory(t, shippedHistory, [...shippedHistory], false, "shipped");
+  const before = reads.length;
+  const attempts = carrierWebReads(t, reads, before);
+  detail.splice(0, detail.length, { ...shippedHistory[0], traceStatusTip: "已发货" }, ...shippedHistory.slice(1));
+  const refresh = () => refreshWebTimeline(row, Date.now() + 15_000);
+  await refresh();
+  assert.deepEqual(attempts, [1]);
+  clearPlatformLogin("pinduoduo", platformSession("pinduoduo")!.generation);
+  advanceTo(Date.now() + 31 * 60_000);
+  await refresh();
+  assert.deepEqual(attempts, [1, 1]);
+  assert.deepEqual(reads.slice(before), [order(1).trackingNumber]);
+});
+
+test("an incomplete linked PDD read reports the carrier stage that actually ran", async t => {
+  const { refreshShipmentById } = await import("../services/sync");
+  const { readDiagnostics, setDiagnosticsEnabled } = await import("../services/logger");
+  const { row, detail, reads, advanceTo } = await importWithHistory(t, shippedHistory, [...shippedHistory], false, "shipped");
+  advanceTo(Date.parse("2026-09-08T16:00:00+08:00"));
+  detail.splice(0, detail.length, { ...shippedHistory[0], traceStatusTip: "已发货" }, ...shippedHistory.slice(1));
+  const attempts = carrierWebReads(t, reads, reads.length);
+  setDiagnosticsEnabled(true);
+  t.after(() => { setDiagnosticsEnabled(false); });
+  await refreshShipmentById(row.identity.id, { trigger: "detail_pull", forceManualRefresh: true });
+  assert.deepEqual(attempts, [1]);
+  const result = readDiagnostics().find(entry => entry.event === "detail.refresh.stage_failed" &&
+    entry.details.timelineProvider === "k100_h5");
+  assert.equal(result?.details.stage, "k100_h5");
 });

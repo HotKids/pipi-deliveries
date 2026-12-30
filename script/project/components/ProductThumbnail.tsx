@@ -172,7 +172,11 @@ export function ProductThumbnail(props: {
       imageURL,
       controller.signal,
       cacheKey ? { key: cacheKey, isRetained } : undefined,
-      props.imageDiagnostics,
+      props.imageDiagnostics && {
+        ...props.imageDiagnostics,
+        imageSource: useCainiao ? "cn_image" : pdd ? "pdd_image" : cloud ? "image_cloud" :
+          props.shipment.identity.sourceProvider?.toLowerCase() === "jingdong" ? "jd_image" : "image",
+      },
     ).then((image) => {
       if (controller.signal.aborted) return;
       try {

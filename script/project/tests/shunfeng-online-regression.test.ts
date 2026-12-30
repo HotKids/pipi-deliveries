@@ -249,14 +249,17 @@ test("an old account snapshot cannot reset accepted SF state when manual caches 
   assert.equal(after.sourceTimeline?.statusEventAtMs, old, "raw account evidence stays independent");
 });
 for (const acceptedAt of [recent, NOW + 1])
-test(`account state can advance without manual caches from accepted clock ${acceptedAt}`, () => {
+test(`account refresh without manual caches protects a valid delivery clock ${acceptedAt}`, () => {
   const before = row(packet("kdniao", acceptedAt, "DELIVERY"));
   before.manualTimelines = [];
   const feed = packet("interface5", recent + 1, "TRANSIT");
   const after = applyTargetedAccountShipment(before,
     { ...before, timeline: feed, sourceTimeline: feed, manualTimelines: [] }, NOW);
-  assert.equal(after.timeline.semantic, "TRANSIT");
-  assert.equal(after.timeline.statusEventAtMs, recent + 1);
+  const expected = acceptedAt === recent ? before.timeline : feed;
+  for (const value of [after.timeline, selectShipmentDetailTimeline(after)]) {
+    assert.equal(value.semantic, expected.semantic);
+    assert.equal(value.statusEventAtMs, expected.statusEventAtMs);
+  }
   assert.deepEqual(after.manualTimelines, []);
 });
 for (const lag of [30 * 60_000, 30 * 60_000 + 1]) test(`SF stop gate includes accepted status clock at lag ${lag}`, () => {
@@ -378,7 +381,7 @@ for (const newerProvider of ["coarse", "manual"] as const) test(`signed complete
   assert.equal(shipmentDetailIncompleteReason(before), newerProvider === "coarse" ? null : "time_mismatch");
 });
 for (const [previous, next] of [["TRANSIT", "DELIVERY"], ["DELIVERY", "DELIVERY"], ["DELIVERY", "TRANSIT"]] as const)
-test(`the actual refresh accepts a newer complete Online result (${previous} to ${next})`, async () => {
+test(`the actual refresh checks a newer complete Online result against delivery progress (${previous} to ${next})`, async () => {
   memory.clear();
   const original = row(packet("k100_h5", old, previous));
   saveState({ ...emptyState(), shipments: [original], bindings: [
@@ -394,9 +397,12 @@ test(`the actual refresh accepts a newer complete Online result (${previous} to 
           pending: null, routeUrl: "", result: "success" };
       },
     });
-  assert.equal(output.shipment.timeline.semantic, next);
-  assert.equal(output.shipment.timeline.statusEventAtMs, recent);
-  assert.equal(selectShipmentDetailTimeline(output.shipment).provider, "v6_query");
+  const retained = previous === "DELIVERY" && next === "TRANSIT";
+  assert.equal(output.shipment.timeline.semantic, retained ? previous : next);
+  assert.equal(output.shipment.timeline.statusEventAtMs, retained ? old : recent);
+  const shown = selectShipmentDetailTimeline(output.shipment);
+  assert.equal(shown.provider, retained ? "k100_h5" : "v6_query");
+  if (retained) assert.deepEqual(shown.tracks, original.timeline.tracks);
   assert.deepEqual(output.state, loadState());
 });
 for (const duringWait of ["newer", "same-clock", "delete", "reimport", "rebind", "empty", "failed"] as const) {

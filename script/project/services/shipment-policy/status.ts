@@ -42,6 +42,7 @@ import {
   detailTimelineComplete,
   eligibleDetailManuals,
   queryProgress,
+  retainedDeliveryPacket,
   stationDelivery,
   detailManualRejectionReason,
 } from "./quality";
@@ -112,7 +113,8 @@ export function resolveStationDelivery(
 export function mergeTerminalSelection(
   shipment: Shipment, previous: TimelinePackage | null, selected: TimelinePackage, frozen: boolean,
 ): TimelinePackage {
-  const retained = preservesTerminalStatus(previous, selected, frozen, frozen);
+  const retained = retainedDeliveryPacket(shipment, previous, selected) ??
+    preservesTerminalStatus(previous, selected, frozen, frozen);
   return resolveStationDelivery(shipment, retained, undefined, retained === selected ? selected.provider : previous?.provider);
 }
 

@@ -1,6 +1,6 @@
 import type { ColorStringHex, ColorStringRGBA } from "scripting";
 import { nodeNormalizedStatus, responseNormalizedStatus, timelineNormalizedStatus, statusPriority, statusProjectionFields } from "./worker-status";
-import { isValidNonFutureStatusClock } from "./terminal-clock-policy";
+import { isValidNonFutureStatusClock, preservesDeliveryProgress, rejectsSameEventRegression } from "./terminal-clock-policy";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "./timeline-slot";
 import {
   accountOrderPageConfirmedEmpty,
@@ -1513,16 +1513,6 @@ export function mergeTracks(
   return sorted;
 }
 
-const SAME_EVENT_PROGRESS: readonly StatusSemantic[] = [
-  "ORDERED",
-  "SHIPPED",
-  "PICKED",
-  "TRANSIT",
-  "DELIVERY",
-  "WAITING_PICKUP",
-  "COMPLETED",
-];
-
 /**
  * The one same-event DANGER → TRANSIT the regression guard lets through for a Meizu account (interface-6)
  * package (third review H-01, 2026-11-23; owner 2026-11-20, 补充修改五): its stored DANGER is the Worker's
@@ -1538,18 +1528,6 @@ function correctsMeizuAccountCustomsMisreading(current: TimelinePackage, incomin
   const after = timelineNormalizedStatus(incoming);
   return before?.semantic === "DANGER" && before.code.trim().toUpperCase() === MEIZU_FAILED_STATUS &&
     after?.structured === true && after.code === CUSTOMS_CLEARANCE_CODE;
-}
-
-function rejectsSameEventRegression(
-  current: StatusSemantic,
-  incoming: StatusSemantic,
-): boolean {
-  if (current === incoming) return false;
-  if (current === "CANCELLED" || current === "DANGER") return true;
-  if (incoming === "CANCELLED" || incoming === "DANGER") return false;
-  const currentRank = SAME_EVENT_PROGRESS.indexOf(current);
-  const incomingRank = SAME_EVENT_PROGRESS.indexOf(incoming);
-  return currentRank >= 0 && incomingRank >= 0 && incomingRank < currentRank;
 }
 
 /**
@@ -1635,6 +1613,8 @@ export function mergeTimelinePackage(
   if (current.provider.toLowerCase() !== incoming.provider.toLowerCase()) {
     return incoming;
   }
+  if (preservesDeliveryProgress(current, incoming) && current.waybill &&
+      normalizeWaybill(current.waybill) === normalizeWaybill(incoming.waybill)) return current;
   if (normalizeTimelineSlot(incoming.provider) === TIMELINE_SLOT.V6_QUERY) {
     // Customs clearance (owner 2026-11-20): the same Online event cached before the refinement.
     current = rederivedMeizuOnlinePackage(current, incoming);

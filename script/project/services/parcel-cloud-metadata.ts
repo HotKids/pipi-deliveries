@@ -5,7 +5,7 @@ import type { ParcelSyncedBaseline, ParcelCloudMutation, ParcelCloudEnvelope, Pa
 import { cachedJdReceivingTitle } from "./jd-express-enhancement";
 import { internationalShipment } from "./international-records";
 import { changedCloudTitle, preferredProductName, titleObservation } from "./parcel-product-title";
-import { isCainiaoProbability, motoEstimateSource, preferIncomingEstimate, productTitle } from "./platform-parcel-data";
+import { isCainiaoProbability, deliveryEstimateOrigin, preferIncomingEstimate, productTitle } from "./platform-parcel-data";
 import { writeDiagnostic } from "./logger";
 import { platformFieldGeneration, readPlatformAccount } from "./platform-accounts";
 import { cainiaoParcelProductImage, deliveryEstimateApplies, pddParcelProductImage, type CloudParcelMetadata } from "./platform-parcel-merge";
@@ -68,15 +68,18 @@ export function mergeParcelCloudMetadata(
   }
   const before = integer(previous.deliveryEstimateObservedAt, 1) ? previous.deliveryEstimateObservedAt : 0;
   const after = integer(incoming.deliveryEstimateObservedAt, 1) ? incoming.deliveryEstimateObservedAt : 0;
-  const previousSource = motoEstimateSource(previous), incomingSource = motoEstimateSource(incoming);
-  const same = previous.deliveryEstimate === incoming.deliveryEstimate && previousSource === incomingSource;
-  const keep = before && (!after || (same ? before <= after :
+  const previousSource = deliveryEstimateOrigin(previous), incomingSource = deliveryEstimateOrigin(incoming);
+  const same = previous.deliveryEstimate === incoming.deliveryEstimate &&
+    (previousSource === "moto") === (incomingSource === "moto");
+  const fillsOrigin = before === after && !previousSource && !!incomingSource;
+  const keep = before && (!after || (same ? before <= after && !fillsOrigin :
     !preferIncomingEstimate(previous.deliveryEstimate, before, incoming.deliveryEstimate, after, { previousSource, incomingSource })));
   if (keep) {
     merged.deliveryEstimate = previous.deliveryEstimate;
     merged.deliveryEstimateObservedAt = before;
   }
-  if (keep ? previousSource : incomingSource) merged.deliveryEstimateSource = "moto";
+  const selectedSource = keep ? previousSource : incomingSource;
+  if (selectedSource) merged.deliveryEstimateSource = selectedSource;
   else delete merged.deliveryEstimateSource;
   return merged;
 }
@@ -291,6 +294,10 @@ export function normalizedEstimateForWire(text: string | undefined): string {
   return ESTIMATE_WIRE_PATTERN.test(suffixed) && [...suffixed].length <= ESTIMATE_MAX_CHARS ? suffixed : "";
 }
 
+export function estimateOriginsEnabled(state: ParcelCloudSnapshot, session = state.session): boolean {
+  return Boolean(state.estimateOriginsSnapshot && session?.estimateOriginsSupported);
+}
+
 export function jdOrderEstimatesEnabled(state: ParcelCloudSnapshot, session: ParcelCloudSession): boolean {
   return Boolean(state.jdOrderTitlesSnapshot && session.jdOrderTitlesSupported &&
     state.jdOrderEstimatesSnapshot && session.jdOrderEstimatesSupported);
@@ -366,8 +373,11 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
       const remoteTitleAt = remoteLifecycleMatches ? cloudTime(remotePayload?.productNameObservedAt, now) : 0;
       const remoteEstimate = includeEstimate && remoteLifecycleMatches ? normalizedEstimateForWire(cleanString(remotePayload?.deliveryEstimate)) : "";
       const remoteEstimateAt = remoteLifecycleMatches ? cloudTime(remotePayload?.deliveryEstimateObservedAt, now) : 0;
-      const previousSource = remoteLifecycleMatches && remotePayload ? motoEstimateSource(remotePayload) : undefined;
+      const previousSource = remoteLifecycleMatches && remotePayload ? deliveryEstimateOrigin(remotePayload) : undefined;
 
+      const incomingSource = estimateOriginsEnabled(cloudState, session)
+        ? deliveryEstimateOrigin({ orderSubject, deliveryEstimate: rawEstimate, deliveryEstimateSource: fields?.estimate?.origin })
+        : undefined;
       const local = titleObservation(chosenTitle, chosenTitleObservedAt,
         canMarkEdit && Boolean(manualTitle && fields?.manualTitleEditedAtMs));
       const remote = titleObservation(remoteTitle, remoteTitleAt, remotePayload?.productNameManual);
@@ -376,12 +386,11 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
       const shouldPushTitle = Boolean(local.productName && title === local &&
         (!remoteTitle || remoteTitle !== chosenTitle || (session.expressTitleClockSupported &&
           (remoteTitleAt !== chosenTitleObservedAt || remote.productNameManual !== local.productNameManual))));
-      const shouldPushEstimate = Boolean(
-        rawEstimate &&
-        estimateObservedAt > 0 &&
-        (rawEstimate !== remoteEstimate || previousSource) &&
-        preferIncomingEstimate(remoteEstimate, remoteEstimateAt, rawEstimate, estimateObservedAt, { previousSource }),
-      );
+      // Identical relative text on a later day cannot identify the origin of a legacy observation.
+      const fillsOrigin = incomingSource && !previousSource && rawEstimate === remoteEstimate && estimateObservedAt === remoteEstimateAt;
+      const shouldPushEstimate = Boolean(rawEstimate && estimateObservedAt > 0 && (fillsOrigin ||
+        (rawEstimate !== remoteEstimate || previousSource === "moto") &&
+        preferIncomingEstimate(remoteEstimate, remoteEstimateAt, rawEstimate, estimateObservedAt, { previousSource, incomingSource })));
       const shouldPushOrder = jdOrderId && (!remoteLifecycleMatches ||
         (!remotePayload?.jdOrderConflict && jdOrderId !== remotePayload?.jdOrderId));
       if (shouldPushTitle || shouldPushEstimate || shouldPushOrder || shouldPushImage) {
@@ -407,6 +416,7 @@ export function enqueueParcelMetadata(shipment: Shipment, waybill: string, ancho
             ? {
                 deliveryEstimate: rawEstimate,
                 deliveryEstimateObservedAt: estimateObservedAt,
+                ...(incomingSource ? { deliveryEstimateSource: incomingSource } : {}),
               }
             : {}),
         };
@@ -477,12 +487,12 @@ export function detailPayloadConverged(cloud: ParcelCloudEnvelope, type: ParcelC
   const localEstAt = cloudTime(payload.deliveryEstimateObservedAt, now);
   const remoteEst = normalizedEstimateForWire(cleanString(cp.deliveryEstimate));
   const remoteEstAt = cloudTime(cp.deliveryEstimateObservedAt, now);
-  const previousSource = motoEstimateSource(cp), incomingSource = motoEstimateSource(payload);
-  const estimateConverged =
-    !localEst ||
-    (remoteEst === localEst && remoteEstAt > 0 && previousSource === incomingSource) ||
+  const previousSource = deliveryEstimateOrigin(cp), incomingSource = deliveryEstimateOrigin(payload);
+  const fillsOrigin = incomingSource && !previousSource && remoteEst === localEst && localEstAt === remoteEstAt;
+  const estimateConverged = !localEst || (!fillsOrigin && (
+    (remoteEst === localEst && remoteEstAt > 0 && (previousSource === "moto") === (incomingSource === "moto")) ||
     (Boolean(remoteEst) && localEstAt > 0 && !preferIncomingEstimate(remoteEst, remoteEstAt, localEst, localEstAt,
-      { previousSource, incomingSource }));
+      { previousSource, incomingSource }))));
 
   const orderConverged = !payload.jdOrderId || cp.jdOrderId === payload.jdOrderId || cp.jdOrderConflict === true;
   const imageConverged = !payload.productImageUrl || payload.productImageUrl === cp.productImageUrl;
@@ -503,7 +513,7 @@ export function defaultLocalKeyForMutation(mutation: ParcelCloudMutation): strin
 export function cloudEstimateObservation(payload: Record<string, unknown>, now: number) {
   const deliveryEstimate = cleanString(payload.deliveryEstimate).replace(/。$/, "");
   const deliveryEstimateObservedAt = cloudTime(payload.deliveryEstimateObservedAt, now);
-  const deliveryEstimateSource = motoEstimateSource(payload);
+  const deliveryEstimateSource = deliveryEstimateOrigin(payload);
   return deliveryEstimate && deliveryEstimateObservedAt ? {
     deliveryEstimate, deliveryEstimateObservedAt, ...(deliveryEstimateSource ? { deliveryEstimateSource } : {}),
   } : undefined;
