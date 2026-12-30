@@ -9,6 +9,7 @@ import { SCRIPT_BUILD_TRACK, SCRIPT_CLIENT_BUILD, SCRIPT_VERSION } from "./build
 import { sha256Hex } from "./scripting-data";
 import { OperationTimeoutError, type RequestTimeoutDetails, type WaitTimeoutDetails } from "./deadline";
 import { DIAGNOSTIC_EVENTS } from "./diagnostic-events";
+import { GENERATED_STATUS_LABEL_TABLE } from "./status-label-table.generated";
 import {
   MAX_RECORDS, MAX_AGE_MS, SAFE_TEXT, validEntry,
   claimDiagnosticHandleReset, claimOpenFlowMarker, clearDiagnosticFiles, diagnosticBatchId,
@@ -224,6 +225,9 @@ export type DiagnosticDetails = WidgetProgress & RecognitionDetails & WebTimelin
   rawCarrierCode?: string;
   /** Whitelisted StatusSemantic value. */
   statusSemantic?: string;
+  k100State?: string;
+  k100StatusSemantic?: string;
+  k100Selected?: boolean;
   listStateNumber?: number;
   listStatusScope?: "ORDER" | "SHIPMENT" | "unknown";
   listStatusSemantic?: string;
@@ -484,16 +488,10 @@ const DETAIL_KEYS = new Set<keyof DiagnosticDetails>([
   "requestedParcelCount", "matchedParcelCount", "parcelEventCount",
   "cainiaoSamsungCount", "cainiaoXiaomiFallbackCount", "cainiaoDetailBehindForcedCount", "cainiaoOtherFollowupCount",
   "enhancedMode", "productImagePresent",
-  "routableOrders",
-  "ownerFingerprint",
-  "waybillTail",
-  "sourceProvider",
-  "carrierCode",
-  "rawCarrierCode",
-  "statusSemantic",
-  "structuredStatus",
-  "detailStatusSemantic",
-  "latestTrackSemantic",
+  "routableOrders", "ownerFingerprint", "waybillTail",
+  "sourceProvider", "carrierCode", "rawCarrierCode",
+  "statusSemantic", "structuredStatus", "detailStatusSemantic", "latestTrackSemantic",
+  "k100State", "k100StatusSemantic", "k100Selected",
   "missingStatusRefresh",
   "unprojectedOrder",
   "detailComplete",
@@ -793,9 +791,8 @@ const BOOLEAN_KEYS = new Set<keyof DiagnosticDetails>([
   "routeCaptured",
   "waybillPresent",
   "persisted",
-  "v4QuerySupported",
-  "v4QuerySucceeded",
-  "k100H5Succeeded",
+  "v4QuerySupported", "v4QuerySucceeded",
+  "k100H5Succeeded", "k100Selected",
   "jtH5Succeeded",
   "primaryReachedTimelineStart",
   "kdniaoAttempted",
@@ -1244,6 +1241,8 @@ const STATUS_SEMANTIC_WORDS = new Set(["UNKNOWN", "ORDERED", "SHIPPED", "PICKED"
   "WAITING_PICKUP", "COMPLETED", "CANCELLED", "DANGER"]);
 export const CLOSED_TEXT_VALUES: Readonly<Partial<Record<keyof DiagnosticDetails, ReadonlySet<string>>>> = {
   statusSemantic: STATUS_SEMANTIC_WORDS,
+  k100StatusSemantic: STATUS_SEMANTIC_WORDS,
+  k100State: new Set(["missing", ...Object.values(GENERATED_STATUS_LABEL_TABLE.statusRules.k100).flat()]),
   detailStatusSemantic: STATUS_SEMANTIC_WORDS,
   latestTrackSemantic: STATUS_SEMANTIC_WORDS,
   phoneTailSource: new Set(["none", "parcel", "pdd_privacy", "pdd_binding", "pipi_binding"]),
@@ -2045,7 +2044,7 @@ function withDiagnosticStart(event: string, details: DiagnosticDetails, now: num
 
 /** Keys that only a display-scope line carries (shipmentDiagnosticDetails without a response). */
 const DISPLAY_SCOPE_KEYS = new Set<string>([
-  "historyProvider", "headlineProvider", "statusProvider", "selectionReason", "feedEventAtMs",
+  "historyProvider", "headlineProvider", "statusProvider", "selectionReason", "feedEventAtMs", "k100Selected",
 ]);
 
 type PendingStageEnd = { signal?: AbortSignal; ended: boolean; write: () => void };

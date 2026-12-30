@@ -201,11 +201,13 @@ test("Cainiao query newer than an empty feed does not preempt equal-time complet
   }
 });
 
-test("same-time complete K100 remains sticky against a larger account query", () => {
+test("same-time complete packets prefer the larger account query over the previous K100 selection", () => {
   const k100 = pack("k100_h5", EVENT, 7);
+  const query = pack("v5_query", EVENT, 15);
   const value = row(pack("v5_list", EVENT, 5, false), [pack("jd_h5", OLD_H5_EVENT, 4, false),
-    k100, pack("v5_query", EVENT, 15)], "k100_h5");
-  assertHistory(value, k100);
+    k100, query], "k100_h5");
+  assertHistory(value, query);
+  assertHistory(reloaded(value), query);
   assert.equal(shipmentDetailComplete(value), true);
 });
 

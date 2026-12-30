@@ -1,4 +1,3 @@
-import { preservesTerminalStatus } from "../terminal-clock-policy";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, TimelinePackage } from "../../models";
 import {
@@ -34,7 +33,7 @@ import {
   storedTimelineWithoutInactiveSamsungTerminal,
 } from "./timelines";
 import { selectShipmentTimeline } from "./selection";
-import { beforeSigningMerge, mergeManualStatus, resolveStationDelivery } from "./status";
+import { beforeSigningMerge, mergeManualStatus, mergeTerminalSelection } from "./status";
 import { automaticSourceOf } from "./ownership";
 
 export function sameCanonicalWaybill(
@@ -401,13 +400,12 @@ export function mergeAccountShipmentPackage(
   return {
     ...candidate,
     timeline: protectsManualTerminal
-      ? resolveStationDelivery(candidate, preservesTerminalStatus(
+      ? mergeTerminalSelection(candidate,
           currentBaseline ? withoutJingDongOrderCompletion(currentBaseline, current!.identity,
             false, jingDongSignedAnchorAtMs(current), jingDongAnchorEvidence(current)) : null,
           selected,
           isFrozenJingDongShipment(current),
-          isFrozenJingDongShipment(current),
-        ))
+        )
       : selected,
   };
 }

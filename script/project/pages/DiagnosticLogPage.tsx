@@ -1246,6 +1246,8 @@ function detailsText(item: DiagnosticEntry): string {
     details.interface ? `接口 ${details.interface}` : null,
     details.level ? `链路级别 ${details.level}` : null,
     details.statusSemantic && !item.event.startsWith("express.row.") ? `状态 ${details.statusSemantic}` : null,
+    details.k100State ? `快递 100 状态码 ${details.k100State === "missing" ? "未知" : details.k100State}` +
+      ` · ${details.k100StatusSemantic} · ${details.k100Selected == null ? "查询返回" : details.k100Selected ? "已选中" : "未选中"}` : null,
     details.gateReason ? `${item.event === "platform.web.navigation" ? "页面" : "闸门"} ${reasonText(details.gateReason)}` : null,
     details.cooldownReason ? `冷却原因 ${reasonText(details.cooldownReason)}` : null,
     details.cooldownRemainingMs != null ? `冷却剩余 ${Math.ceil(details.cooldownRemainingMs / 1000)} 秒` : null,

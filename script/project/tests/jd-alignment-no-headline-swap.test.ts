@@ -7,16 +7,13 @@ import { parseProviderTime, signedRetentionAtMs } from "../services/status";
 import {
   selectShipmentTimeline,
   statusAlignmentOutOfStep,
-  statusAlignmentReason,
   statusAlignmentTimes,
   statusPackageHeadlineShown,
 } from "../services/shipment-policy";
 import { runStatusAlignmentPass, type StatusAlignmentRecordStore } from "../services/status-alignment";
 import { setDiagnosticsEnabled } from "../services/logger";
 
-// 用户 2026-10-02 弹窗「只强刷、不换头条」：京东业务来源的自动件不做状态包换头条（与 Pipi ExpressSourcePolicy.isJdBusinessSource
-// 同一范围）；头条照 AGENTS §9 的京东规则定，状态对齐强刷照旧。「按列表实际显示的时间」：留存读列表显示的那条头条时间，
-// 京东行这里只是少了换头条。合成数据（no real parcel data）：运单号、手机号都是编的。
+// A complete same-waybill query can win outright. Alignment and retention read that packet's own clocks.
 
 const WAYBILL = "JD0000000009401";
 const PHONE = "13800009401";
@@ -40,7 +37,7 @@ function pack(provider: string, nodes: readonly [string, string][]): TimelinePac
 
 /**
  * A JD waybill row reporting 派送中 at 13:30: its list feed's newest node is three hours older, while the same-ticket
- * query (same status, same clock) has the 13:30 node. Status-package headline swapping would put that node on the list.
+ * query (same status, same clock) has the 13:30 node. The query can be selected without borrowing a headline.
  */
 function jdRow(sourceProvider = "JingDong"): Shipment {
   const pickup: [string, string] = ["2026-09-07 18:00:00", "京东快递 已揽收"];
@@ -55,28 +52,26 @@ function jdRow(sourceProvider = "JingDong"): Shipment {
   } as Shipment;
 }
 
-test("a JD row whose status is ahead of its headline keeps the headline and is still forced", async () => {
+test("a newer JD packet aligns all clocks without a headline swap or a forced refresh", async () => {
   memory.clear();
   setDiagnosticsEnabled(true);
   const row = jdRow();
   const listed = selectShipmentTimeline(row);
   assert.equal(listed.semantic, "DELIVERY");
   assert.equal(listed.statusEventAtMs, at(STATUS_AT));
-  assert.equal(listed.latestTimeText, FEED_NEWEST, "the headline stays under the JD rules, not swapped");
-  assert.equal(listed.latestDetail, "您的快件已到达【测试站】");
+  assert.equal(listed.provider, "v5_query");
+  assert.equal(listed.latestTimeText, STATUS_AT);
+  assert.equal(listed.latestDetail, "您的快件正在派送中，请您准备签收");
   assert.equal(statusPackageHeadlineShown(row), false);
   const times = statusAlignmentTimes(row)!;
-  assert.deepEqual([times.statusAtMs, times.headlineAtMs], [at(STATUS_AT), at(FEED_NEWEST)]);
-  assert.equal(statusAlignmentOutOfStep(times), true);
-  assert.equal(statusAlignmentReason(times), "status_ahead");
+  assert.deepEqual([times.statusAtMs, times.headlineAtMs, times.detailAtMs], Array(3).fill(at(STATUS_AT)));
+  assert.equal(statusAlignmentOutOfStep(times), false);
 
-  // Stored and retained by the time the list shows (「按列表实际显示的时间」): the unswapped headline.
   const stored = saveState({ ...emptyState(), shipments: [row], bindings: [
     { source: "interface5", phone: PHONE, boundAtMs: NOW - 86_400_000 },
   ] }, NOW).shipments[0]!;
-  assert.equal(stored.timeline.latestTimeText, FEED_NEWEST);
+  assert.equal(stored.timeline.latestTimeText, STATUS_AT);
 
-  // The status alignment run still forces it once.
   const records: Record<string, string> = {};
   const store: StatusAlignmentRecordStore = {
     load: () => ({ ...records }),
@@ -88,8 +83,8 @@ test("a JD row whose status is ahead of its headline keeps the headline and is s
     appHost: () => true, busy: () => false, load: () => state, records: store, now: () => NOW,
     refresh: async (id, beforeQuery) => { beforeQuery(); forced.push(id); return { state }; },
   });
-  assert.equal(result.result, "attempted");
-  assert.deepEqual(forced, [stored.identity.id]);
+  assert.equal(result.result, "nothing_due");
+  assert.deepEqual(forced, []);
 });
 
 test("a JD row's retention reads the headline the list shows", () => {
@@ -107,10 +102,11 @@ test("a JD row's retention reads the headline the list shows", () => {
   assert.equal(signedRetentionAtMs(stored, NOW), at(shown.latestTimeText), "retention counts from that time");
 });
 
-test("a non-JD source with the same packages still gets the status package's headline", () => {
+test("a non-JD source selects the same whole package", () => {
   const row = jdRow("DouYin");
   const listed = selectShipmentTimeline(row);
-  assert.equal(statusPackageHeadlineShown(row), true, "the swap is unchanged outside JD business sources");
+  assert.equal(statusPackageHeadlineShown(row), false);
+  assert.equal(listed.provider, "v5_query");
   assert.equal(listed.latestTimeText, STATUS_AT);
   assert.equal(listed.latestDetail, "您的快件正在派送中，请您准备签收");
 });

@@ -393,10 +393,9 @@ for (const selected of [
   selectShipmentTimeline(manualMissingSelectedStatus),
   selectShipmentDetailTimeline(manualMissingSelectedStatus),
 ]) {
-  assert.equal(selected.provider, "k100_h5", "unstructured wording does not veto the otherwise sufficient package with more history");
-  assert.equal(selected.tracks.length, 3);
-  assert.equal(selected.semantic, "COMPLETED",
-    "a selected package without structured state must retain the latest structured sidecar fallback");
+  assert.equal(selected.provider, "kdniao", "an equally current structured signing outranks unstructured history");
+  assert.deepEqual(selected.tracks, manualDetailTimeline.tracks);
+  assert.equal(selected.semantic, "COMPLETED");
   assert.deepEqual(
     shipmentPresentationStatus({ ...manualMissingSelectedStatus, timeline: selected }),
     { semantic: "COMPLETED", text: statusLabel("COMPLETED") },
@@ -1053,7 +1052,7 @@ assert.equal(
     "a cancellation displayed three hours ago stays, whatever the older local stamp");
 }
 
-// Moto's station delivery subtype must follow its status donor across H5 history selection.
+// At the same time, a station dispatch outranks an ordinary delivery regardless of coverage.
 for (const historyStatus of ["UNKNOWN", "DELIVERY"] as const) {
   const value = shipment("8238522608021", "TRANSIT", NOW - 120_000);
   const stationTrack = (at: number, detail: string, code = "") => track(
@@ -1078,7 +1077,8 @@ for (const historyStatus of ["UNKNOWN", "DELIVERY"] as const) {
   value.detailSelection = { provider: "k100_h5", selectedAtMs: NOW };
   const detail = selectShipmentDetailTimeline(value);
   const selected = selectShipmentTimeline(value);
-  assert.equal(detail.provider, "k100_h5");
+  assert.equal(detail.provider, historyStatus === "UNKNOWN" ? "k100_h5" : "v4_query");
+  assert.equal(selected.provider, detail.provider);
   assert.equal(detail.semantic, "DELIVERY");
   assert.equal(detail.statusEventAtMs, stationAt);
   assert.deepEqual(shipmentDetailPresentationStatus(value, detail),

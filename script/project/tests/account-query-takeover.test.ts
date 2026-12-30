@@ -153,10 +153,12 @@ const cases: [string, () => void][] = [
       assert.equal(latestTimelineTrackSemantic([query.tracks[0]!]), "UNKNOWN");
     }
   }],
-  ["same event ties keep the existing feed rule", () => {
+  ["same-time structured dispatch takes over the pickup feed", () => {
     const row = queried(owner(true), 105, "2026-09-10 08:00:00");
-    surfaces(row, "PICKED");
-    assert.equal(row.timeline.provider, row.sourceTimeline!.provider);
+    surfaces(row, "DELIVERY");
+    assert.equal(row.timeline.provider, "v5_query");
+    assert.deepEqual(row.timeline.tracks, row.manualTimelines!.find(t => t.provider === "v5_query")!.tracks);
+    assert.equal(row.sourceTimeline!.semantic, "PICKED");
   }],
   ["a mismatched query cannot enter the current parcel presentation", () => {
     const row = owner(true);

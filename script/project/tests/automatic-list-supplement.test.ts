@@ -6,7 +6,7 @@ import { runShipmentEnrichmentForTesting,
   runShipmentRefreshForTesting } from "../services/sync";
 import type { AccountParcelDto } from "../services/account-parser";
 import { queryManualForSource } from "../services/manual-query";
-import { FORCED_COMPLETION_REFRESH_WINDOW_MS, selectShipmentTimeline, needsAutomaticListSupplement }
+import { FORCED_COMPLETION_REFRESH_WINDOW_MS, selectShipmentTimeline, needsAutomaticListSupplement, shipmentDetailCandidateEvidence }
   from "../services/shipment-policy";
 
 const waybill = "SF123456789012";
@@ -177,8 +177,12 @@ try {
     const saved = loadState(NOW).shipments[0]!;
     assert.equal(selectShipmentTimeline(saved).semantic, "DELIVERY", `${provider}: accepted structured detail status fills missing list status`);
     assert.deepEqual(saved.sourceTimeline, before.shipments[0]!.sourceTimeline, "detail does not rewrite the original feed packet");
-    assert.deepEqual(selectShipmentTimeline(saved).tracks, before.shipments[0]!.sourceTimeline!.tracks,
-      "existing feed history is not replaced by non-SF manual history");
+    const fallback = saved.manualTimelines!.find(packet => packet.provider === "kdniao")!;
+    const expected = provider === "CaiNiao" ? before.shipments[0]!.sourceTimeline! : fallback;
+    if (provider === "CaiNiao") assert.equal(shipmentDetailCandidateEvidence(saved, fallback).gateReason, "source_policy");
+    assert.equal(selectShipmentTimeline(saved).provider, expected.provider);
+    assert.deepEqual(selectShipmentTimeline(saved).tracks, expected.tracks,
+      "only an eligible structured packet can replace the source history");
     assert.equal(needsAutomaticListSupplement(saved), false, "a repaired cache does not repeat list supplementation");
   }
 } finally { Date.now = realNow; }

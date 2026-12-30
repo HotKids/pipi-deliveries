@@ -1,6 +1,7 @@
 /** Shared runtime state, types, and pure helpers for express sync orchestration. */
 import type { AbortSignal } from "scripting";
-import { normalizeTimelineSlot } from "../timeline-slot";
+import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
+import { k100DiagnosticDetails } from "../row-diagnostics";
 import type { AppState, BindingSource, RefreshSummary, Shipment, TimelinePackage } from "../../models";
 import { refreshAccountParcel } from "../account-sync";
 import type { AccountParcelDto } from "../account-parser";
@@ -350,6 +351,8 @@ export function shipmentDiagnosticDetails(
   const status = response || presented;
   return {
     ...(!response ? shipmentSelectionEvidence(shipment) : {}),
+    ...(requestProvider && normalizeTimelineSlot(requestProvider) === TIMELINE_SLOT.K100_H5
+      ? k100DiagnosticDetails(shipment, displayed, response) : {}),
     ...(shipment.identity.enhancedMode ? { enhancedMode: true,
       productImagePresent: Boolean(shipment.identity.productImageURL) } : {}),
     waybillTail: safeWaybillTail(shipment),

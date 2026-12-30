@@ -1,4 +1,5 @@
 import { timelineNormalizedStatus } from "../worker-status";
+import { isValidNonFutureStatusClock } from "../terminal-clock-policy";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, StatusSemantic, TimelinePackage, TrackNode } from "../../models";
 import {
@@ -19,6 +20,7 @@ import { primaryH5Provider } from "../jt-h5";
 import {
   isVerifiedKuaidi100Timeline,
   selectedManualTimelines,
+  accountPresentationCandidates,
   accountPresentationReference,
   displayedTimelinePresentation,
   pddDispatchTime,
@@ -27,6 +29,7 @@ import {
   cainiaoAutomaticNeedsH5Supplement,
   cainiaoManualFallbackActivated,
   displayWaybill,
+  shipmentStageRank,
   unprojectedAccountOrder,
   supportsOrdinaryAutomaticDetailSupplement,
   isCainiaoV5AutomaticShipment,
@@ -74,6 +77,55 @@ export function isTerminalSemantic(semantic: string): boolean {
   return semantic === "COMPLETED" || semantic === "CANCELLED";
 }
 
+/** Only a packet's own dated shipment status can advance a competing history. */
+export function queryProgress(shipment: Shipment, packet: TimelinePackage) {
+  const statusAt = packet.statusEventAtMs;
+  const slot = normalizeTimelineSlot(packet.provider);
+  const projection = timelineNormalizedStatus(packet);
+  if (unprojectedAccountOrder(shipment) || packet.semantic === "UNKNOWN" || packet.semantic === "DANGER" ||
+      packet.semantic === "CANCELLED" || !packet.structuredStatus || !isValidNonFutureStatusClock(statusAt) ||
+      slot === TIMELINE_SLOT.CN_H5 || slot === TIMELINE_SLOT.JD_H5 || slot === TIMELINE_SLOT.V3_LIST ||
+      (slot === TIMELINE_SLOT.K100_H5 && projectedJdCarrierStatusMissing(shipment, packet)) ||
+      (packet.normalizedStatus && projection?.scope !== "SHIPMENT") ||
+      !packet.waybill || normalizeWaybill(packet.waybill) !== displayWaybill(shipment)) return null;
+  const latest = timelineLatestTrackAt(packet);
+  return isValidNonFutureStatusClock(latest)
+    ? { rank: shipmentStageRank(packet.semantic), latest, statusAt, priority: projection?.priority || 0, packet }
+    : null;
+}
+
+type QueryProgress = NonNullable<ReturnType<typeof queryProgress>>;
+
+export function stationDelivery(timeline: TimelinePackage): boolean {
+  const status = timelineNormalizedStatus(timeline);
+  return status?.scope === "SHIPMENT" && status.structured && status.semantic === "DELIVERY" &&
+    status.code === "STA_DELIVERING";
+}
+
+/** Only station dispatch holds its subtype across different event times. */
+export function preferredQuerySubtype(left: QueryProgress, right: QueryProgress): boolean {
+  const semantic = left.packet.semantic;
+  if (semantic !== right.packet.semantic || semantic === "COMPLETED") return false;
+  if (semantic === "DELIVERY" && stationDelivery(left.packet) !== stationDelivery(right.packet)) {
+    return stationDelivery(left.packet);
+  }
+  return left.latest === right.latest && left.statusAt === right.statusAt && left.priority > right.priority;
+}
+
+export function canReplaceQuery(previous: QueryProgress, candidate: QueryProgress): boolean {
+  const from = previous.packet.semantic;
+  const to = candidate.packet.semantic;
+  if (preferredQuerySubtype(previous, candidate)) return false;
+  if (preferredQuerySubtype(candidate, previous)) return true;
+  if (candidate.latest < previous.latest || candidate.statusAt < previous.statusAt) return false;
+  if (from === "DELIVERY" && to === "WAITING_PICKUP" || from === "WAITING_PICKUP" && to === "DELIVERY") {
+    return candidate.statusAt > previous.statusAt;
+  }
+  return candidate.rank >= previous.rank ||
+    (from !== "COMPLETED" && previous.priority === 0 &&
+      candidate.latest > previous.latest && candidate.statusAt > previous.statusAt);
+}
+
 export const STATUS_SEMANTICS = new Set<string>([
   "CANCELLED", "DANGER", "ORDERED", "SHIPPED", "PICKED", "TRANSIT", "DELIVERY", "WAITING_PICKUP",
   "COMPLETED", "UNKNOWN",
@@ -110,9 +162,10 @@ export function shunFengHistoryReferenceAt(shipment: Shipment, timelines: readon
 }
 
 export function projectedJdOrderAccount(shipment: Shipment, account: TimelinePackage | null): boolean {
+  // Legacy order observations can predate the Worker scope field. A verified shipment scope still wins.
   return !shipment.identity.manuallyAdded && Boolean(shipment.identity.accountOrder) &&
     isJingDongSourceShipment(shipment) && Boolean(normalizedProjectedWaybill(shipment.identity)) &&
-    Boolean(account && timelineNormalizedStatus(account)?.scope === "ORDER" &&
+    Boolean(account && timelineNormalizedStatus(account)?.scope !== "SHIPMENT" &&
       account.semantic !== "COMPLETED" && account.semantic !== "CANCELLED");
 }
 
@@ -260,6 +313,10 @@ export function detailManualRejectionReason(shipment: Shipment, timeline: Timeli
   if (provider === TIMELINE_SLOT.V5_QUERY &&
       normalizeWaybill(timeline.waybill) !== displayWaybill(shipment)) return "waybill_mismatch";
   if (unprojectedAccountOrder(shipment) && provider !== TIMELINE_SLOT.V5_QUERY) return "unprojected_order";
+  // A delivery pull admits the V4 packet without enabling an unrelated cached fallback.
+  if (provider === TIMELINE_SLOT.V4_QUERY && isCainiaoV5AutomaticShipment(shipment) &&
+      (stationDelivery(timeline) || accountPresentationCandidates(shipment).some(t => t.semantic === "DELIVERY") ||
+        shipment.timeline.semantic === "DELIVERY") && queryProgress(shipment, timeline)) return null;
   if (cainiaoNeedsH5 && !cainiaoFallbackActive) return provider === TIMELINE_SLOT.CN_H5 ||
     provider === TIMELINE_SLOT.V5_QUERY ? null : "cainiao_h5_required";
   const allowed = () => {

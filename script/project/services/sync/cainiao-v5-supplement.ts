@@ -5,6 +5,7 @@ import { parcelToShipment, prepareAccountParcelCarrier, refreshAccountParcel } f
 import type { AccountParcelDto } from "../account-parser";
 import { registerSigningAlignmentSource, replayPendingShipmentNotifications } from "../notifications";
 import { applyTargetedAccountShipment, asAccountDetailObservation, cainiaoCandidateAlignsWithLatestStatus, cainiaoHasTrajectoryGap, cainiaoSupplementTimes, displayWaybill, hasRealShipmentHeadline, isCainiaoEnhancementActive, isCainiaoV5AutomaticShipment, isHeadlinePlaceholder, isShunFengSourceShipment, detailEntryQueryReason, resolveCainiaoStatusAuthority, selectShipmentDetailTimeline, selectShipmentTimeline, shipmentDetailIncompleteReason, shouldRefreshShipmentRow, signedRefreshFrozen, supportsOrdinaryAutomaticDetailSupplement, unprojectedAccountOrder, withDetailSelection, withFirstCainiaoDetailPolicy, withoutStaleStatusClock } from "../shipment-policy";
+import { stationDelivery } from "../shipment-policy/quality";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import { bindingsForSource, commitTargetShipmentRefresh, loadState, privateHash, refreshValueFingerprint as shipmentEffectiveFingerprint } from "../storage";
 import { sortShipments, timedTracks, timelineLatestTrackAt } from "../status";
@@ -83,6 +84,12 @@ function requestAccountDetail(
   return runtimeState.accountDetailRequests.runIndependentDetail(detailRequestFingerprint(shipment, state), source,
     sharedSignal => query(shipment, deadlineAfter(ACCOUNT_DETAIL_BUDGET_MS), sharedSignal, undefined,
       { recognizeCarrier: false, beforeQuery }), deadline, signal);
+}
+
+export function needsCainiaoDeliveryQuery(shipment: Shipment): boolean {
+  if (!isCainiaoV5AutomaticShipment(shipment)) return false;
+  const displayed = selectShipmentTimeline(shipment);
+  return displayed.semantic === "DELIVERY" && !stationDelivery(displayed);
 }
 
 export function cainiaoHasRealIncomingTracks(incoming: Shipment): boolean {

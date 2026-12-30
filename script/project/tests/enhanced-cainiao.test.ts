@@ -43,6 +43,7 @@ import { emptyState, enableBindingEnhancement, loadState, removeBinding, saveSta
 import {
   planCainiaoFollowupIds,
   runShipmentEnrichmentForTesting,
+  runTargetedShipmentRefreshForTesting,
   synchronizeAccountListForTesting,
 } from "../services/sync";
 
@@ -452,6 +453,67 @@ assert.equal(timelineCapability(TIMELINE_SLOT.V3_LIST), "unknown", "v3_list neve
     BASE_NOW,
   );
   assert.equal(cainiaoHasTrajectoryGap(withAlignedDetail, BASE_NOW), false);
+
+  {
+    memory.clear();
+    currentNow = BASE_NOW + 89 * 60_000;
+    seedRecognizedCarriers({ [WAYBILL]: "YTO" }, BASE_NOW);
+    const history = v5QueryPackage(WAYBILL, "DELIVERY", BASE_NOW, [
+      { atMs: BASE_NOW, detail: "Courier dispatch", semantic: "DELIVERY" },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        atMs: BASE_NOW - (i + 1) * 60_000, detail: "Transit " + i, semantic: "TRANSIT" as const,
+      })),
+      { atMs: BASE_NOW - 86_400_000, detail: "已揽收", semantic: "PICKED" },
+    ]);
+    const cached = applyTargetedAccountShipment(rowOnlySamsung, asAccountDetailObservation(
+      rowOnlySamsung, { ...rowOnlySamsung, timeline: history, sourceTimeline: history }), currentNow);
+    saveState({
+      ...emptyState(), shipments: [cached],
+      bindings: [{ source: "interface5", phone: PHONE, boundAtMs: 1, enhancedMode: true, enhancedAtMs: 2 }],
+    }, currentNow);
+    const before = loadState(currentNow).shipments[0]!;
+    assert.equal(shipmentDetailIncompleteReason(before), null);
+    assert.equal(selectShipmentDetailTimeline(before).tracks.length, 7);
+    assert.equal(shipmentSelectionEvidence(before).statusProvider, TIMELINE_SLOT.V3_LIST);
+    const station = { ...status("DELIVERY", currentNow), priority: 1, code: "STA_DELIVERING", text: "待上门" };
+    const first = { detail: "Station dispatch", timeText: shanghaiTime(currentNow), timeMs: currentNow,
+      statusCode: station.code, raw: { normalizedStatus: station, _pipiStatusSource: TIMELINE_SLOT.V4_QUERY } };
+    const v4: TimelinePackage = {
+      ...history, provider: TIMELINE_SLOT.V4_QUERY, normalizedStatus: station, statusEventAtMs: currentNow,
+      latestTimeText: first.timeText, latestDetail: first.detail, tracks: [first, {
+        ...history.tracks[6]!, detail: "Carrier pickup", raw: { _pipiStatusSource: TIMELINE_SLOT.V4_QUERY },
+      }],
+    };
+    const calls: string[] = [];
+    const pull = () => runTargetedShipmentRefreshForTesting(before.identity.id, {
+      trigger: "detail_pull", forceManualRefresh: true, includeKdniaoFallback: true,
+    }, {
+      refreshAccountParcel: async () => { calls.push("account"); return null; },
+      refreshWebTimeline: async () => { calls.push("web"); return null; },
+      refreshCainiaoH5: async () => { calls.push("cn_h5"); return null; },
+      queryManualForSource: async input => {
+        calls.push(input.motoOnly && input.scheduled && !input.includeKdniaoFallback &&
+          input.waybill === WAYBILL ? "moto" : "unexpected");
+        return { shipment: { ...before, timeline: v4, sourceTimeline: null, manualTimelines: [v4],
+          identity: { ...before.identity, manuallyAdded: true } }, pending: null, routeUrl: "" };
+      },
+    });
+    const firstPull = await pull();
+    assert.deepEqual(calls, ["moto"], "complete Cainiao delivery permits one scheduled V4 query on pull");
+    const secondPull = await pull();
+    assert.deepEqual(calls, ["moto"], "station delivery does not request another supplement");
+    for (const stored of [firstPull.shipment!, secondPull.shipment!, loadState(currentNow).shipments[0]!]) {
+      assert.equal(stored.identity.sourceOwner, before.identity.sourceOwner);
+      for (const selected of [selectShipmentTimeline(stored), selectShipmentDetailTimeline(stored)]) {
+        assert.equal(selected.provider, v4.provider);
+        assert.equal(selected.normalizedStatus?.code, station.code);
+        assert.equal(selected.latestDetail, first.detail);
+        assert.deepEqual(selected.tracks.map(t => t.detail), v4.tracks.map(t => t.detail));
+      }
+    }
+    currentNow = BASE_NOW;
+  }
+
   const plannedAligned = planCainiaoFollowupIds({
     shipments: [withAlignedDetail],
     bindings: [{ source: "interface5", phone: PHONE, boundAtMs: 1, enhancedMode: true }],

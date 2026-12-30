@@ -23,6 +23,10 @@ final class ExpressCourierContact {
     private static final Pattern DELIVERY_CONTEXT = Pattern.compile("(?:派送|派件|配送|投递)");
     private static final Pattern DELIVERY_ACTION = Pattern.compile(
             "(?:正在派送|正在派件|为您派送|为您派件|正在配送|为您配送|正在投递|为您投递|安排派送|即将派送|派送途中|派送中|派件中|投递中)");
+    private static final Pattern BRANCH_COURIER = Pattern.compile(
+            "[】\\]]\\s*的\\s*([\\u4e00-\\u9fff*＊]{2,4})\\s*[（(]\\s*");
+    private static final Pattern DELIVERY_AFTER_PHONE = Pattern.compile(
+            "\\s*[）)]\\s*(?:正在\\s*)?" + DELIVERY_ACTION.pattern());
 
     private static final Pattern EXCLUDED_LABEL = Pattern.compile(
             "(?:投诉|客服|官方|热线|监督|举报|总部|售后|服务台|快递柜|单号|运单号|订单号|快递单号|取件码|验证码|工号)");
@@ -154,6 +158,15 @@ final class ExpressCourierContact {
         }
 
         if (bestNamedAfter != null) return bestNamedAfter;
+        // YTO uses the same branch, name and number format for collection and delivery.
+        Matcher branch = BRANCH_COURIER.matcher(text);
+        while (branch.find()) {
+            PhoneMatch phone = firstValidAfter(text, phones, branch.start(1));
+            if (phone == null || phone.start != branch.end()
+                    || !DELIVERY_AFTER_PHONE.matcher(text).region(phone.end, text.length()).lookingAt()) continue;
+            String name = extractNameAfter(text, branch.start(1));
+            if (!name.isEmpty()) return new AnchorCandidate(name, phone.formatted, true);
+        }
         if (bestNamedBefore != null) return bestNamedBefore;
         if (bestUnnamedAfter != null) return bestUnnamedAfter;
         return bestUnnamedBefore;

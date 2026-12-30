@@ -34,14 +34,11 @@ const owner: Shipment = {
 const home = selectShipmentTimeline(owner);
 const detail = selectShipmentDetailTimeline(owner);
 for (const selected of [home, detail]) {
-  assert.equal(selected.semantic, "COMPLETED", "automatic rows borrow a missing status from the same waybill");
-  assert.equal(selected.statusEventAtMs, donor.statusEventAtMs, "borrow status and its time together");
-
+  assert.equal(selected.semantic, "COMPLETED", "automatic rows adopt the structured packet for the same waybill");
+  assert.equal(selected.statusEventAtMs, donor.statusEventAtMs, "keep status and its time together");
+  assert.deepEqual(selected.tracks, donor.tracks, "Home and detail share the structured provider's history");
+  assert.equal(selected.provider, donor.provider);
 }
-assert.deepEqual(home.tracks, query.tracks, "Home and detail share the selected query history");
-assert.deepEqual(detail.tracks, query.tracks, "detail keeps its query tracks while borrowing status");
-assert.equal(home.provider, "v5_query");
-assert.equal(detail.provider, "v5_query");
 assert.equal(shipmentDetailPresentationStatus(owner, detail).semantic, "COMPLETED",
   "an automatic detail with an unknown Home status may use its resolved structured status");
 

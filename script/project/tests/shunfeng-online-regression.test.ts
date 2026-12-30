@@ -38,7 +38,8 @@ function mixedHistory(): Shipment {
   const before = row(history);
   before.manualTimelines = [history, packet("kdniao", recent, "DELIVERY")];
   before.timeline = selectShipmentTimeline(before);
-  assert.equal(before.timeline.provider, "k100_h5");
+  assert.equal(before.timeline.provider, "kdniao");
+  assert.deepEqual(before.timeline.tracks, before.manualTimelines[1].tracks);
   assert.equal(before.timeline.semantic, "DELIVERY");
   assert.equal(before.timeline.statusEventAtMs, recent);
   return before;
@@ -326,7 +327,11 @@ for (const at of [old, recent]) test(`another eligible manual node vetoes confli
   const online = packet("v6_query", old, "TRANSIT", true);
   const before = row(online);
   const after = applyManualShipment(before, incoming(before, packet("kdniao", at, "DELIVERY")), NOW);
-  assert.equal(selectShipmentDetailTimeline(after).provider, "v6_query", "two incomplete packets keep their prior sticky history");
+  const selected = selectShipmentDetailTimeline(after);
+  assert.equal(selected.provider, "kdniao", "the delivery event wins even when neither package is complete");
+  assert.equal(selected.semantic, "DELIVERY");
+  assert.equal(selected.statusEventAtMs, at);
+  assert.equal(selected.tracks.length, 1);
   assert.equal(shipmentDetailCandidateEvidence(after, online).incompleteReason, "status_mismatch");
   assert.equal(hasPickerTimelineStart(after), false);
   assert.equal(hasTimelineStartBeforeKdniao(after), false);

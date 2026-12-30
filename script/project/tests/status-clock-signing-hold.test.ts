@@ -616,7 +616,7 @@ test("R2 a: a stored node typed 已签收 releases at once and is quoted, even a
  */
 const detailOnly = (tracks: TrackNode[]): TimelinePackage => ({ ...feed("COMPLETED", CLOCK, tracks), provider: "v6_query" });
 
-test("a signed node stored only in a package the list does not show releases the hold and is quoted", async () => {
+test("a signed node in the newer query packet releases the hold and is quoted", async () => {
   seedSigning();
   const later = "Synthetic courier left a note";
   const result = await forcedRefresh(NOW, current => ({ ...current, manualTimelines: [detailOnly([
@@ -624,7 +624,7 @@ test("a signed node stored only in a package the list does not show releases the
     node(OLDER, PICKUP, "PICKED")])] }));
   assert.equal(result.result, "attempted");
   const stored = loadState().shipments[0];
-  assert.equal(selectShipmentTimeline(stored).latestDetail, HEADLINE, "the list still shows its headline");
+  assert.equal(selectShipmentTimeline(stored).latestDetail, SIGNED, "the selected packet shows its signing node");
   assert.equal(stored.staleStatusClock, undefined, "the marker reads the same stored nodes");
   assert.equal(scheduled.length, 1);
   assert.match(scheduled[0].title, /已签收$/);
@@ -923,9 +923,10 @@ test("4039 SF: an unreadable shared ledger releases an SF signing with the curre
 const AWAY = "Synthetic courier is 500 m away";
 
 function seedSigningWithStoredDetail(detail: TimelinePackage): Shipment {
-  const initial = saveState({ ...emptyState(), shipments: [{ ...row(delivering()), manualTimelines: [detail] }],
-    bindings: [{ source: "interface5", phone: PHONE, boundAtMs: OLDER - 86_400_000 }] }, NOW);
-  assert.equal(selectShipmentTimeline(initial.shipments[0]).latestDetail, HEADLINE, "the list showed its own headline");
+  const base = saveState({ ...emptyState(), shipments: [row(delivering())], bindings: BINDINGS }, NOW - 1);
+  const initial = saveState({ ...base, shipments: [{ ...base.shipments[0], manualTimelines: [detail] }] }, NOW,
+    { notifyChanges: true });
+  assert.equal(selectShipmentTimeline(initial.shipments[0]).latestDetail, detail.latestDetail === SIGNED ? SIGNED : HEADLINE);
   const update = feed("COMPLETED", CLOCK, [node(CLOCK, HEADLINE), node(OLDER, PICKUP, "PICKED")]);
   return saveState({ ...initial, shipments: [{ ...initial.shipments[0], timeline: update, sourceTimeline: update }] },
     NOW, { notifyChanges: true }).shipments[0];
@@ -949,8 +950,8 @@ test("BASE: a node typed 已签收 that the row already held releases the card a
   seedSigningWithStoredDetail({ ...feed("DELIVERY", CLOCK, [node(NEWER, SIGNED, "COMPLETED"), node(CLOCK, HEADLINE),
     node(OLDER, PICKUP, "PICKED")]), provider: "v6_query" });
   const event = loadState().pendingNotifications![0];
-  assert.equal(event.signingHeadlineAtMs, NEWER);
-  assert.equal(event.signingHeadlineText, SIGNED);
+  assert.equal(event.signingHeadlineAtMs, CLOCK, "first captured against the previous dispatch");
+  assert.equal(event.signingHeadlineText, HEADLINE);
   await replayPendingShipmentNotifications();
   assert.equal(scheduled.length, 1, "R2 a: a stored signed node proves the signing, old or new");
   assert.equal(scheduled[0].body, SIGNED);
@@ -1880,9 +1881,8 @@ test("4039 review (2026-12-08): an order whose list status follows its attached 
     assert.equal(order().staleStatusClock?.statusAtMs, CLOCK);
   });
 
-test("4039 review (2026-12-08): a row whose sticky detail selection picks a package of another status at the same clock gets the marker",
+test("4039 review (2026-12-08): a same-time signing remains selected when the sticky choice changes",
   () => {
-    // An account row whose own record carries no structured status: its list status is the selected package's.
     const source = { ...feed("UNKNOWN", CLOCK, [node(CLOCK, HEADLINE), node(OLDER, PICKUP)]), structuredStatus: false,
       statusEventAtMs: null };
     const shown = { ...feed("DELIVERY", CLOCK, [node(CLOCK, HEADLINE), node(OLDER, PICKUP)]), provider: "k100_h5" };
@@ -1890,14 +1890,13 @@ test("4039 review (2026-12-08): a row whose sticky detail selection picks a pack
       node(OLDER, PICKUP)]), provider: "v6_query" };
     const initial = saveState({ ...emptyState(), shipments: [{ ...row(source), manualTimelines: [shown, other],
       detailSelection: { provider: "k100_h5", selectedAtMs: NOW } }], bindings: BINDINGS }, NOW);
-    assert.equal(selectShipmentTimeline(initial.shipments[0]).semantic, "DELIVERY");
+    assert.equal(selectShipmentTimeline(initial.shipments[0]).semantic, "COMPLETED");
     assert.equal(initial.shipments[0].staleStatusClock, undefined);
-    // The detail page shows the other package (recordShipmentDetailSelection); no package changes.
     saveState({ ...initial, shipments: [{ ...initial.shipments[0],
       detailSelection: { provider: "v6_query", selectedAtMs: NOW + 1_000 } }] }, NOW + 1_000);
     const stored = loadState().shipments[0];
     assert.equal(selectShipmentTimeline(stored).semantic, "COMPLETED");
-    assert.equal(stored.staleStatusClock?.semantic, "COMPLETED", "the selection changed the raw status at the same clock");
+    assert.equal(stored.staleStatusClock, undefined, "the selected status has not changed");
   });
 
 const MERGE_ORDER = "3999999100007322";

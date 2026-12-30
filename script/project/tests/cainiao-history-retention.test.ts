@@ -242,7 +242,7 @@ test("HTKY's newer twelve-node primary history replaces its seven-node account c
       assert.equal(shipmentDetailCandidateEvidence(value, v4).detailComplete, true);
       assert.equal(shipmentDetailCandidateEvidence(value, jt).detailComplete, true);
       assert.equal(selectShipmentTimeline(value).semantic, "DELIVERY");
-      assert.equal(selectShipmentTimeline(value).statusEventAtMs, queryAt);
+      assert.equal(selectShipmentTimeline(value).statusEventAtMs, primaryAt);
       assert.deepEqual(value.sourceTimeline, source);
       assert.deepEqual(value.manualTimelines!.find(t => t.provider === "v5_query")!.tracks, query.tracks);
       assert.deepEqual(value.manualTimelines!.find(t => t.provider === "jt_h5")!.tracks, jt.tracks);
@@ -251,6 +251,6 @@ test("HTKY's newer twelve-node primary history replaces its seven-node account c
     assert.equal(commit.details.displayedTrackCount, 12);
     // D6: the newest node and the status time read as their ages at the line's time.
     assert.equal(commit.details.latestTrackAgeMs, Date.parse(commit.at) - primaryAt);
-    assert.equal(commit.details.statusEventAgeMs, Date.parse(commit.at) - queryAt);
+    assert.equal(commit.details.statusEventAgeMs, Date.parse(commit.at) - primaryAt);
   } finally { Date.now = realNow; setDiagnosticsEnabled(false); }
 });

@@ -92,13 +92,14 @@ import {
   type HeldProjection,
 } from "./jd-order-projection";
 import {
-  cainiaoHasRealIncomingTracks,
+  needsCainiaoDeliveryQuery,
   detailRequestFingerprint,
   productImageOwnerFingerprint,
   runDetailEntryQuery,
   shouldRequestDetailProductImage,
   statusAlignmentEntryQuerySupported,
 } from "./cainiao-v5-supplement";
+import { queryProgress } from "../shipment-policy/quality";
 
 export type ShipmentRefreshRuntimeOverrides = Partial<{
   refreshAccountParcel: typeof refreshAccountParcel;
@@ -1357,17 +1358,19 @@ async function runShipmentRefreshFlow(
         ordinaryAutomaticSupplement(enrichmentBase) || cainiaoManualFallbackRequested ||
         jingDongManualFallbackRequested
       );
-      const primaryContestRequested = hasRealWaybill && primaryNeeded && (
+      const historyContest = hasRealWaybill && primaryNeeded && (
         requestedKuaidi100Timeline || ordinaryAutomaticPrimaryRequested || missingStatusRefresh
       );
-      const h5Kind = primaryContestRequested ? "web" : "none";
+      const deliveryPull = trigger === "detail_pull" && detailComplete && needsCainiaoDeliveryQuery(enrichmentBase);
+      const h5Kind = historyContest ? "web" : "none";
       const provider = String(enrichmentBase.identity.sourceProvider || "").toLowerCase();
       const rawCarrier = enrichmentBase.identity.rawCourierCode || enrichmentBase.identity.courierCode;
       const normalizedCarrier = resolveCarrierCpCode(rawCarrier)?.standardCode ||
         enrichmentBase.identity.courierCode.toUpperCase();
-      const motoSupported = primaryContestRequested &&
+      const motoSupported = (historyContest || deliveryPull) &&
         (enrichmentBase.identity.manuallyAdded || provider === "cainiao") &&
         normalizedCarrier !== "SF";
+      const primaryContestRequested = historyContest || motoSupported;
       const h5Provider = primaryH5Provider(enrichmentBase.identity.courierCode);
       const h5Stage = h5Provider === "jt_h5" ? "jt_h5" : "kuaidi100_query";
       const h5StartedAt = Date.now();
@@ -1439,20 +1442,19 @@ async function runShipmentRefreshFlow(
               courierCode: enrichmentBase.identity.courierCode,
               companyName: enrichmentBase.identity.companyName,
               sourceProvider: enrichmentBase.identity.sourceProvider,
-              deadlineAtMs: accountChildDeadline(
-                deadlineAtMs,
-                DETAIL_MANUAL_REFRESH_BUDGET_MS,
-              ),
+              deadlineAtMs: accountChildDeadline(deadlineAtMs, DETAIL_MANUAL_REFRESH_BUDGET_MS),
               includeKdniaoFallback: false,
               motoOnly: true,
+              scheduled: deliveryPull,
               diagnosticFlowId: flowId,
               diagnosticStage: "moto_query",
               signal,
             }).then(observeManualOutcome);
-            return usableManualSupplement(outcome.shipment) ? outcome.shipment : null;
+            if (!usableManualSupplement(outcome.shipment)) return null;
+            return !deliveryPull || queryProgress(enrichmentBase, outcome.shipment.timeline) ? outcome.shipment : null;
           },
           queryKuaidi100: queryH5,
-          ...(options.includeKdniaoFallback === true && paidFallbackGateOpen
+          ...(historyContest && options.includeKdniaoFallback === true && paidFallbackGateOpen
             ? {
                 queryKdniao: async () => {
                   stage = "kdniao_fallback";
@@ -1493,11 +1495,7 @@ async function runShipmentRefreshFlow(
               accumulated = rebaseManualTimelineCaches(current, enrichmentBase, Date.now());
             }
             for (const shipment of shipments) {
-              accumulated = applyManualShipment(
-                accumulated,
-                shipment,
-                Date.now(),
-              );
+              accumulated = applyManualShipment(accumulated, shipment, Date.now());
             }
             // Pickup closes a history gap, but it cannot stand in for a missing status.
             return missingStatusRefresh ? !lacksStatus(accumulated)
@@ -1597,7 +1595,7 @@ async function runShipmentRefreshFlow(
           ...shipmentDiagnosticDetails(refreshed),
           v4QuerySupported: motoSupported,
           ...(motoSupported ? { v4QuerySucceeded: Boolean(motoResult) } : {}),
-          ...(h5Cooldown ? {} : h5Provider === TIMELINE_SLOT.JT_H5
+          ...(h5Kind === "none" || h5Cooldown ? {} : h5Provider === TIMELINE_SLOT.JT_H5
             ? { jtH5Succeeded: Boolean(h5Result) } : { k100H5Succeeded: Boolean(h5Result) }),
           primarySuccessCount,
           primaryReachedTimelineStart,

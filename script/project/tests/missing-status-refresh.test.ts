@@ -99,9 +99,11 @@ try {
         assert.equal(loadState(NOW + 1).shipments[0]?.timeline.semantic, "COMPLETED");
       }
       if (scenario === "richer-fallback") {
-        assert.equal(selectShipmentDetailTimeline(result.shipment).provider, originalDetail.provider,
-          "missing node enums do not disqualify otherwise complete sticky history after status repair");
-        assert.equal(result.shipment.manualTimelines?.find(p => p.provider === "kdniao")?.semantic, "COMPLETED",
+        const signed = result.shipment.manualTimelines!.find(p => p.provider === "kdniao")!;
+        const detail = selectShipmentDetailTimeline(result.shipment);
+        assert.equal(detail.provider, signed.provider);
+        assert.deepEqual(detail.tracks, signed.tracks, "the signed packet replaces the entire unknown history");
+        assert.equal(signed.semantic, "COMPLETED",
           "the successful status source remains available in its own slot");
         assert.equal(shipmentDetailComplete(result.shipment), true);
         assert.deepEqual(result.shipment.manualTimelines?.find(p => p.provider === originalDetail.provider)?.tracks,

@@ -194,7 +194,7 @@ test("a newer Online foreground package advances a manual row selected from KDNi
   assert.equal(shipmentDetailCandidateEvidence(stored, paid).incompleteReason, "time_mismatch");
 });
 
-test("a one-node foreground Online reply keeps its isolated status evidence without bypassing sticky history", async () => {
+test("a later structured delivery packet advances the manual row even without pickup history", async () => {
   const old = manualRow("v4_query");
   const paid = { ...old.timeline, provider: "kdniao", complete: true };
   const row = { ...old, timeline: paid, manualTimelines: [paid],
@@ -215,10 +215,13 @@ test("a one-node foreground Online reply keeps its isolated status evidence with
   assert.equal(online.semantic, "DELIVERY");
   assert.equal(online.structuredStatus, true);
   assert.equal(shipmentDetailCandidateEvidence(stored, online).incompleteReason, "missing_pickup");
-  assert.equal(selectShipmentTimeline(stored).provider, "kdniao",
-    "freshness alone cannot replace the selected package with incomplete history");
-  assert.equal(selectShipmentTimeline(stored).semantic, paid.semantic,
-    "the existing donor rule fills missing status; it does not replace a selected known status");
+  const selected = selectShipmentTimeline(stored);
+  assert.equal(selected.provider, online.provider);
+  assert.equal(selected.semantic, online.semantic);
+  assert.equal(selected.latestDetail, online.latestDetail);
+  assert.equal(selected.statusEventAtMs, online.statusEventAtMs);
+  assert.deepEqual(selected.tracks, online.tracks);
+  assert.deepEqual(stored.manualTimelines!.find(value => value.provider === "kdniao")!.tracks, paid.tracks);
 });
 
 function paidRow(): Shipment {
@@ -295,15 +298,15 @@ test("a failed background KDNiao refresh does not switch providers or discard hi
   assert.deepEqual(round.paths, [PAID_PATH]);
 });
 
-test("selected KDNiao background refresh is not blocked by an aligned free cache", async () => {
+test("equivalent manual packets resume background refresh using the original provider order", async () => {
   const row = paidRow();
   row.manualTimelines = [...row.manualTimelines!, { ...row.timeline, provider: "v4_query" }];
-  assert.equal(shipmentSelectionEvidence(row).historyProvider, "kdniao");
+  assert.equal(shipmentSelectionEvidence(row).historyProvider, "v4_query");
   assert.equal(hasTimelineStartBeforeKdniao(row), true,
     "the free cache would stop an ordinary paid fallback contest");
-  const round = await backgroundRound(row, () => signedPaid());
+  const round = await backgroundRound(row, () => signedMoto());
   await round.run();
-  assert.deepEqual(round.paths, [PAID_PATH], "a direct background refresh must query its selected provider");
+  assert.deepEqual(round.paths, [MOTO_PATH], "a direct background refresh must query its selected provider");
   assert.equal(selectShipmentTimeline(loadState(NOW).shipments[0]).semantic, "COMPLETED");
 });
 

@@ -108,7 +108,7 @@ import {
   writeDiagnostic,
   type DiagnosticDetails,
 } from "../services/logger";
-import { detailCandidateMap } from "../services/row-diagnostics";
+import { detailCandidateMap, k100DiagnosticDetails } from "../services/row-diagnostics";
 
 /** 手动加件的查询链还没跑完时，状态词与轨迹区都写这个（用户定 2026-09-08 方案 2）。 */
 const MANUAL_QUERY_IN_FLIGHT_TEXT = "查询中";
@@ -451,6 +451,7 @@ export function DetailPage(props: {
     writeDiagnostic("detail.timeline.selected", {
       ...identity,
       ...shipmentSelectionEvidence(shipment),
+      ...k100DiagnosticDetails(shipment, detailTimeline),
       stage: "detail_refresh",
       detailTimelineProvider: detailTimeline === detailPresentation ? detailTimeline.provider : "jd_order",
       detailComplete,

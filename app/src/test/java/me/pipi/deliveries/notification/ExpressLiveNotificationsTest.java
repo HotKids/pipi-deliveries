@@ -316,6 +316,15 @@ public class ExpressLiveNotificationsTest {
         assertEquals("京东购物", ExpressLiveNotifications.nowBarSecondary(jdOrderNoWaybill));
     }
 
+    @Test public void ytoDeliveryNamesCourierBeforeUnlabelledParenthesizedPhone() {
+        ExpressItem parcel = new ExpressItem(
+                22L, "", "YT0000008899", "YTO", "圆通速递", StatusSemantic.DELIVERY,
+                "派送中", "【示例网点】的张三（13800000001）正在为您派件（快递员专属号码）",
+                "2026-12-30 09:00:00", "[]", "", "INTERFACE2", "");
+        assertEquals("👷‍♂️  快递员：张三，联系电话：13800000001",
+                ExpressLivePresentation.from(List.of(parcel), false).detail);
+    }
+
     @Test public void liveLine3ExtractsCourierContactBeforeLatestTrackWithoutChangingNowBar() {
         ExpressItem courierTrack = new ExpressItem(
                 20L, "", "SF0000000456", "SF", "顺丰速运", StatusSemantic.DELIVERY,

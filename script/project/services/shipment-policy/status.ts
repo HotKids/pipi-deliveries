@@ -41,6 +41,9 @@ import {
   compareDetailTimelineQuality,
   detailTimelineComplete,
   eligibleDetailManuals,
+  queryProgress,
+  stationDelivery,
+  detailManualRejectionReason,
 } from "./quality";
 
 export type ShipmentSelectionEvidence = {
@@ -50,15 +53,12 @@ export type ShipmentSelectionEvidence = {
   selectionReason: string;
 };
 
-export function stationDelivery(timeline: TimelinePackage): boolean {
-  const status = timelineNormalizedStatus(timeline);
-  return status?.scope === "SHIPMENT" && status.structured && status.semantic === "DELIVERY" &&
-    status.code === "STA_DELIVERING";
-}
+export { stationDelivery } from "./quality";
 
-/** A station dispatch and a coarse reading can describe the same scan. Keep the chosen history intact. */
+/** A station dispatch and a disputed signing can describe the same scan. */
 export function resolveStationDelivery(
   shipment: Shipment, selected: TimelinePackage, evidence?: ShipmentSelectionEvidence,
+  statusProvider = selected.provider,
 ): TimelinePackage {
   if (shipment.forcedCompletedAtMs || !selected.structuredStatus ||
       !isValidNonFutureStatusClock(selected.statusEventAtMs) || unprojectedAccountOrder(shipment)) return selected;
@@ -83,7 +83,7 @@ export function resolveStationDelivery(
     pkg.structuredStatus && isValidNonFutureStatusClock(pkg.statusEventAtMs) &&
     timelineNormalizedStatus(pkg)?.scope !== "ORDER");
   const provider = normalizeTimelineSlot(evidence?.statusProvider === "retained_terminal"
-    ? shipment.timeline.provider : evidence?.statusProvider || selected.provider);
+    ? shipment.timeline.provider : evidence?.statusProvider || statusProvider);
   const dispatch = station ? selected : eligible.filter(pkg => pkg.statusEventAtMs === selected.statusEventAtMs &&
     normalizeTimelineSlot(pkg.provider) !== provider && stationDelivery(pkg)).sort(compareTimelineProviderOrder)[0];
   if (!dispatch) return selected;
@@ -95,8 +95,25 @@ export function resolveStationDelivery(
   const donor = later || dispatch;
   if (donor === selected) return selected;
   if (evidence) evidence.statusProvider = donor.provider;
+  if (donor.provider !== "attached_carrier" && queryProgress(shipment, donor) &&
+      (donor === source || !detailManualRejectionReason(shipment, donor))) {
+    if (evidence) {
+      evidence.historyProvider = donor.provider;
+      evidence.headlineProvider = donor.provider;
+      evidence.selectionReason = later ? "newer_event" : "station_correction";
+    }
+    return donor;
+  }
   return { ...selected, semantic: donor.semantic, statusEventAtMs: donor.statusEventAtMs,
     ...statusProjectionFields(donor, selected) };
+}
+
+/** A retained signing keeps its original provider even after the history switches. */
+export function mergeTerminalSelection(
+  shipment: Shipment, previous: TimelinePackage | null, selected: TimelinePackage, frozen: boolean,
+): TimelinePackage {
+  const retained = preservesTerminalStatus(previous, selected, frozen, frozen);
+  return resolveStationDelivery(shipment, retained, undefined, retained === selected ? selected.provider : previous?.provider);
 }
 
 /** A disputed signing cannot lock its provider's completion clock against a later confirmation. */

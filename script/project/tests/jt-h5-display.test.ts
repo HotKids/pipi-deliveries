@@ -196,7 +196,7 @@ check("headline, widgets and notifications use the matching display node only", 
   assert.equal(item.timeline.latestDetail, "运输中 Parcel moving", "display never rewrites stored selection evidence");
 });
 
-check("equal account headline keeps its own body when JT owns only the history", () => {
+check("the fuller JT packet owns the body even when the account headline matches", () => {
   const value = timeline([row("运输中", "Parcel moving"), row("已揽件", "Parcel collected", olderTime)]);
   const source: TimelinePackage = { ...value, provider: "interface5", tracks: value.tracks.slice(0, 1).map(track => ({
     timeText: track.timeText, timeMs: track.timeMs, detail: track.detail, statusCode: "104",
@@ -209,10 +209,10 @@ check("equal account headline keeps its own body when JT owns only the history",
   const rawBefore = JSON.stringify([source, value]);
   const projected = selectShipmentTimeline(item);
   assert.equal(projected.provider, "jt_h5");
-  assert.equal(shipmentSelectionEvidence(item).headlineProvider, "interface5");
-  assert.equal(status.timelineDisplayDetail(projected), source.latestDetail);
-  assert.equal(status.buildWidgetSnapshot([{ ...item, timeline: projected }], NOW).rows[0]!.latestDetail, source.latestDetail);
-  assert.equal(shipmentNotificationPresentation(item).body, source.latestDetail);
+  assert.equal(shipmentSelectionEvidence(item).headlineProvider, "jt_h5");
+  assert.equal(status.timelineDisplayDetail(projected), "Parcel moving");
+  assert.equal(status.buildWidgetSnapshot([{ ...item, timeline: projected }], NOW).rows[0]!.latestDetail, "Parcel moving");
+  assert.equal(shipmentNotificationPresentation(item).body, "Parcel moving");
   assert.equal(JSON.stringify([source, value]), rawBefore, "projection never changes raw packages");
   const actualJt = selectShipmentTimeline(base);
   assert.equal(status.timelineDisplayDetail(actualJt), "Parcel moving");
@@ -220,7 +220,7 @@ check("equal account headline keeps its own body when JT owns only the history",
   assert.equal(status.timelineDisplayDetail({ ...actualJt, latestTimeText: olderTime }), actualJt.latestDetail);
 });
 
-check("JT headline donor renders its own body while a different provider owns history", () => {
+check("a newer JT packet provides both the rendered headline and the history", () => {
   const jt = timeline([row("派送中", "Actual JT donor body", "2026-09-08 12:01:00")]);
   const history: TimelinePackage = { ...jt, provider: "v6_query", complete: true,
     latestTimeText: timeText, latestDetail: "History original headline", tracks: [
@@ -230,14 +230,15 @@ check("JT headline donor renders its own body while a different provider owns hi
   const item = { ...shipment(history), manualTimelines: [history, jt],
     detailSelection: { provider: "v6_query", selectedAtMs: NOW } };
   const projected = selectShipmentTimeline(item);
-  assert.equal(projected.provider, "v6_query");
+  assert.equal(projected.provider, "jt_h5");
+  assert.deepEqual(projected.tracks, jt.tracks);
   assert.equal(shipmentSelectionEvidence(item).headlineProvider, "jt_h5");
   assert.equal(projected.latestDetail, jt.latestDetail);
   assert.equal(status.timelineDisplayDetail(projected), "Actual JT donor body");
   assert.equal(status.buildWidgetSnapshot([{ ...item, timeline: projected }], NOW).rows[0]!.latestDetail, "Actual JT donor body");
   assert.equal(shipmentNotificationPresentation(item).body, "Actual JT donor body");
   const { headlineDisplay: _hint, ...withoutHint } = projected;
-  assert.equal(status.timelineDisplayDetail(withoutHint), jt.latestDetail, "a raw non-JT package cannot borrow JT display metadata");
+  assert.equal(status.timelineDisplayDetail(withoutHint), "Actual JT donor body", "JT renders its own body without a donor hint");
 });
 
 assert.deepEqual(failures, []);

@@ -1745,8 +1745,8 @@ const screenedProjection = commitRefreshState(
 assert.equal(screenedProjection.identity.projectedWaybill, "SF9876543210123");
 assert.equal(screenedProjection.statusPresentation, undefined);
 assert.equal(screenedProjection.timeline.semantic, "COMPLETED");
-// 用户定 2026-09-05 晚：列表归 feed；手动包住自己的槽，只在详情页选包。
-assert.equal(screenedProjection.timeline.latestDetail, "真实运单已签收");
+// The complete signing packet wins without rewriting the account observation.
+assert.equal(screenedProjection.timeline.latestDetail, "手动源完整签收轨迹");
 assert.equal(screenedProjection.sourceTimeline?.latestDetail, "真实运单已签收");
 assert.equal(
   screenedProjection.manualTimelines?.some(

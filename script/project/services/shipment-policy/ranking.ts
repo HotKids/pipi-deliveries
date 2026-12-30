@@ -15,7 +15,7 @@ import {
   isShunFengManualTimeline,
   isShunFengSourceShipment,
 } from "./timelines";
-import { withSelectedDetailStatus } from "./status";
+import { stationDelivery, withSelectedDetailStatus } from "./status";
 import {
   withoutKeptReviewNodes,
   shunFengHistoryReferenceAt,
@@ -26,6 +26,9 @@ import {
   detailTimelineComplete,
   detailTimelineIncompleteReason,
   eligibleDetailManuals,
+  queryProgress,
+  canReplaceQuery,
+  preferredQuerySubtype,
 } from "./quality";
 
 /** The account reference detail ranking aligns to, read without temporary reviews (用户 2026-09-27「不算」). */
@@ -41,14 +44,15 @@ export function detailHistoryCandidates(shipment: Shipment) {
   const source = rawSource ? displayedTimelinePresentation(shipment, rawSource) : null;
   const eligible = eligibleDetailManuals(shipment);
   const sfManuals = isShunFengSourceShipment(shipment) ? eligible.filter(isShunFengManualTimeline) : [];
-  // A fresh list summary updates presentation, but cannot erase already loaded history.
+  // Compare a summary only when both sides have their own timed shipment evidence.
   const presentedSource = source ? withSelectedDetailStatus(shipment, source) : null;
   const sourceSummaryOnly = Boolean(source && timedTracks(source.tracks).length < SOURCE_TIMELINE_MIN_TRACKS &&
     !detailTimelineComplete(source, accountPresentationReference(shipment), presentedSource!.semantic,
       terminalEvidenceAtMs({ ...shipment, timeline: presentedSource! })) &&
     eligible.some(timeline =>
       normalizeTimelineSlot(timeline.provider) !== TIMELINE_SLOT.V3_LIST &&
-      timedTracks(timeline.tracks).length >= SOURCE_TIMELINE_MIN_TRACKS));
+      timedTracks(timeline.tracks).length >= SOURCE_TIMELINE_MIN_TRACKS) &&
+    !(queryProgress(shipment, source) && eligible.some(packet => queryProgress(shipment, packet))));
   const candidates = sfManuals.length ? sfManuals : [
     ...(source && !sourceSummaryOnly && timedTracks(source.tracks).length ? [source] : []), ...eligible,
   ];
@@ -58,10 +62,10 @@ export function detailHistoryCandidates(shipment: Shipment) {
 /** Rank eligible whole packages by completeness, coverage, capture proof and source priority. */
 export function rankShipmentDetailCandidates(
   shipment: Shipment,
-  onSelection?: (reason: string) => void,
+  onSelection?: (reason: string, wholePacket: boolean) => void,
 ): TimelinePackage | null {
-  const finish = (timeline: TimelinePackage | null, reason: string) => {
-    onSelection?.(reason);
+  const finish = (timeline: TimelinePackage | null, reason: string, wholePacket = false) => {
+    onSelection?.(reason, wholePacket);
     return timeline;
   };
   const { source, eligible, sfManuals, candidates } = detailHistoryCandidates(shipment);
@@ -98,19 +102,17 @@ export function rankShipmentDetailCandidates(
   const accounts = primaryCandidates.filter(isAccountCandidate);
   const stripped = new Map(accounts.map(timeline => [timeline, withoutKeptReviewNodes(shipment, timeline)]));
   if (accounts.every(timeline => stripped.get(timeline) === timeline)) {
-    const [original, reason] = rank(primaryCandidates, (timeline) => timeline, accountPresentationReference(shipment));
-    return finish(original, reason);
+    return finish(...rank(primaryCandidates, (timeline) => timeline, accountPresentationReference(shipment)));
   }
   const captured = primaryCandidates.filter(timeline =>
     !isAccountCandidate(timeline) && capturedAtOrAfterCompletion(shipment, timeline));
   if (captured.length) {
-    const [winner, reason] = rank(primaryCandidates.filter(timeline => isAccountCandidate(timeline) || captured.includes(timeline)),
+    const [winner, reason, whole] = rank(primaryCandidates.filter(timeline => isAccountCandidate(timeline) || captured.includes(timeline)),
       (timeline) => stripped.get(timeline) || timeline, rankingAccountReference(shipment));
-    if (!isAccountCandidate(winner)) return finish(winner, reason);
+    if (!isAccountCandidate(winner)) return finish(winner, reason, whole);
   }
-  const [winner, reason] = rank(primaryCandidates.filter(timeline => !captured.includes(timeline)),
-    (timeline) => timeline, accountPresentationReference(shipment));
-  return finish(winner, reason);
+  return finish(...rank(primaryCandidates.filter(timeline => !captured.includes(timeline)),
+    (timeline) => timeline, accountPresentationReference(shipment)));
 }
 
 /**
@@ -157,7 +159,7 @@ function rankDetailPackages(
     view: (timeline: TimelinePackage) => TimelinePackage;
     accountReference: TimelinePackage | null;
   }>,
-): [TimelinePackage, string] {
+): [TimelinePackage, string, boolean?] {
   const { source, sfManuals, sourceIsCoarseFallback, isAccountCandidate, view, accountReference } = context;
   const latestTrackAt = (timeline: TimelinePackage): number => timelineLatestTrackAt(view(timeline));
   // 优先级（用户定 2026-09-04）：接口完整轨迹 → 本地 feed 增量 → 免费手动包 → 付费手动包。
@@ -168,9 +170,13 @@ function rankDetailPackages(
       timelineLatestEventAt(view(candidate)) > timelineLatestEventAt(view(latest)) ? candidate : latest
     ))
     : accountReference;
+  const readings = candidates.flatMap(packet => {
+    const value = queryProgress(shipment, view(packet));
+    return value ? [{ ...value, packet }] : [];
+  });
   const complete = (timeline: TimelinePackage): boolean => {
-    const presented = withSelectedDetailStatus(shipment, timeline);
-    // SF/manual selection can advance its own status; other automatic sources retain owner status.
+    const presented = readings.length > 1 && readings.some(value => value.packet === timeline)
+      ? timeline : withSelectedDetailStatus(shipment, timeline);
     const expected = presented.semantic;
     return detailTimelineIncompleteReason(view(timeline), completenessSource, expected,
       terminalEvidenceAtMs({ ...shipment, timeline: presented }),
@@ -186,8 +192,41 @@ function rankDetailPackages(
   };
   const ranked = candidates.slice().sort((left, right) =>
     compareDetailTimelineQuality(quality(left), quality(right)));
-  // A newer account clock cannot bypass history that still passes the shared completeness check.
-  // Incomplete older history may yield; complete history retains the existing ranking and sticky rules.
+  const preferredProvider = String(shipment.detailSelection?.provider || "").trim().toLowerCase();
+  const qualityReason = (winner: TimelinePackage, runner: TimelinePackage) =>
+    quality(winner).complete !== quality(runner).complete ? "complete_history"
+    : quality(winner).coverage !== quality(runner).coverage ? "track_coverage"
+    : quality(winner).declared !== quality(runner).declared ? "capture_complete"
+    : quality(winner).tier !== quality(runner).tier ? "source_tier" : "provider_order";
+  // Account-only ties still allow a complete display-only order history.
+  const orderHistory = normalizeTimelineSlot(ranked[0].provider) === TIMELINE_SLOT.JD_H5 &&
+    readings.every(value => isAccountCandidate(value.packet));
+  if (!shipment.forcedCompletedAtMs && !orderHistory && readings.some(value => value.packet !== source)) {
+    const previous = ranked.find(packet => packet.provider.trim().toLowerCase() === preferredProvider);
+    const baseline = previous || (source && candidates.includes(source) ? source : ranked[0]);
+    const current = readings.find(value => value.packet === baseline);
+    // A history without a shipment status can be replaced only by a current packet.
+    const comparable = current && readings.length > 1
+      ? readings.filter(value => canReplaceQuery(current, value))
+      : baseline.semantic === "UNKNOWN" && !baseline.structuredStatus
+        ? readings.filter(value => value.latest >= latestTrackAt(baseline)) : [];
+    // Resolve priorities within a semantic first, to avoid a cycle between time and subtype.
+    const station = comparable.find(value => stationDelivery(value.packet));
+    const eligible = comparable.filter(value =>
+      (!station || value.rank >= station.rank) && !comparable.some(other => preferredQuerySubtype(other, value)));
+    eligible.sort((left, right) => right.latest - left.latest || right.rank - left.rank ||
+      compareDetailTimelineQuality(quality(left.packet), quality(right.packet)));
+    const [best, next] = eligible;
+    if (best) {
+      const other = next || comparable.find(value => value !== best) || readings.find(value => value !== best);
+      const reason = !other ? "only_eligible_history"
+        : preferredQuerySubtype(best, other) ? "status_priority"
+        : best.latest !== other.latest ? "newer_event"
+        : best.rank !== other.rank ? "status_progress" : qualityReason(best.packet, other.packet);
+      return [best.packet, reason, true];
+    }
+  }
+  // Without comparable structured packets retain the existing history-only ranking.
   const newestAccountAt = Math.max(0, ...ranked.filter(isAccountCandidate).map(latestTrackAt));
   const accountAdvances = newestAccountAt > 0 && ranked.every(candidate => {
     const at = latestTrackAt(candidate);
@@ -198,13 +237,10 @@ function rankDetailPackages(
   const finalists = accountAdvances
     ? ranked.filter(candidate => isAccountCandidate(candidate) && latestTrackAt(candidate) === newestAccountAt)
     : ranked;
-  const winner = finalists[0];
-  const preferredProvider = String(shipment.detailSelection?.provider || "")
-    .trim()
-    .toLowerCase();
   const preferred = preferredProvider
     ? finalists.find((timeline) => timeline.provider.trim().toLowerCase() === preferredProvider)
     : undefined;
+  const winner = finalists[0];
   if (preferred && preferred !== winner) {
     if (complete(preferred) && complete(winner) && fullyExtends(view(winner), view(preferred))) {
       return [winner, "track_coverage"];
@@ -220,9 +256,6 @@ function rankDetailPackages(
   const runner = finalists[1];
   const reason = accountAdvances && finalists.length < ranked.length ? "newer_account_history"
     : !runner ? sfManuals.length ? "sf_manual_history" : "only_eligible_history"
-    : complete(winner) !== complete(runner) ? "complete_history"
-    : quality(winner).coverage !== quality(runner).coverage ? "track_coverage"
-    : quality(winner).declared !== quality(runner).declared ? "capture_complete"
-    : quality(winner).tier !== quality(runner).tier ? "source_tier" : "provider_order";
+    : qualityReason(winner, runner);
   return [winner, reason];
 }

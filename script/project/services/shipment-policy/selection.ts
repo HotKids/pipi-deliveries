@@ -52,6 +52,7 @@ import {
   type ShipmentSelectionEvidence,
   manualStructuredStatusOverRetainedSigning,
   resolveStationDelivery,
+  stationDelivery,
   withAttachedCarrierStatus,
   structuredStatusOverride,
 } from "./status";
@@ -182,7 +183,8 @@ export function resolveCainiaoStatusAuthority(
   const samsungStructured = samsung.structuredStatus === true && samsung.semantic !== "UNKNOWN" &&
     (projection ? projection.structured && projection.semantic !== "UNKNOWN" : true);
   const S3 = samsungStructured ? (Number(projection?.eventAtMs ?? samsung.statusEventAtMs) || 0) : 0;
-  const takesOver = Boolean(samsungHeadlineTrack) && samsungStructured && S3 > 0 && (
+  const retainsStation = stationDelivery(xiaomiAligned) && samsung.semantic === "DELIVERY" && !stationDelivery(samsung);
+  const takesOver = !retainsStation && Boolean(samsungHeadlineTrack) && samsungStructured && S3 > 0 && (
     S5 <= 0 ||
     S3 >= S5 ||
     (S3 >= S5 - STATUS_ALIGNMENT_MS && samsung.semantic === xiaomiSemantic)
@@ -476,7 +478,9 @@ export function selectUnalignedShipmentTimeline(
         return slot === TIMELINE_SLOT.CN_H5 || slot === TIMELINE_SLOT.V3_LIST;
       })
     : selectedManuals;
-  const onSelection = (reason: string) => {
+  let wholePacket = false;
+  const onSelection = (reason: string, whole: boolean) => {
+    wholePacket = whole;
     if (evidence) evidence.selectionReason = reason;
   };
   // 详情候选排第一的包；这条选包路径排过才有值（接口 5 的行都排），没排过是 undefined。
@@ -598,7 +602,7 @@ export function selectUnalignedShipmentTimeline(
     };
   } else {
     statusResolved = withAttachedCarrierStatus(
-      shipment, structuredStatusOverride(shipment, supplemented, evidence), evidence,
+      shipment, wholePacket ? supplemented : structuredStatusOverride(shipment, supplemented, evidence), evidence,
     );
   }
   // The order's dispatch timestamp is evidence even when the carrier has no scans yet.

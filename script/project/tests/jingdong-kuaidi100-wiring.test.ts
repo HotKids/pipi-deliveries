@@ -111,15 +111,15 @@ assert.doesNotMatch(
   "Picker-returned URLs cannot control K100 stage eligibility or target",
 );assert.match(
   sync,
-  /const h5Kind = primaryContestRequested \? "web" : "none";/,
-  "an eligible K100 stage does not require a Picker URL",
+  /const historyContest = hasRealWaybill && primaryNeeded && \(\s*requestedKuaidi100Timeline \|\| ordinaryAutomaticPrimaryRequested \|\| missingStatusRefresh\s*\);[\s\S]*?const h5Kind = historyContest \? "web" : "none";/,
+  "an eligible K100 stage needs no Picker URL and a Moto-only pull does not start it",
 );assert.doesNotMatch(
   sync,
   /refreshKuaidi100H5\(/,
   "详情链不得再直连 m.kuaidi100.com/query",
 );
-assert.match(sync, /const motoSupported = primaryContestRequested &&[\s\S]*?identity.manuallyAdded \|\|[\s\S]*?=== "cainiao"/,
-  "only manual and Cainiao-owned parcels can use v4");
+assert.match(sync, /const motoSupported = \(historyContest \|\| deliveryPull\) &&\s*\(enrichmentBase\.identity\.manuallyAdded \|\| provider === "cainiao"\) &&\s*normalizedCarrier !== "SF";\s*const primaryContestRequested = historyContest \|\| motoSupported;/,
+  "only eligible manual and Cainiao-owned parcels can use V4, including a dedicated delivery pull");
 assert.match(
   sync,
   /!primaryContestRequested &&[\s\S]*?!jingDongAutomaticH5Available &&[\s\S]*?needsDetailFallback\(refreshed\)/,

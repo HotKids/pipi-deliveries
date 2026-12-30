@@ -122,6 +122,7 @@ test("D10: only events of the closed table are written, and words cannot carry a
   assert.deepEqual(readDiagnostics(), [], "an event outside the table is dropped");
   assert.equal(DIAGNOSTIC_EVENTS.has("refresh.started"), false, "start events are merged, not written (D4)");
   writeDiagnostic("refresh.stage.failed", { result: "SF1234567890", stage: "3201234567890", skipReason: "no_tracks",
+    k100State: "3201234567890", k100StatusSemantic: "phone_13800138000",
     gateReason: "phone_13800138000", carrierCode: "SF", rawCarrierCode: "JD9988776655", trigger: "list_pull",
     flowId: String(NOW * 1024), scriptVersion: "0.9.4-beta" }, "warning");
   const [line] = readDiagnostics();
@@ -129,6 +130,8 @@ test("D10: only events of the closed table are written, and words cannot carry a
   assert.equal(line!.details.stage, undefined);
   assert.equal(line!.details.gateReason, undefined);
   assert.equal(line!.details.rawCarrierCode, undefined);
+  assert.equal(line!.details.k100State, undefined);
+  assert.equal(line!.details.k100StatusSemantic, undefined);
   assert.equal(line!.details.skipReason, "no_tracks");
   assert.equal(line!.details.carrierCode, "SF");
   assert.equal(line!.details.trigger, "list_pull");
@@ -248,9 +251,11 @@ test("D226, D228, D158, D181: the page shows the chain level, phases, ledger and
   } } as DiagnosticEntry);
   assert.ok(alignment.includes("已用强刷 2/3") && alignment.includes("10 分钟后可再次强刷"), alignment);
   const candidates = detailsText({ event: "detail.timeline.selected", details: {
+    k100State: "5", k100StatusSemantic: "DELIVERY", k100Selected: false,
     candidateMap: "v5_list:selected:12:full:ok:0,jd_h5:available:5:part:no_tracks:b30",
   } } as DiagnosticEntry);
   assert.ok(candidates.includes("候选 v5_list 已选 12 条 完整"), candidates);
+  assert.ok(candidates.includes("快递 100 状态码 5 · DELIVERY · 未选中"), candidates);
   assert.ok(candidates.includes("候选 jd_h5 有轨迹 5 条 不完整 · 没有有效时间节点 · 旧 30 分钟"), candidates);
 });
 

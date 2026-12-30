@@ -1,5 +1,4 @@
 import { retainedProductNames } from "../parcel-product-title";
-import { preservesTerminalStatus } from "../terminal-clock-policy";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, TimelinePackage } from "../../models";
 import {
@@ -33,7 +32,7 @@ import {
   isCainiaoEnhancementActive,
 } from "./timelines";
 import { selectShipmentTimeline } from "./selection";
-import { beforeSigningMerge, mergeManualStatus, resolveStationDelivery } from "./status";
+import { beforeSigningMerge, mergeManualStatus, mergeTerminalSelection, resolveStationDelivery } from "./status";
 
 /**
  * 用户自己写的字段不归任何来源：备注（用户定 2026-09-05 晚）跟着存着的那一行走，同步合并从不改它；
@@ -266,13 +265,12 @@ function applyManualShipmentInner(
   return {
     ...candidate,
     timeline: protectsManualTerminal
-      ? resolveStationDelivery(candidate, preservesTerminalStatus(
+      ? mergeTerminalSelection(candidate,
           withoutJingDongOrderCompletion(current.timeline, current.identity,
             false, jingDongSignedAnchorAtMs(current), jingDongAnchorEvidence(current)),
           selected,
           isFrozenJingDongShipment(current),
-          isFrozenJingDongShipment(current),
-        ))
+        )
       : selected,
   };
 }
@@ -400,13 +398,12 @@ export function absorbHistoricalShipment(
   return {
     ...candidate,
     timeline: protectsManualTerminal
-      ? resolveStationDelivery(candidate, preservesTerminalStatus(
+      ? mergeTerminalSelection(candidate,
           withoutJingDongOrderCompletion(accountOwner.timeline, accountOwner.identity,
             false, jingDongSignedAnchorAtMs(accountOwner), jingDongAnchorEvidence(accountOwner)),
           selected,
           isFrozenJingDongShipment(accountOwner),
-          isFrozenJingDongShipment(accountOwner),
-        ))
+        )
       : selected,
   };
 }

@@ -102,10 +102,12 @@ try {
 const partial = { ...h5, tracks: h5.tracks.slice(0, 2) };
 assert.equal(selectShipmentDetailTimeline({ ...row,
   manualTimelines: [partial, previousQuery],
-}).provider, "v5_query", "declared capture completeness must not bypass the existing pickup/sticky rules");
+}).provider, row.sourceTimeline!.provider,
+  "partial H5 cannot displace the larger account packet at the same event");
 
 assert.equal(selectShipmentDetailTimeline({ ...row,
   identity: { ...row.identity, sourceProvider: "UnrelatedSource" },
-}).provider, "v5_query", "the JD exception must not make its H5 package eligible for unrelated automatic sources");
+}).provider, row.sourceTimeline!.provider,
+  "the JD exception must not make its H5 package eligible for unrelated automatic sources");
 
 console.log("JD H5 detail eligibility, persistence, feed authority and unchanged selection gates passed");

@@ -199,7 +199,7 @@ test("route-only SF Online result releases ownership in its result commit", asyn
   assert.equal(loadState(NOW).shipments[0]?.manualRefreshLease, undefined);
 });
 
-test("Home pull pipeline routes ready KDNiao history to KDNiao, cooling KDNiao history to Online, and non-KDNiao history with KDNiao status donor to Online", async () => {
+test("Home pull respects KDNiao cooldown and follows the selected structured KDNiao packet", async () => {
   const readyKdniao = row("kdniao-ready", true, false, false, "kdniao");
   const coolingKdniao = row("kdniao-cooling", true, false, false, "kdniao");
   const statusDonorOnly = row("kdniao-donor", true, false, false, "k100_h5");
@@ -256,9 +256,6 @@ test("Home pull pipeline routes ready KDNiao history to KDNiao, cooling KDNiao h
     fallbackOnly: false,
     includeKdniaoFallback: false,
   });
-  assert.deepEqual(observed.get(statusDonorOnly.identity.sourceId), {
-    pickerOnly: true,
-    fallbackOnly: false,
-    includeKdniaoFallback: false,
-  });
+  assert.deepEqual(observed.get(statusDonorOnly.identity.sourceId), observed.get(readyKdniao.identity.sourceId),
+    "an equally current KDNiao packet beats unstructured history and owns refresh routing");
 });

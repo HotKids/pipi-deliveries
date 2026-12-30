@@ -4,7 +4,11 @@ import { memory, NOW } from "./state-storage-mock";
 import { emptyState, loadState, saveState, setShipmentNote } from "../services/storage";
 import { readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
 import { runShipmentRefreshForTesting } from "../services/sync";
-import { selectShipmentDetailTimeline, shipmentDetailComplete, shouldScheduleManualRefresh } from "../services/shipment-policy";
+import { selectShipmentDetailTimeline, selectShipmentTimeline, shipmentDetailCandidateEvidence, shipmentDetailComplete, shipmentSelectionEvidence,
+  shouldScheduleManualRefresh } from "../services/shipment-policy";
+import { webTimelineFromExtraction } from "../services/web-timeline";
+import { shipmentDiagnosticDetails } from "../services/sync/shared";
+import { k100DiagnosticDetails } from "../services/row-diagnostics";
 
 import { shouldRefreshShipment } from "../services/status";
 
@@ -43,6 +47,62 @@ function seed(sourceProvider = "ShunFeng", completed = false) {
 const actualNow = Date.now;
 Date.now = () => NOW;
 try {
+  {
+    memory.clear();
+    const original = seed();
+    const at = NOW - 5 * 60 * 60_000;
+    const time = (value: number) => new Date(value + 8 * 3600_000).toISOString().slice(0, 19).replace("T", " ");
+    const online = { ...pack("v6_query", 10, at, true), complete: true, latestTimeText: time(at) };
+    const k100 = webTimelineFromExtraction({
+      kuaidi100: { waybill, com: "shunfeng", state: 5 },
+      tracks: pack("k100_h5", 23, at, true).tracks.map((node, i) => ({
+        timeText: time(node.timeMs!), detail: i ? node.detail : "Synthetic dispatch",
+      })),
+    }, online, NOW)!;
+    assert.equal(k100.normalizedStatus?.code, "5");
+    const base = { ...original, timeline: online, manualTimelines: [online],
+      detailSelection: { provider: "v6_query", selectedAtMs: at } };
+    const verify = (value: Shipment) => {
+      for (const selected of [selectShipmentTimeline(value), selectShipmentDetailTimeline(value)]) {
+        assert.equal(selected.provider, "k100_h5");
+        assert.equal(selected.semantic, "DELIVERY");
+        assert.equal(selected.normalizedStatus?.code, "5");
+        assert.equal(selected.statusEventAtMs, at);
+        assert.equal(selected.latestDetail, k100.latestDetail);
+        assert.equal(selected.latestTimeText, k100.latestTimeText);
+        assert.deepEqual(selected.tracks, k100.tracks);
+      }
+      const evidence = shipmentSelectionEvidence(value);
+      assert.equal(evidence.selectionReason, "status_progress");
+      assert.equal(evidence.statusProvider, "k100_h5");
+      assert.equal(evidence.headlineProvider, "k100_h5");
+      assert.equal(evidence.historyProvider, "k100_h5");
+    };
+    const cached = { ...base, manualTimelines: [online, k100] };
+    assert.deepEqual(k100DiagnosticDetails(cached, cached.timeline), {
+      k100State: "5", k100StatusSemantic: "DELIVERY", k100Selected: false,
+    });
+    verify(cached);
+    saveState({ ...loadState(NOW), shipments: [base] }, NOW);
+    setDiagnosticsEnabled(true);
+    const result = await runShipmentRefreshForTesting(original.identity.id,
+      { isCurrent: () => true, deadlineAtMs: NOW + 30_000 },
+      { trigger: "detail_pull", forceManualRefresh: true, includeKdniaoFallback: true }, {
+        refreshWebTimeline: async () => ({ ...base, timeline: k100, sourceTimeline: null, manualTimelines: [k100] }),
+        queryManualForSource: async () => { assert.fail("K100 already returned the full carrier packet"); },
+      });
+    verify(result.shipment);
+    const reopened = loadState(NOW).shipments[0]!;
+    verify(reopened);
+    assert.equal(reopened.timeline.semantic, "DELIVERY");
+    assert.equal(reopened.detailSelection?.provider, "k100_h5");
+    const details = shipmentDiagnosticDetails(reopened, "k100_h5");
+    assert.equal(details.k100State, "5");
+    assert.equal(details.k100StatusSemantic, "DELIVERY");
+    assert.equal(details.k100Selected, true);
+    assert.ok(readDiagnostics().some(line => line.details.selectionScope === "query_response" &&
+      line.details.k100State === "5" && line.details.k100Selected === undefined));
+  }
   for (const response of ["new-kdniao", "no-result"] as const) {
     memory.clear();
     const original = seed();
@@ -87,9 +147,12 @@ try {
     const candidate = pack("v6_query", 6, oldAt + delta, true);
     const preferredManual = { ...withCandidate(pack("k100_h5", 5, oldAt, true)),
       detailSelection: { provider: "k100_h5", selectedAtMs: oldAt } };
-    assert.equal(selectShipmentDetailTimeline(withCandidate(candidate, preferredManual)).provider,
-      delta === 30 * 60_000 ? "k100_h5" : "v6_query",
-      "the existing 30-minute window and sticky preference remain exact among manual candidates");
+    const competing = withCandidate(candidate, preferredManual);
+    const previous = competing.manualTimelines!.find(value => value.provider === "k100_h5")!;
+    assert.equal(shipmentDetailCandidateEvidence(competing, previous).detailComplete, delta === 30 * 60_000,
+      "the thirty-minute completeness tolerance remains inclusive");
+    assert.equal(selectShipmentDetailTimeline(competing).provider, "v6_query",
+      "a newer structured packet wins even inside the completeness tolerance");
   }
   const failedWithManual = { ...withCandidate(pack("v6_query", 2, NOW - 60_000, false)),
     detailSelection: { provider: "v5_query", selectedAtMs: NOW, reason: "sf_refresh_failed" as const } };
@@ -110,10 +173,17 @@ try {
   assert.equal(shouldRefreshShipment(terminalWithNewerHistory, NOW), false);
   assert.equal(shouldScheduleManualRefresh(terminalWithNewerHistory, NOW), false,
     "a newer candidate cannot reopen a trusted completed shipment for scheduled refresh");
-  for (const [provider, expected] of [["JingDong", "v5_query"], ["CaiNiao", "v5_query"]]) {
+  for (const provider of ["JingDong", "CaiNiao"]) {
     const other = seed(provider);
-    assert.equal(selectShipmentDetailTimeline(withCandidate(fresh, other)).provider, expected,
-      "JD/Cainiao retain account-query authority even with an SF carrier code");
+    const candidate = withCandidate(fresh, other);
+    const selected = selectShipmentDetailTimeline(candidate);
+    if (provider === "CaiNiao") {
+      assert.equal(shipmentDetailCandidateEvidence(candidate, fresh).gateReason, "cainiao_h5_required");
+      assert.equal(selected.provider, "v5_query", "the unactivated manual fallback remains ineligible");
+    } else {
+      assert.equal(selected.provider, fresh.provider, "ordinary automatic shipments adopt the newer packet");
+      assert.deepEqual(selected.tracks, fresh.tracks);
+    }
   }
   for (const [provider, completed] of [["ShunFeng", true], ["JingDong", false], ["CaiNiao", false]] as const) {
     memory.clear();

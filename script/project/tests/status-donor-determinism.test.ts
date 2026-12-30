@@ -45,7 +45,8 @@ test("same-event status donors use history quality independently of H5 and cache
     for (const history of [undefined, h5]) {
       const shipment = row(history ? [...donors, history] : donors, history);
       const selected = selectShipmentTimeline(shipment);
-      assert.equal(selected.provider, history ? "k100_h5" : "v4_query");
+      assert.equal(selected.provider, moto.provider);
+      assert.deepEqual(selected.tracks, moto.tracks);
       assert.equal(selected.semantic, "DELIVERY");
       assert.equal(selected.normalizedStatus?.priority, 1);
       assert.equal(shipmentSelectionEvidence(shipment).statusProvider, "v4_query");
@@ -79,7 +80,7 @@ test("equal donor quality has a fixed provider order rather than insertion order
   }
 });
 
-test("newer cross-semantic evidence wins while owner and terminal protection remain", () => {
+test("newer cross-semantic packets replace stale owner history and preserve terminal protection", () => {
   const moto = pack("v4_query", "DELIVERY", 14, EVENT - 1000, 1);
   const online = pack("v6_query", "TRANSIT", 1);
   const h5 = pack("k100_h5", "UNKNOWN", 14);
@@ -94,8 +95,11 @@ test("newer cross-semantic evidence wins while owner and terminal protection rem
   const newerTerminal = pack("v4_query", "COMPLETED", 2, EVENT + 2000);
   assert.equal(selectShipmentTimeline({ ...shipment, timeline: newerTerminal }).semantic, "COMPLETED");
   const owner = pack("interface5", "PICKED", 2, EVENT - 3000);
-  assert.equal(selectShipmentTimeline({ ...shipment, identity: { ...shipment.identity,
-    manuallyAdded: false, sourceProvider: "JingDong" }, sourceTimeline: owner, timeline: owner }).semantic, "PICKED");
+  const newer = selectShipmentTimeline({ ...shipment, identity: { ...shipment.identity,
+    manuallyAdded: false, sourceProvider: "JingDong" }, sourceTimeline: owner, timeline: owner });
+  assert.equal(newer.semantic, online.semantic);
+  assert.equal(newer.provider, online.provider);
+  assert.deepEqual(newer.tracks, online.tracks);
 });
 
 test("automatic SF takeover can upgrade its same-semantic Worker subtype without changing history", () => {
@@ -118,6 +122,9 @@ test("automatic SF takeover can upgrade its same-semantic Worker subtype without
   const laterDifferent = sf(pack("v4_query", "COMPLETED", 14, EVENT + 1000));
   assert.equal(selectShipmentTimeline({ ...shipment, manualTimelines: [online, laterDifferent] }).semantic,
     "DELIVERY", "same-semantic preference cannot replace an already valid SF status with a different semantic");
-  assert.equal(selectShipmentTimeline({ ...shipment, identity: { ...shipment.identity,
-    sourceProvider: "JingDong" } }).semantic, "PICKED", "ordinary account status retains authority");
+  const ordinary = selectShipmentTimeline({ ...shipment, identity: { ...shipment.identity,
+    sourceProvider: "JingDong" } });
+  assert.equal(ordinary.semantic, online.semantic);
+  assert.equal(ordinary.provider, online.provider);
+  assert.deepEqual(ordinary.tracks, online.tracks);
 });

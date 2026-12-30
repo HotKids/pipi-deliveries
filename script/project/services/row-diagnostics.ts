@@ -20,6 +20,28 @@ import {
   displayWaybill, selectShipmentDetailTimeline, shipmentDetailCandidateEvidence, shipmentSelectionEvidence, signedRefreshFrozen,
 } from "./shipment-policy";
 import { normalizeWaybill, shipmentPresentationStatus, timedTracks, timelineLatestTrackAt } from "./status";
+import { normalizeTimelineSlot, TIMELINE_SLOT } from "./timeline-slot";
+import { timelineNormalizedStatus } from "./worker-status";
+import { statusRuleSemantic } from "./status-labels";
+
+/** Read the carrier's own packet. The displayed timeline may carry a different provider's status. */
+export function k100DiagnosticDetails(
+  shipment: Shipment, displayed: TimelinePackage, response?: TimelinePackage,
+): Pick<DiagnosticDetails, "k100State" | "k100StatusSemantic" | "k100Selected"> {
+  const waybill = displayWaybill(shipment);
+  const packet = (response ? [response] : shipment.manualTimelines || []).find(candidate =>
+    normalizeTimelineSlot(candidate.provider) === TIMELINE_SLOT.K100_H5 &&
+    waybill && normalizeWaybill(candidate.waybill) === waybill);
+  if (!packet) return {};
+  const status = timelineNormalizedStatus(packet);
+  const known = status?.structured && status.scope === "SHIPMENT" &&
+    statusRuleSemantic("k100", status.code) === status.semantic;
+  return {
+    k100State: known ? status.code : "missing",
+    k100StatusSemantic: known ? status.semantic : "UNKNOWN",
+    ...(!response ? { k100Selected: normalizeTimelineSlot(displayed.provider) === TIMELINE_SLOT.K100_H5 } : {}),
+  };
+}
 
 export function detailCandidateMap(
   shipment: Shipment, detailTimeline: TimelinePackage, candidates: readonly TimelinePackage[],

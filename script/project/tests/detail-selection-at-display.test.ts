@@ -11,7 +11,8 @@ import { parseProviderTime, shipmentPresentationStatus, shipmentDetailPresentati
 import { scrapeWebTimeline, webTimelineFromExtraction } from "../services/web-timeline";
 import { pddTimelineFromTraces } from "../services/platform-parcel-data";
 import { detailCandidateMap } from "../services/row-diagnostics";
-import { readDiagnostics, setDiagnosticsEnabled } from "../services/logger";
+import { readDiagnostics, setDiagnosticsEnabled, writeDiagnostic } from "../services/logger";
+import { shipmentDiagnosticDetails } from "../services/sync/shared";
 import { claimKuaidi100Capture } from "../services/refresh-runtime-state";
 import { runShipmentRefreshForTesting } from "../services/sync";
 
@@ -59,6 +60,21 @@ assert.equal(selectShipmentDetailTimeline(later).provider, "k100_h5", "the shown
 const { detailSelection: _ignored, ...unrecorded } = later;
 assert.equal(selectShipmentDetailTimeline(unrecorded).provider, "v6_query",
   "without the recorded selection the new package would have taken over");
+
+test("the unselected legacy K100 cache reports missing proof without inferring a number", () => {
+  memory.clear();
+  const diagnostic = shipmentDiagnosticDetails(unrecorded, "k100_h5");
+  setDiagnosticsEnabled(false);
+  writeDiagnostic("detail.timeline.selected", diagnostic);
+  assert.equal(readDiagnostics().length, 0);
+  setDiagnosticsEnabled(true);
+  writeDiagnostic("detail.timeline.selected", diagnostic);
+  const entry = readDiagnostics().find(item => item.event === "detail.timeline.selected")!;
+  assert.equal(entry.details.k100State, "missing");
+  assert.equal(entry.details.k100StatusSemantic, "UNKNOWN");
+  assert.equal(entry.details.k100Selected, false);
+  assert.ok(!JSON.stringify(entry).includes(WAYBILL));
+});
 
 // The page records the package it shows, except for a manual query preview.
 const page = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
@@ -200,6 +216,9 @@ test("a manual detail pull reports K100 cooldown as a skip and keeps the cached 
   const stage = log.find(line => line.details.exitReason === "cooldown");
   assert.equal(stage?.event, "detail.refresh.stage_skipped");
   assert.equal(stage.details.skipReason, "cooldown");
+  assert.equal(stage.details.k100State, "0");
+  assert.equal(stage.details.k100StatusSemantic, "TRANSIT");
+  assert.equal(stage.details.k100Selected, true);
   assert.equal(stage.level, "info");
   const contest = log.find(line => line.event === "detail.refresh.primary_contest.completed")!;
   assert.equal(contest.details.k100H5Succeeded, undefined);
