@@ -1471,48 +1471,22 @@ export function DetailPage(props: {
         </Section>
       ) : null}
 
-      {pickup || signCode ? (
+      {signCode ? (
         <Section>
           <VStack alignment="leading" spacing={4} padding={{ vertical: 8 }}
             frame={{ maxWidth: "infinity", alignment: "leading" }} contentShape="rect"
             onTapGesture={() => {
-              const targetCode = pickup ? pickup.code : signCode;
-              if (!targetCode.trim()) return;
-              void copyText(targetCode).then((result) => {
-                setNotice(result === "copied"
-                  ? (pickup ? EXPRESS_TOAST_COPY.pickupCodeCopied : "已复制签收码")
-                  : EXPRESS_TOAST_COPY.copyFailed);
+              if (!signCode.trim()) return;
+              void copyText(signCode).then((result) => {
+                setNotice(result === "copied" ? "已复制签收码" : EXPRESS_TOAST_COPY.copyFailed);
               });
             }}>
-            {pickup ? (
-              <HStack alignment="firstTextBaseline" spacing={6}>
-                <Text font="subheadline" fontWeight="regular" foregroundStyle="secondaryLabel"
-                  fixedSize={{ horizontal: true, vertical: false }}>取件码</Text>
-                <Text font="body" fontWeight="semibold" foregroundStyle="label" monospacedDigit
-                  fixedSize={{ horizontal: false, vertical: true }}>{pickup.code}</Text>
-              </HStack>
-            ) : null}
-            {signCode ? (
-              <HStack alignment="firstTextBaseline" spacing={6} contentShape="rect"
-                onTapGesture={() => {
-                  void copyText(signCode).then((result) => {
-                    setNotice(result === "copied" ? "已复制签收码" : EXPRESS_TOAST_COPY.copyFailed);
-                  });
-                }}>
-                <Text font="subheadline" fontWeight="regular" foregroundStyle="secondaryLabel"
-                  fixedSize={{ horizontal: true, vertical: false }}>签收码</Text>
-                <Text font="body" fontWeight="semibold" foregroundStyle="label" monospacedDigit
-                  fixedSize={{ horizontal: false, vertical: true }}>{signCode}</Text>
-              </HStack>
-            ) : null}
-            {pickup?.location ? (
-              <HStack alignment="firstTextBaseline" spacing={4}>
-                <Image systemName="house.fill" font="footnote" imageScale="small"
-                  foregroundStyle="secondaryLabel" accessibilityHidden />
-                <Text font="footnote" lineSpacing={3} foregroundStyle="secondaryLabel"
-                  fixedSize={{ horizontal: false, vertical: true }}>{formatCjkSpacing(pickup.location)}</Text>
-              </HStack>
-            ) : null}
+            <HStack alignment="firstTextBaseline" spacing={6}>
+              <Text font="subheadline" fontWeight="regular" foregroundStyle="secondaryLabel"
+                fixedSize={{ horizontal: true, vertical: false }}>签收码</Text>
+              <Text font="body" fontWeight="semibold" foregroundStyle="label" monospacedDigit
+                fixedSize={{ horizontal: false, vertical: true }}>{signCode}</Text>
+            </HStack>
           </VStack>
         </Section>
       ) : null}

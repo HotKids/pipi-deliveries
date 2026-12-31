@@ -206,8 +206,12 @@ assert.match(parcelInfo, /^<VStack\b[^>]*vertical: 8/);
 assert.match(parcelInfo, /\{platformFields\.estimate\}[\s\S]*?\{platformFields\.title\}[\s\S]*?\{note\}/);
 assert.equal((detailPage.match(/\{platformFields\.estimate\}/g) ?? []).length, 1,
   "the delivery estimate has a single presentation");
-assert.match(detailPage, /\{pickup \|\| signCode \? \(\s*<Section>[\s\S]*?>取件码<\/Text>[\s\S]*?>\{pickup\.code\}<\/Text>/,
-  "pickup-only details remain available when the parcel has no estimate");
+assert.match(headerSection, /withNote\(statusText, pickup\?\.code\)/,
+  "pickup codes appear inline beside the status in the detail header");
+assert.doesNotMatch(detailPage, />取件码<\/Text>/,
+  "DetailPage omits the redundant pickup code box below parcel info");
+assert.match(detailPage, /\{signCode \? \(\s*<Section>[\s\S]*?>签收码<\/Text>[\s\S]*?>\{signCode\}<\/Text>/,
+  "sign-code details remain available when the parcel has a signing code");
 for (const noteTarget of [headerSection, parcelInfo]) {
   assert.match(noteTarget, /onTapGesture=\{props\.persistedShipment \? \(\) => void editNote\(\) : undefined\}/);
   assert.match(noteTarget, /contextMenu=\{productNameMenu\}/);

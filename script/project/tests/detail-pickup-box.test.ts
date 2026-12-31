@@ -255,56 +255,53 @@ const h = (type: string, props: Record<string, unknown>, ...children: unknown[])
   children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false),
 });
 
-test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Type, emphasizes code, renders house.fill, wraps long location, and preserves tap copy", async () => {
+test("2026-12-31: DetailPage keeps pickup code beside status without a separate pickup box, while preserving the signCode box metrics and tap copy", async () => {
   const detailSource = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
 
-  // Extract product-name box and pickup-code box for side-by-side container metric parity
+  // Extract product-name box and sign-code box for side-by-side container metric parity
   const productBoxMatch = /\{showParcelInfo \? \(\s*<Section>\s*([\s\S]*?)\s*<\/Section>\s*\) : null\}/.exec(detailSource);
   assert.ok(productBoxMatch, "located DetailPage product-name Section");
   assert.match(productBoxMatch[1]!, /spacing=\{4\}\s+padding=\{\{ vertical: 8 \}\}/);
 
-  const pickupStart = detailSource.indexOf("{pickup || signCode ? (");
-  assert.ok(pickupStart > 0, "located DetailPage pickup Section");
-  const pickupBraceEnd = findMatchingBrace(detailSource, pickupStart);
-  const pickupJsxExpr = detailSource.slice(pickupStart + 1, pickupBraceEnd);
+  assert.doesNotMatch(detailSource, />取件码<\/Text>/, "DetailPage must not render a separate pickup code box");
+  assert.doesNotMatch(detailSource, /systemName="house\.fill"/, "DetailPage must not render the old pickup location row");
 
-  // Verify no hardcoded 15 or 13 font sizes and no copy icon inside the pickup box
-  assert.doesNotMatch(pickupJsxExpr, /font=\{(?:15|13)\}/, "pickup box must use Dynamic Type text styles instead of hardcoded 15/13");
-  assert.doesNotMatch(pickupJsxExpr, /doc\.on\.doc/, "pickup box must not add a copy icon on the right");
+  const signStart = detailSource.indexOf("{signCode ? (");
+  assert.ok(signStart > 0, "located DetailPage signCode Section");
+  const signBraceEnd = findMatchingBrace(detailSource, signStart);
+  const signJsxExpr = detailSource.slice(signStart + 1, signBraceEnd);
 
-  const compiledPickupExpr = stripTypeScriptTypes(
-    lowerTsxJsx(`function __evalPickupSection() { return (${pickupJsxExpr}); }`),
-  ) + "\nreturn __evalPickupSection();";
+  // Verify no hardcoded 15 or 13 font sizes and no copy icon inside the signCode box
+  assert.doesNotMatch(signJsxExpr, /font=\{(?:15|13)\}/, "signCode box must use Dynamic Type text styles instead of hardcoded 15/13");
+  assert.doesNotMatch(signJsxExpr, /doc\.on\.doc/, "signCode box must not add a copy icon on the right");
+
+  const compiledSignExpr = stripTypeScriptTypes(
+    lowerTsxJsx(`function __evalSignSection() { return (${signJsxExpr}); }`),
+  ) + "\nreturn __evalSignSection();";
   let copiedPayloads: string[] = [];
   let copyOutcome: "copied" | "failed" = "copied";
   let notices: string[] = [];
 
-  const renderPickupSection = Function(
+  const renderSignSection = Function(
     "__h",
     "Section",
     "VStack",
     "HStack",
     "Text",
-    "Image",
-    "pickup",
     "copyText",
     "setNotice",
     "EXPRESS_TOAST_COPY",
-    "formatCjkSpacing",
     "signCode",
-    compiledPickupExpr,
+    compiledSignExpr,
   ) as (
     hFn: typeof h,
     SectionTag: string,
     VStackTag: string,
     HStackTag: string,
     TextTag: string,
-    ImageTag: string,
-    pickupArg: ReturnType<typeof parcelActivityContent>,
     copyFn: (value: string) => Promise<"copied" | "failed">,
     noticeFn: (msg: string) => void,
     toastCopy: typeof EXPRESS_TOAST_COPY,
-    cjkSpacing: typeof formatCjkSpacing,
     signCode?: string,
   ) => VNode | null;
 
@@ -352,15 +349,28 @@ test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Ty
   assert.ok(heading);
   const title = new Function("formatCjkSpacing", "withNote", "statusText", "pickup", "return " + heading);
   assert.equal(title(formatCjkSpacing, withNote, "待上门", withLocation), "待上门 · 18-3-6042");
+  assert.equal(title(formatCjkSpacing, withNote, "待取件", withLocation), "待取件 · 18-3-6042");
 
-  const sectionNode = renderPickupSection(
+  // Pickup-only parcel with no signCode renders no extra section below parcel info
+  const emptySection = renderSignSection(
     h,
     "Section",
     "VStack",
     "HStack",
     "Text",
-    "Image",
-    withLocation,
+    async () => "copied",
+    () => {},
+    EXPRESS_TOAST_COPY,
+    "",
+  );
+  assert.equal(emptySection, null, "without signCode, no separate code box is rendered");
+
+  const signOnly = renderSignSection(
+    h,
+    "Section",
+    "VStack",
+    "HStack",
+    "Text",
     async (text) => {
       copiedPayloads.push(text);
       return copyOutcome;
@@ -369,20 +379,20 @@ test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Ty
       notices.push(msg);
     },
     EXPRESS_TOAST_COPY,
-    formatCjkSpacing,
+    "4821",
   );
-  assert.ok(sectionNode && sectionNode.type === "Section");
-  const boxVStack = sectionNode.children[0] as VNode;
-  assert.equal(boxVStack.type, "VStack");
-  assert.equal(boxVStack.props.alignment, "leading");
-  assert.equal(boxVStack.props.spacing, 4, "line spacing matches product-title box (4)");
-  assert.deepEqual(boxVStack.props.padding, { vertical: 8 }, "vertical padding matches product-title box (8)");
-  assert.deepEqual(boxVStack.props.frame, { maxWidth: "infinity", alignment: "leading" });
-  assert.equal(boxVStack.props.contentShape, "rect");
-  assert.equal(typeof boxVStack.props.onTapGesture, "function");
-  assert.equal(boxVStack.children.length, 2, "renders code row + location row when location is present");
+  assert.ok(signOnly && signOnly.type === "Section");
+  const signBox = signOnly.children[0] as VNode;
+  assert.equal(signBox.type, "VStack");
+  assert.equal(signBox.props.alignment, "leading");
+  assert.equal(signBox.props.spacing, 4, "line spacing matches product-title box (4)");
+  assert.deepEqual(signBox.props.padding, { vertical: 8 }, "vertical padding matches product-title box (8)");
+  assert.deepEqual(signBox.props.frame, { maxWidth: "infinity", alignment: "leading" });
+  assert.equal(signBox.props.contentShape, "rect");
+  assert.equal(typeof signBox.props.onTapGesture, "function");
+  assert.equal(signBox.children.length, 1);
 
-  const codeRow = boxVStack.children[0] as VNode;
+  const codeRow = signBox.children[0] as VNode;
   assert.equal(codeRow.type, "HStack");
   assert.equal(codeRow.props.alignment, "firstTextBaseline");
   assert.equal(codeRow.children.length, 2, "only prefix label and code text (no copy icon)");
@@ -392,7 +402,7 @@ test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Ty
   assert.equal(prefixLabel.props.font, "subheadline");
   assert.equal(prefixLabel.props.fontWeight, "regular");
   assert.equal(prefixLabel.props.foregroundStyle, "secondaryLabel");
-  assert.deepEqual(prefixLabel.children, ["取件码"]);
+  assert.deepEqual(prefixLabel.children, ["签收码"]);
 
   const codeValue = codeRow.children[1] as VNode;
   assert.equal(codeValue.type, "Text");
@@ -401,93 +411,42 @@ test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Ty
   assert.equal(codeValue.props.monospacedDigit, true);
   assert.equal(codeValue.props.foregroundStyle, "label", "code uses default primary text color, never carrier brand color");
   assert.equal(codeValue.props.lineLimit, undefined, "code wraps without truncation at accessibility Dynamic Type sizes");
-  assert.deepEqual(codeValue.children, ["18-3-6042"]);
+  assert.deepEqual(codeValue.children, ["4821"]);
 
-  const locationRow = boxVStack.children[1] as VNode;
-  assert.equal(locationRow.type, "HStack");
-  assert.equal(locationRow.props.alignment, "firstTextBaseline");
-  assert.equal(locationRow.children.length, 2);
-
-  const houseIcon = locationRow.children[0] as VNode;
-  assert.equal(houseIcon.type, "Image");
-  assert.equal(houseIcon.props.systemName, "house.fill");
-  assert.equal(houseIcon.props.font, "footnote");
-  assert.equal(houseIcon.props.foregroundStyle, "secondaryLabel");
-
-  const locationText = locationRow.children[1] as VNode;
-  assert.equal(locationText.type, "Text");
-  assert.equal(locationText.props.font, "footnote");
-  assert.equal(locationText.props.foregroundStyle, "secondaryLabel");
-  assert.equal(locationText.props.lineLimit, undefined, "long location wraps cleanly without truncation");
-  assert.deepEqual(locationText.props.fixedSize, { horizontal: false, vertical: true });
-  assert.deepEqual(locationText.children, [formatCjkSpacing(longLocation)]);
-
-  // Whole-box tap copies code and triggers existing toast feedback
-  (boxVStack.props.onTapGesture as () => void)();
+  // Whole-box tap copies signCode and triggers toast feedback
+  (signBox.props.onTapGesture as () => void)();
   await Promise.resolve();
-  assert.deepEqual(copiedPayloads, ["18-3-6042"]);
-  assert.deepEqual(notices, [EXPRESS_TOAST_COPY.pickupCodeCopied]);
+  assert.deepEqual(copiedPayloads, ["4821"]);
+  assert.deepEqual(notices, ["已复制签收码"]);
 
   copyOutcome = "failed";
-  (boxVStack.props.onTapGesture as () => void)();
-  await Promise.resolve();
-  assert.deepEqual(notices, [EXPRESS_TOAST_COPY.pickupCodeCopied, EXPRESS_TOAST_COPY.copyFailed]);
-
-  // Omission of location row when location is blank
-  const withoutLocation = parcelActivityContent({
-    ...baseShipment,
-    pickup: {
-      platform: "cainiao",
-      waybill: "SYNTH00001234",
-      waybillGeneration: 0,
-      capturedAtMs: 2,
-      code: "18-3-6042",
-      locationName: "",
-    },
-  });
-  assert.ok(withoutLocation);
-  assert.equal(withoutLocation.location, "");
-  const codeOnlySection = renderPickupSection(
-    h, "Section", "VStack", "HStack", "Text", "Image",
-    withoutLocation, async () => "copied", () => {}, EXPRESS_TOAST_COPY, formatCjkSpacing,
-  );
-  assert.ok(codeOnlySection);
-  const codeOnlyVStack = codeOnlySection.children[0] as VNode;
-  assert.equal(codeOnlyVStack.children.length, 1, "when location is empty, only the code row is rendered");
-  const signOnly = renderPickupSection(
-    h, "Section", "VStack", "HStack", "Text", "Image",
-    undefined, async text => { copiedPayloads.push(text); return "copied"; },
-    () => {}, EXPRESS_TOAST_COPY, formatCjkSpacing, "4821",
-  );
-  assert.equal(signOnly?.type, "Section");
-  const signBox = signOnly!.children[0] as VNode;
-  assert.equal(signBox.children.length, 1);
   (signBox.props.onTapGesture as () => void)();
-  assert.equal(copiedPayloads.at(-1), "4821", "a lone JD code occupies the pickup slot and copies its own value");
+  await Promise.resolve();
+  assert.deepEqual(notices, ["已复制签收码", EXPRESS_TOAST_COPY.copyFailed]);
 });
 
 test("PDD parcel details keep signing and split logistics actions independent", async t => {
   t.mock.method(Date, "now", () => NOW);
   const page = readFileSync(new URL("../pages/DetailPage.tsx", import.meta.url), "utf8");
   const fields = page.slice(page.indexOf("  const pddDetails ="), page.indexOf("  const jdSignPhoto ="));
-  const pickup = page.indexOf("{pickup || signCode ? (");
-  const timeline = page.indexOf("<Section\n        header=", pickup);
-  assert.ok(fields && pickup > 0 && timeline > pickup);
+  const signSection = page.indexOf("{signCode ? (");
+  const timeline = page.indexOf("<Section\n        header=", signSection);
+  assert.ok(fields && signSection > 0 && timeline > signSection);
   const nodes = ["Section", "VStack", "HStack", "Text", "Image", "Button"];
   const source = `function render() {
     const useMemo = fn => fn(), detailPostPaintReady = true, pddAccount = 0;
     ${fields}
-    const content = <>${page.slice(pickup, timeline)}</>;
+    const content = <>${page.slice(signSection, timeline)}</>;
     return { ...content, signImage };
   }`;
   const render = Function("__h", ...nodes, "pddParcelDetails", "jdSignCodeVisible", "shipment", "jdCurrent",
-    "pickup", "copyText", "setNotice", "EXPRESS_TOAST_COPY", "openExternalApp",
+    "copyText", "setNotice", "EXPRESS_TOAST_COPY", "openExternalApp",
     "openingExternalApp", "iconTileShape", "formatCjkSpacing", stripTypeScriptTypes(lowerTsxJsx(source)) + "\nreturn render();");
   const actions: unknown[] = [];
   const action = (value: unknown) => { actions.push(value); };
-  const show = (shipment: Shipment, jdCode = "", pickup = false): VNode & { signImage?: string } =>
+  const show = (shipment: Shipment, jdCode = ""): VNode & { signImage?: string } =>
     render(h, ...nodes, pddParcelDetails, jdSignCodeVisible, shipment, { signCode: jdCode },
-      pickup ? { code: "pick" } : undefined, async (code: string) => { action(code); return "copied"; },
+      async (code: string) => { action(code); return "copied"; },
       () => {}, EXPRESS_TOAST_COPY, action, false, iconTileShape, formatCjkSpacing);
   const descendants = (node: VNode): VNode[] => [node, ...node.children.filter((item): item is VNode =>
     !!item && typeof item === "object").flatMap(descendants)];
@@ -521,13 +480,13 @@ test("PDD parcel details keep signing and split logistics actions independent", 
   const persisted = shipments[0]!;
   const details = persisted.pddImport!.details!;
   assert.equal(details?.parts?.length, 2);
-  const tree = show(persisted, "4821", true);
+  const tree = show(persisted, "4821");
   const entries = descendants(tree);
-  assert.deepEqual(text(tree), ["取件码", "pick", "签收码", "0012",
+  assert.deepEqual(text(tree), ["签收码", "0012",
     "测试快递 SYNTH00001234", "运输中 · 预计明天送达", "包裹已发出", "快递 SYNTH00001235"]);
   assert.ok(entries.some(item => item.props.title === "同单包裹"));
   assert.ok(entries.some(item => item.props.imageUrl === sibling.imageUrl));
-  const sign = entries.find(item => item.type === "HStack" && text(item).includes("签收码"))!;
+  const sign = entries.find(item => item.type === "VStack" && text(item).includes("签收码"))!;
   (sign.props.onTapGesture as () => void)();
   for (const button of entries.filter(item => item.type === "Button")) (button.props.action as () => void)();
   assert.deepEqual(actions, ["0012", ...details.parts!]);
