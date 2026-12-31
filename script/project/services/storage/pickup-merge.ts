@@ -7,7 +7,7 @@ import {
 } from "../parcel-pickup";
 import { attachCloudPickup, savedCloudPickup } from "../parcel-cloud-pickup";
 import { isSmsPickup, matchesSmsPickup, rememberSmsLocation, trackedSmsPickup } from "../sms-pickup-identity";
-import { eligiblePickup, enrichPlatformParcel } from "../platform-parcel-merge";
+import { needsStationVisit, enrichPlatformParcel } from "../platform-parcel-merge";
 import { cainiaoStationWaybillKey } from "../platform-parcel-data";
 import { normalizeWaybill } from "../status";
 import { displayWaybill, unprojectedAccountOrder } from "../shipment-policy";
@@ -96,7 +96,7 @@ export function associateSavedPickups(
     const waybill = normalizeWaybill(displayWaybill(row));
     if (!waybill) continue;
     const keys = [waybill];
-    if (stationKeysNeeded && eligiblePickup(row)) keys.push("station:" + cainiaoStationWaybillKey(waybill));
+    if (stationKeysNeeded && needsStationVisit(row)) keys.push("station:" + cainiaoStationWaybillKey(waybill));
     for (const key of keys) {
       const same = visible.get(key) ?? [];
       same.push(row);
@@ -121,7 +121,8 @@ export function associateSavedPickups(
     }
     if ((current.waybillReuseAtMs ?? 0) > record.capturedAtMs) continue;
     const pickup = current.pickup;
-    if (pickup && !pickup.completedAtMs && pickup.platform === "cainiao" && pickup.capturedAtMs >= record.capturedAtMs) {
+    if (pickup && !pickup.completedAtMs && pickup.platform === "cainiao" && pickup.capturedAtMs >= record.capturedAtMs &&
+      (pickup.code !== record.code || pickup.locationName || !record.locationName)) {
       absorbed.add(record.id);
       continue;
     }

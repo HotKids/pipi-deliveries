@@ -26,7 +26,7 @@ import {
   mediumWidgetBackground,
   widgetStatusWordTagStyle,
 } from "./palette";
-import { statusTextTint } from "../services/status";
+import { statusTextTint, withNote } from "../services/status";
 
 export function SmallWidget(props: {
   snapshot: WidgetSnapshot;
@@ -103,7 +103,7 @@ export function SmallWidget(props: {
                       fontWeight="semibold"
                       foregroundStyle={statusTextTint(row.semantic, { label: row.statusLabel })}
                       lineLimit={1}
-                      minScaleFactor={row.sender === true ? 0.75 : 0.9}
+                      minScaleFactor={row.pickupCode ? 0.55 : row.sender === true ? 0.75 : 0.9}
                       allowsTightening={true}
                       frame={row.sender === true ? {
                         minHeight: layout.statusLineHeight,
@@ -116,7 +116,7 @@ export function SmallWidget(props: {
                         alignment: "topLeading",
                       }}
                     >
-                      {row.statusLabel}
+                      {withNote(row.statusLabel, row.pickupCode)}
                     </Text>
                     {senderReference ? (
                       <WidgetSenderTag

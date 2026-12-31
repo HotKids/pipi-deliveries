@@ -411,7 +411,9 @@ test("PDD dispatch upgrades after the legacy continuation and backfills only the
   assert.equal(edit?.recordId, prior.recordId);
   assert.equal(edit.payload?.pddDispatchAt, dispatchAt);
   assert.equal(edit.payload?.pddDispatchText, shippedHistory[0].info);
-  const queue = { ...read(), edits: { [edit.recordId]: edit } };
+  const pending = { ...read(), edits: { [edit.recordId]: edit } };
+  const queue = cloud.applyParcelPage(pending, pending, { ...page, mode: "delta", reset: false, records: [], hasMore: false });
+  assert.deepEqual(queue.edits[edit.recordId], edit);
   assert.equal(cloud.prepareParcelBatch({ ...queue, session: old.session }, randomUUID()).batch, undefined);
   const batch = cloud.prepareParcelBatch(queue, randomUUID()).batch!;
   assert.equal(batch.includePddDispatch, true);
@@ -756,7 +758,8 @@ test("PDD manual import asks Moto after a one-scan signing and uses its same-tim
   const shown = selectShipmentDetailPresentation(row);
   assert.equal(shipmentPresentationStatus(row).text, "待上门");
   assert.equal(shipmentDetailPresentationStatus(row, shown).text, "待上门");
-  assert.equal(shown.tracks.length, 2);
+  assert.deepEqual(shown.tracks.map(node => node.detail), [arrival.info]);
+  assert.equal(shown.latestDetail, arrival.info);
 });
 
 test("late PDD station status cannot cross a shipping ID change on the same order", async t => {
@@ -779,7 +782,7 @@ test("A complete PDD list does not suppress a manual status lookup", async t => 
   assert.equal(row.timeline.normalizedStatus?.code, "STA_DELIVERING");
 });
 
-test("opening a frozen single-scan PDD import repairs its status and history and survives reopening", async t => {
+test("opening a frozen single-scan PDD import corrects its status and keeps the aligned history on reopen", async t => {
   const { needsDetailEntryQuery, selectShipmentDetailPresentation, signedRefreshFrozen } = await import("../services/shipment-policy");
   const { shipmentDetailPresentationStatus, shipmentPresentationStatus } = await import("../services/status");
   const { loadState, recordShipmentDetailSelection } = await import("../services/storage");
@@ -804,7 +807,8 @@ test("opening a frozen single-scan PDD import repairs its status and history and
   const shown = selectShipmentDetailPresentation(saved);
   assert.equal(shipmentPresentationStatus(saved).text, "待上门");
   assert.equal(shipmentDetailPresentationStatus(saved, shown).text, "待上门");
-  assert.equal(shown.tracks.length, 2);
+  assert.deepEqual(shown.tracks.map(node => node.detail), [arrival.info]);
+  assert.equal(shown.latestDetail, arrival.info);
   assert.equal(needsDetailEntryQuery(saved), false);
 });
 

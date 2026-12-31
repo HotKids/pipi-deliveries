@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { formatCjkSpacing } from "../services/cjk-spacing";
-import { listHeadline, shipmentPresentationStatus, withShipmentNote } from "../services/status";
+import { listHeadline, shipmentPresentationStatus } from "../services/status";
+import { shipmentRowLabel } from "../services/ui-state";
 import { formatListTime } from "../services/time-presentation";
 import type { Shipment } from "../models";
 
@@ -29,9 +30,11 @@ export function evaluateShipmentRowHeader(shipment: Shipment): {
   const fnStart = source.indexOf("export function ShipmentRow(");
   const returnStart = source.indexOf("  return (\n    <HStack", fnStart);
   assert.ok(fnStart > 0 && returnStart > fnStart);
+  const statusLabel = source.match(/\{(formatCjkSpacing\(sender \? [^}]+)\}/)?.[1];
+  assert.ok(statusLabel);
   const strippedHead = stripTypeScriptTypes(
     `${source.slice(fnStart, returnStart).replace(/^export\s+/, "")}\n` +
-      `  return { statusLabel: formatCjkSpacing(withShipmentNote(presentationStatus.text, item)), headline, eventTime };\n}`,
+      `  return { statusLabel: ${statusLabel}, headline, eventTime };\n}`,
   );
   const runRow = new Function(
     "useMemo",
@@ -39,7 +42,7 @@ export function evaluateShipmentRowHeader(shipment: Shipment): {
     "shipmentPresentationStatus",
     "listHeadline",
     "formatListTime",
-    "withShipmentNote",
+    "shipmentRowLabel",
     "formatCjkSpacing",
     `${strippedHead}\nreturn ShipmentRow;`,
   )(
@@ -48,7 +51,7 @@ export function evaluateShipmentRowHeader(shipment: Shipment): {
     shipmentPresentationStatus,
     listHeadline,
     formatListTime,
-    withShipmentNote,
+    shipmentRowLabel,
     formatCjkSpacing,
   ) as (props: {
     shipment: Shipment;

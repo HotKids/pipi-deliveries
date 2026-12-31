@@ -3,6 +3,7 @@ import type { Shipment, TimelinePackage } from "../../models";
 import { preservesDeliveryProgress } from "../terminal-clock-policy";
 import {
   containsTimelinePickupTrack,
+  normalizeWaybill,
   terminalEvidenceAtMs,
   timedTracks,
   timelineLatestEventAt,
@@ -64,15 +65,20 @@ export function detailHistoryCandidates(shipment: Shipment) {
 export function rankShipmentDetailCandidates(
   shipment: Shipment,
   onSelection?: (reason: string, wholePacket: boolean) => void,
+  station?: TimelinePackage,
 ): TimelinePackage | null {
   const finish = (timeline: TimelinePackage | null, reason: string, wholePacket = false) => {
     onSelection?.(reason, wholePacket);
     return timeline;
   };
-  const { source, eligible, sfManuals, candidates } = detailHistoryCandidates(shipment);
+  const { source, eligible, sfManuals, candidates: all } = detailHistoryCandidates(shipment);
+  // A confirmed station scan can supply status without taking ownership of existing history.
+  const candidates = station ? all.filter(packet =>
+    !stationDelivery(packet) && normalizeWaybill(packet.waybill) === normalizeWaybill(station.waybill) &&
+    timedTracks(packet.tracks).length) : all;
   const sourceIsCoarseFallback = isShunFengSourceShipment(shipment);
   if (sourceIsCoarseFallback && !sfManuals.length && shipment.detailSelection?.reason === "sf_refresh_failed") {
-    const fallback = eligible.find(timeline => normalizeTimelineSlot(timeline.provider) === TIMELINE_SLOT.V5_QUERY);
+    const fallback = (station ? candidates : eligible).find(timeline => normalizeTimelineSlot(timeline.provider) === TIMELINE_SLOT.V5_QUERY);
     if (fallback) return finish(fallback, "sf_cached_query_fallback");
   }
   if (!candidates.length) return finish(null, "no_eligible_history");

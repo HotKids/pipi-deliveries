@@ -775,6 +775,19 @@ test("a cloud Moto forecast keeps its clock ahead of Taobao and Cainiao until ex
   assert.equal(fields(current()).estimate, payload.deliveryEstimate);
   const metadata = parseCloudParcelDetails({ ok: true, metadata: payload }, waybill, NOW)?.metadata;
   assert.equal(metadata?.deliveryEstimateObservedAt, payload.deliveryEstimateObservedAt);
+  for (const [source, label] of [["jingdong", "jd"], ["pinduoduo", "pdd"]] as const) {
+    await t.test(`cloud Moto outranks a local ${source} promise until expiry`, () => {
+      const receiver = enrichPlatformParcel(row, { source, waybill, estimate: "预计后天送达" }, NOW);
+      const detail = displayedPlatformFields(receiver, NOW, metadata, undefined, true);
+      assert.equal(detail.estimate, payload.deliveryEstimate);
+      assert.equal(detail.etaSource, "v4_eta_cloud");
+      assert.equal(cachedPlatformFields(loadState(), [receiver], NOW)(receiver).estimateSource, "moto");
+      const fallback = displayedPlatformFields(receiver, time, metadata, undefined, true);
+      assert.equal(fallback.estimate, promised);
+      assert.equal(fallback.etaSource, label + "_eta");
+      assert.equal(fallback.estimateSource, undefined);
+    });
+  }
   for (const estimate of [promised, station]) {
     const receiver = enrichPlatformParcel(row, { source: "cainiao", waybill, estimate }, NOW);
     assert.equal(displayedPlatformFields(receiver, NOW, metadata).estimate, payload.deliveryEstimate);

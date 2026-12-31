@@ -1,5 +1,5 @@
 import { nodeNormalizedStatus, timelineNormalizedStatus, statusProjectionFields } from "../worker-status";
-import { preservesDeliveryProgress, preservesTerminalStatus } from "../terminal-clock-policy";
+import { isValidNonFutureStatusClock, preservesDeliveryProgress, preservesTerminalStatus } from "../terminal-clock-policy";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { Shipment, StatusSemantic, TimelinePackage, TrackNode } from "../../models";
 import {
@@ -11,6 +11,7 @@ import {
   isNonEventDetail,
   isHeldTrack,
   normalizeWaybill,
+  parseListEventTime,
   parseProviderTime,
   selectTimelineAuthority,
   timedTracks,
@@ -249,6 +250,9 @@ export function cainiaoTimelineMatchesStatus(
   if (!tracks.length || !detailText || isHeadlinePlaceholder(detailText, presented.semantic)) {
     return false;
   }
+  if (stationScan(shipment, presented)) {
+    return cainiaoHeadlineAtMs(shipment, presented) >= presented.statusEventAtMs! - STATUS_ALIGNMENT_MS;
+  }
   const samsungHandover = isCainiaoEnhancementActive(shipment) &&
     resolveCainiaoStatusAuthority(shipment).owner === "samsung";
   if (
@@ -295,7 +299,7 @@ export function selectShipmentTimeline(
   const candidate = selection.jingDongDetailHeadline || selection.cainiaoSamsungHandover ? unaligned
     : withStatusPackageHeadline(shipment, unaligned, selectedEvidence.headlineProvider, selectedEvidence);
   const delivery = retainedDeliveryPacket(shipment, shipment.timeline, candidate);
-  const retained = delivery ?? (isCainiaoV5AutomaticShipment(shipment) && !forcedCompletedAt(shipment) && !selection.cainiaoSamsungHandover
+  const retained = delivery ?? (!stationDelivery(candidate) && isCainiaoV5AutomaticShipment(shipment) && !forcedCompletedAt(shipment) && !selection.cainiaoSamsungHandover
     ? retainedAlignedCainiaoBaseline(shipment) : null);
   const retainsAlignedBaseline = Boolean(delivery || retained &&
     !cainiaoTimelineMatchesStatus(shipment, candidate, selectedEvidence.headlineProvider, retained));
@@ -312,7 +316,7 @@ export function selectShipmentTimeline(
     isCainiaoV5AutomaticShipment(shipment) &&
     !selection.cainiaoSamsungHandover &&
     !cainiaoFeedHasRealHeadline(shipment) &&
-    !retainsAlignedBaseline &&
+    !retainsAlignedBaseline && !stationDelivery(presented) &&
     cainiaoCandidateHeadlineSuppressed(shipment, presented, provider)
   ) {
     selectedEvidence.headlineProvider = "none";
@@ -338,7 +342,7 @@ export function withStatusPackageHeadline(
   headlineProvider: string,
   evidence?: ShipmentSelectionEvidence,
 ): TimelinePackage {
-  if (forcedCompletedAt(shipment) || presented.structuredStatus !== true ||
+  if (forcedCompletedAt(shipment) || stationDelivery(presented) || presented.structuredStatus !== true ||
       presented.semantic === "UNKNOWN" || presented.semantic === "CANCELLED") return presented;
   if (!shipment.identity.manuallyAdded && isJingDongSourceShipment(shipment)) return presented;
   if (isCainiaoEnhancementActive(shipment) && resolveCainiaoStatusAuthority(shipment).owner === "samsung") {
@@ -392,9 +396,11 @@ export function alignmentReading(shipment: Shipment, list: TimelinePackage,
   const ownHeadline = list.provider === headlineProvider ? timedTracks(list.tracks).find(isHeadline) : null;
   const headline = matches.find(item => item.provider === headlineProvider) ||
     (ownHeadline ? { provider: list.provider, track: ownHeadline } : null);
-  const headlineSemantic = headline ? latestTimelineTrackSemantic([headline.track]) : "UNKNOWN";
+  const station = stationScan(shipment, list);
+  const headlineSemantic = headline && !station ? latestTimelineTrackSemantic([headline.track]) : "UNKNOWN";
   const samsungOnlyDetail = normalizeTimelineSlot(list.provider) === TIMELINE_SLOT.V3_LIST;
-  const detail = samsungOnlyDetail ? null : newestTrack(list);
+  const latest = samsungOnlyDetail ? null : newestTrack(list);
+  const detail = samsungOnlyDetail ? null : temporaryStationTrack(shipment, list, station) ?? latest;
   const sf = isShunFengSourceShipment(shipment);
   const nonCoarseMatch = packages.some(timeline => !coarseAlignmentPackage(shipment, timeline) &&
     timedTracks(timeline.tracks).some(track => sameStateNode(track, list.semantic, statusAtMs)));
@@ -641,7 +647,42 @@ export function selectUnalignedShipmentTimeline(
       presented.statusEventAtMs !== resolved.statusEventAtMs)) {
     evidence.statusProvider = shipment.forcedCompletedAtMs ? "forced_completion" : "retained_terminal";
   }
-  return displayedTimelinePresentation(shipment, resolveStationDelivery(shipment, presented, evidence));
+  const resolvedStation = resolveStationDelivery(shipment, presented, evidence);
+  return displayedTimelinePresentation(shipment, withStationHistory(shipment, resolvedStation, evidence));
+}
+
+function stationScan(shipment: Shipment, selected: TimelinePackage) {
+  if (!stationDelivery(selected) || !isValidNonFutureStatusClock(selected.statusEventAtMs)) return null;
+  for (const packet of alignmentPackages(shipment)) {
+    if (!stationDelivery(packet) || packet.statusEventAtMs !== selected.statusEventAtMs) continue;
+    const track = newestTrack(packet);
+    if (track?.timeMs === packet.statusEventAtMs) return { track, provider: packet.provider };
+  }
+  return null;
+}
+
+// Only the native detail view may show a confirmed station event ahead of another provider's history.
+export function temporaryStationTrack(shipment: Shipment, selected: TimelinePackage, scan = stationScan(shipment, selected)) {
+  if (!scan || normalizeTimelineSlot(selected.provider) === TIMELINE_SLOT.CN_H5) return null;
+  return scan.track.timeMs! - timelineLatestTrackAt(selected) > STATUS_ALIGNMENT_MS ? scan.track : null;
+}
+
+function withStationHistory(shipment: Shipment, selected: TimelinePackage, evidence?: ShipmentSelectionEvidence): TimelinePackage {
+  if (!stationDelivery(selected)) return selected;
+  const history = rankShipmentDetailCandidates(shipment, undefined, selected);
+  if (!history) return selected;
+  const scan = stationScan(shipment, selected);
+  const advance = scan && (!history.latestDetail?.trim() || isHeadlinePlaceholder(history.latestDetail, history.semantic) ||
+    selected.statusEventAtMs! - (parseListEventTime(history.latestTimeText) ?? cainiaoHeadlineAtMs(shipment, history)) > STATUS_ALIGNMENT_MS);
+  if (evidence) {
+    evidence.historyProvider = history.provider;
+    evidence.headlineProvider = advance ? scan.provider : history.latestDetail ? history.provider : "none";
+  }
+  return {
+    ...history, semantic: selected.semantic, structuredStatus: true, statusEventAtMs: selected.statusEventAtMs,
+    ...statusProjectionFields(selected, history),
+    ...(advance ? { latestDetail: scan.track.detail, latestTimeText: scan.track.timeText } : {}),
+  };
 }
 
 /**

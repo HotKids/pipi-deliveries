@@ -8,7 +8,7 @@ import { shipmentDetailPhoneTail, timelineLatestEventAt } from "./status";
 import { pddDispatchEvent, shipmentStageRank } from "./shipment-policy";
 import { cleanString } from "./value-guards";
 
-function dispatchPair(payload: Record<string, unknown>, now: number) {
+export function dispatchPair(payload: Record<string, unknown>, now: number) {
   const pddDispatchAt = cloudTime(payload.pddDispatchAt, now);
   const pddDispatchText = cleanString(payload.pddDispatchText);
   return pddDispatchAt && Number.isSafeInteger(pddDispatchAt) && pddDispatchText && pddDispatchText.length <= 512

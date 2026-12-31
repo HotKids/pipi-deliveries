@@ -80,6 +80,22 @@ test("an omitted month and an earlier option preserve the applicable end date un
   assert.equal(displayDeliveryEstimate("预计 12 月 28 日送达，改期后预计今天送达", start, start + day), "");
 });
 
+for (const [date, raw, expected] of [
+  ["2026-12-30", "预计12月30日，最快29日，最晚31日送达", "预计 12 月 30 日，最快 29 日，最晚 31 日送达"], // cjk-spacing-raw
+  ["2027-01-02", "预计1月2日，最快31日，最晚3日送达", "预计 1 月 2 日，最快 31 日，最晚 3 日送达"], // cjk-spacing-raw
+] as const) {
+  test(`both short delivery bounds use the primary date on ${date}`, () => {
+    const observed = chinaNoonMs(date), day = 86_400_000;
+    const extract = new Function(`${jsForecastMatchesFunction()}; return pipiForecastMatches;`)() as (text: string) => string[];
+    assert.equal(displayDeliveryEstimate(raw, observed, observed), expected);
+    assert.deepEqual(extract(raw), [raw]);
+    const stored = normalizeParcelDeliveryEstimate(raw, observed);
+    assert.equal(stored, raw);
+    assert.equal(displayDeliveryEstimate(stored, observed, observed + day), expected);
+    assert.equal(displayDeliveryEstimate(stored, observed, observed + 2 * day), "");
+  });
+}
+
 test("dotted dates exclude amounts and units, including when a clock follows", () => {
   const today = chinaNoonMs("2026-12-31");
   for (const text of ["1.1", "2027.01.01"]) {

@@ -1,3 +1,4 @@
+import { NOTE_SEPARATOR, pickupForStatus, shipmentStatusNote } from "./shipment-policy/pickup";
 import type { ColorStringHex, ColorStringRGBA } from "scripting";
 import { nodeNormalizedStatus, responseNormalizedStatus, timelineNormalizedStatus, statusPriority, statusProjectionFields } from "./worker-status";
 import { isValidNonFutureStatusClock, preservesDeliveryProgress, rejectsSameEventRegression } from "./terminal-clock-policy";
@@ -177,7 +178,7 @@ export function shipmentDetailPresentationStatus(
 }
 
 /** 备注分隔符（用户定 2026-09-05 晚）：状态词 · 备注。 */
-export const NOTE_SEPARATOR = " · ";
+export { NOTE_SEPARATOR };
 
 /** 列表页、详情页、4×2 桌面卡片共用：状态词后面拼上用户备注（没有备注就是状态词本身）。 */
 export function withNote(statusText: string, note?: string): string {
@@ -185,8 +186,8 @@ export function withNote(statusText: string, note?: string): string {
   return trimmed ? `${statusText}${NOTE_SEPARATOR}${trimmed}` : statusText;
 }
 
-export function withShipmentNote(statusText: string, shipment: Shipment): string {
-  return withNote(statusText, shipment.note);
+export function withShipmentNote(statusText: string, shipment: Shipment, code?: string): string {
+  return withNote(statusText, shipmentStatusNote(shipment.note, code));
 }
 
 export function widgetStatusLabel(semantic: StatusSemantic): string {
@@ -2291,16 +2292,15 @@ export function buildWidgetSnapshot(
     })),
     rows: sorted.slice(0, EXPRESS_POLICY.widgets.mediumRowLimit).map((item) => {
       const presentation = shipmentPresentationStatus(item);
+      const projected = normalizedProjectedWaybill(item.identity);
+      const code = pickupForStatus(item, presentation.semantic, projected, normalizeWaybill)?.code;
       return {
         shipmentId: item.identity.id,
         companyName: item.identity.companyName,
         courierCode: item.identity.courierCode,
-        accountOrder: Boolean(
-          item.identity.accountOrder && !normalizedProjectedWaybill(item.identity),
-        ),
-        waybillSuffix: waybillSuffix(
-          normalizedProjectedWaybill(item.identity) || item.timeline.waybill,
-        ),
+        accountOrder: Boolean(item.identity.accountOrder && !projected),
+        waybillSuffix: waybillSuffix(projected || item.timeline.waybill),
+        ...(code ? { pickupCode: code } : {}),
         semantic: presentation.semantic,
         statusLabel: presentation.semantic === "DANGER" ? "异常件" : presentation.text,
         // 备注单独带着：4×2 拼成「状态词 · 备注」，2×2 放不下只显示状态词（用户定 2026-09-06）。

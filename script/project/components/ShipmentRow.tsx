@@ -6,7 +6,6 @@ import {
   shipmentPresentationStatus,
   statusTextTint,
   waybillSuffix,
-  withShipmentNote,
 } from "../services/status";
 import {
   displayWaybill,
@@ -14,7 +13,7 @@ import {
 } from "../services/shipment-policy";
 import { formatListTime } from "../services/time-presentation";
 import { CourierIcon, shipmentSourceIcon } from "./CourierIcon";
-import { shipmentSource } from "../services/ui-state";
+import { shipmentRowLabel, shipmentSource } from "../services/ui-state";
 import { ROOT_PAGE_MARGIN } from "./RootPageHeader";
 import { carrierDisplayName } from "../services/carrier-presentation";
 import { formatCjkSpacing } from "../services/cjk-spacing";
@@ -148,8 +147,7 @@ export function ShipmentRow(props: {
         overlay={props.hasPreviousRow ? { alignment: "top", content: <Divider /> } : undefined}>
         <HStack spacing={8}>
           {/* Owner 2026-12-08 (「备注放在 寄 后面」「全都改」): an outgoing parcel reads 状态 [寄] · 备注,
-              the note in the status word's own type and colour after the tag, giving way first. Any
-              other row keeps the single 状态 · 备注 text. */}
+              the note in the status word's own type and colour after the tag, giving way first. */}
           <HStack alignment="center" spacing={0}>
             <HStack alignment="center" spacing={6}>
               <Text
@@ -158,7 +156,7 @@ export function ShipmentRow(props: {
                 foregroundStyle={statusTextTint(presentationStatus.semantic, { label: presentationStatus.text })}
                 lineLimit={1}
               >
-                {formatCjkSpacing(sender ? presentationStatus.text : withShipmentNote(presentationStatus.text, item))}
+                {formatCjkSpacing(sender ? presentationStatus.text : shipmentRowLabel(presentationStatus.text, item))}
               </Text>
               {sender ? (
                 <SenderBadge semantic={presentationStatus.semantic} label={presentationStatus.text} />

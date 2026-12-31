@@ -36,7 +36,7 @@ assert.doesNotMatch(courierIconSource, /useBundledImage|DeferredCourierIcon/);
 assert.match(courierIconSource, /<Image image=\{artwork\}\s+resizable scaleToFit frame=\{\{ width: 16, height: 16 \}\} clipShape=\{iconTileShape\(16\)\}/,
   "the source artwork uses the 16 point detail tile");
 assert.match(detailSource, /shipmentSourceIcon\(detailSource\)/, "detail and list use the same source icon");
-assert.match(detailSource, /\{formatCjkSpacing\(statusText\)\}[\s\S]*?<\/HStack>\s*\{phoneTail \? \(\s*<HStack spacing=\{0\}>\s*<Text font="subheadline">手机尾号：<\/Text>\s*<Text font="subheadline" monospacedDigit>\{phoneTail\}<\/Text>\s*<\/HStack>\s*\) : null\}[\s\S]*?\{waybill\}/,
+assert.match(detailSource, /\{formatCjkSpacing\(withNote\(statusText, pickup\?\.code\)\)\}[\s\S]*?<\/HStack>\s*\{phoneTail \? \(\s*<HStack spacing=\{0\}>\s*<Text font="subheadline">手机尾号：<\/Text>\s*<Text font="subheadline" monospacedDigit>\{phoneTail\}<\/Text>\s*<\/HStack>\s*\) : null\}[\s\S]*?\{waybill\}/,
   "the phone suffix is between the status and waybill and uses the same type style");
 
 // The row carries the swipe action and hands the request to the page — same as the phone row.

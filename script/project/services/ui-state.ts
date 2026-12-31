@@ -1,6 +1,7 @@
 import type { AppState, RefreshSummary, Shipment } from "../models";
 import { displayWaybill, hasPddParcelSource } from "./shipment-policy";
-import { listHeadline, shipmentDetailPhoneTail, shipmentPresentationStatus, statusTextTint } from "./status";
+import { listHeadline, shipmentDetailPhoneTail, shipmentPresentationStatus, statusTextTint, withShipmentNote } from "./status";
+import { visibleShipmentPickup } from "./parcel-pickup";
 import type { ManualShipmentPreview } from "./sync";
 
 export type ShipmentNavigationTarget =
@@ -193,6 +194,10 @@ export function shipmentSource(shipment: Shipment) {
   return SHIPMENT_SOURCES[shipmentSourceKey(shipment)];
 }
 
+export function shipmentRowLabel(status: string, row: Shipment): string {
+  return withShipmentNote(status, row, visibleShipmentPickup(row)?.code);
+}
+
 export function sameShipmentRowPresentation(left: Shipment, right: Shipment): boolean {
   if (left === right) return true;
   const leftPresentation = shipmentPresentationStatus(left);
@@ -211,6 +216,7 @@ export function sameShipmentRowPresentation(left: Shipment, right: Shipment): bo
   const leftHeadline = Array.isArray(left.timeline.tracks) ? listHeadline(left.timeline) : null;
   const rightHeadline = Array.isArray(right.timeline.tracks) ? listHeadline(right.timeline) : null;
   return (left.note || "").trim() === (right.note || "").trim() &&
+    visibleShipmentPickup(left)?.code === visibleShipmentPickup(right)?.code &&
     Boolean(left.forcedCompletedAtMs) === Boolean(right.forcedCompletedAtMs) &&
     left.statusPresentation?.scope === right.statusPresentation?.scope &&
     left.statusPresentation?.semantic === right.statusPresentation?.semantic &&

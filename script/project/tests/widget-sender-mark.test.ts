@@ -62,7 +62,7 @@ const small = source("../widget/SmallWidget.tsx");
 assert.ok(small.includes("measureInk(row.statusLabel, layout.statusFont)"));
 assert.ok(small.includes("fitStatusInk("));
 assert.match(small,
-  /\{row\.statusLabel\}\s*<\/Text>\s*\{senderReference \? \(\s*<WidgetSenderTag\s+reference=\{senderReference\}\s+colors=\{widgetStatusWordTagStyle\(row\.semantic, row\.statusLabel\)\}\s*\/>\s*\) : null\}\s*<\/HStack>/,
+  /\{withNote\(row\.statusLabel, row\.pickupCode\)\}\s*<\/Text>\s*\{senderReference \? \(\s*<WidgetSenderTag\s+reference=\{senderReference\}\s+colors=\{widgetStatusWordTagStyle\(row\.semantic, row\.statusLabel\)\}\s*\/>\s*\) : null\}\s*<\/HStack>/,
   "the tag directly follows the status word in its colours");
 assert.match(small, /<HStack alignment="center" spacing=\{4\}/, "4 points after the status word");
 assert.doesNotMatch(small, /" · 寄"/, "the 2×2 does not use the plain-text mark");
@@ -84,21 +84,21 @@ assert.match(noteText, /foregroundStyle=\{statusStyle\.foreground\}/, "the note 
 assert.match(noteText, /lineLimit=\{1\}/);
 assert.match(noteText, /layoutPriority=\{-1\}/, "the note gives way first");
 assert.match(noteText, /\{`\$\{NOTE_SEPARATOR\}\$\{note\}`\}/);
-assert.match(medium, /const note = String\(props\.row\.note \|\| ""\)\.trim\(\);/);
+assert.ok(medium.includes("const note = shipmentStatusNote(props.row.note, props.row.pickupCode);"));
 // The capsule and the identity have no priority of their own: they keep sharing the width as before.
 assert.doesNotMatch(header[0].split("{note ?")[0], /layoutPriority/);
 assert.doesNotMatch(medium, /withNote/);
 assert.doesNotMatch(medium, /· 寄/, "the 4×2 does not use the plain-text mark");
 assert.doesNotMatch(medium, /SenderBadge/);
 
-// App list (「备注放在 寄 后面」): an outgoing row reads 状态 [寄] · 备注; any other row keeps 状态 · 备注.
+// App list (「备注放在 寄 后面」): an outgoing row reads 状态 [寄] · 备注; incoming parcels may show a pickup code before the note.
 const row = source("../components/ShipmentRow.tsx");
 const listHeader = row.match(
   /<HStack alignment="center" spacing=\{0\}>\s*<HStack alignment="center" spacing=\{6\}>\s*(<Text[\s\S]*?<\/Text>)\s*\{sender \? \(\s*<SenderBadge semantic=\{presentationStatus\.semantic\} label=\{presentationStatus\.text\} \/>\s*\) : null\}\s*<\/HStack>\s*\{senderNote \? \(\s*(<Text[\s\S]*?<\/Text>)\s*\) : null\}\s*<\/HStack>/,
 );
 assert.ok(listHeader, "status → 寄 → note in the app list");
 const [, listStatus, listNote] = listHeader;
-assert.match(listStatus, /\{formatCjkSpacing\(sender \? presentationStatus\.text : withShipmentNote\(presentationStatus\.text, item\)\)\}/);
+assert.match(listStatus, /\{formatCjkSpacing\(sender \? presentationStatus\.text : shipmentRowLabel\(presentationStatus\.text, item\)\)\}/);
 assert.match(listNote, /\{formatCjkSpacing\(`\$\{NOTE_SEPARATOR\}\$\{senderNote\}`\)\}/);
 assert.match(listNote, /layoutPriority=\{-1\}/);
 for (const attribute of ['font="body"', 'fontWeight="semibold"', "lineLimit={1}",

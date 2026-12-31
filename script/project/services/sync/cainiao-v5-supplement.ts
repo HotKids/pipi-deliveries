@@ -89,7 +89,7 @@ function requestAccountDetail(
 export function needsCainiaoDeliveryQuery(shipment: Shipment): boolean {
   if (!isCainiaoV5AutomaticShipment(shipment)) return false;
   const displayed = selectShipmentTimeline(shipment);
-  return displayed.semantic === "DELIVERY" && !stationDelivery(displayed);
+  return displayed.semantic === "WAITING_PICKUP" || (displayed.semantic === "DELIVERY" && !stationDelivery(displayed));
 }
 
 export function cainiaoHasRealIncomingTracks(incoming: Shipment): boolean {

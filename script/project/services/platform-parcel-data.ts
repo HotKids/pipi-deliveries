@@ -151,7 +151,7 @@ const CHINA_OFFSET = 8 * 3_600_000;
 const DAY = 86_400_000;
 
 function cainiaoStationDispatch(statuses: readonly string[]): boolean {
-  return statuses.some((status) => status === "STA_DELIVERING" || status === "驿站派送中");
+  return statuses.some(status => ["STA_DELIVERING", "驿站派送中", "待上门", "待上门派送"].includes(status));
 }
 
 function chinaDay(time: number): number {
@@ -180,7 +180,7 @@ const ESTIMATE_DAY_RE = new RegExp(
   `(?:(?<rel>${ESTIMATE_RELATIVE_DAY}|(?<![今明])(?:今晚|今|明)(?=\\s*[-~～至到—―–])|(?<=[-~～至到—―–]\\s*)明(?![天日早晚夜年]))(?<relwk>${ESTIMATE_WEEKDAY_PART})` +
     `|${ESTIMATE_DATE_PREFIX}(?<yyr>\\d{4})\\s*[年/\\-.]\\s*(?<ymo>\\d{1,2})(?:\\s*月\\s*(?<yd1>\\d{1,2})\\s*[日号]?|[/\\-.](?<yd2>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*[日号])?)(?<ywk>${ESTIMATE_WEEKDAY_PART})` +
     `|${ESTIMATE_DATE_PREFIX}(?<mo>\\d{1,2})(?:\\s*月\\s*(?<md>\\d{1,2})\\s*[日号]?|\\s*/\\s*(?<sd>\\d{1,2})(?![:\\d/]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<sri>[日号]))?|-(?<dd>\\d{1,2})(?![:\\d/-]|\\s*${ESTIMATE_NON_DATE_UNIT_NO_RI})(?:\\s*(?<dri>[日号]))?|\\.(?<pd>\\d{1,2})(?![:\\d/.]|\\s*${ESTIMATE_NON_DATE_UNIT_PART}))(?<wk>${ESTIMATE_WEEKDAY_PART})` +
-    `|(?<=最晚|最迟|最快)\\s*(?<shortDay>\\d{1,2})\\s*[日号](?!\\s*内)${ESTIMATE_WEEKDAY_PART})` +
+    `|(?<=(?<qualifier>最晚|最迟|最快))\\s*(?<shortDay>\\d{1,2})\\s*[日号](?!\\s*内)${ESTIMATE_WEEKDAY_PART})` +
     `(?:\\s*[-~～至到—―–]\\s*(?<endDay>\\d{1,2})(?:\\s*[日号](?!\\s*内)|(?=\\s*(?:[（(]|(?:周|星期)[一二三四五六日天]|送达|[，,]|$)))${ESTIMATE_WEEKDAY_PART})?`,
   "gi",
 );
@@ -242,12 +242,12 @@ function resolveDayOfMonth(anchor: number, day: number, earlier: boolean): numbe
   return new Date(value).getUTCDate() === day ? value : null;
 }
 
-function resolveEstimateDay(day: RegExpExecArray, observed: number, anchor?: number, earlier = false): EstimateDayToken | null {
+function resolveEstimateDay(day: RegExpExecArray, observed: number, anchor?: number): EstimateDayToken | null {
   const groups = day.groups ?? {};
   let start: number | null;
   if (groups.shortDay) {
     if (anchor == null) return null;
-    start = resolveDayOfMonth(anchor, Number(groups.shortDay), earlier);
+    start = resolveDayOfMonth(anchor, Number(groups.shortDay), groups.qualifier === "最快");
     if (start == null) return null;
   } else if (groups.rel) {
     const offset = groups.rel.startsWith("明") || groups.rel.startsWith("今明") || groups.rel === "次日"
@@ -293,15 +293,18 @@ const ESTIMATE_ALLOWED_AFTER_PREFIX_PATTERN = "\\s*(?:如有疑问|如需|[（(]
 export const ESTIMATE_AFTER_DISQUALIFIER_PATTERN =
   `^(?:${ESTIMATE_ALLOWED_AFTER_PREFIX_PATTERN}|(?!${ESTIMATE_ALLOWED_AFTER_PREFIX_PATTERN}))[\\s\\S]*?(?:${ESTIMATE_SPAN_DISQUALIFIER_PATTERN})`;
 const ESTIMATE_AFTER_DISQUALIFIER_RE = new RegExp(ESTIMATE_AFTER_DISQUALIFIER_PATTERN, "u");
+const ESTIMATE_SHORT_BOUNDS = /最快\s*\d{1,2}\s*[日号]\s*[，,]\s*(?:最晚|最迟)\s*\d{1,2}\s*[日号]\s*送达/u.source;
+const ESTIMATE_COMPOUND_PREFIX = /预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*/u.source;
+const PRIMARY_ESTIMATE_SINGLE = /预计(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?送达/u.source;
 export const ESTIMATE_FORECAST_CAPTURE_PATTERN =
-  "预计(?:(?!预计)[^，,\\r\\n\"<>。；;]){1,40}?(?:送达)?[，,]\\s*" +
+  ESTIMATE_COMPOUND_PREFIX + `(?:${ESTIMATE_SHORT_BOUNDS}|` +
   "(?:最晚|最迟|最快|(?:(?:变更|改期|调整)后\\s*)?预计)" +
   `(?!(?:(?!送达)[^，,\\r\\n"<>。；;])*(?:${ESTIMATE_SPAN_DISQUALIFIER_PATTERN}|${ESTIMATE_PHONE_OR_LONG_DIGITS_PATTERN}))` +
-  "[^，,\\r\\n\"<>。；;]{1,50}?送达" +
-  "|预计(?:(?!预计)[^，,\\r\\n\"<>。；;]){1,70}?送达";
-const PRIMARY_ESTIMATE_SINGLE_RE = /^预计(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?送达$/u;
-const COMPOUND_ESTIMATE_LATEST_RE =
-  /^预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)$/u;
+  `[^，,\\r\\n"<>。；;]{1,50}?送达)|${PRIMARY_ESTIMATE_SINGLE}`;
+const PRIMARY_ESTIMATE_SINGLE_RE = new RegExp(`^${PRIMARY_ESTIMATE_SINGLE}$`, "u");
+const COMPOUND_ESTIMATE = ESTIMATE_COMPOUND_PREFIX +
+  String.raw`(?<post>${ESTIMATE_SHORT_BOUNDS}|(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)`;
+const COMPOUND_ESTIMATE_LATEST_RE = new RegExp(`^${COMPOUND_ESTIMATE}$`, "u");
 const MULTI_YUJI_SPLIT_RE = /[，,]\s*(?:(?:变更|改期|调整)后\s*)?(?=预计)/u;
 const ESTIMATE_WRAP_DATE =
   "(?<![0-9])(?:[0-9]{1,2}[ \\t]*[-/.][ \\t]*[0-9]{1,2}|(?:[0-9]{1,2}[ \\t]*月[ \\t]*)?[0-9]{1,2}[ \\t]*日(?:[ \\t]*-[ \\t]*[0-9]{1,2}[ \\t]*日)?)";
@@ -316,8 +319,7 @@ const WRAP_BEFORE_DELIVERY_RE = new RegExp(
     `${ESTIMATE_WRAP_GAP}(送达)(?:${ESTIMATE_WRAP_TRAILING}(?![\\s\\S])|(?=${ESTIMATE_WRAP_BOUNDARY}))`,
   "gu",
 );
-const PRIMARY_ESTIMATE_SCAN_RE =
-  /预计(?<pre>(?:(?!预计)[^，,\r\n"<>。；;]){1,40}?)(?:送达)?[，,]\s*(?<post>(?:最晚|最迟|最快)(?:(?!预计)[^，,\r\n"<>。；;]){1,50}?送达)|预计(?<single>(?:(?!预计)[^，,\r\n"<>。；;]){1,70}?)送达/gu;
+const PRIMARY_ESTIMATE_SCAN_RE = new RegExp(`${COMPOUND_ESTIMATE}|${PRIMARY_ESTIMATE_SINGLE}`, "gu");
 
 export function jsForecastMatchesFunction(fnName = "pipiForecastMatches"): string {
   return (
@@ -331,7 +333,7 @@ export function jsForecastMatchesFunction(fnName = "pipiForecastMatches"): strin
     `while((m=pattern.exec(s))!==null){` +
     `var pre=s.slice(0,m.index).split(/[，,。；;\\r\\n]/).pop()||'';` +
     `var post=s.slice(m.index+m[0].length).split(/[，,。；;\\r\\n]/,1)[0]||'';` +
-    `if(!badBefore.test(pre)&&!badAfter.test(post))kept.push(m[0].trim());` +
+    `if(m[0].length<=${MAX_ESTIMATE_LENGTH}&&!badBefore.test(pre)&&!badAfter.test(post))kept.push(m[0].trim());` +
     `}return kept;}`
   );
 }
@@ -418,10 +420,11 @@ function displaySingleOrCompoundEstimate(text: string, capturedAt: number, now: 
   const post = compoundMatch?.groups?.post;
   let anchor: number | undefined;
   for (const match of matches) {
-    const token = resolveEstimateDay(match, observed, post ? anchor : undefined, post?.startsWith("最快"));
+    const token = resolveEstimateDay(match, observed, anchor);
     if (!token) return "";
     validMatches.push(token);
-    anchor = token.arrivals[token.arrivals.length - 1];
+    // Both bounds refer to the primary promise, even when the earliest day is in the previous year.
+    if (post && match.index < text.length - post.length) anchor = token.arrivals[token.arrivals.length - 1];
   }
   const lastValid = validMatches[validMatches.length - 1]!;
   const dates = validMatches.flatMap(item => item.arrivals);
@@ -527,6 +530,7 @@ export function normalizeParcelDeliveryEstimate(raw: unknown, now = Date.now()):
     const beforeBoundary = cleaned.slice(0, start).split(/[，,。；;\r\n]/).pop() ?? "";
     const afterBoundary = cleaned.slice(end).split(/[，,。；;\r\n]/, 1)[0] ?? "";
     if (
+      candidate.length > MAX_ESTIMATE_LENGTH ||
       ESTIMATE_BEFORE_DISQUALIFIER_RE.test(beforeBoundary) ||
       ESTIMATE_SPAN_DISQUALIFIER_RE.test(candidate) ||
       ESTIMATE_AFTER_DISQUALIFIER_RE.test(afterBoundary) ||
@@ -879,14 +883,10 @@ export function cainiaoRecipientParcels(data: JsonObject, now: number): Platform
     }
     const postman = cleanScalarText(pkg.postmanMobile);
     const courier = waybill && /^1[0-9]{10}$/.test(postman) ? { courierPhone: postman } : {};
-    if (cainiaoStationDispatch(statuses)) {
-      if (waybill) output.push({
-        source: "cainiao", waybill, ...carrier, ...cainiaoParcelFields(pkg, now), ...courier, stationDispatch: true,
-      });
-      continue;
-    }
+    const stationDispatch = cainiaoStationDispatch(statuses);
+    if (stationDispatch && !waybill) continue;
     output.push({
-      source: "cainiao", waybill, orderIds,
+      source: "cainiao", waybill, ...(stationDispatch ? { stationDispatch: true } : { orderIds }),
       ...carrier, ...cainiaoParcelFields(pkg, now), ...courier,
       code, name, address, unnumbered: !rawWaybill, ...arrival,
     });

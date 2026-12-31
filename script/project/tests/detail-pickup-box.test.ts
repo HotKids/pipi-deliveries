@@ -28,6 +28,7 @@ import {
   parcelPickupSubtitle,
 } from "../services/parcel-pickup.ts";
 import {
+  withNote,
   statusBadgeFillTint,
   statusCapsuleAccent,
   statusTextAccent,
@@ -347,6 +348,10 @@ test("2026-12-04 §E: DetailPage pickup code box aligns metrics, uses Dynamic Ty
     },
   });
   assert.ok(withLocation);
+  const heading = /\{(formatCjkSpacing\((?:withNote\()?statusText[^}]+)\}/.exec(detailSource)?.[1];
+  assert.ok(heading);
+  const title = new Function("formatCjkSpacing", "withNote", "statusText", "pickup", "return " + heading);
+  assert.equal(title(formatCjkSpacing, withNote, "待上门", withLocation), "待上门 · 18-3-6042");
 
   const sectionNode = renderPickupSection(
     h,

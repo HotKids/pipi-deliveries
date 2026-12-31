@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { platformShipment } from "./platform-refresh-fixture";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
@@ -398,3 +399,105 @@ test("Cainiao pulls promote an item name and preserve it when a later estimate h
   assert.equal(fields()?.estimate?.text, item.expectTimeDesc);
   assert.equal(fields()?.title?.text, "Item");
 });
+
+for (const feed of ["recipient", "station"] as const) for (const semantic of ["DELIVERY", "WAITING_PICKUP"] as const) {
+  test(`Cainiao ${feed} for ${semantic} fills the PDD pickup location and the other parcel's code without changing progress`, async t => {
+    const { needsPlatformPickup } = await import("../services/platform-refresh-needs");
+    const { activePickupCards, parcelPickupSubtitle, shipmentForPickupTarget, visibleShipmentPickup } = await import("../services/parcel-pickup");
+    const { stationDelivery } = await import("../services/shipment-policy/status");
+    const { shipmentPresentationStatus } = await import("../services/status");
+    const page = readFileSync(new URL("../pages/PickupPage.tsx", import.meta.url), "utf8");
+    const display = /const handleComplete = [^;]+;([\s\S]*?)return \(\s*<PickupTabCard\s+data=\{([^\n]+)\}/.exec(page);
+    assert.ok(display);
+    const cardData = new Function("card", "shipment", "stationDelivery", "visibleShipmentPickup",
+      "shipmentPresentationStatus", display[1] + "return " + display[2]);
+    const { readParcelCloudState, reconcileParcelCloudRecordsWithLocal } = await import("../services/parcel-cloud-sync");
+    const { sessionFromParcelResponse } = await import("../services/parcel-cloud-pull-request");
+    const { rows, save } = fixture(t, "pinduoduo");
+    savePlatformLogin("cainiao", "", { kind: "web", cookies: [cookie] }, "fixture-cn", "Example");
+    notePlatformSync("cainiao", platformSession("cainiao")!.generation, NOW);
+    const existing = rows[0];
+    const otherBill = "YT000000000814";
+    const other = platformShipment(NOW, "other", otherBill);
+    rows.push(other);
+    const station = "示例驿站";
+    const firstCode = "4-5-6000", secondCode = "4-5-6001";
+    const recordId = randomUUID();
+    existing.identity = { ...existing.identity, manuallyAdded: true };
+    existing.pddImport = { ownerKey: "fixture-pdd", orderId: order, shippingId: "23456" };
+    existing.note = "Desk";
+    existing.pickup = { code: firstCode, capturedAtMs: NOW - 9_000, waybill: bill,
+      waybillGeneration: 0, platform: "pinduoduo", cloudRecordId: recordId };
+    for (const row of rows) {
+      row.timeline = { ...row.timeline, semantic, structuredStatus: true, normalizedStatus: {
+        version: 1, scope: "SHIPMENT", semantic, code: semantic === "DELIVERY" ? "STA_DELIVERING" : "WAIT_PICKUP",
+        text: semantic === "DELIVERY" ? "待上门" : "待取件", structured: true, eventAtMs: NOW - 10_000, priority: semantic === "DELIVERY" ? 1 : 0,
+      } };
+    }
+    save();
+    const before = loadState();
+    const calls: string[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string) => {
+      const api = new URL(input).searchParams.get("api") || "";
+      const response = (data: unknown) => Response.json({ ret: ["SUCCESS"], data });
+      if (api.endsWith("queryPdsPackageDataList")) {
+        calls.push("recipient");
+        return response({ packages: feed === "recipient" ? [
+          { mailNo: bill, status: "STA_DELIVERING", packageStation: { pointName: station } },
+          { mailNo: otherBill, statusDesc: "待上门派送", packageStation: { pointName: station, showPickupCode: secondCode } },
+        ] : [] });
+      }
+      if (api.endsWith("queryMultiStationPackages")) {
+        calls.push("station");
+        return response({ allPkgSize: feed === "station" ? 2 : 0, stationPackageAssembleList: feed === "station" ? [{
+          stationMessage: { stationName: station }, packageList: [
+            { waybillNo: otherBill, pickupCode: secondCode, statusDesc: "待上门派送" },
+            { waybillNo: bill, pickupCode: firstCode, status: "STA_DELIVERING" },
+          ],
+        }] : [] });
+      }
+      return response({ mobile: "" });
+    });
+    await refreshPlatformParcels(() => {}, "pull", "cainiao");
+    assert.deepEqual(calls, ["recipient", "station"]);
+    assert.ok(needsPlatformPickup(existing, "cainiao"));
+    assert.ok(needsPlatformPickup(other, "cainiao"));
+    const state = loadState();
+    assert.equal(state.shipments.length, 2);
+    assert.equal(state.pickupCodeRecords?.length ?? 0, 0);
+    for (const row of state.shipments) {
+      const original = before.shipments.find(item => item.identity.id === row.identity.id)!;
+      assert.deepEqual(row.timeline, original.timeline);
+      assert.equal(row.note, original.note);
+      assert.equal(row.pickup?.code, row.timeline.waybill === bill ? firstCode : secondCode);
+      assert.equal(row.pickup?.locationName, station);
+      const card = activePickupCards([row])[0]!;
+      const owner = shipmentForPickupTarget(state.shipments, card.target);
+      const projected = cardData(card, owner, stationDelivery, visibleShipmentPickup, shipmentPresentationStatus);
+      assert.equal(projected.title, card.title);
+      assert.deepEqual(parcelPickupSubtitle(projected), semantic === "DELIVERY"
+        ? { text: "待上门 · " + station, symbol: "motorcycle.fill" }
+        : { text: station, symbol: "house.fill" });
+      if (row.timeline.waybill === bill) {
+        assert.equal(row.pickup?.cloudRecordId, recordId);
+        assert.equal(row.pickup?.platform, "pinduoduo");
+        assert.equal(row.pickup?.capturedAtMs, existing.pickup.capturedAtMs);
+      }
+    }
+    const session = sessionFromParcelResponse({ ok: true, schemaVersion: 1, enabled: true, ownerId: "a".repeat(64),
+      endpointId: "scripting-parcel:" + "b".repeat(64), generation: 1, epoch: randomUUID(), nextSequence: 1,
+      recordDetailsV2Supported: true, mode: "delta", reset: false, cursor: 12, hasMore: false });
+    const remote = { [recordId]: { recordId, type: "parcel_pickup", lifecycle: "active", historyAt: 0,
+      revision: 1, editedAt: NOW - 8_000, changedAt: NOW - 8_000, deleted: false,
+      payload: { waybill: bill, code: firstCode, capturedAt: NOW - 9_000, note: existing.note, brandId: "duoduo" } } };
+    memory.set("file:/group/pipi-deliveries/parcel-cloud-sync-v1.json", JSON.stringify({ version: 1, scopes: {
+      fixture: { schemaVersion: 1, session, cursor: 12, remote, synced: {}, edits: {}, recordDetailsV2Snapshot: true },
+    } }));
+    reconcileParcelCloudRecordsWithLocal("fixture", NOW);
+    const edits = Object.values(readParcelCloudState("fixture").edits).filter(edit => edit.type === "parcel_pickup");
+    assert.equal(edits.length, 2);
+    assert.equal(edits.find(edit => edit.recordId === recordId)?.payload?.code, firstCode);
+    assert.equal(edits.find(edit => edit.payload?.waybill === otherBill)?.payload?.code, secondCode);
+    assert.ok(edits.every(edit => edit.payload?.location === station));
+  });
+}

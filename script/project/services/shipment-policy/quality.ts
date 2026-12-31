@@ -251,6 +251,8 @@ export function timelineStatusIncompleteReason(
   if (expected === "UNKNOWN") return "status_unknown";
   // Undated completion cannot certify older history or suppress its refresh.
   if (expected === "COMPLETED" && terminalAt <= 0) return "missing_source_time";
+  // The retained carrier history can still label a confirmed station event as awaiting collection.
+  if (expected === "DELIVERY" && stationDelivery(timeline)) return null;
   return latestTimelineTrackStatuses(timeline.tracks).some(
     semantic => semantic !== "UNKNOWN" && semantic !== expected,
   ) ? "status_mismatch" : null;

@@ -10,12 +10,19 @@ import { mergeTimelineAuthorities, normalizeWaybill, shipmentDetailPhoneTail, sh
 import { matchesParcelMetadataLifecycle } from "./waybill-reuse";
 import { cainiaoTitleRank, displayDeliveryEstimate, isCainiaoProbability, pddParcelNativeAppURL, pddShippedAtMs, pddTimelineFromTraces, preferIncomingEstimate, type PlatformParcel } from "./platform-parcel-data";
 import { cainiaoProductImageURL, pddProductImageURL } from "./product-image-url";
+import { stationDelivery } from "./shipment-policy/status";
+import { pickupComparisonKey } from "./parcel-pickup";
 import { internationalShipment } from "./international-records";
 import { SCRIPT_BINDING_SOURCE } from "./script-source";
 
 export function eligiblePickup(shipment: Shipment): boolean {
   return !shipment.forcedCompletedAtMs && !shipment.identity.sender &&
     shipmentPresentationStatus(shipment).semantic === "WAITING_PICKUP";
+}
+
+export function needsStationVisit(row: Shipment): boolean {
+  return !row.identity.sender && !row.forcedCompletedAtMs &&
+    (eligiblePickup(row) || (shipmentPresentationStatus(row).semantic === "DELIVERY" && stationDelivery(row.timeline)));
 }
 
 export function deliveryEstimateApplies(shipment: Shipment): boolean {
@@ -566,7 +573,7 @@ export function displayedPlatformFields(shipment: Shipment, now = Date.now(), cl
   const localEstimate = estimate && inTransit ? displayDeliveryEstimate(estimate.text, estimate.capturedAtMs, now) : "";
   const cloudEstimate = inTransit && matchingCloud?.deliveryEstimate && !matchingCloud.terminalAt
     ? displayDeliveryEstimate(matchingCloud.deliveryEstimate, matchingCloud.deliveryEstimateObservedAt ?? 0, now) : "";
-  const moto = cloudEstimate && matchingCloud?.deliveryEstimateSource === "moto" && (!localEstimate || estimate?.source === "cainiao");
+  const moto = cloudEstimate && matchingCloud?.deliveryEstimateSource === "moto";
   const orderEstimate = inTransit && jdOrderTitle?.deliveryEstimate && !matchingCloud?.terminalAt
     ? displayDeliveryEstimate(jdOrderTitle.deliveryEstimate, jdOrderTitle.deliveryEstimateObservedAt ?? 0, now) : "";
   const local = { text: localEstimate, origin: estimate?.origin, cloud: false };
@@ -706,10 +713,22 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
     );
     next = withPddOrderEvidence(next, pddTimeline, pddShippedAtMs(parcel, now), now);
   }
-  if (!waybill || !eligiblePickup(next)) return next;
+  const linkedStation = parcel.source === "cainiao" && parcel.waybill === waybill;
+  if (!waybill || !(linkedStation ? needsStationVisit(next) : eligiblePickup(next))) return next;
   const previous = next.pickup?.waybill === waybill && next.pickup.waybillGeneration === waybillGeneration
     ? next.pickup : undefined;
   if (previous?.completedAtMs) return next;
+  // A station can complete a linked pickup from another provider without replacing its credential or cloud identity.
+  if (linkedStation && previous?.code &&
+    (parcel.stationDispatch || stationDelivery(next.timeline) || previous.platform !== parcel.source)) {
+    if (parcel.code && pickupComparisonKey(parcel.code) !== pickupComparisonKey(previous.code)) return next;
+    const locationName = previous.locationName || parcel.name || undefined;
+    const address = previous.address || parcel.address || undefined;
+    const arrival = previous.cainiaoArrival ?? (platformOwner && parcel.code && parcel.name && parcel.stationArrivedAtMs &&
+      locationName === parcel.name ? { owner: platformOwner, atMs: parcel.stationArrivedAtMs } : undefined);
+    if (locationName === previous.locationName && address === previous.address && arrival === previous.cainiaoArrival) return next;
+    return { ...next, pickup: { ...previous, locationName, address, ...(arrival ? { cainiaoArrival: arrival } : {}) } };
+  }
   const platform = parcel.source === "jingdong" ? undefined : parcel.source;
   const conflictingCode = previous?.code && parcel.code && previous.code !== parcel.code &&
     (!previous.platform || previous.platform !== platform);
@@ -721,12 +740,13 @@ export function enrichPlatformParcel(shipment: Shipment, parcel: PlatformParcel,
     ? { owner: platformOwner, atMs: parcel.stationArrivedAtMs }
     : previous?.code === code && previous.locationName === locationName ? previous.cainiaoArrival : undefined;
   const pickup = {
+    ...(previous?.code === code ? previous : {}),
     code, waybill, waybillGeneration,
     platform: previous?.platform || (parcel.code ? platform : undefined),
     capturedAtMs: previous?.code === code ? previous.capturedAtMs : now,
     locationName,
     address: sourceMatches ? (parcel.address || previous?.address) : previous?.address,
-    ...(arrival ? { cainiaoArrival: arrival } : {}),
+    cainiaoArrival: arrival,
   };
   return JSON.stringify(pickup) === JSON.stringify(previous) ? next : { ...next, pickup };
 }

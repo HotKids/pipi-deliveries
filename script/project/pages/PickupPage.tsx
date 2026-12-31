@@ -9,7 +9,7 @@ import { FloatingActions, ROOT_PAGE_BG, TAB_FAB_SCROLL_INSET } from "../componen
 import { synchronizeParcelCloudRecords } from "../services/parcel-cloud-sync";
 import { stopParcelActivityPreview, type MealQRCodeTarget } from "../services/parcel-live-activity";
 import { PICKUP_DATE_GROUP_SPACING, parcelCardArtwork } from "../services/parcel-card-appearance";
-import { PICKUP_TAB_TITLE, createPickupAnimationGate, pickupDateSections, shipmentForPickupTarget, type ParcelActivityContent, type ParcelActivityTarget } from "../services/parcel-pickup";
+import { PICKUP_TAB_TITLE, createPickupAnimationGate, pickupDateSections, shipmentForPickupTarget, visibleShipmentPickup, type ParcelActivityContent, type ParcelActivityTarget } from "../services/parcel-pickup";
 import { projectionSceneActive } from "../services/projection-viewport";
 import { copyText } from "../services/clipboard";
 import { EXPRESS_TOAST_COPY, MEAL_TOAST_COPY, PICKUP_TOAST_COPY } from "../services/express-toast-copy";
@@ -17,6 +17,8 @@ import { accountStatus, onPlatformAccountsChanged, type IdentityPlatform } from 
 import { stationIdentityDestination } from "../services/platform-wire";
 import { parseHandoffWindow } from "../services/platform-parcel-data";
 import { needsDetailEntryQuery } from "../services/shipment-policy";
+import { stationDelivery } from "../services/shipment-policy/status";
+import { shipmentPresentationStatus } from "../services/status";
 import { noteSavedToast, noteSaveFailedToast, SAVE_FAILED_TOAST, type transientToast } from "../services/ui-feedback";
 import { ShipmentLifecycleChangedError } from "../services/shipment-lifecycle";
 import { safeRead } from "../services/safe-read";
@@ -171,9 +173,10 @@ export function useStationIdentityNavigation(
   return { identity, setIdentity, clearIdentity, openIdentity };
 }
 
-function PickupCardRow({ card, animate, tabVisible, isTabVisible, spaceAfter, width, note, opensCabinet, actionBlocked, onDetail, onSaveNote, onSaveWindow, onAction,
+function PickupCardRow({ card, shipment, animate, tabVisible, isTabVisible, spaceAfter, width, note, opensCabinet, actionBlocked, onDetail, onSaveNote, onSaveWindow, onAction,
   showNotice, onMealCode, onArtworkChange, deleteAction }: {
   card: ParcelActivityContent;
+  shipment?: Shipment;
   animate: boolean;
   tabVisible?: boolean;
   isTabVisible?: () => boolean;
@@ -285,10 +288,12 @@ function PickupCardRow({ card, animate, tabVisible, isTabVisible, spaceAfter, wi
     if (change(currentCard)) setArtworkChanged(true);
   }, []);
   const handleComplete = useCallback(() => void latestRowCallbacks.current.complete(), []);
+  const stationLabel = shipment && stationDelivery(shipment.timeline) && visibleShipmentPickup(shipment)?.code === card.code
+    ? shipmentPresentationStatus(shipment).text : undefined;
 
   return (
     <PickupTabCard
-      data={card}
+      data={stationLabel ? { ...card, stationLabel } : card}
       animate={animate && !artworkChanged}
       tabVisible={tabVisible}
       isTabVisible={isTabVisible}
@@ -458,7 +463,7 @@ export function PickupPage({
       <PickupCardRow key={key} card={card} animate={animate}
         tabVisible={pageTabVisible} isTabVisible={isTabVisible}
         spaceAfter={spaceAfter}
-        note={note} opensCabinet={Boolean(cabinetActions?.has(card))}
+        shipment={shipment} note={note} opensCabinet={Boolean(cabinetActions?.has(card))}
         actionBlocked={card.platform === "fengchao" && !cabinetActions} onAction={onAction}
         onArtworkChange={onArtworkChange}
         showNotice={showNotice} onDetail={shipment ? () => {

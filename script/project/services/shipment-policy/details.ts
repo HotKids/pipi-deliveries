@@ -36,6 +36,7 @@ import {
   alignmentReading,
   withoutForcedCompletion,
   selectShipmentDetailTimeline,
+  temporaryStationTrack,
 } from "./selection";
 import { coarseFallbackAttemptFinished, sameStateNode } from "./alignment";
 import {
@@ -88,7 +89,7 @@ export function selectShipmentDetailPresentation(
 ): TimelinePackage {
   const selected = selectShipmentDetailTimeline(shipment);
   const pdd = shipment.identity.manuallyAdded && hasPddParcelSource(shipment);
-  return withAttachedOrderStage(
+  const presented = withAttachedOrderStage(
     withJingDongOwnerOrderStage(
       shipment,
       pdd ? withPddOrderStage(shipment, selected) : selected,
@@ -98,6 +99,8 @@ export function selectShipmentDetailPresentation(
     attachedOrders,
     sourceTimeline,
   );
+  const station = temporaryStationTrack(shipment, presented);
+  return station ? { ...presented, tracks: [station, ...presented.tracks] } : presented;
 }
 
 export function jingDongOrderStagePrepended(
@@ -107,7 +110,8 @@ export function jingDongOrderStagePrepended(
 ): boolean {
   const selected = selectShipmentDetailTimeline(shipment);
   const presentation = detailPresentation ?? selectShipmentDetailPresentation(shipment, attachedOrders);
-  return presentation.tracks.length !== selected.tracks.length;
+  const extra = presentation.tracks.length - selected.tracks.length;
+  return extra > 0 && (extra > 1 || presentation.tracks[0] !== temporaryStationTrack(shipment, selected));
 }
 
 /** Inspect every candidate at the same eligibility and completeness boundaries as selection. */

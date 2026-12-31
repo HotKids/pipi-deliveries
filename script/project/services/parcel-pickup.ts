@@ -6,7 +6,8 @@ import { parcelArtworkCarrierUnmatched } from "./carrier-gate";
 import type { PlatformSession } from "./platform-accounts";
 import { platformPickupCodeKey, supportsCabinetOpening } from "./fengchao-account";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
-import { normalizeWaybill, shipmentPresentationStatus, waybillSuffix } from "./status";
+import { pickupForStatus, PLATFORM_ACCOUNT_NAMES } from "./shipment-policy/pickup";
+import { normalizeWaybill, normalizedProjectedWaybill, shipmentPresentationStatus, waybillSuffix, withNote } from "./status";
 import { cleanString } from "./value-guards";
 import { isSmsPickup } from "./sms-pickup-identity";
 import { formatListTime } from "./time-presentation";
@@ -17,11 +18,7 @@ import type { ParcelLookup } from "./parcel-code-ocr";
 
 export const PICKUP_TAB_TITLE = "待取";
 
-export const PLATFORM_ACCOUNT_NAMES = {
-  cainiao: "菜鸟",
-  pinduoduo: "拼多多",
-  fengchao: "丰巢",
-} as const satisfies Record<PickupPlatform, string>;
+export { PLATFORM_ACCOUNT_NAMES };
 
 export type ParcelActivityTarget = Readonly<{
   shipmentId: string;
@@ -45,6 +42,7 @@ export type ParcelActivityContent = Readonly<{
   capturedAtMs?: number;
   expiresAtMs?: number;
   title: string;
+  stationLabel?: string;
   location: string;
   address?: string;
   code: string;
@@ -187,6 +185,10 @@ export function parcelActivityCompactText(
 
 export function parcelPickupSubtitle(card: ParcelActivityContent, location = card.location, showingAddress = false) {
   if (card.kind === "handoff") return { text: location, symbol: "calendar.circle.fill" };
+  if (card.stationLabel && !showingAddress) {
+    const text = location.includes(card.stationLabel) ? location : withNote(card.stationLabel, location);
+    return { text, symbol: "motorcycle.fill" };
+  }
   if (!location) {
     return {
       text: card.kind === "meal" ? "请及时取餐" : "请及时取件",
@@ -367,22 +369,16 @@ export function activePickupCards(
   return choices ? cards.map(card => withPickupArtwork(card, choices)) : cards;
 }
 
+export function visibleShipmentPickup(shipment: Shipment) {
+  return shipment.pickup ? pickupForStatus(
+    shipment, shipmentPresentationStatus(shipment).semantic, normalizedProjectedWaybill(shipment.identity), normalizeWaybill,
+  ) : null;
+}
+
 export function parcelActivityContent(shipment: Shipment): ParcelActivityContent | null {
-  const pickup = shipment.pickup;
-  const code = cleanString(pickup?.code);
-  const semantic = shipmentPresentationStatus(shipment).semantic;
-  if (!pickup || (pickup.platform && !Object.prototype.hasOwnProperty.call(PLATFORM_ACCOUNT_NAMES, pickup.platform)) ||
-    !code || /[\u0000-\u001f\u007f]/.test(code) ||
-    !Number.isSafeInteger(pickup.capturedAtMs) || pickup.capturedAtMs <= 0 ||
-    unprojectedAccountOrder(shipment) || shipment.identity.sender || shipment.forcedCompletedAtMs || pickup.completedAtMs ||
-    (semantic !== "WAITING_PICKUP" && semantic !== "DELIVERY")) {
-    return null;
-  }
-  const waybill = normalizeWaybill(cleanString(pickup.waybill));
-  const waybillGeneration = shipment.waybillReuseAtMs ?? 0;
-  if (!waybill || waybill !== displayWaybill(shipment) || pickup.waybillGeneration !== waybillGeneration) {
-    return null;
-  }
+  const active = visibleShipmentPickup(shipment);
+  if (!active) return null;
+  const { pickup, code, waybill, waybillGeneration } = active;
   const carrier = canonicalCarrierName(shipment.identity.companyName);
   const unknownCarrier = parcelArtworkCarrierUnmatched(shipment);
   const carrierIcon = unknownCarrier ? capturedCarrierIcon(pickup.carrierCode, waybill) ?? "default" :

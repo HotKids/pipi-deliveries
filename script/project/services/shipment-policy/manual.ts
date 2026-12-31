@@ -32,7 +32,7 @@ import {
   isCainiaoEnhancementActive,
 } from "./timelines";
 import { selectShipmentTimeline } from "./selection";
-import { beforeSigningMerge, mergeManualStatus, mergeTerminalSelection, resolveStationDelivery } from "./status";
+import { beforeSigningMerge, mergeManualStatus, mergeTerminalSelection, resolveStationDelivery, stationDelivery } from "./status";
 
 /**
  * 用户自己写的字段不归任何来源：备注（用户定 2026-09-05 晚）跟着存着的那一行走，同步合并从不改它；
@@ -207,7 +207,7 @@ function applyManualShipmentInner(
       manualTimelines: manuals,
       updatedAtMs: now,
     };
-    return { ...candidate, timeline: imported ? selectShipmentTimeline(candidate)
+    return { ...candidate, timeline: imported || manuals.some(stationDelivery) ? selectShipmentTimeline(candidate)
       : resolveStationDelivery(candidate, selectTimelineAuthority(null, manuals) || incoming.timeline) };
   }
   const source = sourceTimeline(current);

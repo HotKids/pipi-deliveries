@@ -6,7 +6,7 @@ import { memory, NOW } from "./state-storage-mock";
 import { randomUUID } from "node:crypto";
 import { seedRecognizedCarriers } from "./carrier-recognition-seed";
 import { savePlatformLogin } from "../services/platform-accounts";
-import { shipmentDetailPhoneTail } from "../services/status";
+import { buildWidgetSnapshot, shipmentDetailPhoneTail } from "../services/status";
 import { sameShipmentRowPresentation, SHIPMENT_SOURCES, shipmentSource, shipmentSourceKey } from "../services/ui-state";
 import { setProjectionSceneActive } from "../services/projection-viewport";
 import { readParcelCloudState, reconcileParcelCloudRecordsWithLocal, applyParcelPage } from "../services/parcel-cloud-sync";
@@ -30,7 +30,9 @@ import { needsParcelDetailFields } from "../services/parcel-detail-fields";
 import {
   emptyState, loadState, saveCloudPddParcels, saveCloudPddParcelSource, savePlatformParcelData, saveState, visibleShipments,
 } from "../services/storage";
-import { refreshAllShipments } from "../services/sync";
+import { refreshAllShipments, runTargetedShipmentRefreshForTesting } from "../services/sync";
+import { activePickupCards, parcelActivityContent } from "../services/parcel-pickup";
+import { evaluateShipmentRowHeader } from "./platform-refresh-fixture";
 import { selectForegroundShipmentsProjection } from "../services/ui-state";
 
 // 同一票快递的来源次序「已确认 PDD > 自动来源 > 普通手动来源」（用户 2026-11-20「pdd 图标这条把优先级提到最高」）：
@@ -732,5 +734,53 @@ test("verified PDD address suffix appears in the existing detail field and phone
     assert.equal(publishedPhone(waybill), previous || "0069");
     assert.equal(enrichPlatformParcel(row, linked, NOW, undefined, "another").identity.phoneTail, previous);
     assert.equal(enrichPlatformParcel(row, { ...linked, orderIds: ["other"] }, NOW, undefined, OWNER).identity.phoneTail, previous);
+  }
+});
+
+test("PDD pickup detail pull accepts a station status and keeps the pickup card, headline and scans on reload", async () => {
+  const waybill = "YT0000000007703";
+  const at = NOW - 10 * 60_000;
+  const scan = manualPackage(waybill, "WAITING_PICKUP", at, "Home delivery arranged");
+  const pickup = { code: "4-5-6000", waybill, waybillGeneration: 0, capturedAtMs: at };
+  const carrier = { ...scan, provider: "kdniao", tracks: [
+    ...scan.tracks, ...manualPackage(waybill, "PICKED", NOW - DAY, "已揽收").tracks,
+  ] };
+  const original = { ...pddManual(waybill, "import", { pkg: carrier, note: "Desk" }), pickup };
+  seed([original]);
+  seedRecognizedCarriers({ [waybill]: "YTO" }, NOW);
+  const station: TimelinePackage = {
+    ...manualPackage(waybill, "DELIVERY", at, "Station dispatch"), provider: "v4_query",
+    normalizedStatus: { version: 1, scope: "SHIPMENT", semantic: "DELIVERY", code: "STA_DELIVERING",
+      text: "待上门", priority: 1, eventAtMs: at, structured: true },
+  };
+  let checked = 0;
+  const result = await runTargetedShipmentRefreshForTesting(original.identity.id, {
+    trigger: "detail_pull", forceManualRefresh: true, includeKdniaoFallback: true,
+  }, {
+    refreshWebTimeline: async () => null,
+    queryManualForSource: async input => {
+      const confirmed = input.motoOnly && !input.includeKdniaoFallback && input.waybill === waybill;
+      if (confirmed) checked++;
+      return { shipment: confirmed ? { ...original, timeline: station, manualTimelines: [station], pickup: undefined } : null,
+        pending: null, routeUrl: "" };
+    },
+  });
+  assert.equal(checked, 1);
+  for (const saved of [result.shipment!, loadState(NOW).shipments[0]!]) {
+    const detail = selectShipmentDetailPresentation(saved);
+    assert.equal(shipmentDetailPresentationStatus(saved, detail).text, "待上门");
+    assert.equal(shipmentSourceKey(saved), "pinduoduo");
+    assert.equal(detail.latestDetail, carrier.latestDetail);
+    assert.deepEqual(detail.tracks.map(t => t.detail), carrier.tracks.map(t => t.detail));
+    assert.equal(parcelActivityContent(saved)?.code, pickup.code);
+    assert.equal(activePickupCards([saved])[0]?.code, pickup.code);
+    const widget = buildWidgetSnapshot([saved], NOW).rows[0]!;
+    assert.equal(widget.statusLabel, "待上门");
+    assert.equal(widget.pickupCode, pickup.code);
+    assert.equal(widget.note, "Desk");
+    assert.equal(saved.pickup?.capturedAtMs, pickup.capturedAtMs);
+    assert.equal(evaluateShipmentRowHeader(saved).statusLabel, "待上门 · 4-5-6000 · Desk");
+    assert.equal(evaluateShipmentRowHeader({ ...saved, note: pickup.code }).statusLabel, "待上门 · 4-5-6000");
+    assert.equal(sameShipmentRowPresentation(saved, { ...saved, pickup: undefined }), false);
   }
 });

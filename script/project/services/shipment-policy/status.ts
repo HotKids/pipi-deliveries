@@ -64,7 +64,7 @@ export function resolveStationDelivery(
   if (shipment.forcedCompletedAtMs || !selected.structuredStatus ||
       !isValidNonFutureStatusClock(selected.statusEventAtMs) || unprojectedAccountOrder(shipment)) return selected;
   const station = stationDelivery(selected);
-  if (!station && selected.semantic !== "COMPLETED" &&
+  if (!station && selected.semantic !== "COMPLETED" && selected.semantic !== "WAITING_PICKUP" &&
       !(selected.semantic === "TRANSIT" && !statusPriority(selected))) return selected;
   if (!station && !shipment.manualTimelines?.some(stationDelivery) &&
       !(shipment.sourceTimeline && stationDelivery(shipment.sourceTimeline)) &&
@@ -85,23 +85,28 @@ export function resolveStationDelivery(
     timelineNormalizedStatus(pkg)?.scope !== "ORDER");
   const provider = normalizeTimelineSlot(evidence?.statusProvider === "retained_terminal"
     ? shipment.timeline.provider : evidence?.statusProvider || statusProvider);
-  const dispatch = station ? selected : eligible.filter(pkg => pkg.statusEventAtMs === selected.statusEventAtMs &&
-    normalizeTimelineSlot(pkg.provider) !== provider && stationDelivery(pkg)).sort(compareTimelineProviderOrder)[0];
+  const usable = (pkg: TimelinePackage) => pkg.provider !== "attached_carrier" && queryProgress(shipment, pkg) &&
+    (pkg === source || !detailManualRejectionReason(shipment, pkg));
+  const latest = eligible.sort((a, b) => b.statusEventAtMs! - a.statusEventAtMs! || compareTimelineProviderOrder(a, b));
+  const dispatch = station ? selected : latest.find(pkg =>
+    normalizeTimelineSlot(pkg.provider) !== provider && stationDelivery(pkg) &&
+    (selected.semantic === "WAITING_PICKUP"
+      ? pkg.statusEventAtMs! >= selected.statusEventAtMs! && usable(pkg)
+      : pkg.statusEventAtMs === selected.statusEventAtMs));
   if (!dispatch) return selected;
-  // A sticky station history must not hide the next real signing.
-  const later = eligible.filter(pkg => pkg.semantic === "COMPLETED" && pkg.statusEventAtMs! > dispatch.statusEventAtMs! &&
+  // Only the same pickup scan can be corrected; subsequent collection and signing still advance.
+  const signing = latest.find(pkg => pkg.semantic === "COMPLETED" && pkg.statusEventAtMs! > dispatch.statusEventAtMs! &&
     !eligible.some(other => stationDelivery(other) && other.statusEventAtMs === pkg.statusEventAtMs &&
-      normalizeTimelineSlot(other.provider) !== normalizeTimelineSlot(pkg.provider)))
-    .sort((a, b) => b.statusEventAtMs! - a.statusEventAtMs! || compareTimelineProviderOrder(a, b))[0];
-  const donor = later || dispatch;
+      normalizeTimelineSlot(other.provider) !== normalizeTimelineSlot(pkg.provider)));
+  const donor = signing || latest.find(pkg => pkg.semantic === "WAITING_PICKUP" &&
+    pkg.statusEventAtMs! > dispatch.statusEventAtMs! && usable(pkg)) || dispatch;
   if (donor === selected) return selected;
   if (evidence) evidence.statusProvider = donor.provider;
-  if (donor.provider !== "attached_carrier" && queryProgress(shipment, donor) &&
-      (donor === source || !detailManualRejectionReason(shipment, donor))) {
+  if (usable(donor)) {
     if (evidence) {
       evidence.historyProvider = donor.provider;
       evidence.headlineProvider = donor.provider;
-      evidence.selectionReason = later ? "newer_event" : "station_correction";
+      evidence.selectionReason = donor === dispatch ? "station_correction" : "newer_event";
     }
     return donor;
   }

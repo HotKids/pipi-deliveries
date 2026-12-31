@@ -526,6 +526,7 @@ export type WidgetRow = {
   waybillSuffix: string;
   semantic: StatusSemantic;
   statusLabel: string;
+  pickupCode?: string;
   /** 用户备注；2×2 不显示，4×2 拼在状态词后面。旧快照没有这个字段，按空处理。 */
   note?: string;
   /** Outgoing parcel: a small gray 寄 tag follows the 2×2 status word and the 4×2 waybill tail (owner 2026-11-20). Older snapshots lack it. */

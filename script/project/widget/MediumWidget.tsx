@@ -8,7 +8,7 @@ import {
   ZStack,
 } from "scripting";
 import type { WidgetRow, WidgetSnapshot } from "../models";
-import { NOTE_SEPARATOR } from "../services/status";
+import { NOTE_SEPARATOR, shipmentStatusNote } from "../services/shipment-policy/pickup";
 import { CourierIcon } from "../components/CourierIcon";
 import { widgetIdentityText } from "../services/carrier-presentation";
 import { EmptyDeliveryStateGroup } from "../components/EmptyDeliveryVehicle";
@@ -40,7 +40,7 @@ function Row(props: {
 }) {
   const reference = measureInk(widgetIdentityText(props.row), IDENTITY_FONT);
   const statusStyle = widgetStatusStyle(props.row.semantic, props.brandAccent, props.row.statusLabel);
-  const note = String(props.row.note || "").trim();
+  const note = shipmentStatusNote(props.row.note, props.row.pickupCode);
   return (
     <Link url={props.openURL}>
       <HStack
@@ -79,6 +79,7 @@ function Row(props: {
                 fontWeight="semibold"
                 foregroundStyle={statusStyle.foreground}
                 lineLimit={1}
+                minScaleFactor={props.row.pickupCode ? 0.65 : 1}
                 layoutPriority={-1}
               >
                 {`${NOTE_SEPARATOR}${note}`}

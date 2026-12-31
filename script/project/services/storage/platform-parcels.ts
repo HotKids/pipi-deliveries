@@ -286,8 +286,9 @@ export function savePlatformParcelData(input: {
           cainiaoTitleRank: observed.cainiaoTitleRank, productImageURL: observed.productImageURL }
         : observed;
       const station = "viaPhone" in parcel ? parcel as CainiaoStationArrival : undefined;
-      if (station && stationDispatches.has(cainiaoStationParcelKey(station))) continue;
       const target = matchPlatformParcel(visible, observed, input.owner);
+      if (station && stationDispatches.has(cainiaoStationParcelKey(station)) &&
+        (!station.waybill || !target || displayWaybill(target) !== station.waybill || unprojectedAccountOrder(target))) continue;
       const expected = matchPlatformParcel(before, observed, input.owner);
       if (target) {
         if (!samePlatformTarget(expected, target)) continue;

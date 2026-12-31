@@ -354,7 +354,7 @@ assert.doesNotMatch(
 assert.match(
   smallSource,
   // A receiving parcel keeps 0.9; an outgoing one may shrink to 0.75 to keep its 寄 capsule (owner 2026-11-20).
-  /font=\{layout\.statusFont\}[\s\S]*?lineLimit=\{1\}[\s\S]*?minScaleFactor=\{row\.sender === true \? 0\.75 : 0\.9\}[\s\S]*?allowsTightening=\{true\}/,
+  /font=\{layout\.statusFont\}[\s\S]*?lineLimit=\{1\}[\s\S]*?minScaleFactor=\{row\.pickupCode \? 0\.55 : row\.sender === true \? 0\.75 : 0\.9\}[\s\S]*?allowsTightening=\{true\}/,
   "compact populated status must remain complete after the larger outer padding",
 );
 const smallPopulatedBranch = smallSource.slice(
@@ -367,7 +367,7 @@ assert.match(
   "small populated content must use one equal inset on all four edges",
 );
 const compactIconIndex = smallPopulatedBranch.indexOf("<CourierIcon");
-const compactStatusIndex = smallPopulatedBranch.indexOf("{row.statusLabel}");
+const compactStatusIndex = smallPopulatedBranch.indexOf("{withNote(row.statusLabel, row.pickupCode)}");
 const compactIdentityIndex = smallPopulatedBranch.indexOf(
   "font={layout.companyFont}",
 );
@@ -379,7 +379,7 @@ assert.ok(
 );
 assert.match(
   smallPopulatedBranch,
-  /<VStack\s+alignment="leading"\s+spacing=\{layout\.identitySpacing\}[\s\S]*?minHeight: layout\.iconSize,[\s\S]*?maxHeight: layout\.iconSize,[\s\S]*?font=\{layout\.statusFont\}[\s\S]*?minHeight: layout\.statusLineHeight,[\s\S]*?maxHeight: layout\.statusLineHeight,[\s\S]*?alignment: "topLeading",[\s\S]*?\{row\.statusLabel\}[\s\S]*?font=\{layout\.companyFont\}[\s\S]*?minHeight: layout\.companyLineHeight,[\s\S]*?maxHeight: layout\.companyLineHeight,[\s\S]*?alignment: "bottomLeading",[\s\S]*?carrierDisplayName\(row\.companyName\)[\s\S]*?row\.waybillSuffix/,
+  /<VStack\s+alignment="leading"\s+spacing=\{layout\.identitySpacing\}[\s\S]*?minHeight: layout\.iconSize,[\s\S]*?maxHeight: layout\.iconSize,[\s\S]*?font=\{layout\.statusFont\}[\s\S]*?minHeight: layout\.statusLineHeight,[\s\S]*?maxHeight: layout\.statusLineHeight,[\s\S]*?alignment: "topLeading",[\s\S]*?\{withNote\(row\.statusLabel, row\.pickupCode\)\}[\s\S]*?font=\{layout\.companyFont\}[\s\S]*?minHeight: layout\.companyLineHeight,[\s\S]*?maxHeight: layout\.companyLineHeight,[\s\S]*?alignment: "bottomLeading",[\s\S]*?carrierDisplayName\(row\.companyName\)[\s\S]*?row\.waybillSuffix/,
   // 其余裁决 35（用户 2026-09-27）：承运商为空时写「快递」（old shape: `${row.companyName}`).
   "small populated text must match the icon height and show status above carrier plus waybill suffix",
 );

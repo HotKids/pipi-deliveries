@@ -5,6 +5,7 @@ import { emptyState, loadState, saveState } from "../services/storage";
 import type { Shipment, StatusSemantic, TimelinePackage } from "../models";
 import {
   applyManualShipment, applySameSourceTimeline, selectShipmentDetailTimeline, selectShipmentTimeline,
+  selectShipmentDetailPresentation,
   shipmentSelectionEvidence, signedRefreshFrozen,
 } from "../services/shipment-policy";
 import { mergeAccountShipmentPackage } from "../services/shipment-policy/account-merge";
@@ -42,26 +43,61 @@ const station = packet("v4_query", "DELIVERY", "STA_DELIVERING");
 const signed = packet("v6_query", "COMPLETED", "SIGN");
 const transit = packet("interface5", "TRANSIT", "TRANSPORT");
 
-test("automatic transit adopts the whole station packet at the same clock", () => {
+test("automatic transit retains its headline and history at the same station clock", () => {
   const shipment = row(transit, station);
   const selected = selectShipmentTimeline(shipment);
   assert.equal(selected.normalizedStatus?.code, "STA_DELIVERING");
   assert.equal(shipmentSelectionEvidence(shipment).statusProvider, station.provider);
-  assert.equal(selected.provider, station.provider);
-  assert.deepEqual(selected.tracks, station.tracks);
+  assert.equal(selected.provider, transit.provider);
+  assert.equal(selected.latestDetail, transit.latestDetail);
+  assert.deepEqual(selected.tracks, transit.tracks);
   assert.equal(selectShipmentDetailTimeline(shipment).normalizedStatus?.code, "STA_DELIVERING");
   const displayed = { ...shipment, timeline: selected };
   assert.equal(shipmentPresentationStatus(displayed).text, "待上门");
   assert.equal(buildWidgetSnapshot([displayed], now).rows[0].statusLabel, "待上门");
 });
 
-test("a disputed manual signing yields the whole packet and cannot freeze", () => {
+test("a disputed manual signing yields its status without replacing history and cannot freeze", () => {
   const stored = row(signed, station);
   assert.equal(selectShipmentTimeline(stored).normalizedStatus?.code, "STA_DELIVERING");
-  assert.equal(selectShipmentDetailTimeline(stored).provider, station.provider);
-  assert.deepEqual(selectShipmentDetailTimeline(stored).tracks, station.tracks);
+  assert.equal(selectShipmentDetailTimeline(stored).provider, signed.provider);
+  assert.deepEqual(selectShipmentDetailTimeline(stored).tracks, signed.tracks);
   assert.equal(signedRefreshFrozen(stored, now), false);
   assert.equal(selectShipmentTimeline({ ...stored, forcedCompletedAtMs: now }).semantic, "COMPLETED");
+});
+
+test("PDD pickup keeps the carrier scans and an aligned headline when Moto confirms station dispatch", () => {
+  for (const lag of [0, 300_000, 300_001]) {
+    const top = packet("kdniao", "WAITING_PICKUP", "AGENT_SIGN", at - lag);
+    const scans = Array.from({ length: 8 }, (_, index) => ({
+      ...packet("kdniao", "TRANSIT", "TRANSPORT", at - lag - (index + 1) * 60_000).tracks[0]!,
+      detail: "Transit " + index,
+    }));
+    const pickup = { ...top, tracks: [...top.tracks, ...scans] };
+    const imported = { ...row(pickup, station), pddImport: {
+      ownerKey: "synthetic-owner", orderId: "synthetic-order", shippingId: "73000001",
+    } };
+    const selected = applyManualShipment(undefined, imported, now);
+    const stale = lag > 300_000;
+    for (const result of [selected.timeline, selectShipmentTimeline(selected), selectShipmentDetailTimeline(selected)]) {
+      assert.equal(result.normalizedStatus?.code, station.normalizedStatus?.code);
+      assert.equal(result.latestDetail, stale ? station.latestDetail : pickup.latestDetail);
+      assert.deepEqual(result.tracks, pickup.tracks);
+    }
+    assert.deepEqual(selectShipmentDetailPresentation(selected).tracks, stale ? [...station.tracks, ...pickup.tracks] : pickup.tracks);
+    const later = packet("kdniao", "WAITING_PICKUP", "AGENT_SIGN", at + 60_000);
+    const next = applySameSourceTimeline(selected, later, now);
+    assert.equal(selectShipmentTimeline(next).semantic, later.semantic);
+    assert.ok(!selectShipmentDetailPresentation(next).tracks.some(node => node.detail === station.latestDetail));
+  }
+});
+
+test("Cainiao web history is not prepended with the station scan", () => {
+  const web = packet("cn_h5", "DELIVERY", "DELIVERING", at - 89 * 60_000);
+  const selected = selectShipmentDetailPresentation(row(web, station));
+  assert.equal(selected.normalizedStatus?.code, station.normalizedStatus?.code);
+  assert.equal(selected.latestDetail, station.latestDetail);
+  assert.deepEqual(selected.tracks, web.tracks);
 });
 
 for (const primary of ["interface5", "v6_query"]) {
@@ -114,31 +150,34 @@ for (const primary of ["interface5", "v6_query"]) {
     const confirmed = packet(station.provider, "DELIVERY", "STA_DELIVERING", tenTwentyNine);
     const ordinary = packet(primary, "DELIVERY", "DELIVERING", tenTwentyNine + 60_000);
     ordinary.tracks.push(...earlier.tracks);
-    const verify = (shipment: Shipment) => {
+    const verify = (shipment: Shipment, history: TimelinePackage) => {
+      const headline = history === earlier ? confirmed : history;
       for (const value of [selectShipmentTimeline(shipment), selectShipmentDetailTimeline(shipment)]) {
-        assert.equal(value.provider, confirmed.provider);
+        assert.equal(value.provider, history.provider);
         assert.equal(value.normalizedStatus?.code, "STA_DELIVERING");
         assert.equal(value.statusEventAtMs, tenTwentyNine);
-        assert.equal(value.latestTimeText, confirmed.latestTimeText);
-        assert.equal(value.latestDetail, confirmed.latestDetail);
-        assert.deepEqual(value.tracks, confirmed.tracks);
+        assert.equal(value.latestTimeText, headline.latestTimeText);
+        assert.equal(value.latestDetail, headline.latestDetail);
+        assert.deepEqual(value.tracks, history.tracks);
       }
+      assert.deepEqual(selectShipmentDetailPresentation(shipment).tracks, history === earlier
+        ? [...confirmed.tracks, ...history.tracks] : history.tracks);
       const evidence = shipmentSelectionEvidence(shipment);
-      assert.equal(evidence.historyProvider, confirmed.provider);
-      assert.equal(evidence.headlineProvider, confirmed.provider);
+      assert.equal(evidence.historyProvider, history.provider);
+      assert.equal(evidence.headlineProvider, headline.provider);
       assert.equal(evidence.statusProvider, confirmed.provider);
     };
     const current = row(earlier, confirmed);
-    verify(current);
+    verify(current, earlier);
     const displayed = { ...current, timeline: selectShipmentTimeline(current) };
     const refreshedAt = tenTwentyNine + 2 * 60_000;
     const refreshed = current.identity.manuallyAdded
       ? applySameSourceTimeline(displayed, ordinary, refreshedAt)
       : mergeAccountShipmentPackage(displayed, row(ordinary), refreshedAt);
-    verify(refreshed);
+    verify(refreshed, ordinary);
     saveState({ ...emptyState(), shipments: [refreshed] }, refreshedAt);
     const reopened = loadState(refreshedAt).shipments[0]!;
-    verify(reopened);
+    verify(reopened, ordinary);
     assert.equal(reopened.timeline.normalizedStatus?.code, "STA_DELIVERING");
     const signing = packet(primary, "COMPLETED", "SIGN", refreshedAt + 60_000);
     const final = current.identity.manuallyAdded
@@ -192,11 +231,12 @@ test("only a valid structured station status from a different source at the same
       packet(station.provider, "DELIVERY", "STA_DELIVERING", clock))).semantic, "COMPLETED");
   }
   const clearance = packet(transit.provider, "TRANSIT", "CUSTOMS_CLEARANCE");
-  assert.deepEqual(selectShipmentTimeline(row(clearance, station)).tracks, station.tracks,
+  assert.equal(selectShipmentTimeline(row(clearance, station)).normalizedStatus?.code, station.normalizedStatus?.code,
     "delivery progress precedes subtype priority from a different semantic");
+  const pickup = packet(transit.provider, "WAITING_PICKUP", "AGENT_SIGN");
+  assert.equal(selectShipmentTimeline(row(pickup, station)).normalizedStatus?.code, station.normalizedStatus?.code);
   for (const original of [
     packet(transit.provider, "CANCELLED", "CANCEL"),
-    packet(transit.provider, "WAITING_PICKUP", "AGENT_SIGN"),
     packet(transit.provider, "DANGER", "FAILED"),
   ]) assert.equal(selectShipmentTimeline(row(original, station)).semantic, original.semantic);
 });

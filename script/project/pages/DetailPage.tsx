@@ -66,6 +66,7 @@ import {
   shipmentDetailPhoneTail,
   shipmentDetailPresentationStatus,
   statusTextTint,
+  withNote,
   timedTracks,
   trackDisplayDetail,
   timelineLatestEventAt,
@@ -744,12 +745,12 @@ export function DetailPage(props: {
     void load().catch(() => undefined);
     return () => controller.abort();
   }, [jdScope, jdPull, jdAccount, props.persistedShipment]);
-  const note = shipment.note?.trim() ? formatCjkSpacing(shipment.note.trim()) : undefined;
+  const pickup = parcelActivityContent(shipment);
+  const note = shipment.note?.trim() && shipment.note.trim() !== pickup?.code ? formatCjkSpacing(shipment.note.trim()) : undefined;
   const showParcelInfo = Boolean(platformFields.estimate || platformFields.title || note);
   const productNameMenu = props.persistedShipment ? {
     menuItems: <Button title="编辑商品名" action={() => void editProductName()} />,
   } : undefined;
-  const pickup = parcelActivityContent(shipment);
   const inspectDetailPhoto = (kind: "product" | "sign", preview: UIImage) => {
     const shown = kind === "product" ? preview : pddPreview
       ? currentSignImage() ? pddPreview.fullSize() : null
@@ -1398,7 +1399,7 @@ export function DetailPage(props: {
                 foregroundStyle={statusColor}
                 lineLimit={1}
               >
-                {formatCjkSpacing(statusText)}
+                {formatCjkSpacing(withNote(statusText, pickup?.code))}
               </Text>
               {shipment.identity.sender === true ? (
                 <SenderBadge semantic={presentationStatus.semantic} label={presentationStatus.text} displayed={statusText} />

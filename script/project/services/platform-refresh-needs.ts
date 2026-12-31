@@ -8,22 +8,18 @@ import { cachedJdReceivingTitle } from "./jd-express-enhancement";
 import type { ExpressPlatform, PlatformSession } from "./platform-accounts";
 import type { PlatformParcel } from "./platform-parcel-data";
 import {
-  deliveryEstimateApplies, displayedPlatformFields, eligiblePickup, matchPlatformParcel, pddParcelProductImage, samePddOrder,
+  deliveryEstimateApplies, displayedPlatformFields, needsStationVisit, matchPlatformParcel, pddParcelProductImage, samePddOrder,
 } from "./platform-parcel-merge";
 import { publishSharedData, sharedData, withSharedFileTransaction } from "./shared-file-transaction";
 import { shipmentLifecycleKey } from "./shipment-lifecycle";
 import { displayWaybill, unprojectedAccountOrder } from "./shipment-policy";
-import { stationDelivery } from "./shipment-policy/status";
 import { shipmentPresentationStatus } from "./status";
 import { privateHash } from "./storage";
 
 const HOUR = 3_600_000;
 const LIMIT = 256;
 
-export function needsStationVisit(row: Shipment): boolean {
-  return !row.identity.sender && !row.forcedCompletedAtMs &&
-    (eligiblePickup(row) || (shipmentPresentationStatus(row).semantic === "DELIVERY" && stationDelivery(row.timeline)));
-}
+export { needsStationVisit };
 
 export function needsPlatformPickup(row: Shipment, platform: ExpressPlatform): boolean {
   if (!needsStationVisit(row)) return false;
@@ -31,6 +27,7 @@ export function needsPlatformPickup(row: Shipment, platform: ExpressPlatform): b
   if (!pickup || pickup.waybill !== displayWaybill(row) || pickup.waybillGeneration !== (row.waybillReuseAtMs ?? 0)) return true;
   if (pickup.completedAtMs) return false;
   if (!pickup.code) return true;
+  if (platform === "cainiao" && !pickup.locationName) return true;
   return (platform === "cainiao" || platform === "pinduoduo") &&
     (!pickup.platform || pickup.platform === platform) && (!pickup.locationName || !pickup.address);
 }

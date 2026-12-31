@@ -26,6 +26,7 @@ import {
   rankShipmentDetailCandidates,
   resolveCainiaoStatusAuthority,
   reusedWaybillShipment,
+  selectShipmentDetailPresentation,
   selectShipmentDetailTimeline,
   selectShipmentTimeline,
   shipmentDetailCandidateEvidence,
@@ -505,12 +506,36 @@ assert.equal(timelineCapability(TIMELINE_SLOT.V3_LIST), "unknown", "v3_list neve
     for (const stored of [firstPull.shipment!, secondPull.shipment!, loadState(currentNow).shipments[0]!]) {
       assert.equal(stored.identity.sourceOwner, before.identity.sourceOwner);
       for (const selected of [selectShipmentTimeline(stored), selectShipmentDetailTimeline(stored)]) {
-        assert.equal(selected.provider, v4.provider);
+        assert.equal(selected.provider, history.provider);
         assert.equal(selected.normalizedStatus?.code, station.code);
         assert.equal(selected.latestDetail, first.detail);
-        assert.deepEqual(selected.tracks.map(t => t.detail), v4.tracks.map(t => t.detail));
+        assert.deepEqual(selected.tracks.map(t => t.detail), history.tracks.map(t => t.detail));
       }
+      assert.deepEqual(selectShipmentDetailPresentation(stored).tracks.map(t => t.detail),
+        [first.detail, ...history.tracks.map(t => t.detail)]);
     }
+    memory.clear();
+    calls.length = 0;
+    seedRecognizedCarriers({ [WAYBILL]: "YTO" }, BASE_NOW);
+    const pickup = v5QueryPackage(WAYBILL, "WAITING_PICKUP", currentNow, [
+      { atMs: currentNow, detail: "Pickup", semantic: "WAITING_PICKUP" },
+      { atMs: BASE_NOW, detail: "Courier dispatch", semantic: "DELIVERY" },
+      { atMs: BASE_NOW - 86_400_000, detail: "已揽收", semantic: "PICKED" },
+    ]);
+    const waiting = applyTargetedAccountShipment(rowOnlySamsung, asAccountDetailObservation(
+      rowOnlySamsung, { ...rowOnlySamsung, timeline: pickup, sourceTimeline: pickup }), currentNow);
+    saveState({ ...emptyState(), shipments: [waiting],
+      bindings: [{ source: "interface5", phone: PHONE, boundAtMs: 1, enhancedMode: true, enhancedAtMs: 2 }],
+    }, currentNow);
+    assert.equal(shipmentDetailIncompleteReason(waiting), null);
+    assert.equal(selectShipmentTimeline(waiting).semantic, "WAITING_PICKUP");
+    const promoted = (await pull()).shipment!;
+    assert.deepEqual(calls, ["moto"]);
+    assert.equal(selectShipmentTimeline(promoted).normalizedStatus?.code, station.code);
+    assert.equal(selectShipmentTimeline(promoted).latestDetail, pickup.latestDetail);
+    assert.deepEqual(selectShipmentDetailPresentation(promoted).tracks.map(t => t.detail), pickup.tracks.map(t => t.detail));
+    await pull();
+    assert.deepEqual(calls, ["moto"]);
     currentNow = BASE_NOW;
   }
 

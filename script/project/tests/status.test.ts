@@ -1077,7 +1077,9 @@ for (const historyStatus of ["UNKNOWN", "DELIVERY"] as const) {
   value.detailSelection = { provider: "k100_h5", selectedAtMs: NOW };
   const detail = selectShipmentDetailTimeline(value);
   const selected = selectShipmentTimeline(value);
-  assert.equal(detail.provider, historyStatus === "UNKNOWN" ? "k100_h5" : "v4_query");
+  assert.equal(detail.provider, "k100_h5");
+  assert.deepEqual(detail.tracks, h5.tracks);
+  assert.equal(selected.latestDetail, h5.latestDetail);
   assert.equal(selected.provider, detail.provider);
   assert.equal(detail.semantic, "DELIVERY");
   assert.equal(detail.statusEventAtMs, stationAt);
