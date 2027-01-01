@@ -1,6 +1,7 @@
 import { AbortController, type AbortSignal } from "scripting";
 import { publishSharedData, sharedData, withSharedFileTransaction } from "./shared-file-transaction";
 import { linkedTimeoutSignal, OperationTimeoutError, waitForRefresh } from "./deadline";
+import { oldestBatchIndices } from "./account-sync-policy";
 import type { PlatformBackgroundRun } from "./platform-web-parcels";
 import type { AppState, ParcelHandoffRecord, Shipment } from "../models";
 import { detectManualCarrier } from "./manual-query";
@@ -57,6 +58,7 @@ import {
 const DISCOVERY_INTERVAL = 4 * 3_600_000;
 const PDD_CABINET_LOOKUP_LIMIT = 10;
 const CAINIAO_MANUAL_PAGES = 4;
+const TAOBAO_ORDER_PAGES = 4;
 const OBSERVED_ROWS_KEY_PREFIX = "pipi.deliveries.platform.observed.v1.";
 const observedRows = new Map<ExpressPlatform, { generation: string; keys: Set<string> }>();
 const regularAttempts = new Map<ExpressPlatform, { generation: string; atMs: number }>();
@@ -789,8 +791,17 @@ async function supplementTaobaoEstimates(recipients: PlatformParcel[], visible: 
       return {};
     }
   }
-  const data = await read(TAOBAO_BOUGHT_LIST, { page: 1, tabCode: "all", appVersion: "1.0", appName: "tborder" });
-  const list = taobaoOrderEstimates(data, orders, now);
+  const seen = new Set<string>();
+  const list: ReturnType<typeof taobaoOrderEstimates> = new Map();
+  for (let page = 1; page <= TAOBAO_ORDER_PAGES && orders.size; page++) {
+    const data = await read(TAOBAO_BOUGHT_LIST, { page, tabCode: "all", appVersion: "1.0", appName: "tborder" });
+    const before = seen.size;
+    for (const [id, order] of taobaoOrderEstimates(data, orders, now, seen)) {
+      list.set(id, order);
+      orders.delete(id);
+    }
+    if (seen.size === before) break;
+  }
   const estimates = new Map<string, string>();
   for (const [mailNo, tradeId] of wanted) {
     if (!tradeId) continue;
@@ -1085,6 +1096,7 @@ async function syncPlatform(
 
 export async function refreshBackgroundPlatformParcels(
   publish: (state: AppState) => void, deadlineAtMs: number, parent: AbortSignal, ownsLease: () => boolean,
+  widgetTimeline = false,
 ): Promise<PlatformRefreshResult | undefined> {
   const remaining = deadlineAtMs - Date.now();
   if (remaining <= 0 || parent.aborted || !ownsLease()) return;
@@ -1092,7 +1104,7 @@ export async function refreshBackgroundPlatformParcels(
   const isCurrent = () => !timeout.signal.aborted && Date.now() < deadlineAtMs && ownsLease();
   try {
     return await waitForRefresh(refreshPlatformParcels(publish, "observe", undefined, undefined,
-      { signal: timeout.signal, isCurrent, deadlineAtMs }), deadlineAtMs, timeout.signal);
+      { signal: timeout.signal, isCurrent, deadlineAtMs, widgetTimeline }), deadlineAtMs, timeout.signal);
   } finally {
     timeout.cancel();
     timeout.dispose();
@@ -1105,7 +1117,7 @@ async function runBackgroundPlatform<T>(
   const now = Date.now();
   const remaining = parent.deadlineAtMs - now;
   if (!parent.isCurrent() || remaining <= 0) throw new PlatformWireError("changed");
-  // Both pages use one H5 queue. JD starts first, and PDD may use all unused time.
+  // Both pages use one H5 queue. The second may use all time left by the first.
   // Leave a short margin for the round to commit retry state before its parent expires.
   const available = remaining - Math.min(100, Math.floor(remaining / 10));
   const budget = shareBrowser ? Math.floor(available / 2) : available;
@@ -1122,7 +1134,7 @@ async function runBackgroundPlatform<T>(
 
 export async function refreshPlatformParcels(
   publish: (state: AppState) => void, mode: RefreshMode, only?: ExpressPlatform,
-  onProgress?: PlatformSyncProgress, background?: PlatformBackgroundRun,
+  onProgress?: PlatformSyncProgress, background?: PlatformBackgroundRun & { widgetTimeline?: boolean },
 ): Promise<PlatformRefreshResult> {
   const summary: PlatformRefreshResult = { succeeded: 0, failed: 0, added: 0, issues: [] };
   if (only) refreshResultMeta.set(summary, { only });
@@ -1147,8 +1159,14 @@ export async function refreshPlatformParcels(
     const visible = visibleShipments(state);
     return { state, visible, fieldsFor: cachedPlatformFields(state, visible, Date.now()) };
   };
-  let pddPageDue = false;
-  const tasks = sessions.flatMap(({ platform, session }) => {
+  const scheduled = background?.widgetTimeline ? oldestBatchIndices(sessions.map(({ platform, session }) => {
+    const last = platform === "pinduoduo" ? session.lastDiscoveryAtMs : session.syncedAtMs;
+    const retry = retries?.[platform];
+    const attempted = retry?.generation === session.generation ? retry : undefined;
+    return Math.max(last || 0, attempted?.failedAt || 0, attempted?.pending?.startedAt || 0);
+  }), sessions.length).map(index => sessions[index]) : sessions;
+  const browserQueue: Promise<PlatformSyncResult>[] = [];
+  const tasks = scheduled.flatMap(({ platform, session }) => {
     if (platform === "pinduoduo" && mode === "manual") void refreshPddNickname(session.generation);
     if (platform === "cainiao" && mode === "manual" && session.cainiaoLabelKind !== "nickname" &&
       !cainiaoProfileInFlight.has(session.generation)) {
@@ -1196,7 +1214,6 @@ export async function refreshPlatformParcels(
       settlePeriodic(platform, attempt, result);
       failures.set(platform, result);
     };
-    if (platform === "pinduoduo" && initialScope?.regular) pddPageDue = true;
     if (initialScope && !initialScope.recipients && !initialScope.regular && !initialScope.goods && !initialScope.stations) return [];
     const userInitiated = mode !== "observe";
     const finish = beginDiagnosticOperation("platform.parcel_sync", {
@@ -1227,10 +1244,15 @@ export async function refreshPlatformParcels(
         input.state, input.visible, onSenderStage, note, mode, cainiao, child);
       return previous?.changed ? { ...result, changed: true } : result;
     };
-    // Finish planning all eligible sessions before assigning the shared page budget.
-    const work = background
-      ? Promise.resolve().then(() => runBackgroundPlatform(background, platform === "jingdong" && pddPageDue, run))
-      : run();
+    // PDD tries a direct read before entering the web queue. Reserve its turn before that await.
+    const browser = !!background && !!initialScope?.regular && (platform === "pinduoduo" || platform === "jingdong");
+    const prior = browser && background.widgetTimeline ? browserQueue[0] : undefined;
+    const first = browser && !browserQueue.length;
+    const work = background ? Promise.resolve().then(async () => {
+      if (prior) await prior.catch(() => undefined);
+      return runBackgroundPlatform(background, first && browserQueue.length > 1, run);
+    }) : run();
+    if (browser) browserQueue.push(work);
     const task = work.then(result => {
       // D116: an automatic round of any platform, Cainiao included, writes its end when it changed something or
       // failed in part; an unchanged automatic round closes without a line. A partial round names its failed stage.

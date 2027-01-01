@@ -107,3 +107,43 @@ for (const stopped of [false, true]) {
     assert.equal(await run(minute), 2);
   });
 }
+
+test("widget gives the least recently queried browser platform the first turn and leaves time for JD", async t => {
+  const { notePlatformSync } = await import("../services/platform-accounts");
+  const { refreshAllShipments } = await import("../services/sync");
+  const { setProjectionSceneActive } = await import("../services/projection-viewport");
+  fixture(t);
+  const now = Date.now();
+  const cookie = { name: "PDDAccessToken", value: "synthetic", domain: ".pinduoduo.com",
+    path: "/", isSecure: true, isHTTPOnly: true, isSessionOnly: true };
+  savePlatformLogin("pinduoduo", "", { kind: "web", cookies: [cookie] }, "fixture-pdd");
+  notePlatformSync("jingdong", platformSession("jingdong")!.generation, now - 300 * minute);
+  notePlatformSync("pinduoduo", platformSession("pinduoduo")!.generation, now - 360 * minute, { discovery: true });
+  const seen: string[] = [];
+  setProjectionSceneActive(false);
+  t.after(() => setProjectionSceneActive(true));
+  t.mock.method(globalThis, "fetch", async () => Response.json({}, { status: 503 }));
+  Object.assign(globalThis, { WebViewController: class {
+    cookies: Cookie[] = [];
+    jd = false;
+    async setCookie(value: Cookie) { this.cookies.push(value); }
+    async getAllCookies() { return this.cookies; }
+    async addUserScript() { return "script"; }
+    async loadURL(url: string) {
+      this.jd = new URL(url).hostname.endsWith(".jd.com");
+      seen.push(this.jd ? "jd" : "pdd");
+      return true;
+    }
+    async evaluateJavaScript() {
+      if (!this.jd) return new Promise(() => {});
+      return { orders: [{ orderId: "98800000000813", title: "Example", forecast: "预计明天送达" }] };
+    }
+    dispose() {}
+  } });
+  const run = () => refreshAllShipments("interface5", { backgroundHostSafe: true, widgetTimeline: true, budgetMs: 7000 });
+  await run();
+  assert.deepEqual(seen, ["pdd", "jd"]);
+  assert.equal(platformSession("jingdong")?.syncedAtMs, now);
+  await run();
+  assert.deepEqual(seen, ["pdd", "jd"]);
+});

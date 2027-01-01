@@ -669,3 +669,39 @@ test("two detail rows can repair the rejected list image without changing other 
     current: () => true, parcels: [{ source: "cainiao", waybill: bill, productImageURL: first }] });
   assert.equal(loadState().shipments[0].platformFields?.cainiaoImage?.url, later);
 });
+
+for (const ending of ["target", "empty", "repeat", "failed"]) {
+  test(`Taobao looks for missing trades and keeps the first page when the next is ${ending}`, async t => {
+    setup(t);
+    const second = "JT000000008124";
+    saveState({ ...emptyState(), shipments: [bill, second].map(id => parcel(id, "TRANSIT")) }, Date.now());
+    const pages: number[] = [];
+    const wrap = (data: object) => Response.json({ ret: ["SUCCESS"], data });
+    t.mock.method(globalThis, "fetch", async (input) => {
+      const url = new URL(String(input));
+      const api = url.searchParams.get("api");
+      if (api?.endsWith("queryPdsPackageDataList")) return wrap({ packages: [
+        { mailNo: bill, pkgSource: "TMALL", tradeId: "930000000001" },
+        { mailNo: second, pkgSource: "TMALL", tradeId: "930000000002" },
+      ] });
+      if (api !== "mtop.order.queryBoughtList") return wrap({ orderBriefList: [], stationPackageAssembleList: [] });
+      const page = JSON.parse(url.searchParams.get("data")!).page;
+      pages.push(page);
+      if (page === 1 || ending === "repeat") {
+        return wrap({ data: [{ order_930000000001: [{ cellData: [{ fields: { text: "预计明天送达" } }] }] }] });
+      }
+      if (ending === "failed") return Response.json({}, { status: 503 });
+      if (ending === "empty") return wrap({ data: [] });
+      return wrap({ data: [{ order: [{ cellData: [
+        { fields: { mainOrderId: "930000000003", subOrderId: "930000000002" } },
+        { fields: { text: "预计后天送达" } },
+      ] }] }] });
+    });
+    await refreshPlatformParcels(() => {}, "manual", "cainiao");
+    assert.deepEqual(pages, [1, 2]);
+    const results = loadState().shipments;
+    const estimate = (id: string) => displayedPlatformFields(results.find(item => item.identity.sourceId === id)!).estimate;
+    assert.equal(estimate(bill), "预计明天送达");
+    assert.equal(estimate(second) || "", ending === "target" ? "预计后天送达" : "");
+  });
+}

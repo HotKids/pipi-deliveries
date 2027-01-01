@@ -683,17 +683,18 @@ function cainiaoParcelFields(parcel: JsonObject, now: number, goods: JsonObject[
 const TAOBAO_ORDER_ID_FIELD = /^(?:mainOrderId|subOrderId|orderId|bizOrderId|tradeId|subTradeId)$/i;
 
 // Cainiao may issue a child order ID while Taobao displays the promise on a sibling cell of the main order.
-function matchingTradeIds(row: JsonObject, wanted: ReadonlySet<string>, matched: Set<string>, mainIds: Set<string>) {
+function collectTradeIds(row: JsonObject, ids: Set<string>, mainIds: Set<string>) {
   for (const [key, value] of Object.entries(row)) {
     const name = key.replace(/_/g, "");
     if (!TAOBAO_ORDER_ID_FIELD.test(name)) continue;
     const id = cleanScalarText(value);
-    if (wanted.has(id)) matched.add(id);
-    if (name.toLowerCase() === "mainorderid" && /^[0-9]{10,}$/.test(id)) mainIds.add(id);
+    if (!/^[0-9]{10,}$/.test(id)) continue;
+    ids.add(id);
+    if (name.toLowerCase() === "mainorderid") mainIds.add(id);
   }
 }
 
-export function taobaoOrderEstimates(data: JsonObject, wanted: ReadonlySet<string>, now: number) {
+export function taobaoOrderEstimates(data: JsonObject, wanted: ReadonlySet<string>, now: number, seen: Set<string>) {
   const results = new Map<string, { estimate: string; mainOrderId?: string }>();
   const pending: unknown[] = [data];
   while (pending.length) {
@@ -706,26 +707,26 @@ export function taobaoOrderEstimates(data: JsonObject, wanted: ReadonlySet<strin
         continue;
       }
       const fields: unknown[] = [...value];
-      const matched = new Set<string>();
+      const ids = new Set<string>();
       const groupId = key.match(/[0-9]{10,}/)?.[0];
-      if (groupId && wanted.has(groupId)) matched.add(groupId);
-      const main = cleanScalarText(node.mainOrderId);
-      if (wanted.has(main)) matched.add(main);
+      if (groupId) ids.add(groupId);
       const mainIds = new Set<string>();
-      if (/^[0-9]{10,}$/.test(main)) mainIds.add(main);
+      collectTradeIds({ mainOrderId: node.mainOrderId }, ids, mainIds);
       const predictions: string[] = [];
       while (fields.length) {
         const field = fields.pop();
         if (Array.isArray(field)) { fields.push(...field); continue; }
         if (!isPlainObject(field)) continue;
-        matchingTradeIds(field, wanted, matched, mainIds);
+        collectTradeIds(field, ids, mainIds);
         const forecast = cainiaoEstimate(field, now);
         if (forecast && !isCainiaoProbability(forecast)) predictions.push(forecast);
         const text = cleanScalarText(field.text);
         if (text.startsWith("预计") && text.endsWith("送达")) predictions.push(text);
         fields.push(field.cellData, field.fields, field.extra);
       }
-      if (!matched.size) continue;
+      for (const id of ids) seen.add(id);
+      const matched = [...ids].filter(id => wanted.has(id));
+      if (!matched.length) continue;
       const forecast = uniqueDeliveryForecast(predictions, now);
       const candidate = mainIds.values().next().value;
       for (const id of matched) {

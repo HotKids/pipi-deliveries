@@ -633,7 +633,8 @@ async function runFullRefresh(
             if (state.revision <= result.state.revision) return;
             result.state = state;
             runtimeState.publishRefreshState(state);
-          }, notificationDeadlineAtMs ?? deadlineAfter(120_000, fullRefreshStartedAt), lease.signal, lease.isCurrent);
+          }, notificationDeadlineAtMs ?? deadlineAfter(120_000, fullRefreshStartedAt),
+            lease.signal, lease.isCurrent, options.widgetTimeline);
           if (platforms && (platforms.changed || platforms.failed)) result.platformMessage = platformRefreshMessage(platforms);
         } catch (error) {
           result.platformMessage = EXPRESS_TOAST_COPY.platformSyncFailed;

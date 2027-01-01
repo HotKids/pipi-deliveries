@@ -121,3 +121,57 @@ test("a first cabinet code arriving after background notification replay schedul
     memory.clear();
   }
 });
+
+test("a deposit correction keeps a working trigger until accepted and recovers after interrupted cleanup", async t => {
+  const { saveNotificationStatuses } = await import("../services/notification-preferences");
+  memory.clear();
+  const now = ARRIVED + 2 * HOUR;
+  t.mock.method(Date, "now", () => now);
+  const saved = { Notification: globalThis.Notification, TimeIntervalNotificationTrigger: globalThis.TimeIntervalNotificationTrigger };
+  t.after(() => { Object.assign(globalThis, saved); memory.clear(); });
+  const pending = new Map<string, { userInfo: { remindAt: number } }>();
+  const calls: string[] = [];
+  let accept = true;
+  let interrupt = false;
+  Object.assign(globalThis, {
+    TimeIntervalNotificationTrigger: class {},
+    Notification: {
+      async getAllPendingsOfCurrentScript() {
+        return [...pending].map(([identifier, content]) => ({ identifier, content }));
+      },
+      async schedule(content: { userInfo: { remindAt: number } }) {
+        calls.push("schedule");
+        if (accept) pending.set(String(content.userInfo.remindAt), content);
+        return accept;
+      },
+      async removePendings(ids: string[]) {
+        calls.push("remove");
+        if (interrupt) throw new Error("cleanup interrupted");
+        ids.forEach(id => pending.delete(id));
+      },
+    },
+  });
+  const initial = saveState({ ...emptyState(), shipments: [shipment] }, now);
+  await reconcileFengchaoReminders(initial);
+  const oldId = String(ARRIVED + 17 * HOUR);
+  assert.deepEqual([...pending.keys()], [oldId]);
+  const changed = saveState({ ...initial, shipments: [{ ...shipment, timeline: {
+    ...shipment.timeline, statusEventAtMs: ARRIVED + HOUR,
+    tracks: [{ ...shipment.timeline.tracks[0], timeMs: ARRIVED + HOUR, timeText: "2026-11-16 13:00:00" }],
+  } }] }, now);
+  accept = false;
+  await reconcileFengchaoReminders(changed);
+  assert.deepEqual([...pending.keys()], [oldId]);
+  accept = true;
+  interrupt = true;
+  await reconcileFengchaoReminders(changed);
+  const newId = String(ARRIVED + 18 * HOUR);
+  assert.deepEqual([...pending.keys()], [oldId, newId]);
+  interrupt = false;
+  await reconcileFengchaoReminders(changed);
+  assert.deepEqual([...pending.keys()], [newId]);
+  assert.deepEqual(calls, ["schedule", "schedule", "schedule", "remove", "remove"]);
+  saveNotificationStatuses([]);
+  await reconcileFengchaoReminders(changed, { preferencesChanged: true });
+  assert.equal(pending.size, 0);
+});

@@ -100,12 +100,15 @@ async function reconcileCurrent(state: AppState, deadline?: number, shipments?: 
     if (!current()) return false;
     const retained = new Set<string>();
     const remove: string[] = [];
+    const superseded: { key: string; id: string }[] = [];
     for (const item of pending) {
       if (item.content.threadIdentifier !== THREAD) continue;
       const { fengchaoKey, remindAt, scheduledAt } = item.content.userInfo;
       const plan = plans.get(fengchaoKey);
-      if (!plan || plan.remindAt !== remindAt || retained.has(fengchaoKey)) {
+      if (!plan) {
         remove.push(item.identifier);
+      } else if (plan.remindAt !== remindAt || retained.has(fengchaoKey)) {
+        superseded.push({ key: fengchaoKey, id: item.identifier });
       } else {
         retained.add(fengchaoKey);
         receipts[fengchaoKey] = { scheduledAt, freeUntil: plan.freeUntil };
@@ -113,7 +116,7 @@ async function reconcileCurrent(state: AppState, deadline?: number, shipments?: 
     }
     if (remove.length) await waitForRefresh(Notification.removePendings(remove), end);
     // D122: how many reminders this pass scheduled, removed and saw refused by the system (no shipment or code).
-    let scheduled = 0, refused = 0;
+    let scheduled = 0, refused = 0, removed = remove.length;
     for (const [key, receipt] of Object.entries(receipts)) {
       if (receipt.freeUntil <= now || !plans.has(key) && receipt.scheduledAt > now) delete receipts[key];
     }
@@ -131,14 +134,22 @@ async function reconcileCurrent(state: AppState, deadline?: number, shipments?: 
       }), end);
       if (accepted) {
         scheduled++;
+        retained.add(key);
         receipts[key] = { scheduledAt, freeUntil: plan.freeUntil };
         writeDurableText(LEDGER, JSON.stringify(receipts));
       } else refused++;
     }
+    if (!current()) return false;
     writeDurableText(LEDGER, JSON.stringify(receipts));
-    if (scheduled || refused || remove.length) {
+    // A current pending trigger also proves acceptance after a previous run stopped before cleanup.
+    const replaced = superseded.filter(item => retained.has(item.key)).map(item => item.id);
+    if (replaced.length) {
+      await waitForRefresh(Notification.removePendings(replaced), end);
+      removed += replaced.length;
+    }
+    if (scheduled || refused || removed) {
       writeDiagnostic("notification.fengchao.reminder.completed", {
-        pushOrigin: "app_local", succeeded: scheduled, failed: refused, records: remove.length,
+        pushOrigin: "app_local", succeeded: scheduled, failed: refused, records: removed,
         result: refused ? "partial" : "succeeded",
       }, refused ? "warning" : "info");
     }
