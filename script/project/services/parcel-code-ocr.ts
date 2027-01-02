@@ -166,12 +166,16 @@ export function recognizeParcelCodes(rows: readonly ParcelRow[], capturedAtMs: n
   for (const [i, line] of lines.entries()) {
     // Shipping attribution can wrap the carrier in brackets and append a service name after 承运.
     const operator = line.trim().match(/^(?:\[|［|【)?\s*(.+?)\s*承运/u)?.[1];
-    const name = operator ?? (waybill ? line.replace(waybill, "") : line).replace(/^承运商\s*[：:]\s*/, "");
-    const carrier = name && resolveCarrierName(name);
-    if (carrier) {
-      carriers.add(carrier.standardCode);
-      if (operator) {
-        for (const adjacent of adjacentCarrierWaybills(rows[i + 1])) handoffWaybills.add(adjacent.toUpperCase());
+    const heading = line.trim().match(/^承运商\s*[：:]\s*(.+?)([A-Za-z0-9-]{6,}.*)?$/u);
+    const name = operator ?? heading?.[1] ?? (waybill ? line.replace(waybill, "") : line);
+    const carrier = name && resolveCarrierName(name.trim());
+    if (!carrier) continue;
+    carriers.add(carrier.standardCode);
+    if (operator || heading) {
+      const references = [rows[i + 1]];
+      if (heading?.[2]) references.push({ ...rows[i], text: heading[2] });
+      for (const row of references) {
+        for (const value of adjacentCarrierWaybills(row)) handoffWaybills.add(value.toUpperCase());
       }
     }
   }

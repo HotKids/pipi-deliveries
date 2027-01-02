@@ -55,6 +55,102 @@
       "kind": null
     },
     {
+      "id": "refund-sender-label-only",
+      "lines": [
+        "退款详情",
+        "商品待寄出",
+        "寄件码 0681",
+        "快递员上门后出示"
+      ],
+      "code": "0681",
+      "kind": null
+    },
+    {
+      "id": "refund-no-label",
+      "lines": [
+        "退款详情",
+        "商品待寄出",
+        "0682",
+        "快递员上门后出示"
+      ],
+      "code": "0682",
+      "kind": null
+    },
+    {
+      "id": "refund-different-codes",
+      "lines": [
+        "退款详情",
+        "商品待寄出",
+        "取件码 0683",
+        "快递员上门后出示",
+        "寄件码 0684"
+      ],
+      "code": "0683",
+      "kind": null
+    },
+    {
+      "id": "refund-carrier-next-row",
+      "lines": [
+        "退款详情",
+        "商品待寄出",
+        "上门取件码 0685",
+        "快递员上门后出示",
+        "承运商：圆通速递",
+        "YT100000006285"
+      ],
+      "code": "0685",
+      "kind": "handoff",
+      "carrier": "YTO",
+      "waybill": "YT100000006285",
+      "reportedWaybill": null
+    },
+    {
+      "id": "refund-carrier-copy",
+      "lines": [
+        "退款详情",
+        "商品待寄出",
+        "取件码 0686",
+        "快递员上门后出示",
+        "承运商：圆通速递 YT100000006286 复制"
+      ],
+      "code": "0686",
+      "kind": "handoff",
+      "carrier": "YTO",
+      "waybill": "YT100000006286",
+      "reportedWaybill": null
+    },
+    {
+      "id": "refund-carrier-copy-icon",
+      "lines": [
+        "退款详情",
+        "商品待寄出",
+        "取件码 0687",
+        "快递员上门后出示",
+        "承运商：顺丰速运",
+        "SF900000006287 图"
+      ],
+      "code": "0687",
+      "kind": "handoff",
+      "carrier": "SF",
+      "waybill": "SF900000006287",
+      "reportedWaybill": null
+    },
+    {
+      "id": "refund-carrier-conflict",
+      "lines": [
+        "退款详情",
+        "商品待寄出",
+        "取件码 0688",
+        "快递员上门后出示",
+        "承运商：圆通速递",
+        "YT100000006288 YT100000006289 复制"
+      ],
+      "code": "0688",
+      "kind": "handoff",
+      "carrier": "YTO",
+      "reportedWaybill": "YT100000006288"
+    },
+    {
       "id": "return",
       "lines": [
         "退货详情",

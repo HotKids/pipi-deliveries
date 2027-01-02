@@ -364,7 +364,8 @@ for (const sample of parcelCases.cases) {
   const local = recognizeParcelCodes(parcelTextRows(sample.lines.join("\n")), captured).independent;
   assert.equal(local?.kind ?? null, sample.kind, sample.id);
   const provider = parseRecognitionResult(JSON.stringify({
-    express: { waybill: sample.waybill ?? null, pickupCode: sample.code, pickupLocation: null, parcelCodeText: sample.lines.join("\n") },
+    express: { waybill: "reportedWaybill" in sample ? sample.reportedWaybill : sample.waybill ?? null,
+      pickupCode: sample.code, pickupLocation: null, parcelCodeText: sample.lines.join("\n") },
     pickup: null, movie: null, train: null, flight: null,
   }));
   await runShortcut({
@@ -391,8 +392,8 @@ for (const sample of parcelCases.cases) {
   const { id, ...card } = saved[0];
   assert.deepEqual(card, local, sample.id);
   assert.equal(card.code, sample.code);
+  assert.equal(card.waybill, sample.waybill, sample.id);
   if (sample.waybill) {
-    assert.equal(card.waybill, sample.waybill);
     assert.equal(card.windowStartAtMs, undefined);
     assert.equal(card.platform, undefined);
   }

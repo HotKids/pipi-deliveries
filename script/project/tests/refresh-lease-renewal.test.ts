@@ -69,7 +69,7 @@ async function advanceTo(target: number): Promise<void> {
   await drain();
 }
 /** Lets time pass until `work` settles; `limit` only stops a scenario that would never settle. */
-async function settle<T>(work: Promise<T>, limit: number): Promise<PromiseSettledResult<T>> {
+async function settle<T>(work: Promise<T>, limit: number, lastResponseAt?: number): Promise<PromiseSettledResult<T>> {
   let outcome: PromiseSettledResult<T> | undefined;
   work.then(
     (value) => { outcome = { status: "fulfilled", value }; },
@@ -77,6 +77,21 @@ async function settle<T>(work: Promise<T>, limit: number): Promise<PromiseSettle
   );
   await drain();
   while (!outcome) {
+    if (lastResponseAt !== undefined && clock >= lastResponseAt) {
+      // Node resolves the background platform import on a real event loop. Once the last
+      // response arrives, don't charge module loading against the simulated lease.
+      let watchdog: ReturnType<typeof realSetTimeout> | undefined;
+      try {
+        return await Promise.race([
+          Promise.allSettled([work]).then(([result]) => result),
+          new Promise<never>((_, reject) => {
+            watchdog = realSetTimeout(() => reject(new Error(`work did not settle by +${limit - NOW} ms`)), limit - clock);
+          }),
+        ]);
+      } finally {
+        if (watchdog !== undefined) realClearTimeout(watchdog);
+      }
+    }
     const timer = nextTimer();
     assert.ok(timer && timer.at <= limit, `work did not settle by +${limit - NOW} ms`);
     await fire(timer);
@@ -459,7 +474,10 @@ for (const sameRuntime of [false, true]) {
   assert.equal(leases.durableRefreshLeaseDiagnostics("full:interface5").blockingTrigger, "background",
     "the live holder still holds its lease past 30 seconds");
   assert.equal(events("refresh.wait.completed").length, 0, "the pull is still waiting");
-  const [held, pulled] = [await settle(holding, NOW + 300_000), await settle(pull, NOW + 300_000)];
+  const held = await settle(holding, NOW + 300_000, NOW + 33_000);
+  assert.equal(leases.durableRefreshLeaseRemainingMs("full:interface5"), 0,
+    "the live holder releases its lease at the last response without an extra renewal");
+  const pulled = await settle(pull, NOW + 300_000);
   assert.equal(held.status, "fulfilled");
   const holderFlow = refreshFlowOf("background");
   assert.deepEqual(events("refresh.ownership.invalidated", holderFlow), [], "the live holder kept ownership");

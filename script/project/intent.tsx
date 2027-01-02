@@ -257,7 +257,8 @@ async function recognizeShortcutImage(rawImage: UIImage, capturedAtMs: number, a
         if (typeof evidence === "string" && (!result.fields.waybill || onlineParcel)) {
           const parcel = recognizeParcelCodes(parcelTextRows(evidence), capturedAtMs, onlineParcel);
           const code = normalizeRecognizedPickupCode(String(result.fields.pickupCode ?? ""));
-          if (code && parcel.independent?.code === code && parcel.independent.waybill === onlineParcel?.waybill) {
+          if (code && parcel.independent?.code === code &&
+              (parcel.independent.kind === "handoff" || parcel.independent.waybill === onlineParcel?.waybill)) {
             return { parcel };
           }
           // Mismatched evidence cannot turn a sender code into a recipient lookup.
