@@ -150,7 +150,9 @@ export function recognizeParcelCodes(rows: readonly ParcelRow[], capturedAtMs: n
   const lines = rows.map((row) => row.text);
   const carriers = new Set<string>();
   let returnWindows: Set<string> | undefined;
-  if (lines.some(line => line.includes("退货详情")) && lines.some(line => line.includes("上门取件码"))) {
+  const refund = ["退款详情", "商品待寄出", "快递员上门后出示"].every(marker =>
+    lines.some(line => line.includes(marker)));
+  if (refund || (lines.some(line => line.includes("退货详情")) && lines.some(line => line.includes("上门取件码")))) {
     // Vision may separate the code, time, carrier and action into independent rows.
     returnWindows = new Set();
     for (const slot of lines.join(" ").matchAll(RETURN_SLOT)) {
@@ -164,7 +166,7 @@ export function recognizeParcelCodes(rows: readonly ParcelRow[], capturedAtMs: n
   for (const [i, line] of lines.entries()) {
     // Shipping attribution can wrap the carrier in brackets and append a service name after 承运.
     const operator = line.trim().match(/^(?:\[|［|【)?\s*(.+?)\s*承运/u)?.[1];
-    const name = operator ?? (waybill ? line.replace(waybill, "") : line);
+    const name = operator ?? (waybill ? line.replace(waybill, "") : line).replace(/^承运商\s*[：:]\s*/, "");
     const carrier = name && resolveCarrierName(name);
     if (carrier) {
       carriers.add(carrier.standardCode);
@@ -176,7 +178,9 @@ export function recognizeParcelCodes(rows: readonly ParcelRow[], capturedAtMs: n
   const recognizedCarrier = (reference: string) => carriers.size > 1 ? undefined :
     resolveParcelCodeCarrier(carriers.values().next().value, reference)?.standardCode;
   const handoffWaybill = candidateCount < 2 && handoffWaybills.size === 1 ? [...handoffWaybills][0] : "";
-  const handoff = recognizeHandoff(lines, capturedAtMs, handoffWaybill, recognizedCarrier(handoffWaybill), returnWindows);
+  // Vision can read the courier instruction between the left label and the right code.
+  const evidence = refund ? lines.filter(line => line.trim() !== "快递员上门后出示") : lines;
+  const handoff = recognizeHandoff(evidence, capturedAtMs, handoffWaybill, recognizedCarrier(handoffWaybill), returnWindows);
   if (handoff) return { independent: handoff };
   if (handoff === null) return handoffWaybill ? { lookup: { waybill: handoffWaybill, capturedAtMs } } : {};
 
