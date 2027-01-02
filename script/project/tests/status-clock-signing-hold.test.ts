@@ -16,7 +16,7 @@ import {
   statusAlignmentOutOfStep, statusAlignmentReason, statusAlignmentTimes, withDetailSelection, withoutStaleStatusClock,
 } from "../services/shipment-policy";
 import { timelineDisplayDetail } from "../services/status";
-import { backgroundSfAlignmentTimes, manualRefreshTasks } from "../services/sync/manual-chain-runner";
+import { backgroundHeadlineAlignmentTimes, manualRefreshTasks } from "../services/sync/manual-chain-runner";
 import { cainiaoForcedSupplementDue, recordCainiaoSupplementAttempt, refreshHomeAccountShipment } from "../services/sync/cainiao-v5-supplement";
 import { canPlanUnobservedCainiaoDetail, canQueryHomeAccount, createSyncRuntimeState, homeAccountQueryEligible } from "../services/sync/shared";
 import {
@@ -444,8 +444,8 @@ test("an SF signing at an unchanged clock whose headline already matches gets no
   assert.equal(shipmentHeadlineMatchesStatus(stored), true,
     "the old untyped headline still reads as the same state within five minutes");
   const { staleStatusClock: _marker, ...unmarked } = stored;
-  assert.equal(backgroundSfAlignmentTimes(unmarked, NOW), null, "without the marker the row was left alone");
-  assert.equal(backgroundSfAlignmentTimes(stored, NOW), null,
+  assert.equal(backgroundHeadlineAlignmentTimes(unmarked, NOW), null, "without the marker the row was left alone");
+  assert.equal(backgroundHeadlineAlignmentTimes(stored, NOW), null,
     "the marker does not widen the Online-only background repair: widget and App Intent rounds ask nothing new");
   const tasks = manualRefreshTasks(loadState(), "interface5", NOW, new Set(), false, false, new Set(), undefined, true);
   assert.equal(tasks.some(task => task.backgroundAlignment), false);
@@ -456,8 +456,8 @@ test("an SF signing at an unchanged clock that is otherwise in step gets no back
   assert.equal(shipmentHeadlineMatchesStatus(stored), false, "the shown headline is no node of the row");
   assert.equal(signedRefreshFrozen(stored, NOW), false);
   const { staleStatusClock: _marker, ...unmarked } = stored;
-  assert.equal(backgroundSfAlignmentTimes(unmarked, NOW), null, "in step without the marker, as before it");
-  assert.equal(backgroundSfAlignmentTimes(stored, NOW), null, "the unknown clock alone opens no background request");
+  assert.equal(backgroundHeadlineAlignmentTimes(unmarked, NOW), null, "in step without the marker, as before it");
+  assert.equal(backgroundHeadlineAlignmentTimes(stored, NOW), null, "the unknown clock alone opens no background request");
   assert.equal(statusAlignmentDue(stored, NOW, loadAlignmentRecords())?.reason, "status_clock_unknown",
     "the app's foreground alignment still forces it");
 });
@@ -816,7 +816,7 @@ test("4039 SF (fix B): the marker leaves an SF row's coarse-fallback headline as
   assert.deepEqual(selectShipmentTimeline(stored), selectShipmentTimeline(unmarked));
   assert.equal(selectShipmentTimeline(stored).latestDetail, SF_COARSE, "the coarse same-state node, as before");
   assert.deepEqual(withDetailSelection(stored, NOW).timeline, withDetailSelection(unmarked, NOW).timeline);
-  assert.equal(backgroundSfAlignmentTimes(stored, NOW), null, "and the marker opens no background request");
+  assert.equal(backgroundHeadlineAlignmentTimes(stored, NOW), null, "and the marker opens no background request");
   assert.ok(pendingSigningHold(loadState(), stored), "no node newer than the old headline: the card is held");
   assert.equal(signingShownBaseline(loadState().pendingNotifications![0], stored), null,
     "a′ does not apply to an SF row: its hold keeps the SF rules");
@@ -1237,7 +1237,7 @@ test("4039 review (2026-12-08): the background SF repair keeps HEAD's plain grou
     assert.equal(finishAlignmentAttempt(id, reserveAlignmentAttempt(id, marked, NOW - 60_000, 30_000), false, null), true);
     const counted: number[] = [];
     for (const at of [NOW, NOW + 31_000, NOW + 62_000]) {
-      const times = backgroundSfAlignmentTimes(loadState().shipments[0], at);
+      const times = backgroundHeadlineAlignmentTimes(loadState().shipments[0], at);
       if (!times) { counted.push(0); continue; }
       assert.equal(alignmentTimesKey(times), alignmentTimesKey(plain), "the background decides with HEAD's plain key");
       const attempt = reserveAlignmentAttempt(id, times, at, 30_000);
@@ -1266,7 +1266,7 @@ function backgroundSfRequests(id: string, from: number): number[] {
   const used: number[] = [];
   for (let round = 0; round < 4; round++) {
     const at = from + round * 31_000;
-    const times = backgroundSfAlignmentTimes(loadState().shipments[0], at);
+    const times = backgroundHeadlineAlignmentTimes(loadState().shipments[0], at);
     if (!times) { used.push(0); continue; }
     const attempt = reserveAlignmentAttempt(id, times, at, 30_000);
     assert.equal(finishAlignmentAttempt(id, attempt, false, null), true);

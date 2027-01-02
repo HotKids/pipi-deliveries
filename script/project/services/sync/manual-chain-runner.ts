@@ -1,14 +1,16 @@
-/** Manual & Online/Moto/KDNiao refresh tasks, SF background alignment, and manual preview submission/continuation. */
+/** Manual & Online/Moto/KDNiao refresh tasks, background headline alignment, and manual preview submission/continuation. */
 import type { AbortSignal } from "scripting";
 import { withSharedFileTransaction } from "../shared-file-transaction";
 import { normalizeTimelineSlot, TIMELINE_SLOT } from "../timeline-slot";
 import type { AppState, BindingSource, PendingManualQuery, RefreshSummary, Shipment } from "../../models";
+import type { refreshAccountParcel } from "../account-sync";
+import { accountDetailDue, cainiaoForcedSupplementDue, runDetailEntryQuery, statusAlignmentEntryQuerySupported } from "./cainiao-v5-supplement";
 import { manualProviderSchedule, queryManualForSource, type ManualCarrierDetection, type ManualQueryOutcome, type ManualSourceDependencies } from "../manual-query";
 import { committedPendingPromotionShipmentId } from "../pending-promotion";
 import { loadShipmentRoute, saveShipmentRoute } from "../routes";
-import { applyManualShipment, beginManualRefreshAttempt, currentPddCloudOrigin, displayWaybill, MANUAL_REFRESH_MIN_INTERVAL_MS, forcedCompletedAt, hasPickerTimelineStart, hasTimelineStartBeforeKdniao, isShunFengSourceShipment, isHomeAccountQuerySource, ownsManualRefreshLease, releaseManualRefreshLease, selectShipmentTimeline, shipmentSelectionEvidence, shipmentHeadlineMatchesStatus, shipmentDetailComplete, shouldRefreshShipmentRow, shouldScheduleManualRefresh, manualPullHistoryIncomplete, refreshGateView, signedRefreshFrozen, statusAlignmentOutOfStep, statusAlignmentTimes, type StatusAlignmentTimes, unprojectedAccountOrder, withoutStaleStatusClock } from "../shipment-policy";
+import { applyManualShipment, beginManualRefreshAttempt, currentPddCloudOrigin, displayWaybill, MANUAL_REFRESH_MIN_INTERVAL_MS, forcedCompletedAt, hasPickerTimelineStart, hasTimelineStartBeforeKdniao, isShunFengSourceShipment, isHomeAccountQuerySource, ownsManualRefreshLease, releaseManualRefreshLease, selectShipmentTimeline, shipmentSelectionEvidence, shipmentHeadlineMatchesStatus, shipmentDetailComplete, shouldRefreshShipmentRow, manualRefreshIntervalElapsed, shouldScheduleManualRefresh, manualPullHistoryIncomplete, refreshGateView, signedRefreshFrozen, STATUS_ALIGNMENT_MS, statusAlignmentOutOfStep, statusAlignmentTimes, type StatusAlignmentTimes, unprojectedAccountOrder, withoutStaleStatusClock } from "../shipment-policy";
 import { bindingsForSource, commitRefreshState, commitRoutePointers, commitTargetShipmentRefresh, loadState, pruneRoutesForState as safelyPruneRoutes, saveState } from "../storage";
-import { normalizeWaybill, shipmentPresentationStatus, sortShipments, timedTracks, timelineLatestTrackAt } from "../status";
+import { normalizeWaybill, parseProviderTime, shipmentPresentationStatus, sortShipments, timedTracks, timelineLatestTrackAt } from "../status";
 import { acquireRenewingDurableRefreshLease, beginRuntimeManualRefreshAttempt, ownsRuntimeManualRefreshAttempt, refreshProviderDue, refreshProviderCooldownDetails, releaseRuntimeManualRefreshAttempt } from "../refresh-runtime-state";
 import { ShipmentLifecycleChangedError } from "../shipment-lifecycle";
 import { requestWidgetReload } from "../widgets";
@@ -54,21 +56,21 @@ import {
 } from "./route-publications";
 import { refreshWebTimeline } from "./h5-capture";
 
-/**
- * The signed background exception is Online-only; the foreground retains its complete source chain.
- * 4039 review (2026-12-08), keeping the owner's `不增加任何后台网络请求` (2026-12-08, `后台按 3 轮兜底`): widget and App
- * Intent hosts decide on the row without the R1 marker, with HEAD's plain times, group key and three-attempt budget. The plain group keeps its own
- * progress while the foreground's R1 group owns the ledger slot (AlignmentAttempt.groups), and every foreground
- * attempt of an R1 group at the same times is counted in it too, so the app and these hosts share
- * one budget per S|H|D as on HEAD. The returned times are plain: the attempt is reserved and counted in the plain group.
- */
-export function backgroundSfAlignmentTimes(input: Shipment, now: number): StatusAlignmentTimes | null {
-  const shipment = withoutStaleStatusClock(input);
-  if (shipment.identity.manuallyAdded || !isShunFengSourceShipment(shipment) ||
-      shipment.timeline.provider === "demo" || forcedCompletedAt(shipment) || signedRefreshFrozen(shipment, now) ||
-      shipmentHeadlineMatchesStatus(shipment)) return null;
+// A stale-clock marker alone is foreground-only. Both hosts charge the same plain time group.
+export function backgroundHeadlineAlignmentTimes(input: Shipment, now: number): StatusAlignmentTimes | null {
+  const shipment = withoutStaleStatusClock(refreshGateView(input, now));
+  if (shipment.timeline.provider === "demo" || unprojectedAccountOrder(shipment) ||
+      displayWaybill(shipment).length < 6 || forcedCompletedAt(shipment) || signedRefreshFrozen(shipment, now)) return null;
+  if (!manualRefreshIntervalElapsed(withRuntimeManualRefreshAttempt(shipment, now), now)) return null;
   const times = statusAlignmentTimes(shipment, now);
-  if (!times || times.statusSemantic !== "COMPLETED" || !statusAlignmentOutOfStep(times)) return null;
+  if (!times || !statusAlignmentOutOfStep(times)) return null;
+  // A newer scan with an unchanged state is still news. Compare the visible headline so a
+  // published same-state fallback does not keep requesting a detail-only repair.
+  const shownAt = parseProviderTime(selectShipmentTimeline(shipment).latestTimeText) || 0;
+  const behind = shownAt > 0 && times.statusAtMs - shownAt > STATUS_ALIGNMENT_MS;
+  const conflict = times.headlineSemantic && times.headlineSemantic !== times.statusSemantic;
+  const coarseSigning = times.needsNonCoarse && times.statusSemantic === "COMPLETED";
+  if (!behind && (!(conflict || coarseSigning) || shipmentHeadlineMatchesStatus(shipment))) return null;
   const record = parseAlignmentAttempt(loadAlignmentRecords()[rowLedgerKey(shipment.identity.id)]);
   return alignmentAttemptDue(record, times, now, MANUAL_REFRESH_MIN_INTERVAL_MS) ? times : null;
 }
@@ -107,52 +109,63 @@ export function manualRefreshTasks(
   // 「头条 状态 详情页 都推进到了签收状态…就冻结快递 后续不再进行任何刷新」); a right-swipe signed row inside its refresh
   // window is judged by its own status (shouldRefreshShipmentRow / refreshGateView). These rows were already left out
   // by the terminal freeze before, so no skip line is written for them each round.
-  const tasks = state.shipments.filter(current => {
-    if (current.identity.bindingSource !== source || skipRefreshIds.has(current.identity.id)) return false;
-    if (accountSourceFollowup && isHomeAccountQuerySource(current)) {
-      return homeFollowup(current);
+  const tasks: ManualRefreshTask[] = [];
+  const priority = new Set<string>();
+  for (const current of state.shipments) {
+    const id = current.identity.id;
+    if (current.identity.bindingSource !== source || skipRefreshIds.has(id)) continue;
+    const accountSource = accountSourceFollowup && isHomeAccountQuerySource(current);
+    const accountDetail = accountSource && homeFollowup(current);
+    const repair = backgroundStatusAlignment && backgroundHeadlineAlignmentTimes(current, now);
+    if (repair) priority.add(id);
+    // A planned account update already covers this waybill, except when ordinary refresh
+    // has stopped after signing and the first list-triggered supplement was used.
+    const backgroundAlignment = Boolean(repair) && (!accountDetail || (!shouldRefreshShipmentRow(current, now) &&
+      !cainiaoForcedSupplementDue(withoutStaleStatusClock(current), cainiaoListUpdatedIds.has(id), now).forced));
+    if (!accountDetail && !backgroundAlignment) {
+      if (accountSource || (accountSourceFollowup && forceManualRefresh && !backgroundStatusAlignment &&
+          !current.identity.manuallyAdded) || !manualRowDue(current, now, onManualAdmissionSkipped)) continue;
     }
-    if (accountSourceFollowup && forceManualRefresh && !backgroundStatusAlignment && !current.identity.manuallyAdded) {
-      return false;
-    }
-    if (backgroundStatusAlignment && Boolean(backgroundSfAlignmentTimes(current, now))) {
-      return true;
-    }
-    return manualRowDue(current, now, onManualAdmissionSkipped);
-  }).map(current => {
     const effective = withRuntimeManualRefreshAttempt(current, now);
-    return {
-      id: current.identity.id,
+    tasks.push({
+      id,
       lastAttemptAtMs: Number(effective.manualRefreshAttemptAtMs) || 0,
-      accountDetail: accountSourceFollowup && isHomeAccountQuerySource(current),
-      backgroundAlignment: backgroundStatusAlignment && Boolean(backgroundSfAlignmentTimes(current, now)),
+      accountDetail: accountDetail || (backgroundAlignment && statusAlignmentEntryQuerySupported(current)),
+      backgroundAlignment,
       ...(backgroundStatusAlignment ? { backgroundHost: true } : {}),
-      cainiaoFollowup: cainiaoFollowupIds.has(current.identity.id),
-      cainiaoListUpdated: cainiaoListUpdatedIds.has(current.identity.id),
-    };
-  });
+      cainiaoFollowup: cainiaoFollowupIds.has(id),
+      cainiaoListUpdated: cainiaoListUpdatedIds.has(id),
+    });
+  }
   return oldestBatchIndices(tasks.map(task => task.lastAttemptAtMs), tasks.length, state.revision)
-    .map(position => tasks[position]);
+    .map(position => tasks[position])
+    .sort((a, b) => Number(priority.has(b.id)) - Number(priority.has(a.id)));
 }
 
-export async function refreshBackgroundSfAlignment(
+export async function refreshBackgroundHeadlineAlignment(
   runtimeState: SyncRuntimeState,
   state: AppState, source: BindingSource, flowId: string, checkpoint: RefreshCheckpoint,
   task: ManualRefreshTask, deadlineAtMs: number | undefined, signal: AbortSignal,
   query: typeof queryManualForSource,
   /** C1: called once this task is past its cooldown and lease gates, right before it queries. */
-  onQueryStarted: () => void = () => {},
+  onQueryStarted: () => void,
+  accountQuery: typeof refreshAccountParcel,
 ): Promise<RefreshSummary> {
   let current = loadState(), attempted = 0, succeeded = 0, failed = 0;
   const summary = (): RefreshSummary => ({ state: current, attempted, succeeded, failed, promotedPendingShipmentIds: [] });
   const original = state.shipments.find(item => item.identity.id === task.id);
   if (!original || !alignmentOwnerCurrent(state, original, current) || signal.aborted || deadlineExpired(deadlineAtMs)) return summary();
-  const times = backgroundSfAlignmentTimes(original, Date.now());
+  const times = backgroundHeadlineAlignmentTimes(original, Date.now());
   if (!times) return summary();
-  const schedule = manualProviderSchedule({ source, waybill: displayWaybill(original),
-    rawCourierCode: original.identity.rawCourierCode, phoneTail: original.identity.phoneTail,
-    sourceProvider: original.identity.sourceProvider });
-  if (!refreshProviderDue(schedule.key, "picker", schedule.identityFingerprint)) return summary();
+  if (task.accountDetail !== statusAlignmentEntryQuerySupported(original)) return summary();
+  if (task.accountDetail) {
+    if (!accountDetailDue(original, Date.now())) return summary();
+  } else {
+    const schedule = manualProviderSchedule({ source, waybill: displayWaybill(original),
+      rawCourierCode: original.identity.rawCourierCode, phoneTail: original.identity.phoneTail,
+      sourceProvider: original.identity.sourceProvider });
+    if (!refreshProviderDue(schedule.key, "picker", schedule.identityFingerprint)) return summary();
+  }
   const lease = acquireRenewingDurableRefreshLease(`detail:${task.id}`, 35_000);
   if (!lease) return summary();
   onQueryStarted();
@@ -167,7 +180,7 @@ export async function refreshBackgroundSfAlignment(
       assertWithinDeadline(deadlineAtMs);
       const latest = loadState(), target = latest.shipments.find(item => item.identity.id === task.id);
       if (!lease.isCurrent() || !alignmentOwnerCurrent(state, original, latest) || !target) throw staleReservation;
-      const fresh = backgroundSfAlignmentTimes(target, Date.now());
+      const fresh = backgroundHeadlineAlignmentTimes(target, Date.now());
       if (!fresh || alignmentTimesKey(fresh) !== alignmentTimesKey(times)) throw staleReservation;
       attempt = reserveAlignmentAttempt(task.id, times, Date.now(), MANUAL_REFRESH_MIN_INTERVAL_MS);
     } catch (error) { reservationError = error; throw error; }
@@ -189,7 +202,15 @@ export async function refreshBackgroundSfAlignment(
     started = true;
     let outcome: ManualQueryOutcome | undefined, queryError: unknown;
     try {
-      outcome = await query({ source, bindings: bindingsForSource(current, source),
+      if (task.accountDetail) {
+        const result = await runDetailEntryQuery(current, original, { deadlineAtMs, signal,
+          isCurrent: () => isCurrent() && alignmentOwnerCurrent(state, original, loadState()),
+        }, accountQuery, flowId, "background", beforeQuery, runtimeState);
+        if (attempt) {
+          succeeded = result.querySucceeded ? 1 : 0;
+          failed = result.querySucceeded ? 0 : 1;
+        }
+      } else outcome = await query({ source, bindings: bindingsForSource(current, source),
         waybill: displayWaybill(original), phoneTail: original.identity.phoneTail,
         rawCourierCode: original.identity.rawCourierCode, courierCode: original.identity.courierCode,
         companyName: original.identity.companyName, sourceProvider: original.identity.sourceProvider,
@@ -220,17 +241,19 @@ export async function refreshBackgroundSfAlignment(
       endSkipped(!target ? "removed" : "stale_target");
       return summary();
     }
-    const incoming = rejectForeignManualResult(target, outcome?.shipment ?? null, {
-      flowId, source, stage: "status_alignment", timelineProvider: TIMELINE_SLOT.V6_QUERY,
-    });
-    if (incoming && timedTracks(incoming.timeline.tracks).length) {
-      const mutations: DeferredRouteMutations = new Map();
-      const merged = deferIncomingRoute(applyManualShipment(target, incoming, Date.now()),
-        incoming, outcome?.routeUrl || "", Date.now(), mutations);
-      current = await commitCheckpoint(checkpoint, { ...current, shipments: sortShipments(replaceById(current.shipments, merged)) },
-        mutations, "status_alignment", current);
-      succeeded = 1;
-    } else failed = 1;
+    if (!task.accountDetail) {
+      const incoming = rejectForeignManualResult(target, outcome?.shipment ?? null, {
+        flowId, source, stage: "status_alignment", timelineProvider: TIMELINE_SLOT.V6_QUERY,
+      });
+      if (incoming && timedTracks(incoming.timeline.tracks).length) {
+        const mutations: DeferredRouteMutations = new Map();
+        const merged = deferIncomingRoute(applyManualShipment(target, incoming, Date.now()),
+          incoming, outcome?.routeUrl || "", Date.now(), mutations);
+        current = await commitCheckpoint(checkpoint, { ...current, shipments: sortShipments(replaceById(current.shipments, merged)) },
+          mutations, "status_alignment", current);
+        succeeded = 1;
+      } else failed = 1;
+    } else if (queryError) failed = 1;
     assertRefreshSignal(signal);
     if (!isCurrent()) {
       ended = true;

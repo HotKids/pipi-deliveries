@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import { memory, NOW } from "./state-storage-mock";
+import type { refreshAccountParcel } from "../services/account-sync";
+import type { AccountParcelDto } from "../services/account-parser";
 import type { Shipment, StatusSemantic, TimelinePackage, TrackNode } from "../models";
 import { manualProviderSchedule, queryManualForSource } from "../services/manual-query";
 import { commitRefreshState, emptyState, loadState, saveState } from "../services/storage";
@@ -61,7 +63,8 @@ type QueryResult = Awaited<ReturnType<typeof queryManualForSource>>;
 const emptyReply = (): QueryResult => ({ result: "empty_response", shipment: null, pending: null, routeUrl: "" });
 const attempt = (shipment: Shipment) => parseAlignmentAttempt(loadAlignmentRecords()[rowLedgerKey(shipment.identity.id)]);
 
-async function background(query: typeof queryManualForSource, deadline = clock + 60_000, signal?: AbortSignal) {
+async function background(query: typeof queryManualForSource, deadline = clock + 60_000, signal?: AbortSignal,
+  accountFollowup = false, account?: typeof refreshAccountParcel) {
   let base = loadState(clock);
   const checkpoint: Parameters<typeof runShipmentEnrichmentForTesting>[3] = (candidate, _mutations, _stage, jobBase) => {
     const result = commitRefreshState(jobBase || base, candidate, "interface5", clock);
@@ -70,7 +73,7 @@ async function background(query: typeof queryManualForSource, deadline = clock +
     return base;
   };
   return runShipmentEnrichmentForTesting(base, "interface5", "synthetic-background", checkpoint, deadline,
-    new Set(), false, false, signal, { queryManualForSource: query }, false, new Set(), undefined, true);
+    new Set(), false, false, signal, { queryManualForSource: query, refreshAccountParcel: account }, accountFollowup, new Set(), undefined, true);
 }
 
 beforeEach(() => {
@@ -78,6 +81,71 @@ beforeEach(() => {
   globalThis.fetch = (async () => { assert.fail("Synthetic background tests must never send HTTP"); }) as typeof fetch;
 });
 afterEach(() => { Date.now = actualNow; globalThis.fetch = actualFetch; });
+
+function staleHeadline(manual: boolean): Shipment {
+  const base = row();
+  const old = pack(manual ? "k100_h5" : "v5_list", manual ? "COMPLETED" : "TRANSIT", [
+    node(OLD_AT, "Synthetic transit scan", "TRANSIT"),
+    node(OLD_AT - 86_400_000, "Synthetic pickup", "PICKED"),
+  ]);
+  old.statusEventAtMs = SIGNED_AT;
+  return { ...base, identity: { ...base.identity, manuallyAdded: manual,
+    sourceProvider: manual ? undefined : "CaiNiao",
+    ...(manual ? { id: `interface5:manual:${WAYBILL}`, sourceOwner: "manual" as const, phone: undefined } : {}) },
+    accountRecord: manual ? undefined : { ...base.accountRecord!, provider: "CaiNiao" },
+    timeline: old, sourceTimeline: manual ? null : old, manualTimelines: manual ? [old] : [] };
+}
+
+for (const manual of [true, false]) {
+  test(manual ? "background catches up a signed manual parcel still showing transit"
+    : "background catches up a Cainiao transit headline even when the latest list missed it", async () => {
+    const initial = seed(staleHeadline(manual));
+    const semantic = manual ? "COMPLETED" : "TRANSIT";
+    assert.equal(initial.timeline.semantic, semantic);
+    assert.equal(initial.timeline.latestDetail, "Synthetic transit scan");
+    const fresh = pack("v6_query", semantic, [node(SIGNED_AT, "Synthetic current scan", semantic),
+      ...initial.timeline.tracks]);
+    const requests: QueryInput[] = [];
+    const query: typeof queryManualForSource = async input => {
+      input.beforeQuery?.();
+      requests.push(input);
+      return { result: "success", shipment: { ...input.currentShipment!, timeline: fresh,
+        sourceTimeline: null, manualTimelines: [fresh] }, pending: null, routeUrl: "" };
+    };
+    let accountCalls = 0;
+    const account: typeof refreshAccountParcel = async (_row, _deadline, _signal, _started, options) => {
+      options?.beforeQuery?.();
+      accountCalls++;
+      return {
+        source: "interface5", ownerId: WAYBILL, waybill: WAYBILL, accountOrder: false,
+        courierCode: "SF", rawCourierCode: "SF", companyName: "Synthetic carrier", sourceProvider: "CaiNiao",
+        sourceStateCode: "104", sourceStateText: "Transit", semantic: "TRANSIT", normalizedStatusScope: "SHIPMENT",
+        normalizedStatusSemantic: "TRANSIT", normalizedStatusText: "Transit", receiverPhone: PHONE, senderPhone: "",
+        latestTimeText: time(SIGNED_AT), latestDetail: fresh.latestDetail, tracks: fresh.tracks, routeUrl: "",
+        normalizedStatus: { version: 1, scope: "SHIPMENT", semantic: "TRANSIT", code: "104", text: "Transit",
+          priority: 0, eventAtMs: SIGNED_AT, structured: true },
+      } as AccountParcelDto;
+    };
+    await background(query, clock + 4_500, undefined, true, account);
+    assert.equal(requests.length + accountCalls, 1);
+    assert.equal(accountCalls, manual ? 0 : 1);
+    if (manual) {
+      assert.equal(requests[0].pickerOnly, true);
+      assert.equal(requests[0].hostSafe, true);
+      assert.equal(requests[0].includeKdniaoFallback, false);
+    }
+    const updated = loadState(clock).shipments[0];
+    assert.equal(updated.identity.id, initial.identity.id);
+    assert.equal(updated.timeline.semantic, semantic);
+    assert.equal(updated.timeline.latestTimeText, time(SIGNED_AT));
+    assert.equal(updated.timeline.latestDetail, "Synthetic current scan");
+    assert.equal(updated.timeline.tracks.length, 3);
+    assert.equal(attempt(initial)?.attempts, 1);
+    clock += MANUAL_REFRESH_MIN_INTERVAL_MS + 1;
+    await background(query, clock + 4_500, undefined, true, account);
+    assert.equal(requests.length + accountCalls, 1, "aligned headlines require no repair");
+  });
+}
 
 test("background asks Online before releasing a signed SF coarse headline", async () => {
   const original = seed();

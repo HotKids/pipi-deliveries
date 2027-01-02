@@ -1,4 +1,4 @@
-/** Concurrent background enrichment scheduler for account detail supplements, SF alignment, and Online tasks. */
+/** Concurrent background enrichment scheduler for account detail supplements, headline alignment, and Online tasks. */
 import { AbortController, type AbortSignal } from "scripting";
 import type { AppState, BindingSource, RefreshSummary } from "../../models";
 import { refreshAccountParcel } from "../account-sync";
@@ -23,7 +23,7 @@ import {
 import {
   manualBackgroundProvider,
   manualRefreshTasks,
-  refreshBackgroundSfAlignment,
+  refreshBackgroundHeadlineAlignment,
   refreshOnlineShipment,
 } from "./manual-chain-runner";
 import { refreshHomeAccountShipment } from "./cainiao-v5-supplement";
@@ -169,9 +169,10 @@ export async function refreshShipmentEnrichment(
             promotedPendingShipmentIds: []}};
         }
       }
-      const result = job.backgroundAlignment ? await refreshBackgroundSfAlignment(
+      const result = job.backgroundAlignment ? await refreshBackgroundHeadlineAlignment(
         runtimeState, currentState, source, flowId, commit, job, deadlineAtMs, controller.signal,
         runtimeOverrides.queryManualForSource || queryManualForSource, onWorkStarted,
+        runtimeOverrides.refreshAccountParcel || refreshAccountParcel,
       ) : job.accountDetail ? await refreshHomeAccountShipment(
         runtimeState, currentState, source, flowId, commit, job, deadlineAtMs, controller.signal,
         runtimeOverrides.refreshAccountParcel || refreshAccountParcel, onWorkStarted,

@@ -32,6 +32,7 @@ export {
   ownsManualRefreshLease,
   beginManualRefreshAttempt,
   releaseManualRefreshLease,
+  manualRefreshIntervalElapsed,
   shouldScheduleManualRefresh,
   manualPullHistoryIncomplete,
   needsAutomaticListSupplement,

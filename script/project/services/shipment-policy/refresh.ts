@@ -457,6 +457,12 @@ export function releaseManualRefreshLease(
   return { ...shipment, manualRefreshLease: undefined };
 }
 
+export function manualRefreshIntervalElapsed(shipment: Shipment, now: number): boolean {
+  if (activeManualRefreshLease(shipment, now)) return false;
+  const last = Number(shipment.manualRefreshAttemptAtMs);
+  return !(last > 0 && now >= last && now - last < MANUAL_REFRESH_MIN_INTERVAL_MS);
+}
+
 export function shouldScheduleManualRefresh(
   input: Shipment,
   now: number,
@@ -468,17 +474,7 @@ export function shouldScheduleManualRefresh(
   if (forcedCompletedAt(shipment)) return false;
   // A local retention anchor is not delivery evidence; undated completion still needs refresh.
   if (hasSettledTimelineHistory(shipment, now)) return false;
-  if (activeManualRefreshLease(shipment, now)) return false;
-  const lastAttemptAtMs = Number(shipment.manualRefreshAttemptAtMs);
-  // Owner 2026-11-10 (item 1): a Home list pull keeps this 30-second minimum too; it no longer bypasses it.
-  if (
-    Number.isFinite(lastAttemptAtMs) &&
-    lastAttemptAtMs > 0 &&
-    now >= lastAttemptAtMs &&
-    now - lastAttemptAtMs < MANUAL_REFRESH_MIN_INTERVAL_MS
-  ) {
-    return false;
-  }
+  if (!manualRefreshIntervalElapsed(shipment, now)) return false;
   if (shipment.identity.manuallyAdded) {
     const selectedManual = selectTimelineAuthority(
       null,

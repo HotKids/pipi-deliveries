@@ -181,6 +181,16 @@ function persistsFirstCainiaoLaggingDetail(previous: Shipment, answer: Shipment)
  */
 type AlignmentClaim = { lease: DurableRefreshLease | null };
 
+function accountDetailSchedule(shipment: Shipment) {
+  return { key: `${shipment.identity.bindingSource}:${shipment.identity.id}`,
+    fingerprint: [displayWaybill(shipment), shipment.identity.courierCode, shipment.identity.phoneTail].join(":") };
+}
+
+export function accountDetailDue(shipment: Shipment, now: number): boolean {
+  const { key, fingerprint } = accountDetailSchedule(shipment);
+  return refreshProviderDue(key, "account_detail", fingerprint, now);
+}
+
 export async function refreshHomeAccountShipment(
   runtimeState: SyncRuntimeState,
   state: AppState, source: BindingSource, flowId: string, checkpoint: RefreshCheckpoint,
@@ -221,9 +231,7 @@ async function refreshClaimedHomeAccountShipment(
   const hasGap = Boolean(task.cainiaoListUpdated) || cainiaoHasTrajectoryGap(original, now) ||
     missingRealHeadline;
   if (!hasGap) return summary(state);
-  const scheduleKey = `${source}:${original.identity.id}`;
-  const providerFingerprint = [displayWaybill(original), original.identity.courierCode,
-    original.identity.phoneTail].join(":");
+  const { key: scheduleKey, fingerprint: providerFingerprint } = accountDetailSchedule(original);
   // 4039 review (2026-12-08), keeping the owner's `不增加任何后台网络请求` (2026-12-08, `后台按 3 轮兜底`): a widget or
   // App Intent round decides on the row without the R1 marker, with HEAD's plain group key; only the foreground app
   // forces for R1.
@@ -457,7 +465,7 @@ export async function runDetailEntryQuery(
    * 用户 2026-10-02 状态对齐强刷越过冷却与完整闸门口径同取件码强刷：状态对齐强刷先问这一行自己的按件详情（v5_query），签收冻结与完整缓存
    * 不挡这一次；资格（自动件、有账号记录、京东 / 菜鸟来源）照旧由调用方判。
    */
-  statusAlignment = false,
+  statusAlignment: boolean | "background" = false,
   beforeQuery?: () => void,
   runtimeState: SyncRuntimeState = defaultAccountDetailRuntimeState,
 ): Promise<ShipmentRefreshResult> {
@@ -470,10 +478,8 @@ export async function runDetailEntryQuery(
   }
   const source = requireScriptSource(original.identity.bindingSource);
   const startedAt = Date.now();
-  const key = `${source}:${original.identity.id}`;
   const detailDeadline = accountChildDeadline(lease.deadlineAtMs, ACCOUNT_DETAIL_BUDGET_MS);
-  const providerFingerprint = [displayWaybill(original), original.identity.courierCode,
-    original.identity.phoneTail].join(":");
+  const { key, fingerprint: providerFingerprint } = accountDetailSchedule(original);
   let reservationFailed = false;
   const reserveBeforeQuery = beforeQuery ? () => {
     try { beforeQuery(); }
@@ -545,7 +551,7 @@ export async function runDetailEntryQuery(
     // T23 (2026-09-26): the shared observation shows an order's feed-text waybill only with a carrier already
     // matched, so the text waybill is recognised here and projected in the same commit as its carrier; any other
     // row still without a matched carrier is recognised here too.
-    if (original.identity.accountOrder || carrierUnmatched(original)) {
+    if (statusAlignment !== "background" && (original.identity.accountOrder || carrierUnmatched(original))) {
       const recognized = await prepareAccountParcelCarrier(parcel,
         { deadlineAtMs: detailDeadline, signal: lease.signal, budget: operationRecognitionBudget(lease) });
       assertRefreshSignal(lease.signal);
@@ -562,7 +568,7 @@ export async function runDetailEntryQuery(
       }
     }
     const shipment = state.shipments.find(s => s.identity.id === original.identity.id)!;
-    if (laggingOnEntry) {
+    if (laggingOnEntry && statusAlignment !== "background") {
       const partial = cainiaoSupplementTimes(shipment);
       if (partial) {
         recordCainiaoSupplementAttempt(shipment.identity.id, partial.timesKey, partial.statusSemantic, Date.now(), false);
@@ -572,8 +578,10 @@ export async function runDetailEntryQuery(
       flowId, source, stage: "account_detail", durationMs: Date.now() - startedAt,
       ...shipmentDiagnosticDetails(shipment, "v5_query", incoming.timeline),
     });
-    requestWidgetReload();
-    await replayPendingShipmentNotifications(lease.isCurrent);
+    if (statusAlignment !== "background") {
+      requestWidgetReload();
+      await replayPendingShipmentNotifications(lease.isCurrent);
+    }
     return { state, shipment, refreshed: shipmentEffectiveFingerprint(original) !== shipmentEffectiveFingerprint(shipment),
       querySucceeded: true, completedSourceQuery: true,
       detailEntry: { fingerprint: detailRequestFingerprint(shipment, state),
